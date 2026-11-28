@@ -550,25 +550,25 @@ pub fn cygpath_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winux_core::{os, IoHarness, Sandbox};
+    use winux_core::test_support::{os, MemIo, ScratchCtx};
 
     #[test]
     fn cygpath_unix_windows_mixed() {
-        let sb = Sandbox::new("cygpath");
+        let sb = ScratchCtx::new("cygpath");
         let ctx = sb.ctx();
-        let mut h = IoHarness::new("");
+        let mut h = MemIo::new("");
         let mut io = h.split();
         let rc = cygpath_cmd(&os(&["-u", r"C:\Users\Alice\file.txt"]), &mut io, &ctx).unwrap();
         assert_eq!(rc, 0);
         assert_eq!(h.out(), "/c/Users/Alice/file.txt\n");
 
-        let mut h2 = IoHarness::new("");
+        let mut h2 = MemIo::new("");
         let mut io2 = h2.split();
         let rc2 = cygpath_cmd(&os(&["-w", "/c/Users/Alice/file.txt"]), &mut io2, &ctx).unwrap();
         assert_eq!(rc2, 0);
         assert_eq!(h2.out(), "C:\\Users\\Alice\\file.txt\n");
 
-        let mut h3 = IoHarness::new("");
+        let mut h3 = MemIo::new("");
         let mut io3 = h3.split();
         let rc3 = cygpath_cmd(&os(&["-m", "/cygdrive/d/work/a.txt"]), &mut io3, &ctx).unwrap();
         assert_eq!(rc3, 0);
