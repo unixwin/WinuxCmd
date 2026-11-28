@@ -293,7 +293,7 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     };
 
     let output_file = p.value_of("o").map(|s| s.to_string());
-    let colorize = p.has("C") && ctx.stdio.is_tty(1) && output_file.is_none();
+    let colorize = p.has("C") && ctx.is_tty(1) && output_file.is_none();
 
     let cfg = Config {
         show_all: p.has("all"),
@@ -381,18 +381,18 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winux_core::{os, IoHarness, Sandbox};
+    use winux_core::test_support::{os, MemIo, ScratchCtx};
 
     #[test]
     fn tree_lists_dirs_and_files() {
-        let sb = Sandbox::new("tree");
+        let sb = ScratchCtx::new("tree");
         let sub = sb.path("sub");
         fs::create_dir_all(&sub).unwrap();
         fs::write(sb.path("a.txt"), "hi").unwrap();
         fs::write(sub.join("b.txt"), "world").unwrap();
 
         let ctx = sb.ctx();
-        let mut h = IoHarness::new("");
+        let mut h = MemIo::new("");
         let mut io = h.split();
         let rc = tree_cmd(&os(&["-L", "2"]), &mut io, &ctx).unwrap();
         assert_eq!(rc, 0);
