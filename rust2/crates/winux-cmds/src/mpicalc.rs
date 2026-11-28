@@ -702,13 +702,13 @@ pub fn mpicalc_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winux_core::{os, IoHarness, Sandbox};
+    use winux_core::test_support::{os, MemIo, ScratchCtx};
 
     #[test]
     fn mpicalc_rpn_ops() {
-        let sb = Sandbox::new("mpicalc");
+        let sb = ScratchCtx::new("mpicalc");
         let ctx = sb.ctx();
-        let mut h = IoHarness::new("0A 05 + p 02 03 05 ^ p FF P p\n");
+        let mut h = MemIo::new("0A 05 + p 02 03 05 ^ p FF P p\n");
         let mut io = h.split();
         let rc = mpicalc_cmd(&os(&[]), &mut io, &ctx).unwrap();
         assert_eq!(rc, 0);
