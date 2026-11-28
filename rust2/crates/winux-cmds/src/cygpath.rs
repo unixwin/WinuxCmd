@@ -404,7 +404,7 @@ pub fn cygpath_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(0);
     }
     if p.has(argopt::VERSION) {
-        write!(io.stdout, "{}", gnuhelp::version_line("cygpath", "2.0"))?;
+        write!(io.stdout, "{}", gnuhelp::coreutils_version("cygpath", "WinuxCmd"))?;
         return Ok(0);
     }
 
@@ -438,7 +438,7 @@ pub fn cygpath_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         mode = OutputMode::Mixed;
         mode_count += 1;
     }
-    if let Some(t) = p.last_value("type") {
+    if let Some(t) = p.value_of("type") {
         let tl = t.to_ascii_lowercase();
         match tl.as_str() {
             "unix" => mode = OutputMode::Unix,
@@ -477,7 +477,7 @@ pub fn cygpath_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let report_mode = p.has("mode");
 
     let mut paths = selected_special_paths(&p, ctx);
-    if let Some(file) = p.last_value("file") {
+    if let Some(file) = p.value_of("file") {
         let data = if file == "-" {
             let mut raw = Vec::new();
             io.stdin.read_to_end(&mut raw)?;
@@ -550,7 +550,7 @@ pub fn cygpath_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winux_core::testing::{os, IoHarness, Sandbox};
+    use winux_core::{os, IoHarness, Sandbox};
 
     #[test]
     fn cygpath_unix_windows_mixed() {
