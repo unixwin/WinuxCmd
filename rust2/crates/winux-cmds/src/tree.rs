@@ -293,7 +293,7 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     };
 
     let output_file = p.value_of("o").map(|s| s.to_string());
-    let colorize = p.has("C") && ctx.is_tty(1) && output_file.is_none();
+    let colorize = p.has("C") && winux_core::StdioMeta::pipe().is_tty(1) && output_file.is_none();
 
     let cfg = Config {
         show_all: p.has("all"),
