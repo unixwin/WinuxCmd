@@ -88,7 +88,8 @@ fn default_database(ctx: &Ctx) -> String {
 
 fn absolute_path(ctx: &Ctx, raw: &str) -> String {
     let resolved = fsutil::resolve(ctx, Path::new(raw));
-    let mut s = resolved.to_string_lossy().into_owned();
+    let target = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+    let mut s = target.to_string_lossy().into_owned();
     if let Some(stripped) = s.strip_prefix(r"\\?\") {
         s = stripped.to_owned();
     }
@@ -247,7 +248,7 @@ pub fn updatedb_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     let pruned_prefixes: Vec<String> = split_semicolon_list(prunepaths)
         .into_iter()
-        .map(|p| normalize_stored(&p))
+        .map(|p| normalize_stored(&absolute_path(ctx, &p)))
         .collect();
 
     let mut paths = Vec::new();
