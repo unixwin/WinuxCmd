@@ -702,7 +702,7 @@ pub fn mpicalc_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winux_core::testing::{os, IoHarness, Sandbox};
+    use winux_core::{os, IoHarness, Sandbox};
 
     #[test]
     fn mpicalc_rpn_ops() {
