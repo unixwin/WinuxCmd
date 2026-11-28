@@ -293,7 +293,7 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     };
 
     let output_file = p.value_of("o").map(|s| s.to_string());
-    let colorize = p.has("C") && io.is_tty(1) && output_file.is_none();
+    let colorize = p.has("C") && ctx.stdio.is_tty(1) && output_file.is_none();
 
     let cfg = Config {
         show_all: p.has("all"),
@@ -308,7 +308,7 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     };
 
     let mut file_out: Option<fs::File> = if let Some(ref f) = output_file {
-        let resolved = fsutil::resolve_operand(ctx, f);
+        let resolved = fsutil::resolve(ctx, f);
         match fs::File::create(&resolved) {
             Ok(fh) => Some(fh),
             Err(_) => {
@@ -333,7 +333,7 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let resolved = if spelling == "." {
             strip_verbatim(ctx.cwd.clone())
         } else {
-            strip_verbatim(abs_path(ctx, &fsutil::resolve_operand(ctx, spelling)))
+            strip_verbatim(abs_path(ctx, &fsutil::resolve(ctx, spelling)))
         };
         let display_root = resolved.to_string_lossy().into_owned();
 
