@@ -277,11 +277,11 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(0);
     }
     if p.has(argopt::VERSION) {
-        write!(io.stdout, "{}", gnuhelp::version_line("tree", "2.0"))?;
+        write!(io.stdout, "{}", gnuhelp::coreutils_version("tree", "WinuxCmd"))?;
         return Ok(0);
     }
 
-    let max_depth = match p.last_value("L") {
+    let max_depth = match p.value_of("L") {
         Some(v) => match v.parse::<isize>() {
             Ok(n) if n >= 0 => Some(n as usize),
             _ => {
@@ -292,7 +292,7 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         None => None,
     };
 
-    let output_file = p.last_value("o").map(|s| s.to_string());
+    let output_file = p.value_of("o").map(|s| s.to_string());
     let colorize = p.has("C") && io.is_tty(1) && output_file.is_none();
 
     let cfg = Config {
@@ -300,8 +300,8 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         dirs_only: p.has("d"),
         max_depth,
         full_path: p.has("f"),
-        exclude_pattern: p.last_value("I").unwrap_or("").to_string(),
-        include_pattern: p.last_value("P").unwrap_or("").to_string(),
+        exclude_pattern: p.value_of("I").unwrap_or("").to_string(),
+        include_pattern: p.value_of("P").unwrap_or("").to_string(),
         colorize,
         show_size: p.has("s"),
         sort_by_time: p.has("t"),
@@ -381,7 +381,7 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winux_core::testing::{os, IoHarness, Sandbox};
+    use winux_core::{os, IoHarness, Sandbox};
 
     #[test]
     fn tree_lists_dirs_and_files() {
