@@ -429,7 +429,7 @@ mod sys {
     }
 
     pub fn check_process(pid: u32) -> bool {
-        let h = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
         if h.is_null() {
             return false;
         }
@@ -451,6 +451,7 @@ mod sys {
         let err = if ok == 0 {
             (unsafe { GetLastError() }) as i32
         } else {
+            unsafe { WaitForSingleObject(h, 5000) };
             0
         };
         unsafe { CloseHandle(h) };
