@@ -55,6 +55,7 @@ pub mod mkdir;
 pub mod mkfifo;
 pub mod mknod;
 pub mod mktemp;
+pub mod mpicalc;
 pub mod modemap;
 pub mod mv;
 pub mod nice;
@@ -190,6 +191,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("od", od::od_cmd),
         ("sum", sum::sum_cmd),
         ("mktemp", mktemp::mktemp_cmd),
+        ("mpicalc", mpicalc::mpicalc_cmd),
         ("nice", nice::nice_cmd),
         // #1587: nohup lands with its spawn family — it shares the
         // childproc resolver with timeout (same non-PE child surface).
