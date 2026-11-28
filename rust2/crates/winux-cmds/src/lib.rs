@@ -21,6 +21,7 @@ pub mod cksum;
 pub mod cp;
 pub mod csplit;
 pub mod cut;
+pub mod cygpath;
 
 pub mod date;
 pub mod df;
@@ -186,6 +187,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("head", head::head_cmd),
         ("tail", tail::tail_cmd),
         ("cut", cut::cut_cmd),
+        ("cygpath", cygpath::cygpath_cmd),
         ("tr", tr::tr_cmd),
         ("od", od::od_cmd),
         ("sum", sum::sum_cmd),
