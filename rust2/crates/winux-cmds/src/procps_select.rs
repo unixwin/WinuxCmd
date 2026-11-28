@@ -1,7 +1,6 @@
 //! Shared process-selection engine for `pgrep` and `pkill` (procps 4.0.4 semantics, #1488).
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 use std::path::Path;
 
 use crate::bre;
@@ -799,13 +798,14 @@ pub mod sys {
     pub fn terminate_process(pid: u32) -> Result<(), (i32, String)> {
         let h = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
         if h.is_null() {
-            let err = unsafe { GetLastError() } as i32;
+            let err = (unsafe { GetLastError() }) as i32;
             return Err((err, std::io::Error::from_raw_os_error(err).to_string()));
         }
         let ok = unsafe { TerminateProcess(h, 1) };
         let err = if ok == 0 {
-            unsafe { GetLastError() } as i32
+            (unsafe { GetLastError() }) as i32
         } else {
+            unsafe { WaitForSingleObject(h, 5000) };
             0
         };
         unsafe { CloseHandle(h) };

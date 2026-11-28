@@ -1,7 +1,6 @@
 //! `pgrep` — look up processes based on name and other attributes (#1488).
 
 use std::ffi::OsString;
-use std::io::Write;
 
 use crate::argopt::{self, OptSpec};
 use crate::procps_select::{self as sel, Criteria};
