@@ -49,5 +49,10 @@ REGISTER_COMMAND(
     COMM_OPTIONS) {
   // #1488 mechanical replacement: semantics live in rust2
   // (rust2/crates/winux-cmds/src/comm.rs, comm_cmd).
+  for (const auto& arg : ctx.raw_args) {
+    if (arg == "-") {
+      return winux::rust2::run_command_with_stdin("comm", ctx.raw_args);
+    }
+  }
   return winux::rust2::run_command("comm", ctx.raw_args);
 }
