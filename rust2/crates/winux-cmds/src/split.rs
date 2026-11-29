@@ -466,8 +466,14 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut cleaned: Vec<OsString> = Vec::with_capacity(args.len());
     let mut after_dd = false;
 
+    let mut expect_value = false;
     for arg in args {
         let s = arg.to_string_lossy();
+        if expect_value {
+            expect_value = false;
+            cleaned.push(arg.clone());
+            continue;
+        }
         if !after_dd && s == "--" {
             after_dd = true;
             cleaned.push(arg.clone());
@@ -505,6 +511,26 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     continue;
                 }
             }
+        }
+        if !after_dd
+            && (matches!(
+                s.as_ref(),
+                "-b" | "--bytes"
+                    | "-C"
+                    | "--line-bytes"
+                    | "-l"
+                    | "--lines"
+                    | "-n"
+                    | "--number"
+                    | "-a"
+                    | "--suffix-length"
+                    | "--additional-suffix"
+                    | "--filter"
+                    | "-t"
+                    | "--separator"
+            ))
+        {
+            expect_value = true;
         }
         cleaned.push(arg.clone());
     }
@@ -1266,5 +1292,14 @@ mod tests {
         let args = vec![OsString::from("-n"), OsString::from("1/3")];
         assert_eq!(split_cmd(&args, &mut io.split(), &ctx).unwrap(), 0);
         assert_eq!(io.out(), "0123");
+
+        let mut io2 = MemIo::new("");
+        let args2 = vec![
+            OsString::from("-a"),
+            OsString::from("-1"),
+            OsString::from("in.txt"),
+        ];
+        assert_eq!(split_cmd(&args2, &mut io2.split(), &ctx).unwrap(), 1);
+        assert!(io2.err().contains("invalid suffix length: '-1': Numerical result out of range"));
     }
 }
