@@ -512,18 +512,28 @@ pub fn parse_ex(
                                 }
                             }
                         };
+                        let key = if spec.long.is_empty() {
+                            c.to_string()
+                        } else {
+                            spec.long.to_string()
+                        };
                         out.events.push(OptEvent {
-                            key: spec.long.to_string(),
+                            key: key.clone(),
                             token: format!("-{c}"),
                             value: Some(val.clone()),
                         });
-                        out.order.push(spec.long.to_string());
+                        out.order.push(key.clone());
                         if let Some(h) = on_value {
-                            if let Some(rc) = h(spec.long, &val, io, ctx, prog) {
+                            let hkey = if spec.long.is_empty() {
+                                c.to_string()
+                            } else {
+                                spec.long.to_string()
+                            };
+                            if let Some(rc) = h(&hkey, &val, io, ctx, prog) {
                                 return Err(rc);
                             }
                         }
-                        out.values.push((spec.long.to_string(), val));
+                        out.values.push((key, val));
                         ci = chars.len();
                     }
                     Some(spec) => {
