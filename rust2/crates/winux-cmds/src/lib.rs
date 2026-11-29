@@ -81,6 +81,7 @@ pub mod seq;
 pub mod shuf;
 pub mod sleep;
 pub mod sort;
+pub mod split;
 pub mod stat;
 pub mod sum;
 pub mod sync;
@@ -147,6 +148,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("unlink", unlink::unlink_cmd),
         ("sleep", sleep::sleep_cmd),
         ("sort", sort::sort_cmd),
+        ("split", split::split_cmd),
         ("tac", tac::tac_cmd),
         ("truncate", truncate::truncate_cmd),
         ("b2sum", digestsum::b2sum_cmd),
