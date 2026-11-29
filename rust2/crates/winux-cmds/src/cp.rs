@@ -35,8 +35,11 @@
 //! * `--update=none-fail` does not exist in 9.4 (the 1.x C++ accepted it —
 //!   that extension retires with the wiring, matching the oracle's
 //!   argmatch error and rc 1);
-//! * `-n` behaves as `--update=none` (silent skip, rc 0, no `-b` conflict,
-//!   deprecation warning) — the Ubuntu 9.4 oracle's patched behavior;
+//! * `-n` is GNU's `I_ALWAYS_NO` (pristine 9.4 cp.c:1070): an existing
+//!   destination is reported `not replacing '<dst>'` and the run fails;
+//!   `--update=none` is the separate silent-skip state (#1879). The
+//!   Ubuntu 9.4-3ubuntu6.2 build patches `-n` into the silent form plus
+//!   a deprecation warning — this port follows the pristine tarball;
 //! * `--parents` grafts an absolute Windows source below the root without
 //!   its drive designator (`C:\a\b` -> `DEST/a/b`; GNU keeps `/a/b` minus
 //!   the slash), and UNC becomes `server/share/...`.
@@ -88,16 +91,6 @@ pub fn cp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let _ = writeln!(io.stderr, "cp: {msg}");
         return Ok(1);
     }
-    // Ubuntu 9.4-3ubuntu6.2 oracle: -n announces its deprecation once.
-    if opts.no_clobber_seen {
-        let m = tr!(
-            ctx,
-            "command.cp.warning.no_clobber_deprecated",
-            "warning: behavior of -n is non-portable and may change in future; use --update=none instead"
-        );
-        let _ = writeln!(io.stderr, "cp: {m}");
-    }
-
     let plan = match plan(&opts, &operands, io, ctx) {
         Ok(p) => p,
         Err(UsageError(msg)) => {
