@@ -1333,7 +1333,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if native_glob && crate::glob::contains_wildcard(operand) {
             if let Some(files) = crate::glob::glob_expand_in(ctx, operand) {
                 if let Some(first) = files.first() {
-                    return first.to_string_lossy().into_owned();
+                    return first.clone();
                 }
             }
         }
