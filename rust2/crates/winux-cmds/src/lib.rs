@@ -103,6 +103,7 @@ pub mod unexpand;
 pub mod uniq;
 pub mod unlink;
 pub mod users;
+pub mod vmstat;
 pub mod who;
 pub mod whoami;
 pub mod winsys;
@@ -183,6 +184,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("tsort", tsort::tsort_cmd),
         ("hostid", hostid::hostid_cmd),
         ("users", users::users_cmd),
+        ("vmstat", vmstat::vmstat_cmd),
         ("timeout", timeout::timeout_cmd),
         ("expand", expand::expand_cmd),
         ("unexpand", unexpand::unexpand_cmd),
