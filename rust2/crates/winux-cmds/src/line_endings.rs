@@ -121,10 +121,7 @@ fn run_line_endings(prog: &str, mode: Mode, args: &[OsString], io: &mut Io, ctx:
         let file_arg = pos.to_string_lossy();
         let expanded: Vec<String> = if glob::contains_wildcard(&file_arg) {
             match glob::glob_expand_in(ctx, &file_arg) {
-                Some(files) if !files.is_empty() => files
-                    .into_iter()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect(),
+                Some(files) if !files.is_empty() => files,
                 _ => vec![file_arg.into_owned()],
             }
         } else {
