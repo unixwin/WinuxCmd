@@ -781,8 +781,8 @@ mod tests {
 
     #[test]
     fn default_bourne_and_last_wins_csh() {
-        let sc = ScratchCtx::new("dircolors-basic");
-        sc.set_env("TERM", "xterm-256color");
+        let mut sc = ScratchCtx::new("dircolors-basic");
+        sc.env.set("TERM", "xterm-256color");
         let ctx = sc.ctx();
 
         let mut io1 = MemIo::new("");
@@ -799,8 +799,8 @@ mod tests {
 
     #[test]
     fn custom_db_and_errors() {
-        let sc = ScratchCtx::new("dircolors-db");
-        sc.set_env("TERM", "xterm");
+        let mut sc = ScratchCtx::new("dircolors-db");
+        sc.env.set("TERM", "xterm");
         let ctx = sc.ctx();
 
         let mut io = MemIo::new("DIR 01;33\n.rs 00;32\n");
