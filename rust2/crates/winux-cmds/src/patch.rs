@@ -1498,36 +1498,42 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             };
             let mut malformed = false;
 
-            let mut read_side = |count: i64, prefix: char, tag: char, no_newline: &mut bool| {
+            let read_side = |count: i64,
+                             prefix: char,
+                             tag: char,
+                             no_newline: &mut bool,
+                             i: &mut usize,
+                             h_lines: &mut Vec<HunkLine>,
+                             malformed: &mut bool| {
                 for _ in 0..count {
-                    if malformed || i >= total {
-                        malformed = true;
+                    if *malformed || *i >= total {
+                        *malformed = true;
                         break;
                     }
-                    let l = &raw_lines[i];
+                    let l = &raw_lines[*i];
                     if l.len() >= 2 && l.starts_with(prefix) && l.as_bytes()[1] == b' ' {
-                        h.lines.push(HunkLine {
+                        h_lines.push(HunkLine {
                             tag,
                             text: l[2..].to_string(),
                         });
                     } else if l.len() == 1 && l.starts_with(prefix) {
-                        h.lines.push(HunkLine {
+                        h_lines.push(HunkLine {
                             tag,
                             text: String::new(),
                         });
                     } else {
-                        malformed = true;
+                        *malformed = true;
                         break;
                     }
-                    i += 1;
-                    if i < total && raw_lines[i].starts_with('\\') {
+                    *i += 1;
+                    if *i < total && raw_lines[*i].starts_with('\\') {
                         *no_newline = true;
-                        i += 1;
+                        *i += 1;
                     }
                 }
             };
 
-            read_side(old_count, '<', '-', &mut h.old_no_newline);
+            read_side(old_count, '<', '-', &mut h.old_no_newline, &mut i, &mut h.lines, &mut malformed);
             if !malformed && nop == 'c' {
                 if i < total && raw_lines[i] == "---" {
                     i += 1;
@@ -1536,7 +1542,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
             }
             if !malformed {
-                read_side(new_count, '>', '+', &mut h.new_no_newline);
+                read_side(new_count, '>', '+', &mut h.new_no_newline, &mut i, &mut h.lines, &mut malformed);
             }
             if malformed {
                 return head_idx + 1;
