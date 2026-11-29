@@ -219,6 +219,7 @@ fn parse_hunk_header(line: &str, hunk: &mut Hunk) -> bool {
     hunk.func_context = line[at_pos + 2..].to_string();
 
     let parse_range = |part: &str| -> Option<(i64, i64)> {
+        let part = part.trim();
         let (start_str, count_str) = match part.find(',') {
             Some(comma) => (&part[..comma], &part[comma + 1..]),
             None => (part, "1"),
