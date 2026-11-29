@@ -394,7 +394,7 @@ fn write_chunk(
     cfg: &Config,
     part_num: u64,
     chunk: &[u8],
-    io: &mut Io,
+    stdout: &mut dyn Write,
     ctx: &Ctx,
 ) -> Result<bool, String> {
     let suffix = generate_suffix(cfg, part_num).map_err(|e| e.to_string())?;
@@ -403,7 +403,7 @@ fn write_chunk(
         return Ok(false);
     }
     if cfg.verbose {
-        let _ = writeln!(io.stdout, "creating file '{filename}'");
+        let _ = writeln!(stdout, "creating file '{filename}'");
     }
 
     if !cfg.filter_command.is_empty() {
@@ -867,6 +867,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
             }
         }
+        let stdout = &mut io.stdout;
+        let stderr = &mut io.stderr;
         let source: &mut dyn Read = match file_reader.as_mut() {
             Some(r) => r,
             None => &mut io.stdin,
@@ -880,12 +882,12 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let flush = |chunk: &mut Vec<u8>,
                      part_num: &mut u64,
                      records: &mut i64,
-                     io: &mut Io|
+                     stdout: &mut dyn Write|
          -> Result<(), String> {
             if chunk.is_empty() {
                 return Ok(());
             }
-            if write_chunk(&cfg, *part_num, chunk, io, ctx)? {
+            if write_chunk(&cfg, *part_num, chunk, stdout, ctx)? {
                 *part_num += 1;
             }
             chunk.clear();
@@ -902,15 +904,15 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         for &b in &buf[..n] {
                             chunk.push(b);
                             if chunk.len() == limit {
-                                if let Err(e) = flush(&mut chunk, &mut part_num, &mut records, io) {
-                                    let _ = writeln!(io.stderr, "split: {e}");
+                                if let Err(e) = flush(&mut chunk, &mut part_num, &mut records, stdout) {
+                                    let _ = writeln!(stderr, "split: {e}");
                                     return Ok(1);
                                 }
                             }
                         }
                     }
                     Err(_) => {
-                        let _ = writeln!(io.stderr, "split: error reading from file");
+                        let _ = writeln!(stderr, "split: error reading from file");
                         return Ok(1);
                     }
                 }
@@ -922,10 +924,10 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                               chunk: &mut Vec<u8>,
                               part_num: &mut u64,
                               records: &mut i64,
-                              io: &mut Io|
+                              stdout: &mut dyn Write|
              -> Result<(), String> {
                 if !chunk.is_empty() && chunk.len() + rec.len() > limit {
-                    flush(chunk, part_num, records, io)?;
+                    flush(chunk, part_num, records, stdout)?;
                 }
                 if rec.len() <= limit {
                     chunk.extend_from_slice(rec);
@@ -936,12 +938,12 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     let take = limit - chunk.len();
                     chunk.extend_from_slice(&rec[..take]);
                     pos = take;
-                    flush(chunk, part_num, records, io)?;
+                    flush(chunk, part_num, records, stdout)?;
                 }
                 while rec.len() - pos >= limit {
                     chunk.extend_from_slice(&rec[pos..pos + limit]);
                     pos += limit;
-                    flush(chunk, part_num, records, io)?;
+                    flush(chunk, part_num, records, stdout)?;
                 }
                 chunk.extend_from_slice(&rec[pos..]);
                 Ok(())
@@ -962,17 +964,17 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                                 records += 1;
                                 if records >= cfg.chunk_lines {
                                     if let Err(e) =
-                                        flush(&mut chunk, &mut part_num, &mut records, io)
+                                        flush(&mut chunk, &mut part_num, &mut records, stdout)
                                     {
-                                        let _ = writeln!(io.stderr, "split: {e}");
+                                        let _ = writeln!(stderr, "split: {e}");
                                         return Ok(1);
                                     }
                                 }
                             } else {
                                 if let Err(e) =
-                                    add_record(&record, &mut chunk, &mut part_num, &mut records, io)
+                                    add_record(&record, &mut chunk, &mut part_num, &mut records, stdout)
                                 {
-                                    let _ = writeln!(io.stderr, "split: {e}");
+                                    let _ = writeln!(stderr, "split: {e}");
                                     return Ok(1);
                                 }
                                 record.clear();
@@ -980,7 +982,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         }
                     }
                     Err(_) => {
-                        let _ = writeln!(io.stderr, "split: error reading from file");
+                        let _ = writeln!(stderr, "split: error reading from file");
                         return Ok(1);
                     }
                 }
@@ -988,9 +990,9 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             if !record.is_empty() {
                 if cfg.mode == Mode::LineBytes {
                     if let Err(e) =
-                        add_record(&record, &mut chunk, &mut part_num, &mut records, io)
+                        add_record(&record, &mut chunk, &mut part_num, &mut records, stdout)
                     {
-                        let _ = writeln!(io.stderr, "split: {e}");
+                        let _ = writeln!(stderr, "split: {e}");
                         return Ok(1);
                     }
                 } else {
@@ -998,8 +1000,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
             }
         }
-        if let Err(e) = flush(&mut chunk, &mut part_num, &mut records, io) {
-            let _ = writeln!(io.stderr, "split: {e}");
+        if let Err(e) = flush(&mut chunk, &mut part_num, &mut records, stdout) {
+            let _ = writeln!(stderr, "split: {e}");
             return Ok(1);
         }
         return Ok(0);
@@ -1072,7 +1074,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     io.stdout.write_all(record_chunk(sel - 1))?;
                 } else {
                     for i in 0..cfg.num_chunks {
-                        match write_chunk(&cfg, part_num, record_chunk(i), io, ctx) {
+                        match write_chunk(&cfg, part_num, record_chunk(i), &mut io.stdout, ctx) {
                             Ok(true) => part_num += 1,
                             Ok(false) => {}
                             Err(e) => {
@@ -1100,7 +1102,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         chunks[i % bucket_count].extend_from_slice(&input[rs..re]);
                     }
                     for chunk in &chunks {
-                        match write_chunk(&cfg, part_num, chunk, io, ctx) {
+                        match write_chunk(&cfg, part_num, chunk, &mut io.stdout, ctx) {
                             Ok(true) => part_num += 1,
                             Ok(false) => {}
                             Err(e) => {
@@ -1110,7 +1112,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         }
                     }
                     for _ in bucket_count..num_chunks {
-                        match write_chunk(&cfg, part_num, &[], io, ctx) {
+                        match write_chunk(&cfg, part_num, &[], &mut io.stdout, ctx) {
                             Ok(true) => part_num += 1,
                             Ok(false) => {}
                             Err(e) => {
@@ -1140,7 +1142,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     io.stdout.write_all(byte_chunk(sel - 1))?;
                 } else {
                     for i in 0..cfg.num_chunks {
-                        match write_chunk(&cfg, part_num, byte_chunk(i), io, ctx) {
+                        match write_chunk(&cfg, part_num, byte_chunk(i), &mut io.stdout, ctx) {
                             Ok(true) => part_num += 1,
                             Ok(false) => {}
                             Err(e) => {
@@ -1165,7 +1167,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             lines_in_chunk += 1;
             pos = record_end;
             if lines_in_chunk == cfg.chunk_lines || pos == input.len() {
-                match write_chunk(&cfg, part_num, &input[start..record_end], io, ctx) {
+                match write_chunk(&cfg, part_num, &input[start..record_end], &mut io.stdout, ctx) {
                     Ok(true) => part_num += 1,
                     Ok(false) => {}
                     Err(e) => {
@@ -1181,7 +1183,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let mut pos = 0usize;
         while pos < input.len() {
             let chunk_size = (cfg.chunk_size as usize).min(input.len() - pos);
-            match write_chunk(&cfg, part_num, &input[pos..pos + chunk_size], io, ctx) {
+            match write_chunk(&cfg, part_num, &input[pos..pos + chunk_size], &mut io.stdout, ctx) {
                 Ok(true) => part_num += 1,
                 Ok(false) => {}
                 Err(e) => {
@@ -1219,7 +1221,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     break;
                 }
             }
-            match write_chunk(&cfg, part_num, &input[start..pos], io, ctx) {
+            match write_chunk(&cfg, part_num, &input[start..pos], &mut io.stdout, ctx) {
                 Ok(true) => part_num += 1,
                 Ok(false) => {}
                 Err(e) => {
