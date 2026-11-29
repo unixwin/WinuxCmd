@@ -182,12 +182,12 @@ fn classify_by_shebang(data: &[u8]) -> Option<FileClassification> {
     if tokens.is_empty() {
         return None;
     }
-    let basename_of = |p: &str| -> &str {
+    fn basename_of(p: &str) -> &str {
         match p.rfind(['/', '\\']) {
             Some(pos) => &p[pos + 1..],
             None => p,
         }
-    };
+    }
     let mut program = basename_of(tokens[0]);
     if program == "env" {
         let mut t = 1usize;
