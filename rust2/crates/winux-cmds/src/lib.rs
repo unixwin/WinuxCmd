@@ -68,6 +68,7 @@ pub mod paste;
 pub mod pathchk;
 pub mod pinky;
 pub mod printenv;
+pub mod ps;
 pub mod ptx;
 pub mod pwd;
 pub mod readlink;
@@ -122,6 +123,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("basename", basename::basename_cmd),
         ("dirname", dirname::dirname_cmd),
         ("printenv", printenv::printenv_cmd),
+        ("ps", ps::ps_cmd),
         ("pwd", pwd::pwd_cmd),
         ("mkdir", mkdir::mkdir_cmd),
         ("rm", rm::rm_cmd),
