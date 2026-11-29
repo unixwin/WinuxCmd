@@ -1846,11 +1846,14 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             };
 
             let mut refused_names: BTreeSet<String> = BTreeSet::new();
-            let mut refuse_candidate = |c: &Candidate, stdout: &mut dyn Write| -> bool {
+            let refuse_candidate = |c: &Candidate,
+                                    refused: &mut BTreeSet<String>,
+                                    stdout: &mut dyn Write|
+             -> bool {
                 if !header_name_is_dangerous(ctx, &c.name, &with_dir(&c.name), &anchor_plain) {
                     return false;
                 }
-                if refused_names.insert(c.name.clone()) && !silent {
+                if refused.insert(c.name.clone()) && !silent {
                     let qname = quote_name(&c.name, &quoting_style);
                     let msg = winux_core::i18n::format_with_fallback(
                         ctx.host.message("command.patch.warning.ignoring_dangerous_name"),
@@ -1861,11 +1864,14 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
                 true
             };
-            let mut best_safe_of = |mut pool: Vec<Candidate>, stdout: &mut dyn Write| -> String {
+            let best_safe_of = |mut pool: Vec<Candidate>,
+                                refused: &mut BTreeSet<String>,
+                                stdout: &mut dyn Write|
+             -> String {
                 while !pool.is_empty() {
                     let best = best_of(&pool);
                     if let Some(c) = pool.iter().find(|c| c.name == best).cloned() {
-                        if !refuse_candidate(&c, stdout) {
+                        if !refuse_candidate(&c, refused, stdout) {
                             return best;
                         }
                     }
@@ -1883,13 +1889,13 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             if !existing.is_empty() {
                 if posix_mode {
                     for c in &existing {
-                        if !refuse_candidate(c, &mut io.stdout) {
+                        if !refuse_candidate(c, &mut refused_names, &mut io.stdout) {
                             chosen = c.name.clone();
                             break;
                         }
                     }
                 } else {
-                    chosen = best_safe_of(existing, &mut io.stdout);
+                    chosen = best_safe_of(existing, &mut refused_names, &mut io.stdout);
                 }
             }
             if chosen.is_empty() && creation && !candidates.is_empty() {
@@ -1925,7 +1931,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     .into_iter()
                     .filter(|c| new_dirs(&c.name) == min_missing)
                     .collect();
-                chosen = best_safe_of(nearest, &mut io.stdout);
+                chosen = best_safe_of(nearest, &mut refused_names, &mut io.stdout);
             }
             if !chosen.is_empty() {
                 target = with_dir(&chosen);
