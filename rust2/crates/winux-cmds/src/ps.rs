@@ -217,8 +217,9 @@ mod win32 {
         ) -> i32;
     }
 
-    #[link(name = "psapi")]
+    #[link(name = "kernel32")]
     extern "system" {
+        #[link_name = "K32GetProcessMemoryInfo"]
         fn GetProcessMemoryInfo(
             Process: isize,
             ppsmemCounters: *mut ProcessMemoryCountersEx,
