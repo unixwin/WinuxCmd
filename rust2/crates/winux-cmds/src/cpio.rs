@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::argopt::{self, OptSpec};
 use crate::fsutil;
 use crate::gnuhelp;
-use winux_core::{tr, CmdResult, Ctx, Io};
+use winux_core::{CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
     OptSpec { short: Some('o'), long: "create", takes_value: false },
@@ -503,12 +503,11 @@ fn run_extract(cfg: &Config, archive: &[u8], io: &mut Io, ctx: &Ctx) -> CmdResul
         if m.crc && ftype == 0o100000 {
             let computed = data_checksum(data);
             if computed != m.check {
-                let msg = tr!(
-                    ctx,
-                    "command.cpio.error.checksum",
-                    "cpio: {}: checksum error{}",
-                    &m.name,
-                    &format!(" (0x{computed:x}, should be 0x{:x})", m.check)
+                let detail = format!(" (0x{computed:x}, should be 0x{:x})", m.check);
+                let msg = winux_core::i18n::format_with_fallback(
+                    ctx.host.message("command.cpio.error.checksum"),
+                    format!("cpio: {}: checksum error{detail}", m.name),
+                    &[("0", m.name.as_str()), ("1", detail.as_str())],
                 );
                 writeln!(io.stderr, "{msg}")?;
             }
@@ -544,11 +543,10 @@ fn run_extract(cfg: &Config, archive: &[u8], io: &mut Io, ctx: &Ctx) -> CmdResul
                             .map(|d| d.as_secs())
                             .unwrap_or(0);
                         if m.mtime <= existing_mtime {
-                            let msg = tr!(
-                                ctx,
-                                "command.cpio.error.not_created",
-                                "cpio: {} not created: newer or same age version exists",
-                                &m.name
+                            let msg = winux_core::i18n::format_with_fallback(
+                                ctx.host.message("command.cpio.error.not_created"),
+                                format!("cpio: {} not created: newer or same age version exists", m.name),
+                                &[("0", m.name.as_str())],
                             );
                             writeln!(io.stderr, "{msg}")?;
                             pos = end;
