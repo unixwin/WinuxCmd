@@ -732,7 +732,8 @@ mod tests {
             OsString::from("missing"),
         ];
         assert_eq!(file_cmd(&args, &mut io.split(), &ctx).unwrap(), 0);
-        let lines: Vec<&str> = io.out().lines().collect();
+        let out = io.out();
+        let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines[0], "JSON text data");
         assert_eq!(lines[1], "Python script, ASCII text executable");
         assert_eq!(lines[2], "PNG image data");
