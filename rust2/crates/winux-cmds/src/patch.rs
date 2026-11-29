@@ -2599,7 +2599,7 @@ mod tests {
     #[test]
     fn dangerous_header_name_ignored() {
         let sc = ScratchCtx::new("patch-danger");
-        let diff = "--- ../escape.txt\n+++ ../escape.txt\n@@ -0,0 +1 @@\n+hi\n";
+        let diff = "--- /dev/null\n+++ ../escape.txt\n@@ -0,0 +1 @@\n+hi\n";
         let (rc, out, _) = run_in(&sc, &["-p0", "-f"], diff);
         assert_eq!(rc, 1);
         assert!(out.contains("Ignoring potentially dangerous file name ../escape.txt"));
