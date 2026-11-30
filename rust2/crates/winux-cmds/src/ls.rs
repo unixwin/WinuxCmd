@@ -2389,17 +2389,23 @@ fn ls_error(io: &mut Io, msg: &str) {
 // ======================================================================
 
 /// Effective locale codeset: LC_ALL > LC_CTYPE > LANG, first non-empty
-/// wins; none set means the C locale (setlocale(LC_ALL, "") fallback).
+/// wins. On Windows an unset POSIX locale is not the C locale at the
+/// filename boundary: the process manifest pins the narrow-char plane to
+/// UTF-8, so printable Unicode stays printable by default. Explicit POSIX
+/// locale variables still select the GNU table (`C` escapes non-ASCII).
 /// `utf8` selects the multibyte printability table — gnulib quotearg's
 /// iswprint holds for é/CJK/emoji only under a UTF-8 codeset.
 fn utf8_locale(ctx: &Ctx) -> bool {
     let pick = ["LC_ALL", "LC_CTYPE", "LANG"]
         .iter()
         .find_map(|k| env(ctx, k).filter(|v| !v.is_empty()));
-    pick.is_some_and(|v| {
-        let v = v.to_ascii_lowercase();
-        v.contains("utf-8") || v.contains("utf8")
-    })
+    match pick {
+        Some(v) => {
+            let v = v.to_ascii_lowercase();
+            v.contains("utf-8") || v.contains("utf8")
+        }
+        None => cfg!(windows),
+    }
 }
 
 /// Is `c` printable under the effective locale? ASCII graphics plus —
@@ -2624,10 +2630,11 @@ pub(crate) fn shell_escape_quote_display_name(name: &str, always: bool) -> Strin
 /// pub(crate) entry keeps the C.UTF-8 oracle default for the mv/cp
 /// diagnostic callers that have no locale plumbing.
 fn shell_escape_quote_display_name_l(name: &str, always: bool, utf8: bool) -> String {
-    let mut quote = always;
+    let mut quote = always || name.is_empty();
     if !quote {
+        let len = name.chars().count();
         for (i, c) in name.chars().enumerate() {
-            if shell_special_at(c, i, name.chars().count(), utf8) {
+            if shell_special_at(c, i, len, utf8) {
                 quote = true;
                 break;
             }
@@ -2640,14 +2647,24 @@ fn shell_escape_quote_display_name_l(name: &str, always: bool, utf8: bool) -> St
         return format!("\"{name}\"");
     }
     let mut out = String::from("'");
+    let mut pending_escape = false;
     for c in name.chars() {
         if c == '\'' {
             out.push_str("'\\''");
-        } else if is_print(c, utf8) || c == '\u{7f}' {
+            pending_escape = false;
+        } else if is_print(c, utf8) {
+            if pending_escape {
+                out.push_str("''");
+                pending_escape = false;
+            }
             out.push(c);
         } else {
-            // close quote, emit $'<escape>', reopen
+            if !pending_escape {
+                out.push_str("'$'");
+                pending_escape = true;
+            }
             let named = match c {
+                '\0' => Some("\\0"),
                 '\u{7}' => Some("\\a"),
                 '\u{8}' => Some("\\b"),
                 '\t' => Some("\\t"),
@@ -2657,9 +2674,6 @@ fn shell_escape_quote_display_name_l(name: &str, always: bool, utf8: bool) -> St
                 '\r' => Some("\\r"),
                 _ => None,
             };
-            out.push('\'');
-            out.push('$');
-            out.push('\'');
             if let Some(e) = named {
                 out.push_str(e);
             } else if (c as u32) < 0x80 {
@@ -2667,8 +2681,6 @@ fn shell_escape_quote_display_name_l(name: &str, always: bool, utf8: bool) -> St
             } else {
                 push_utf8_octal(&mut out, c);
             }
-            out.push('\'');
-            out.push('\'');
         }
     }
     out.push('\'');
@@ -5560,5 +5572,49 @@ mod tests {
             assert_eq!(err, "");
             assert_eq!(out, "marker.txt\n", "{args:?}");
         }
+    }
+
+    /// #1883: Windows filenames are Unicode and the shipped process
+    /// manifest speaks UTF-8 even when no POSIX locale variable exists,
+    /// so the tty shell-escape default must not octal-escape CJK.
+    #[cfg(windows)]
+    #[test]
+    fn unset_locale_keeps_cjk_literal_in_shell_escape() {
+        let env = MapEnv::new();
+        let ctx = Ctx::new(std::env::temp_dir(), &env);
+        assert!(utf8_locale(&ctx));
+        assert_eq!(
+            apply_quoting("中文", Quoting::ShellEscape, "", utf8_locale(&ctx)),
+            "中文"
+        );
+    }
+
+    /// The POSIX override remains authoritative: an explicit C locale
+    /// keeps the GNU byte-escaped shape (#1646, #1890).
+    #[test]
+    fn explicit_c_locale_still_escapes_cjk_in_shell_escape() {
+        let mut env = MapEnv::new();
+        env.set("LC_ALL", "C");
+        let ctx = Ctx::new(std::env::temp_dir(), &env);
+        assert!(!utf8_locale(&ctx));
+        assert_eq!(
+            apply_quoting("中文", Quoting::ShellEscape, "", utf8_locale(&ctx)),
+            r"''$'\344\270\255\346\226\207'"
+        );
+    }
+
+    #[test]
+    fn shell_escape_merges_adjacent_escapes_and_transitions_like_quotearg() {
+        let q_utf8 = |s: &str| apply_quoting(s, Quoting::ShellEscape, "", true);
+        let q_c = |s: &str| apply_quoting(s, Quoting::ShellEscape, "", false);
+        assert_eq!(q_utf8(""), "''");
+        assert_eq!(q_utf8("tab\tname"), "'tab'$'\\t''name'");
+        assert_eq!(q_utf8("\tx"), "''$'\\t''x'");
+        assert_eq!(q_utf8("x\t"), "'x'$'\\t'");
+        assert_eq!(q_utf8("a\t\nb"), "'a'$'\\t\\n''b'");
+        assert_eq!(q_utf8("\t'x"), "''$'\\t'\\''x'");
+        assert_eq!(q_utf8("it's\tx"), "'it'\\''s'$'\\t''x'");
+        assert_eq!(q_utf8("\x7f"), "''$'\\177'");
+        assert_eq!(q_c("a中文b"), r"'a'$'\344\270\255\346\226\207''b'");
     }
 }
