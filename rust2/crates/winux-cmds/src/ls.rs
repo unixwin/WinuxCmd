@@ -545,7 +545,14 @@ fn argmatch<'a, T: PartialEq>(value: &str, table: &[(&'a str, T)]) -> Result<usi
 /// The `invalid|ambiguous argument 'v' for 'opt'` + "Valid arguments are:"
 /// body. GNU prints grouped synonyms for the when table and bare names
 /// elsewhere; `groups` carries the already-rendered lines.
-fn argmatch_text(ctx: &Ctx, value: &str, opt: &str, ambiguous: bool, groups: &[&str]) -> String {
+fn argmatch_text(
+    ctx: &Ctx,
+    prog: &str,
+    value: &str,
+    opt: &str,
+    ambiguous: bool,
+    groups: &[&str],
+) -> String {
     let mut t = if ambiguous {
         tr!(
             ctx,
@@ -578,7 +585,7 @@ fn argmatch_text(ctx: &Ctx, value: &str, opt: &str, ambiguous: bool, groups: &[&
         ctx,
         "command.ls.error.try_help",
         "Try '{prog} --help' for more information.",
-        prog = "ls"
+        prog = prog
     ));
     t
 }
@@ -814,10 +821,10 @@ fn parse_base0(s: &str) -> Option<u64> {
     Some(v)
 }
 
-fn when_match(ctx: &Ctx, value: &str, opt: &str) -> Result<When, String> {
+fn when_match(ctx: &Ctx, prog: &str, value: &str, opt: &str) -> Result<When, String> {
     match argmatch(value, WHEN_NAMES) {
         Ok(i) => Ok(WHEN_NAMES[i].1),
-        Err(amb) => Err(argmatch_text(ctx, value, opt, amb, WHEN_GROUPS)),
+        Err(amb) => Err(argmatch_text(ctx, prog, value, opt, amb, WHEN_GROUPS)),
     }
 }
 
@@ -829,16 +836,19 @@ fn tty_stdout() -> bool {
 /// decode_switches (`ls -f -l` != `ls -l -f`; argmatch failures die at
 /// their argv position with rc 1; -w/-T value errors die with rc 2;
 /// getopt errors recorded by scan() die with rc 2 at their position).
-fn interpret(occs: &[Occ], io: &mut Io, ctx: &Ctx) -> Result<Cfg, Early> {
+fn interpret(occs: &[Occ], io: &mut Io, ctx: &Ctx, prog: &'static str) -> Result<Cfg, Early> {
     let mut c = Cfg::default();
     for occ in occs {
         match occ {
             Occ::Help => {
+                // The body is shared byte-for-byte with `ls`; only the usage
+                // line and the documentation footer name the invoked
+                // program (probed against GNU 9.4, #1922).
                 let _ = write!(
                     io.stdout,
                     "{}{}",
-                    LS_HELP_BODY,
-                    gnuhelp::footer("ls", "ls invocation")
+                    proc_help_body(prog),
+                    gnuhelp::footer(prog, proc_invocation(prog))
                 );
                 return Err(Early(0));
             }
@@ -846,12 +856,12 @@ fn interpret(occs: &[Occ], io: &mut Io, ctx: &Ctx) -> Result<Cfg, Early> {
                 let _ = write!(
                     io.stdout,
                     "{}",
-                    gnuhelp::coreutils_version("ls", "Richard M. Stallman and David MacKenzie")
+                    gnuhelp::coreutils_version(prog, "Richard M. Stallman and David MacKenzie")
                 );
                 return Err(Early(0));
             }
             Occ::Err(msg) => {
-                let _ = usage_error(ctx, io, "ls", msg);
+                let _ = usage_error(ctx, io, prog, msg);
                 return Err(Early(2));
             }
             _ => {}
@@ -895,6 +905,7 @@ fn interpret(occs: &[Occ], io: &mut Io, ctx: &Ctx) -> Result<Cfg, Early> {
                 let d = decode_line_length(v);
                 if d < 0 {
                     ls_error(
+                        prog,
                         io,
                         &tr!(
                             ctx,
@@ -914,10 +925,10 @@ fn interpret(occs: &[Occ], io: &mut Io, ctx: &Ctx) -> Result<Cfg, Early> {
             "classify" => {
                 let when = match val {
                     None => When::Always,
-                    Some(v) => match when_match(ctx, v, "--classify") {
+                    Some(v) => match when_match(ctx, prog, v, "--classify") {
                         Ok(w) => w,
                         Err(msg) => {
-                            let _ = writeln!(io.stderr, "ls: {msg}");
+                            let _ = writeln!(io.stderr, "{prog}: {msg}");
                             return Err(Early(1));
                         }
                     },
@@ -945,9 +956,10 @@ fn interpret(occs: &[Occ], io: &mut Io, ctx: &Ctx) -> Result<Cfg, Early> {
                     Err(amb) => {
                         let _ = writeln!(
                             io.stderr,
-                            "ls: {}",
+                            "{prog}: {}",
                             argmatch_text(
                                 ctx,
+                                prog,
                                 v,
                                 "--indicator-style",
                                 amb,
@@ -968,9 +980,10 @@ fn interpret(occs: &[Occ], io: &mut Io, ctx: &Ctx) -> Result<Cfg, Early> {
                     Err(amb) => {
                         let _ = writeln!(
                             io.stderr,
-                            "ls: {}",
+                            "{prog}: {}",
                             argmatch_text(
                                 ctx,
+                                prog,
                                 v,
                                 "--quoting-style",
                                 amb,
@@ -1000,9 +1013,10 @@ fn interpret(occs: &[Occ], io: &mut Io, ctx: &Ctx) -> Result<Cfg, Early> {
                     Err(amb) => {
                         let _ = writeln!(
                             io.stderr,
-                            "ls: {}",
+                            "{prog}: {}",
                             argmatch_text(
                                 ctx,
+                                prog,
                                 v,
                                 "--format",
                                 amb,
@@ -1029,8 +1043,8 @@ fn interpret(occs: &[Occ], io: &mut Io, ctx: &Ctx) -> Result<Cfg, Early> {
                     Err(amb) => {
                         let _ = writeln!(
                             io.stderr,
-                            "ls: {}",
-                            argmatch_text(ctx, v, "--sort", amb, SORT_GROUPS)
+                            "{prog}: {}",
+                            argmatch_text(ctx, prog, v, "--sort", amb, SORT_GROUPS)
                         );
                         return Err(Early(1));
                     }
@@ -1042,6 +1056,7 @@ fn interpret(occs: &[Occ], io: &mut Io, ctx: &Ctx) -> Result<Cfg, Early> {
                     Some(n) if n <= i32::MAX as u64 => c.tabsize_opt = Some(n),
                     _ => {
                         ls_error(
+                            prog,
                             io,
                             &tr!(
                                 ctx,
@@ -1061,9 +1076,10 @@ fn interpret(occs: &[Occ], io: &mut Io, ctx: &Ctx) -> Result<Cfg, Early> {
                     Err(amb) => {
                         let _ = writeln!(
                             io.stderr,
-                            "ls: {}",
+                            "{prog}: {}",
                             argmatch_text(
                                 ctx,
+                                prog,
                                 v,
                                 "--time",
                                 amb,
@@ -1092,10 +1108,10 @@ fn interpret(occs: &[Occ], io: &mut Io, ctx: &Ctx) -> Result<Cfg, Early> {
             "color" => {
                 let when = match val {
                     None => When::Always,
-                    Some(v) => match when_match(ctx, v, "--color") {
+                    Some(v) => match when_match(ctx, prog, v, "--color") {
                         Ok(w) => w,
                         Err(msg) => {
-                            let _ = writeln!(io.stderr, "ls: {msg}");
+                            let _ = writeln!(io.stderr, "{prog}: {msg}");
                             return Err(Early(1));
                         }
                     },
@@ -1111,10 +1127,10 @@ fn interpret(occs: &[Occ], io: &mut Io, ctx: &Ctx) -> Result<Cfg, Early> {
             "hyperlink" => {
                 let when = match val {
                     None => When::Always,
-                    Some(v) => match when_match(ctx, v, "--hyperlink") {
+                    Some(v) => match when_match(ctx, prog, v, "--hyperlink") {
                         Ok(w) => w,
                         Err(msg) => {
-                            let _ = writeln!(io.stderr, "ls: {msg}");
+                            let _ = writeln!(io.stderr, "{prog}: {msg}");
                             return Err(Early(1));
                         }
                     },
@@ -1145,7 +1161,7 @@ fn interpret(occs: &[Occ], io: &mut Io, ctx: &Ctx) -> Result<Cfg, Early> {
                             c.explicit_size = true;
                         }
                         None => {
-                            ls_error(io, &format!("invalid --block-size argument '{v}'"));
+                            ls_error(prog, io, &format!("invalid --block-size argument '{v}'"));
                             return Err(Early(2));
                         }
                     }
@@ -2288,7 +2304,12 @@ fn resolved_is_directory(ctx: &Ctx, path: &str) -> bool {
 /// wildcard expansion), then per-operand existence and the ENOTDIR rule.
 /// Returns (paths, success, operand_count) — the count tracks argv
 /// operands (GNU n_files), not expanded glob hits.
-fn expand_operands(ctx: &Ctx, operands: &[OsString], io: &mut Io) -> (Vec<String>, bool, usize) {
+fn expand_operands(
+    prog: &str,
+    ctx: &Ctx,
+    operands: &[OsString],
+    io: &mut Io,
+) -> (Vec<String>, bool, usize) {
     let mut expanded: Vec<String> = Vec::new();
     let mut success = true;
     let mut logical = 0usize;
@@ -2297,6 +2318,7 @@ fn expand_operands(ctx: &Ctx, operands: &[OsString], io: &mut Io) -> (Vec<String
         logical += 1;
         if path.is_empty() {
             ls_error(
+                prog,
                 io,
                 &tr!(
                     ctx,
@@ -2328,6 +2350,7 @@ fn expand_operands(ctx: &Ctx, operands: &[OsString], io: &mut Io) -> (Vec<String
             // would let FindFirstFileW wildcard semantics match unrelated
             // files instead of reporting ENOENT.
             ls_error(
+                prog,
                 io,
                 &tr!(
                     ctx,
@@ -2347,6 +2370,7 @@ fn expand_operands(ctx: &Ctx, operands: &[OsString], io: &mut Io) -> (Vec<String
             let resolved = resolve_bare_exe(ctx, &normalize_lookup_path(&path));
             if operand_requires_directory(&path) && !resolved_is_directory(ctx, &resolved) {
                 ls_error(
+                    prog,
                     io,
                     &tr!(
                         ctx,
@@ -2362,6 +2386,7 @@ fn expand_operands(ctx: &Ctx, operands: &[OsString], io: &mut Io) -> (Vec<String
             expanded.push(path);
         } else {
             ls_error(
+                prog,
                 io,
                 &tr!(
                     ctx,
@@ -2377,8 +2402,10 @@ fn expand_operands(ctx: &Ctx, operands: &[OsString], io: &mut Io) -> (Vec<String
     (expanded, success, logical)
 }
 
-fn ls_error(io: &mut Io, msg: &str) {
-    let _ = writeln!(io.stderr, "ls: {msg}");
+/// GNU `error(0, 0, ...)` for ls: `<prog>: <msg>` on stderr. `prog` is the
+/// invoked name (`ls`, `dir` or `vdir`), never a hardcoded "ls" (#1922).
+fn ls_error(prog: &str, io: &mut Io, msg: &str) {
+    let _ = writeln!(io.stderr, "{prog}: {msg}");
 }
 
 // ======================================================================
@@ -3810,7 +3837,12 @@ fn build_display_name(
     // decision, and the reparse read answers (#1639).
     if long_format && fd.is_reparse() && !should_deref(cfg.deref, fd, command_line) {
         if let Some(t) = read_link_display(ctx, full_path, fd) {
-            let qd = qmark(&apply_quoting(&t.display, cfg.quoting, "", cfg.quoting_utf8));
+            let qd = qmark(&apply_quoting(
+                &t.display,
+                cfg.quoting,
+                "",
+                cfg.quoting_utf8,
+            ));
             target = Some((qd, t.resolved));
         }
     }
@@ -4063,7 +4095,7 @@ struct Resolved {
     eol: u8,
 }
 
-fn time_style_error(ctx: &Ctx, v: &str, ambiguous: bool) -> String {
+fn time_style_error(ctx: &Ctx, prog: &str, v: &str, ambiguous: bool) -> String {
     tr!(
         ctx,
         "command.ls.error.time_style",
@@ -4077,7 +4109,7 @@ fn time_style_error(ctx: &Ctx, v: &str, ambiguous: bool) -> String {
 /// default, widths, tabsize, time-style validation (long format only —
 /// probed: TIME_STYLE=bogus without -l is ignored), dereference default,
 /// quoting default, --dired/--zero conflict.
-fn resolve(c: &Cfg, ctx: &Ctx, io: &mut Io) -> Result<Resolved, u32> {
+fn resolve(c: &Cfg, ctx: &Ctx, io: &mut Io, prog: &'static str) -> Result<Resolved, u32> {
     let format = c.format_opt.unwrap_or(if tty_stdout() {
         Format::Columns
     } else {
@@ -4103,6 +4135,7 @@ fn resolve(c: &Cfg, ctx: &Ctx, io: &mut Io) -> Result<Resolved, u32> {
                     let d = decode_line_length(&v);
                     if d < 0 {
                         ls_error(
+                            prog,
                             io,
                             &tr!(
                                 ctx,
@@ -4130,6 +4163,7 @@ fn resolve(c: &Cfg, ctx: &Ctx, io: &mut Io) -> Result<Resolved, u32> {
                 Some(n) if n <= i32::MAX as u64 => tabsize = n as usize,
                 _ => {
                     ls_error(
+                        prog,
                         io,
                         &tr!(
                             ctx,
@@ -4166,6 +4200,7 @@ fn resolve(c: &Cfg, ctx: &Ctx, io: &mut Io) -> Result<Resolved, u32> {
     // try-help).
     if c.eol == 0 && c.dired && format == Format::Long && !c.with_hyperlink {
         ls_error(
+            prog,
             io,
             &tr!(
                 ctx,
@@ -4211,6 +4246,7 @@ fn resolve(c: &Cfg, ctx: &Ctx, io: &mut Io) -> Result<Resolved, u32> {
             let parts: Vec<&str> = rest.split('\n').collect();
             if parts.len() > 2 {
                 ls_error(
+                    prog,
                     io,
                     &tr!(
                         ctx,
@@ -4233,7 +4269,7 @@ fn resolve(c: &Cfg, ctx: &Ctx, io: &mut Io) -> Result<Resolved, u32> {
             match argmatch(st, TS) {
                 Ok(i) => time_style = TS[i].1,
                 Err(amb) => {
-                    ls_error(io, &time_style_error(ctx, st, amb));
+                    ls_error(prog, io, &time_style_error(ctx, prog, st, amb));
                     let _ = writeln!(
                         io.stderr,
                         "{}",
@@ -4241,7 +4277,7 @@ fn resolve(c: &Cfg, ctx: &Ctx, io: &mut Io) -> Result<Resolved, u32> {
                             ctx,
                             "command.ls.error.try_help",
                             "Try '{prog} --help' for more information.",
-                            prog = "ls"
+                            prog = prog
                         )
                     );
                     return Err(2);
@@ -4292,6 +4328,11 @@ struct Out<'a, 'b> {
     subdired_offsets: Vec<(u64, u64)>,
     dired: bool,
     err: bool,
+    /// The name this listing was invoked as. GNU's `dir`/`vdir` are the
+    /// same program as `ls` with a different `program_name`, so every
+    /// stderr diagnostic and the final write-error line carry the invoked
+    /// name (#1922).
+    prog: &'static str,
 }
 
 impl<'a, 'b> Out<'a, 'b> {
@@ -4677,6 +4718,7 @@ struct DirResult {
 /// with '?' fields and minor exit status. `display_name` is the operand
 /// spelling used in error text; `lookup` is the probe path.
 fn collect_entries(
+    prog: &'static str,
     ctx: &Ctx,
     c: &Cfg,
     cfg: &Resolved,
@@ -4704,6 +4746,7 @@ fn collect_entries(
                 "No such file or directory"
             };
             ls_error(
+                prog,
                 io,
                 &tr!(
                     ctx,
@@ -4744,6 +4787,7 @@ fn collect_entries(
                 )
             };
             ls_error(
+                prog,
                 io,
                 &tr!(
                     ctx,
@@ -4784,8 +4828,16 @@ fn list_directory(
         ok: true,
         minor: false,
     };
-    let Some(mut entries) = collect_entries(ctx, c, cfg, out.io, display_name, lookup, &mut res)
-    else {
+    let Some(mut entries) = collect_entries(
+        out.prog,
+        ctx,
+        c,
+        cfg,
+        out.io,
+        display_name,
+        lookup,
+        &mut res,
+    ) else {
         return res;
     };
     sort_entries(&mut entries, cfg, c);
@@ -5063,7 +5115,8 @@ fn list_recursive(
         out.p(&norm);
         out.p(":\n");
     }
-    let Some(mut entries) = collect_entries(ctx, c, cfg, out.io, &norm, lookup, res) else {
+    let Some(mut entries) = collect_entries(out.prog, ctx, c, cfg, out.io, &norm, lookup, res)
+    else {
         res.ok = false;
         return;
     };
@@ -5117,10 +5170,18 @@ fn make_generic_display(path: &str) -> String {
 /// gobble one operand: probe (exe-retry + pseudo-device), apply the
 /// operand-level deref for classification (arg_dir), return the entry or
 /// report ENOENT.
-fn gobble_operand(ctx: &Ctx, path: &str, c: &Cfg, cfg: &Resolved, io: &mut Io) -> Option<Entry> {
+fn gobble_operand(
+    prog: &'static str,
+    ctx: &Ctx,
+    path: &str,
+    c: &Cfg,
+    cfg: &Resolved,
+    io: &mut Io,
+) -> Option<Entry> {
     let probe = probe_path(ctx, path);
     if !probe.attrs_valid && !probe.found {
         ls_error(
+            prog,
             io,
             &tr!(
                 ctx,
@@ -5149,6 +5210,7 @@ fn gobble_operand(ctx: &Ctx, path: &str, c: &Cfg, cfg: &Resolved, io: &mut Io) -
                     // -L/-H on a dangling operand: stat() failed (GNU
                     // reports the operand, exit 2 — ls.cpp list_file).
                     ls_error(
+                        prog,
                         io,
                         &tr!(
                             ctx,
@@ -5192,12 +5254,12 @@ fn process_paths(
     cs: &mut ColorState,
     operands: &[OsString],
 ) -> (bool, bool) {
-    let (expanded, mut success, logical_count) = expand_operands(ctx, operands, out.io);
+    let (expanded, mut success, logical_count) = expand_operands(out.prog, ctx, operands, out.io);
     let mut minor = false;
     let mut files: Vec<Entry> = Vec::new();
     let mut dirs: Vec<Entry> = Vec::new();
     for path in &expanded {
-        match gobble_operand(ctx, path, c, cfg, out.io) {
+        match gobble_operand(out.prog, ctx, path, c, cfg, out.io) {
             Some(e) => {
                 if e.arg_dir {
                     dirs.push(e);
@@ -5282,6 +5344,30 @@ fn process_paths(
 // ======================================================================
 // Entry point.
 // ======================================================================
+
+/// The `--help` body for the invoked name. Outside the usage line the body
+/// is shared with `ls` (probed against GNU 9.4: `diff <(ls --help) <(dir
+/// --help)` differs only in the usage line and the footer urls), so the
+/// shared text is reused verbatim and only the first line is re-rendered.
+fn proc_help_body(prog: &str) -> String {
+    if prog == "ls" {
+        return LS_HELP_BODY.to_string();
+    }
+    match LS_HELP_BODY.find('\n') {
+        Some(nl) => format!("Usage: {prog} [OPTION]... [FILE]...{}", &LS_HELP_BODY[nl..]),
+        None => LS_HELP_BODY.to_string(),
+    }
+}
+
+/// The `--version`/footer invocation tail: GNU prints `info '(coreutils) dir
+/// invocation'` for `dir`, so the tail follows the invoked name.
+fn proc_invocation(prog: &str) -> &'static str {
+    match prog {
+        "dir" => "dir invocation",
+        "vdir" => "vdir invocation",
+        _ => "ls invocation",
+    }
+}
 
 const LS_HELP_BODY: &str = r#"Usage: ls [OPTION]... [FILE]...
 List information about the FILEs (the current directory by default).
@@ -5421,12 +5507,46 @@ Exit status:
 "#;
 
 pub fn ls_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+    run_as("ls", args, io, ctx)
+}
+
+/// vdir's default output format: GNU's decode_switches runs the vdir option
+/// table (`long_format`) after the user's arguments, so -l is the default
+/// and the user's last format flag wins on top of it. A `--zero` alone picks
+/// one-per-line (decode_switches falls back when long format would conflict),
+/// so only an untouched default becomes long.
+fn vdir_default_format(mut c: Cfg) -> Cfg {
+    if c.format_opt.is_none() {
+        c.format_opt = Some(if c.eol == 0 {
+            Format::OnePerLine
+        } else {
+            Format::Long
+        });
+    }
+    c
+}
+
+/// `ls` under an invoked name: GNU builds `dir` and `vdir` from the same
+/// `ls` program, so everything user-visible that names the program — stderr
+/// diagnostics, the write-error line, `--help`'s usage line and footer,
+/// `--version` — is rendered from `prog` (#1922). The listing itself is
+/// identical for all three.
+pub fn run_as(prog: &'static str, args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let (occs, mut operands) = scan(args, ctx);
-    let c = match interpret(&occs, io, ctx) {
+    let c = match interpret(&occs, io, ctx, prog) {
         Ok(c) => c,
         Err(Early(status)) => return Ok(status),
     };
-    let mut cfg = match resolve(&c, ctx, io) {
+    // vdir is `ls -l` as a DEFAULT: GNU's decode_switches re-applies its
+    // option set after the user's argv, so `vdir -1` prints one name per
+    // line while `vdir -C` still yields columns. Prepending "-l" would let
+    // every later format flag win; setting the default here keeps the
+    // user's explicit choice on top of it.
+    let c = match prog {
+        "vdir" => vdir_default_format(c),
+        _ => c,
+    };
+    let mut cfg = match resolve(&c, ctx, io, prog) {
         Ok(r) => r,
         Err(status) => return Ok(status),
     };
@@ -5442,6 +5562,7 @@ pub fn ls_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         subdired_offsets: Vec::new(),
         dired,
         err: false,
+        prog,
     };
     let colors = parse_ls_colors(ctx);
     let mut cs = ColorState { used: false };
@@ -5466,11 +5587,13 @@ pub fn ls_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     if out.err {
-        // close_stdout write failure -> "ls: write error" + rc 2
-        // (ls.c:1661 closeout.c, #1368).
+        // close_stdout write failure -> "<prog>: write error" + rc 2
+        // (ls.c:1661 closeout.c, #1368). GNU renders the invoked name here
+        // too: `dir` failing to write says "dir: write error" (#1922).
         let _ = writeln!(
             out.io.stderr,
-            "ls: {}",
+            "{}: {}",
+            prog,
             tr!(ctx, "command.ls.error.write_error", "write error")
         );
         return Ok(2);
@@ -5616,5 +5739,183 @@ mod tests {
         assert_eq!(q_utf8("it's\tx"), "'it'\\''s'$'\\t''x'");
         assert_eq!(q_utf8("\x7f"), "''$'\\177'");
         assert_eq!(q_c("a中文b"), r"'a'$'\344\270\255\346\226\207''b'");
+    }
+
+    // ------------------------------------------------------------------
+    // #1922: `dir` / `vdir` carry their own name in every diagnostic.
+    // GNU builds both from the same `ls` program with a different
+    // `program_name`; the oracle for a missing operand is
+    //   dir: cannot access '/nonexistent_xyz': No such file or directory
+    // with exit status 2 (and the same for vdir, while ls stays "ls:").
+    // ------------------------------------------------------------------
+
+    /// Run `run_as` for `prog` in a scratch cwd and return
+    /// (rc, stdout, stderr).
+    fn run1922<'a>(prog: &'static str, sc: &'a ScratchCtx, args: &[&str]) -> (u32, String, String) {
+        let owned: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let ctx = sc.ctx();
+        let mut io = MemIo::new("");
+        let rc = run_as(prog, &owned, &mut io.split(), &ctx).unwrap();
+        (rc, io.out(), io.err())
+    }
+
+    /// The headline case: a missing operand is reported under the invoked
+    /// name with rc 2, and `ls` itself is unchanged.
+    #[test]
+    fn issue1922_missing_operand_uses_invoked_name() {
+        let sc = ScratchCtx::new("issue1922-missing");
+        for (prog, want) in [
+            (
+                "ls",
+                "ls: cannot access 'missing_xyz': No such file or directory\n",
+            ),
+            (
+                "dir",
+                "dir: cannot access 'missing_xyz': No such file or directory\n",
+            ),
+            (
+                "vdir",
+                "vdir: cannot access 'missing_xyz': No such file or directory\n",
+            ),
+        ] {
+            let (rc, out, err) = run1922(prog, &sc, &["missing_xyz"]);
+            assert_eq!(rc, 2, "{prog}: exit status");
+            assert_eq!(out, "", "{prog}: stdout");
+            assert_eq!(err, want, "{prog}: stderr");
+        }
+    }
+
+    /// `ls_cmd` must keep answering as `ls` — the wrapper is the only
+    /// entry point the registry uses for the `ls` applet.
+    #[test]
+    fn issue1922_ls_cmd_still_reports_ls() {
+        let sc = ScratchCtx::new("issue1922-lscmd");
+        let owned = vec![OsString::from("missing_xyz")];
+        let ctx = sc.ctx();
+        let mut io = MemIo::new("");
+        let rc = ls_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        assert_eq!(rc, 2);
+        assert!(io.err().starts_with("ls: "), "stderr: {:?}", io.err());
+    }
+
+    /// Option-value diagnostics (argmatch) name the invoked program in
+    /// both the first line and the try-help tail.
+    #[test]
+    fn issue1922_argmatch_diagnostic_uses_invoked_name() {
+        let sc = ScratchCtx::new("issue1922-argmatch");
+        for prog in ["dir", "vdir"] {
+            let (rc, _, err) = run1922(prog, &sc, &["--sort=bogus"]);
+            assert_eq!(rc, 1, "{prog}: exit status");
+            assert!(
+                err.starts_with(&format!("{prog}: invalid argument 'bogus' for '--sort'\n")),
+                "{prog}: stderr {err:?}"
+            );
+            assert!(
+                err.contains(&format!("Try '{prog} --help' for more information.\n")),
+                "{prog}: try-help line in {err:?}"
+            );
+            assert!(!err.contains("ls:"), "{prog}: leaked ls prefix: {err:?}");
+        }
+    }
+
+    /// getopt failures go through `usage_error`, which renders both lines
+    /// from the program name.
+    #[test]
+    fn issue1922_unrecognized_option_uses_invoked_name() {
+        let sc = ScratchCtx::new("issue1922-badopt");
+        for prog in ["dir", "vdir"] {
+            let (rc, _, err) = run1922(prog, &sc, &["--badopt"]);
+            assert_eq!(rc, 2, "{prog}: exit status");
+            assert!(
+                err.starts_with(&format!("{prog}: unrecognized option '--badopt'\n")),
+                "{prog}: stderr {err:?}"
+            );
+            assert!(
+                err.contains(&format!("Try '{prog} --help' for more information.\n")),
+                "{prog}: try-help line in {err:?}"
+            );
+        }
+    }
+
+    /// --clear-color / TIME_STYLE validation happens in `resolve`, after
+    /// the switch pass: the name must still follow the invocation.
+    #[test]
+    fn issue1922_time_style_diagnostic_uses_invoked_name() {
+        let sc = ScratchCtx::new("issue1922-timestyle");
+        std::fs::write(sc.path("f1922"), "x").unwrap();
+        for prog in ["dir", "vdir"] {
+            let (rc, _, err) = run1922(prog, &sc, &["-l", "--time-style=bogus", "f1922"]);
+            assert_eq!(rc, 2, "{prog}: exit status");
+            assert!(
+                err.starts_with(&format!(
+                    "{prog}: invalid argument 'bogus' for 'time style'\n"
+                )),
+                "{prog}: stderr {err:?}"
+            );
+            assert!(
+                err.contains(&format!("Try '{prog} --help' for more information.\n")),
+                "{prog}: try-help line in {err:?}"
+            );
+        }
+    }
+
+    /// `--help`: GNU's body differs from ls only in the usage line and the
+    /// documentation footer, both named after the invocation.
+    #[test]
+    fn issue1922_help_header_and_footer_use_invoked_name() {
+        let sc = ScratchCtx::new("issue1922-help");
+        let (rc, out, err) = run1922("dir", &sc, &["--help"]);
+        assert_eq!(rc, 0);
+        assert_eq!(err, "");
+        assert!(
+            out.starts_with("Usage: dir [OPTION]... [FILE]...\n"),
+            "usage line: {:?}",
+            out.lines().next()
+        );
+        assert!(
+            out.contains("/coreutils/dir>"),
+            "footer doc url missing: {:?}",
+            &out[out.len().saturating_sub(300)..]
+        );
+        assert!(
+            out.contains("info '(coreutils) dir invocation'"),
+            "footer info line missing"
+        );
+        // The shared body must stay intact (it mirrors LS_HELP_BODY).
+        assert!(out.contains("List information about the FILEs"));
+    }
+
+    /// `--version` prints the invoked program name.
+    #[test]
+    fn issue1922_version_uses_invoked_name() {
+        let sc = ScratchCtx::new("issue1922-version");
+        for prog in ["dir", "vdir"] {
+            let (rc, out, _) = run1922(prog, &sc, &["--version"]);
+            assert_eq!(rc, 0, "{prog}: exit status");
+            let first = out.lines().next().unwrap_or("");
+            assert!(
+                first.starts_with(&format!("{prog} (GNU coreutils) ")),
+                "{prog}: version line {first:?}"
+            );
+        }
+    }
+
+    /// The listing itself is untouched: all three names produce the same
+    /// stdout for a directory operand, and only stderr differs.
+    #[test]
+    fn issue1922_listing_output_is_identical_across_names() {
+        let sc = ScratchCtx::new("issue1922-listing");
+        std::fs::write(sc.path("a1922.txt"), "x").unwrap();
+        std::fs::write(sc.path("b1922.txt"), "y").unwrap();
+        let (rc_ls, out_ls, err_ls) = run1922("ls", &sc, &["-1"]);
+        assert_eq!(rc_ls, 0);
+        assert_eq!(err_ls, "");
+        assert_eq!(out_ls, "a1922.txt\nb1922.txt\n");
+        for prog in ["dir", "vdir"] {
+            let (rc, out, err) = run1922(prog, &sc, &["-1"]);
+            assert_eq!(rc, 0, "{prog}: exit status");
+            assert_eq!(err, "", "{prog}: stderr");
+            assert_eq!(out, out_ls, "{prog}: listing must match ls");
+        }
     }
 }
