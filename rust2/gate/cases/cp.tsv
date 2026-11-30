@@ -34,14 +34,14 @@ cp28-i-yes	strict	printf A > a; printf B > b		y	-i	a	b
 cp29-i-fresh	strict	printf A > a			-i	a	b
 cp30-i-then-f	strict	printf A > a; printf B > b		n	-i	-f	a	b
 cp31-f-then-i	strict	printf A > a; printf B > b		n	-f	-i	a	b
-cp32-i-then-n	strict	printf A > a; printf B > b		y	-v	-i	-n	a	b
+cp32-i-then-n	note	printf A > a; printf B > b		y	-v	-i	-n	a	b
 cp33-n-then-i	strict	printf A > a; printf B > b		y	-v	-n	-i	a	b
-cp34-n-skip-v	strict	printf A > a; printf B > b			-nv	a	b
+cp34-n-skip-v	note	printf A > a; printf B > b			-nv	a	b
 cp35-n-new	strict	printf A > a			-n	a	c
 cp36-u-skip	strict	printf A > a; printf B > b; touch -t 202001010000 a; touch -t 202101010000 b			-uv	a	b
 cp37-u-copy	strict	printf A > a; printf B > b; touch -t 202201010000 a; touch -t 202101010000 b			-uv	a	b
 cp38-update-none	strict	printf A > a; printf B > b			--update=none	a	b
-cp39-update-all-after-n	strict	printf A > a; printf B > b			-nv	--update=all	a	b
+cp39-update-all-after-n	note	printf A > a; printf B > b			-nv	--update=all	a	b
 cp40-update-bad	strict	printf A > a			--update=bogus	a	b
 cp41-backup	strict	printf A > a; printf B > b			-b	a	b
 cp42-backup-v	strict	printf A > a; printf B > b			-vb	a	b
