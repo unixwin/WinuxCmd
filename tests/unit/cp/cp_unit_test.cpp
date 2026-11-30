@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 caomengxuan666 <caomengxuan666@users.noreply.github.com>
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <set>
 #include <string_view>
 
 #include "framework/winuxtest.h"
@@ -317,6 +319,87 @@ TEST(cp, cp_parents_preserves_forward_slash_path) {
 
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_EQ(tmp.read("dest/src/nested/file.txt"), "payload");
+}
+
+// [GNU] #1980: cp --parents with a backslash drive-absolute destination
+// must not create the bare drive designator ("C:") as a directory in the
+// cwd.  The --parents loop used to walk every '\' prefix of the whole
+// destination path; since #1874 a bare "C:" folds to the relative name
+// "C<U+F03A>" and landed in the cwd.  Cases 1+2 are the bug (backslash
+// drive-absolute destination, with and without a trailing backslash),
+// cases 3+4 are the reporter's controls, case 5 covers a $TEMP-derived
+// destination — the spelling niubash hits ($TEMP is "C:\Users\...\Temp").
+TEST(cp, cp_parents_backslash_drive_dest_leaves_no_drive_dir) {
+  TempDir tmp;
+  std::filesystem::create_directories(tmp.path / "w" / "src" / "a");
+  std::filesystem::create_directories(tmp.path / "d");
+  tmp.write("w/src/a/f", "x");
+  tmp.write("w/g", "y");
+
+  auto cwd_entries = [&]() {
+    std::set<std::string> names;
+    for (const auto& e : std::filesystem::directory_iterator(tmp.path / "w")) {
+      names.insert(e.path().filename().string());
+    }
+    return names;
+  };
+  const auto before = cwd_entries();
+
+  // Drive-absolute destination, backslash spelling, trailing backslash.
+  std::wstring dBackslash = (tmp.path / "d").wstring() + L"\\";
+  // Same destination, forward-slash spelling.
+  std::wstring dForward = dBackslash;
+  std::ranges::replace(dForward, L'\\', L'/');
+
+  Pipeline p1;
+  p1.set_cwd((tmp.path / "w").wstring());
+  p1.add(L"cp.exe", {L"--parents", L"g", dBackslash});
+  auto r1 = p1.run();
+  EXPECT_EQ(r1.exit_code, 0);
+  EXPECT_EQ(tmp.read("d/g"), "y");
+  EXPECT_EQ(cwd_entries(), before);
+
+  Pipeline p2;
+  p2.set_cwd((tmp.path / "w").wstring());
+  p2.add(L"cp.exe", {L"--parents", L"src/a/f", (tmp.path / "d").wstring()});
+  auto r2 = p2.run();
+  EXPECT_EQ(r2.exit_code, 0);
+  EXPECT_EQ(tmp.read("d/src/a/f"), "x");
+  EXPECT_EQ(cwd_entries(), before);
+
+  Pipeline p3;
+  p3.set_cwd((tmp.path / "w").wstring());
+  p3.add(L"cp.exe", {L"--parents", L"g", dForward});
+  auto r3 = p3.run();
+  EXPECT_EQ(r3.exit_code, 0);
+  EXPECT_EQ(tmp.read("d/g"), "y");
+  EXPECT_EQ(cwd_entries(), before);
+
+  Pipeline p4;
+  p4.set_cwd((tmp.path / "w").wstring());
+  p4.add(L"cp.exe", {L"g", dBackslash});
+  auto r4 = p4.run();
+  EXPECT_EQ(r4.exit_code, 0);
+  EXPECT_EQ(tmp.read("d/g"), "y");
+  EXPECT_EQ(cwd_entries(), before);
+
+  // $TEMP-derived destination: the spelling niubash hits.  The
+  // destination lives directly under the system temp dir and is removed
+  // afterwards (a stale directory from an aborted run is cleared first).
+  std::filesystem::path tempDest =
+      std::filesystem::temp_directory_path() / "cp1980-parents-dest";
+  std::error_code ec;
+  std::filesystem::remove_all(tempDest, ec);
+  std::filesystem::create_directories(tempDest);
+  Pipeline p5;
+  p5.set_cwd((tmp.path / "w").wstring());
+  p5.add(L"cp.exe",
+         {L"--parents", L"src/a/f", tempDest.wstring() + L"\\"});
+  auto r5 = p5.run();
+  EXPECT_EQ(r5.exit_code, 0);
+  EXPECT_TRUE(std::filesystem::exists(tempDest / "src" / "a" / "f"));
+  EXPECT_EQ(cwd_entries(), before);
+  std::filesystem::remove_all(tempDest, ec);
 }
 
 TEST(cp, cp_no_clobber) {
