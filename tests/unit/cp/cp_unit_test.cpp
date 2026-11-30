@@ -357,7 +357,7 @@ TEST(cp, cp_parents_backslash_drive_dest_leaves_no_drive_dir) {
   auto r1 = p1.run();
   EXPECT_EQ(r1.exit_code, 0);
   EXPECT_EQ(tmp.read("d/g"), "y");
-  EXPECT_EQ(cwd_entries(), before);
+  EXPECT_TRUE(cwd_entries() == before);
 
   Pipeline p2;
   p2.set_cwd((tmp.path / "w").wstring());
@@ -365,7 +365,7 @@ TEST(cp, cp_parents_backslash_drive_dest_leaves_no_drive_dir) {
   auto r2 = p2.run();
   EXPECT_EQ(r2.exit_code, 0);
   EXPECT_EQ(tmp.read("d/src/a/f"), "x");
-  EXPECT_EQ(cwd_entries(), before);
+  EXPECT_TRUE(cwd_entries() == before);
 
   Pipeline p3;
   p3.set_cwd((tmp.path / "w").wstring());
@@ -373,7 +373,7 @@ TEST(cp, cp_parents_backslash_drive_dest_leaves_no_drive_dir) {
   auto r3 = p3.run();
   EXPECT_EQ(r3.exit_code, 0);
   EXPECT_EQ(tmp.read("d/g"), "y");
-  EXPECT_EQ(cwd_entries(), before);
+  EXPECT_TRUE(cwd_entries() == before);
 
   Pipeline p4;
   p4.set_cwd((tmp.path / "w").wstring());
@@ -381,7 +381,7 @@ TEST(cp, cp_parents_backslash_drive_dest_leaves_no_drive_dir) {
   auto r4 = p4.run();
   EXPECT_EQ(r4.exit_code, 0);
   EXPECT_EQ(tmp.read("d/g"), "y");
-  EXPECT_EQ(cwd_entries(), before);
+  EXPECT_TRUE(cwd_entries() == before);
 
   // $TEMP-derived destination: the spelling niubash hits.  The
   // destination lives directly under the system temp dir and is removed
@@ -398,7 +398,7 @@ TEST(cp, cp_parents_backslash_drive_dest_leaves_no_drive_dir) {
   auto r5 = p5.run();
   EXPECT_EQ(r5.exit_code, 0);
   EXPECT_TRUE(std::filesystem::exists(tempDest / "src" / "a" / "f"));
-  EXPECT_EQ(cwd_entries(), before);
+  EXPECT_TRUE(cwd_entries() == before);
   std::filesystem::remove_all(tempDest, ec);
 }
 
