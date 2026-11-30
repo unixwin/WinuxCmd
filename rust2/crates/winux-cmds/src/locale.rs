@@ -538,7 +538,47 @@ fn values_for_category(ctx: &Ctx, category: &str) -> LocaleValues {
     let name = name_for_category(ctx, category);
     let lower = name.to_ascii_lowercase();
     let is_utf8 = lower.contains("utf-8") || lower.contains("utf8");
-    c_locale(is_utf8)
+    let base = name
+        .split(['.', '@'])
+        .next()
+        .unwrap_or("")
+        .replace('-', "_");
+    let mut vals = c_locale(is_utf8);
+    if base.eq_ignore_ascii_case("en_US") {
+        vals.is_c = false;
+        vals.decimal_point = ".".to_string();
+        vals.thousands_sep = ",".to_string();
+        vals.grouping_text = "3".to_string();
+        vals.int_curr_symbol = "USD ".to_string();
+        vals.currency_symbol = "$".to_string();
+        vals.mon_decimal_point = ".".to_string();
+        vals.mon_thousands_sep = ",".to_string();
+        vals.mon_grouping_text = "3".to_string();
+        vals.negative_sign = "-".to_string();
+        vals.int_frac_digits = 2;
+        vals.frac_digits = 2;
+        vals.p_cs_precedes = 1;
+        vals.p_sep_by_space = 0;
+        vals.n_cs_precedes = 1;
+        vals.n_sep_by_space = 0;
+        vals.p_sign_posn = 1;
+        vals.n_sign_posn = 1;
+        vals.d_fmt = "%m/%d/%Y".to_string();
+        vals.t_fmt = "%I:%M:%S %p".to_string();
+        vals.d_t_fmt = "%m/%d/%Y %I:%M:%S %p".to_string();
+        vals.t_fmt_ampm = "%I:%M:%S %p".to_string();
+        vals.date_fmt = "%m/%d/%Y %I:%M:%S %p %Z".to_string();
+        vals.measurement = 2;
+    } else if !base.is_empty()
+        && !base.eq_ignore_ascii_case("C")
+        && !base.eq_ignore_ascii_case("POSIX")
+    {
+        vals.is_c = false;
+        if base.ends_with("_US") || base.ends_with("_LR") || base.ends_with("_MM") {
+            vals.measurement = 2;
+        }
+    }
+    vals
 }
 
 fn first_code_point(s: &str) -> u32 {
@@ -854,6 +894,19 @@ mod tests {
         let (rc2, out2, _) = run(&sc, &["-c", "-k", "LC_PAPER"]);
         assert_eq!(rc2, 0);
         assert_eq!(out2, "LC_PAPER\nheight=297\nwidth=210\npaper-codeset=\"UTF-8\"\n");
+    }
+
+    #[test]
+    fn en_us_values_date_fmt_and_measurement() {
+        let mut sc = ScratchCtx::new("locale_en_us");
+        sc.env.set("LC_ALL", "en_US.UTF-8");
+        let (rc, out, _) = run(&sc, &["-k", "thousands_sep", "currency_symbol", "measurement"]);
+        assert_eq!(rc, 0);
+        assert_eq!(out, "thousands_sep=\",\"\ncurrency_symbol=\"$\"\nmeasurement=2\n");
+
+        let (rc2, out2, _) = run(&sc, &["date_fmt"]);
+        assert_eq!(rc2, 0);
+        assert_eq!(out2, "%m/%d/%Y %I:%M:%S %p %Z\n");
     }
 
     #[test]
