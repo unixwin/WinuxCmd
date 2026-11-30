@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-11-30T11:17:01.332381+00:00",
+  "recorded_at": "2026-11-30T12:39:38.945812+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here.",
   "locales": {
     "zh-CN": {
@@ -9,6 +9,8 @@
         "command.env.error.chdir_failed",
         "command.env.error.exec_failed",
         "command.env.error.shebang_hint",
+        "command.look.error.bad_usage",
+        "command.look.error.invalid_argument",
         "legacy.222df790951f4e9c",
         "legacy.24d1d5a52ccd8e7a",
         "legacy.2da57d42de900279",
@@ -39,6 +41,7 @@
         "command.cat.error.is_a_directory",
         "command.chgrp.option.from",
         "command.factor.error.invalid_positive_integer",
+        "command.look.option.version",
         "command.rm.prompt.descend_directory",
         "command.rm.prompt.descend_write_protected_directory",
         "command.rm.prompt.remove_directory",
@@ -58,6 +61,7 @@
         "legacy.0d904909f8c6c3cb",
         "legacy.0de0407cd5f01957",
         "legacy.10d3ebf61f15b487",
+        "legacy.116c53b58bdce398",
         "legacy.12f92ed648bffca6",
         "legacy.13124b00758eeeab",
         "legacy.13592e3527409f1e",
@@ -138,6 +142,7 @@
         "legacy.864bbc2fb41247d6",
         "legacy.896135fff7dba9f3",
         "legacy.8b926571926264b7",
+        "legacy.8d70265b01bdb7f9",
         "legacy.8df3cc7d9008eb43",
         "legacy.90bb43708591f248",
         "legacy.927b77feaa234a2a",
@@ -169,6 +174,7 @@
         "legacy.b05449786d109de5",
         "legacy.b3a905141a3da679",
         "legacy.b420e549ab4ff5ca",
+        "legacy.b434641c97aa0bfe",
         "legacy.b8ed498e463efe6a",
         "legacy.ba1dc1c9362d2c22",
         "legacy.bba1674428694deb",
@@ -208,6 +214,9 @@
         "legacy.fbeae5d11f3b5615",
         "legacy.ff27302691463f1c",
         "legacy.ff8321636bcc3e32"
+      ],
+      "placeholder_mismatch": [
+        "command.look.synopsis"
       ]
     }
   }
