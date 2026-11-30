@@ -1,0 +1,24 @@
+# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+# Oracle: procps-ng 4.0.4 (WSL Ubuntu 24.04). Rows whose output carries the
+# clock/uptime are `win` (both Windows sides must agree on rc); the help,
+# version and diagnostic surfaces are byte-stable and gated strictly.
+up01-default	win				
+up02-pretty	win				-p
+up03-since	win				-s
+up04-extra	exit				extra
+up05-help	strict				--help
+up06-version	strict				-V
+# -s acts when getopt reaches it: -p does not override an earlier/later -s,
+# and -V after -s still prints the boot time.
+up07-p-then-since	win				-p	-s
+up08-since-then-p	win				-s	-p
+up09-clumped-ps	win				-ps
+up10-since-then-version	win				-sV
+up11-prefix-longs	win				--pre	--si
+up12-bogus-short	strict				-Z
+up13-bogus-long	strict				--bogus
+up14-noarg-pretty	strict				--pretty=1
+up15-help-prefix	strict				--he
+up16-version-long	strict				--version
+up17-double-dash-only	win				--
+up18-operand-after-dd	exit				--	extra
