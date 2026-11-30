@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 
-use winux_core::{CmdResult, Ctx, Io};
+use winux_core::{CmdResult, Ctx, Io, StdioMeta};
 
 use crate::argopt::{self, OptSpec};
 use crate::{fsutil, gnuhelp};
@@ -279,6 +279,10 @@ fn display_file_interactive(
 }
 
 pub fn more_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+    more_with_meta(args, io, ctx, &StdioMeta::pipe())
+}
+
+pub fn more_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) -> CmdResult {
     let norm = normalize_num_args(args);
     let parsed = match argopt::parse("more", &norm, OPTS, io, ctx, 1) {
         Ok(p) => p,
@@ -350,18 +354,18 @@ pub fn more_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         files,
     };
 
-    if cfg.files.is_empty() && ctx.stdio.is_tty(0) {
+    if cfg.files.is_empty() && stdio.is_tty(0) {
         let _ = writeln!(io.stderr, "more: missing filename or piped input");
         let _ = writeln!(io.stderr, "Usage: more [OPTION]... [FILE]...");
         return Ok(1);
     }
 
-    if !ctx.stdio.is_tty(1) {
+    if !stdio.is_tty(1) {
         if cfg.files.is_empty() {
             copy_file_to_stdout(ctx, io, "", &cfg, false, false);
             return Ok(0);
         }
-        let stdin_redirected = !ctx.stdio.is_tty(0);
+        let stdin_redirected = !stdio.is_tty(0);
         if stdin_redirected {
             copy_file_to_stdout(ctx, io, "", &cfg, false, false);
         }
@@ -383,7 +387,7 @@ pub fn more_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
 #[cfg(test)]
 mod tests {
-    use super::more_cmd;
+    use super::{more_cmd, more_with_meta};
     use std::ffi::OsString;
     use std::fs;
     use winux_core::test_support::{MemIo, ScratchCtx};
@@ -398,13 +402,13 @@ mod tests {
         assert_eq!(io.out(), "line1\nline2\n");
 
         fs::write(sc.path("a.txt"), b"one\ntwo\nthree\n").unwrap();
-        let mut ctx = sc.ctx();
-        ctx.stdio = StdioMeta::with_tty([true, false, false]);
+        let stdio = StdioMeta::with_tty([true, false, false]);
         let mut io2 = MemIo::new("");
-        let rc2 = more_cmd(
+        let rc2 = more_with_meta(
             &[OsString::from("+2"), OsString::from("a.txt")],
             &mut io2.split(),
-            &ctx,
+            &sc.ctx(),
+            &stdio,
         )
         .unwrap();
         assert_eq!(rc2, 0);
@@ -415,13 +419,13 @@ mod tests {
     fn directory_banner_and_missing_file_exit_zero() {
         let sc = ScratchCtx::new("more_dir_missing");
         fs::create_dir(sc.path("sub")).unwrap();
-        let mut ctx = sc.ctx();
-        ctx.stdio = StdioMeta::with_tty([true, false, false]);
+        let stdio = StdioMeta::with_tty([true, false, false]);
         let mut io = MemIo::new("");
-        let rc = more_cmd(
+        let rc = more_with_meta(
             &[OsString::from("sub"), OsString::from("nope.txt")],
             &mut io.split(),
-            &ctx,
+            &sc.ctx(),
+            &stdio,
         )
         .unwrap();
         assert_eq!(rc, 0);
