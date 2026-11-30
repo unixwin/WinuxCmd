@@ -1079,9 +1079,9 @@ mod tests {
     #[test]
     fn default_report_and_merge_clean() {
         let sc = ScratchCtx::new("diff3_clean");
-        fs::write(sc.path("mine"), b"a\nb_mine\nc\n").unwrap();
-        fs::write(sc.path("old"), b"a\nb\nc\n").unwrap();
-        fs::write(sc.path("yours"), b"a\nb\nc_yours\n").unwrap();
+        fs::write(sc.path("mine"), b"a\nb_mine\nmid\nc\n").unwrap();
+        fs::write(sc.path("old"), b"a\nb\nmid\nc\n").unwrap();
+        fs::write(sc.path("yours"), b"a\nb\nmid\nc_yours\n").unwrap();
 
         let (rc, out, err) = run(&sc, &["mine", "old", "yours"]);
         assert_eq!(rc, 0, "err={err}");
@@ -1090,7 +1090,7 @@ mod tests {
 
         let (rc_m, out_m, err_m) = run(&sc, &["-m", "mine", "old", "yours"]);
         assert_eq!(rc_m, 0, "err={err_m}");
-        assert_eq!(out_m, "a\nb_mine\nc_yours\n");
+        assert_eq!(out_m, "a\nb_mine\nmid\nc_yours\n");
     }
 
     #[test]
