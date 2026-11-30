@@ -860,6 +860,30 @@ whoami_rows = [
     ("wa20-plain-again", "win", "", "", "", []),
 ]
 
+# logname (#1488): getlogin(), NOT $LOGNAME. Probed GNU coreutils 9.4
+# (Ubuntu 24.04): `LC_ALL=C.UTF-8 logname < /dev/null` → rc 1 with
+# `logname: no login name` on stderr and NO try-help line (src/logname.c
+# is `error (EXIT_FAILURE, 0, _("no login name"))`). ln05/ln06 are win:
+# the dispatcher's WinuxCmd-brand interception still owns bare
+# --help/--version (echo.tsv ec29/ec30 precedent), so the wired bytes are
+# a product-design row, not a GNU comparison.
+logname_rows = [
+    ("ln01-plain", "win", "", "", "", []),
+    ("ln02-extra", "exit", "", "", "", ["extra"]),
+    ("ln03-bogus", "win", "", "", "", ["--bogus"]),
+    ("ln04-dashdash", "win", "", "", "", ["--"]),
+    ("ln05-help", "win", "", "", "", ["--help"]),
+    ("ln06-version", "win", "", "", "", ["--version"]),
+    ("ln07-short-h", "win", "", "", "", ["-h"]),
+    ("ln08-dashdash-extra", "exit", "", "", "", ["--", "extra"]),
+    ("ln09-logname-env", "win", "", "LOGNAME=nobody-in-particular", "", []),
+    ("ln10-two-operands", "exit", "", "", "", ["a", "b"]),
+    ("ln11-dash-operand", "exit", "", "", "", ["-"]),
+    ("ln12-empty-arg", "exit", "", "", "", ["@EMPTY@"]),
+    ("ln13-stdin-ignored", "win", "", "", "ignored-input", []),
+    ("ln14-bogus-short", "exit", "", "", "", ["-z"]),
+]
+
 nproc_rows = [
     ("np01-plain", "win", "", "", "", []),
     ("np02-all", "win", "", "", "", ["--all"]),
@@ -6312,7 +6336,8 @@ def collect():
         ("pwd", pwd_rows), ("mkdir", mkdir_rows), ("rmdir", rmdir_rows),
         ("readlink", readlink_rows), ("realpath", realpath_rows),
         ("chmod", chmod_rows), ("chown", chown_rows), ("df", df_rows),
-        ("whoami", whoami_rows), ("nproc", nproc_rows), ("unlink", unlink_rows),
+        ("whoami", whoami_rows), ("logname", logname_rows),
+        ("nproc", nproc_rows), ("unlink", unlink_rows),
         ("sleep", sleep_rows), ("base64", base64_rows), ("base32", base32_rows),
         ("b2sum", b2sum_rows), ("sha224sum", sha224_rows), ("sha384sum", sha384_rows),
         ("tac", tac_rows), ("truncate", truncate_rows), ("uname", uname_rows),
