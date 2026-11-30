@@ -553,3 +553,109 @@ TEST(uniq, uniq_obsolete_num_above_uint64_clamps_issue1523) {
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_EQ_TEXT(r.stdout_text, "a b\n");
 }
+
+// ---------------------------------------------------------------------------
+// Issue #1878: after "--", a leading +NUM operand is a FILE NAME.
+// GNU uniq.c:585-589 parses the obsolete +NUM skip-chars option only while
+// the token is still an option; getopt's "--" ends that, so
+//   $ uniq -- +3 file      (GNU coreutils 9.4, LC_ALL=C)
+//   uniq: +3: No such file or directory     rc=1
+// while +NUM before "--" keeps meaning skip-chars, and -NUM is unchanged.
+// ---------------------------------------------------------------------------
+TEST(uniq, issue1878_plus_num_after_double_dash_is_a_filename) {
+  TempDir tmp;
+  tmp.write("file", "aXX\nbXX\nbXX\ncXX\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"uniq.exe", {L"--", L"+3", L"file"});
+  auto r = p.run();
+
+  // The operand is opened as a file, not swallowed as skip-chars: GNU
+  // reports the missing name and produces no output.
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_TRUE(r.stderr_text.find("uniq: +3: No such file or directory") !=
+              std::string::npos);
+}
+
+TEST(uniq, issue1878_plus_num_after_double_dash_alone_does_not_read_stdin) {
+  // `uniq -- +3` is a one-operand invocation naming the file "+3"; the
+  // operand is never a skip-chars option, so stdin is not consumed.
+  TempDir tmp;
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.set_stdin("abc\nabc\nxyz\n");
+  p.add(L"uniq.exe", {L"--", L"+0"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_TRUE(r.stderr_text.find("uniq: +0: No such file or directory") !=
+              std::string::npos);
+}
+
+TEST(uniq, issue1878_plus_num_after_double_dash_reads_the_file) {
+  // When a file named +3 does exist, the operand is read as input.
+  TempDir tmp;
+  tmp.write("+3", "A\nA\nB\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"uniq.exe", {L"--", L"+3"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "A\nB\n");
+}
+
+TEST(uniq, issue1878_plus_num_before_double_dash_still_skips_chars) {
+  TempDir tmp;
+  tmp.write("file", "aXX\nbXX\nbXX\ncXX\n");
+
+  // `uniq +3 file`: skip 3 chars -> four "XX" keys collapse to one.
+  Pipeline p1;
+  p1.set_cwd(tmp.wpath());
+  p1.add(L"uniq.exe", {L"+3", L"file"});
+  auto r1 = p1.run();
+  EXPECT_EQ(r1.exit_code, 0);
+  EXPECT_EQ_TEXT(r1.stdout_text, "aXX\n");
+
+  // An option-position +NUM keeps working when options follow it.
+  Pipeline p2;
+  p2.set_cwd(tmp.wpath());
+  p2.add(L"uniq.exe", {L"+2", L"--", L"file"});
+  auto r2 = p2.run();
+  EXPECT_EQ(r2.exit_code, 0);
+  EXPECT_EQ_TEXT(r2.stdout_text, "aXX\n");
+}
+
+TEST(uniq, issue1878_minus_num_still_skips_fields) {
+  TempDir tmp;
+  tmp.write("file", "aXX\nbXX\nbXX\ncXX\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"uniq.exe", {L"-3", L"file"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "aXX\n");
+}
+
+TEST(uniq, issue1878_double_dash_splice_keeps_output_operand) {
+  // `uniq +2 -- in out`: the +NUM option must not shift the operand
+  // indices, so `out` is still the OUTPUT file.
+  TempDir tmp;
+  tmp.write("in", "aZZ\naYY\nbZZ\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"uniq.exe", {L"+2", L"--", L"in", L"out"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_TRUE(std::filesystem::exists(tmp.path / L"out"));
+}

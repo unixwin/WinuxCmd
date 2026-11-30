@@ -256,6 +256,65 @@ auto parse_all_repeated_mode(std::string_view method) -> cp::Result<GroupMode> {
       "information.");
 }
 
+/// @brief One operand as seen by GNU getopt's final argv scan.
+///
+/// The shared parser consumes "--" and returns bare positionals, so the
+/// command body cannot tell `uniq +3 file` (the obsolete +NUM skip-chars
+/// option, uniq.c:585-589) from `uniq -- +3 file` (a FILE named "+3",
+/// #1878). This walks ctx.raw_args with the policy the parser used — the
+/// value-taking options, the POSIXLY_CORRECT stop rule — and reports
+/// which operands came after "--".
+struct Operand {
+  std::string_view text;
+  bool after_double_dash = false;
+};
+
+auto collect_operands(const CommandContext<UNIQ_OPTIONS.size()>& ctx)
+    -> std::vector<Operand> {
+  std::vector<Operand> out;
+  const bool posixly_correct = std::getenv("POSIXLY_CORRECT") != nullptr;
+
+  // Every flag is arity 0 except -f/-s/-w and their long forms, which
+  // consume either an attached value (=N / -sN) or the next argv.
+  auto value_arity = [](std::string_view arg) -> int {
+    if (arg.starts_with("--")) {
+      if (arg.find('=') != std::string_view::npos) return 0;
+      const auto name = arg.substr(0, arg.find('='));
+      const bool takes_value = name == "--skip-fields" ||
+                               name == "--skip-chars" ||
+                               name == "--check-chars";
+      return takes_value ? 1 : 0;
+    }
+    // Short tokens: only -f/-s/-w consume a value, attached or next argv.
+    for (size_t i = 1; i < arg.size(); ++i) {
+      const char c = arg[i];
+      if (c == 'f' || c == 's' || c == 'w') {
+        return i + 1 < arg.size() ? 0 : 1;
+      }
+    }
+    return 0;
+  };
+
+  bool end_of_options = false;
+  for (size_t i = 0; i < ctx.raw_args.size(); ++i) {
+    std::string_view arg = ctx.raw_args[i];
+    if (!end_of_options && arg == "--") {
+      end_of_options = true;
+      continue;
+    }
+    // getopt permutes: options keep being parsed after an operand unless
+    // POSIXLY_CORRECT stops the scan at the first one.
+    const bool optionish = !end_of_options && arg.size() >= 2 && arg[0] == '-';
+    if (optionish) {
+      i += static_cast<size_t>(value_arity(arg));
+      continue;
+    }
+    out.push_back(Operand{arg, end_of_options});
+    if (posixly_correct && !end_of_options) end_of_options = true;
+  }
+  return out;
+}
+
 auto build_config(const CommandContext<UNIQ_OPTIONS.size()>& ctx)
     -> cp::Result<Config> {
   Config cfg;
@@ -377,42 +436,45 @@ auto build_config(const CommandContext<UNIQ_OPTIONS.size()>& ctx)
   // the same "extra operand" result a shell expansion would. The OUTPUT
   // operand names a file to create and is never expanded.
   std::vector<std::string> expanded_input;
-  std::vector<std::string_view> operands(ctx.positionals.begin(),
-                                         ctx.positionals.end());
-  // [GNU] an operand of the form +NUM is the obsolete skip-chars
-  // option (uniq.c's case 1: a whole-token unsigned parse), never a
-  // file name; the last one wins, as with repeated -s.
-  {
-    std::vector<std::string_view> files_only;
-    for (auto operand : operands) {
-      bool consumed = false;
-      if (operand.size() > 1 && operand[0] == '+') {
-        long long value = 0;
-        bool all_digits = true;
-        for (size_t i = 1; i < operand.size(); ++i) {
-          if (operand[i] < '0' || operand[i] > '9') {
-            all_digits = false;
-            break;
-          }
-          value = value * 10 + (operand[i] - '0');
+  const auto scanned = collect_operands(ctx);
+  std::vector<std::string_view> operands;
+  operands.reserve(scanned.size());
+  // [GNU] uniq.c:585-589 (getopt's final argv): an operand of the form
+  // +NUM is the obsolete skip-chars option only while it is still an
+  // option token — i.e. before "--".  Once "--" has ended option
+  // parsing, "+3" is an ordinary file name, so `uniq -- +3 file` must
+  // fail with "uniq: +3: No such file or directory" exactly like GNU
+  // (#1878).  The last +NUM wins, as with repeated -s.
+  for (const Operand& operand : scanned) {
+    std::string_view text = operand.text;
+    if (!operand.after_double_dash && text.size() > 1 && text[0] == '+') {
+      long long value = 0;
+      bool all_digits = true;
+      for (size_t i = 1; i < text.size(); ++i) {
+        if (text[i] < '0' || text[i] > '9') {
+          all_digits = false;
+          break;
         }
-        if (all_digits) {
-          cfg.skip_chars = static_cast<int>(std::min<long long>(
-              value, std::numeric_limits<int>::max()));
-          consumed = true;
-        }
+        value = value * 10 + (text[i] - '0');
       }
-      if (!consumed) files_only.push_back(operand);
+      if (all_digits) {
+        cfg.skip_chars = static_cast<int>(std::min<long long>(
+            value, std::numeric_limits<int>::max()));
+        continue;
+      }
     }
-    operands = std::move(files_only);
+    operands.push_back(text);
   }
   if (!operands.empty() && contains_wildcard(operands[0])) {
+    // Operands that follow the globbed input, after the +NUM tokens have
+    // already been removed above (a positional-index splice would
+    // misalign once a +NUM option was consumed).
+    const std::vector<std::string_view> trailing(operands.begin() + 1,
+                                                 operands.end());
     expanded_input = expand_file_operand(operands[0]);
     operands.clear();
     for (const auto& file : expanded_input) operands.emplace_back(file);
-    for (size_t i = 1; i < ctx.positionals.size(); ++i) {
-      operands.push_back(ctx.positionals[i]);
-    }
+    for (auto operand : trailing) operands.push_back(operand);
   }
 
   if (operands.size() > 2) {
