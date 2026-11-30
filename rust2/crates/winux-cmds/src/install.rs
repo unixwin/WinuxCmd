@@ -472,9 +472,9 @@ fn account_resolves(name: &str) -> bool {
 
 #[cfg(windows)]
 fn preserve_timestamps(ctx: &Ctx, source: &str, dest: &str) -> Result<(), String> {
-    let meta = fs_win::win::file_meta(ctx, source, false)
+    let meta = fs_win::file_meta(ctx, source, false)
         .map_err(|e| fsutil::reason(&std::io::Error::from_raw_os_error(e as i32)).to_string())?;
-    fs_win::win::set_file_times(
+    fs_win::set_file_times(
         ctx,
         dest,
         None,
@@ -974,7 +974,7 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             let mut strip_failed = false;
             let mut strip_cannot_run = false;
             match childproc::resolve_child(strip_name, ctx) {
-                ChildResolve::Launch(launch) => {
+                ChildResolve::Found(launch) => {
                     let mut cmd = childproc::build_child_command(&launch, &[dest.clone()], ctx);
                     match cmd.status() {
                         Ok(st) if st.success() => {}
@@ -1033,7 +1033,7 @@ mod tests {
         let owned: Vec<OsString> = args.iter().map(OsString::from).collect();
         let mut io = MemIo::new(stdin_data);
         let rc = install_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
-        let (out, err) = io.into_strings();
+        let (out, err) = (io.out(), io.err());
         (rc, out, err)
     }
 
