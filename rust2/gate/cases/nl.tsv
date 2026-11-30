@@ -21,3 +21,5 @@ nl19-invalid-width	exit				-w	0
 nl20-invalid-style	exit				-b	z
 nl21-help	win				--help
 nl22-version	win				--version
+nl23-overflow-inc	strict	printf 'a\nb\nc\n' > n14			-i	9223372036854775807	-b	a	-w	1	-s	:	n14
+nl24-overflow-min	strict	printf 'a\nb\n' > n15			-i	-9223372036854775808	-b	a	-w	1	-s	:	n15

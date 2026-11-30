@@ -156,7 +156,6 @@ fn should_number_line(
     line: &[u8],
     blank_count: &mut u64,
     join_blank_lines: u64,
-    terminated: bool,
 ) -> bool {
     match style {
         NumberStyle::None => {
@@ -165,7 +164,7 @@ fn should_number_line(
         }
         NumberStyle::NonEmpty => {
             *blank_count = 0;
-            line.len() + usize::from(terminated) > 1
+            !line.is_empty()
         }
         NumberStyle::Pattern(re) => {
             *blank_count = 0;
@@ -187,6 +186,11 @@ fn should_number_line(
     }
 }
 
+/// Signalled by `process_bytes` when GNU's `INT_ADD_WRAPV` check would fire:
+/// the *next* line number cannot be represented, and nl dies (status 1) with
+/// "line number overflow" right after printing the current line.
+const LINE_NUMBER_OVERFLOW: &str = "line number overflow";
+
 fn format_line_number(line_number: i64, cfg: &Config) -> String {
     let w = cfg.number_width;
     match cfg.number_format.as_str() {
@@ -203,21 +207,37 @@ fn section_matches(line: &[u8], delim: &[u8], repeats: usize) -> bool {
     line.chunks_exact(delim.len()).all(|chunk| chunk == delim)
 }
 
-fn process_bytes(bytes: &[u8], cfg: &Config, out: &mut dyn Write, section: &mut Section, line_number: &mut i64, blank_count: &mut u64) -> std::io::Result<()> {
+/// Outcome of a pass over one input: `Ok(false)` = finished cleanly,
+/// `Ok(true)` = the line number overflowed (GNU diagnoses and exits 1).
+type ProcessOutcome = Result<bool, std::io::Error>;
+
+fn process_bytes(
+    bytes: &[u8],
+    cfg: &Config,
+    out: &mut dyn Write,
+    section: &mut Section,
+    line_number: &mut i64,
+    blank_count: &mut u64,
+) -> ProcessOutcome {
     let mut start = 0usize;
     while start < bytes.len() {
-        let (line, terminated, next_start) = match bytes[start..].iter().position(|&b| b == b'\n') {
-            Some(rel) => (&bytes[start..start + rel], true, start + rel + 1),
-            None => (&bytes[start..], false, bytes.len()),
+        // GNU nl.c readlinebuffer_delim: the byte after the last line, which
+        // stands for the newline at end of file, is always '\n' (tool_readline
+        // saves/restores it as `t`). So an unterminated final line counts as
+        // terminated for both the "blank line" test and the output newline.
+        let (line, next_start) = match bytes[start..].iter().position(|&b| b == b'\n') {
+            Some(rel) => (&bytes[start..start + rel], start + rel + 1),
+            None => (&bytes[start..], bytes.len()),
         };
 
-        if section_matches(line, &cfg.section_delimiter, 3) {
+        let line_numbered = if section_matches(line, &cfg.section_delimiter, 3) {
             *section = Section::Header;
             *blank_count = 0;
             if !cfg.no_renumber {
                 *line_number = cfg.starting_number;
             }
             out.write_all(b"\n")?;
+            false
         } else if section_matches(line, &cfg.section_delimiter, 2) {
             *section = Section::Body;
             *blank_count = 0;
@@ -225,6 +245,7 @@ fn process_bytes(bytes: &[u8], cfg: &Config, out: &mut dyn Write, section: &mut 
                 *line_number = cfg.starting_number;
             }
             out.write_all(b"\n")?;
+            false
         } else if section_matches(line, &cfg.section_delimiter, 1) {
             *section = Section::Footer;
             *blank_count = 0;
@@ -232,13 +253,14 @@ fn process_bytes(bytes: &[u8], cfg: &Config, out: &mut dyn Write, section: &mut 
                 *line_number = cfg.starting_number;
             }
             out.write_all(b"\n")?;
+            false
         } else {
             let style = match section {
                 Section::Header => &cfg.header_style,
                 Section::Body => &cfg.body_style,
                 Section::Footer => &cfg.footer_style,
             };
-            let number_it = should_number_line(style, line, blank_count, cfg.join_blank_lines, terminated);
+            let number_it = should_number_line(style, line, blank_count, cfg.join_blank_lines);
             if number_it {
                 let num_str = format_line_number(*line_number, cfg);
                 out.write_all(num_str.as_bytes())?;
@@ -250,17 +272,28 @@ fn process_bytes(bytes: &[u8], cfg: &Config, out: &mut dyn Write, section: &mut 
                 }
             }
             out.write_all(line)?;
-            if terminated {
-                out.write_all(b"\n")?;
-            }
-            if number_it {
-                *line_number = line_number.wrapping_add(cfg.line_increment);
+            out.write_all(b"\n")?;
+            number_it
+        };
+
+        // GNU nl.c probes `line_no + increment` on *every* input line, after
+        // that line has been written, but the assignment itself lives inside
+        // the numbered-line branch; a following blank/delimiter line still
+        // triggers the diagnosis. INT_ADD_WRAPV(name, 1, &x) failing means the
+        // number *after* this line is unrepresentable.
+        if line_numbered {
+            // GNU nl.c adds with plain `+=` (so the triggering line still
+            // prints the wrapped number) and then exits.
+            let overflow = line_number.checked_add(cfg.line_increment).is_none();
+            *line_number = line_number.wrapping_add(cfg.line_increment);
+            if overflow {
+                return Ok(true);
             }
         }
 
         start = next_start;
     }
-    Ok(())
+    Ok(false)
 }
 
 pub fn nl_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
@@ -560,18 +593,32 @@ pub fn nl_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 all_ok = false;
                 continue;
             }
-            if let Err(e) = process_bytes(&buf, &cfg, io.stdout, &mut section, &mut line_number, &mut blank_count) {
-                let _ = writeln!(io.stderr, "nl: write error: {}", crate::fsutil::reason(&e));
-                return Ok(1);
+            match process_bytes(&buf, &cfg, io.stdout, &mut section, &mut line_number, &mut blank_count) {
+                Ok(false) => {}
+                Ok(true) => {
+                    let _ = writeln!(io.stderr, "nl: {LINE_NUMBER_OVERFLOW}");
+                    let _ = io.stdout.flush();
+                    return Ok(1);
+                }
+                Err(e) => {
+                    let _ = writeln!(io.stderr, "nl: write error: {}", crate::fsutil::reason(&e));
+                    return Ok(1);
+                }
             }
         } else {
             match crate::fsutil::read_operand_all(ctx, file) {
-                Ok(buf) => {
-                    if let Err(e) = process_bytes(&buf, &cfg, io.stdout, &mut section, &mut line_number, &mut blank_count) {
+                Ok(buf) => match process_bytes(&buf, &cfg, io.stdout, &mut section, &mut line_number, &mut blank_count) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        let _ = writeln!(io.stderr, "nl: {LINE_NUMBER_OVERFLOW}");
+                        let _ = io.stdout.flush();
+                        return Ok(1);
+                    }
+                    Err(e) => {
                         let _ = writeln!(io.stderr, "nl: write error: {}", crate::fsutil::reason(&e));
                         return Ok(1);
                     }
-                }
+                },
                 Err(e) => {
                     let reason = crate::fsutil::gnu_open_reason(ctx, file, &e, false);
                     let _ = writeln!(io.stderr, "nl: {file}: {reason}");
@@ -637,6 +684,64 @@ mod tests {
         let (rc, out, _) = run_mem(&["-b", "a", "-l", "2", "-w", "1", "-s", ":"], "a\n\n\n\nb\n");
         assert_eq!(rc, 0);
         assert_eq!(out, "1:a\n  \n2:\n  \n3:b\n");
+    }
+
+    // GNU nl.c treats the missing final newline as an implicit '\n'
+    // (tool_readline's `t` slot), so an unterminated last line is still
+    // numbered non-blank and terminated on output. Regression for gate cases
+    // nl03-dash / nl16-unterminated.
+    #[test]
+    fn unterminated_last_line_gets_newline() {
+        let (rc, out, _) = run_mem(&[], "a\nb");
+        assert_eq!(rc, 0);
+        assert_eq!(out, "     1\ta\n     2\tb\n");
+
+        // A one-byte unterminated line is non-blank under -b t.
+        let (rc, out, _) = run_mem(&["-b", "t", "-w", "1", "-s", ":"], "a");
+        assert_eq!(rc, 0);
+        assert_eq!(out, "1:a\n");
+
+        // Unterminated body line after a body delimiter is numbered too.
+        let (rc, out, _) = run_mem(&["-b", "a", "-w", "1", "-s", ":"], "\\:\\:\na\nb");
+        assert_eq!(rc, 0);
+        assert_eq!(out, "\n1:a\n2:b\n");
+    }
+
+    // GNU nl.c aborts with "line number overflow" and status 1 once
+    // `line_no + increment` no longer fits in a (wrapped) line number. The
+    // line that trips it is still printed, numbered with the wrapped value;
+    // an unnumbered line never trips it.
+    #[test]
+    fn line_number_overflow() {
+        let (rc, out, err) = run_mem(
+            &["-i", "9223372036854775807", "-b", "a", "-w", "1", "-s", ":"],
+            "a\nb\nc\n",
+        );
+        assert_eq!(rc, 1);
+        assert_eq!(out, "1:a\n");
+        assert_eq!(err, "nl: line number overflow\n");
+
+        // -b t: the following blank line is not numbered, and the overflow of
+        // the preceding numbered line is still reported.
+        let (rc, out, err) = run_mem(&["-i", "9223372036854775807"], "a\n\nb\n");
+        assert_eq!(rc, 1);
+        assert_eq!(out, "     1\ta\n");
+        assert_eq!(err, "nl: line number overflow\n");
+
+        // The triggering line prints the wrapped number, then nl exits.
+        let (rc, out, err) = run_mem(
+            &["-i", "-9223372036854775808", "-b", "a", "-w", "1", "-s", ":"],
+            "a\nb\n",
+        );
+        assert_eq!(rc, 1);
+        assert_eq!(out, "1:a\n-9223372036854775807:b\n");
+        assert_eq!(err, "nl: line number overflow\n");
+
+        // -b n never numbers, so no increment happens and no error is raised.
+        let (rc, out, err) = run_mem(&["-v", "9223372036854775806", "-b", "n"], "a\nb\n");
+        assert_eq!(rc, 0);
+        assert!(err.is_empty());
+        assert_eq!(out, "       a\n       b\n");
     }
 
     #[test]
