@@ -24,6 +24,8 @@ pub mod cut;
 
 pub mod date;
 pub mod df;
+pub mod diff;
+pub mod diff_engine;
 pub mod digest;
 pub mod digestsum;
 pub mod dirname;
@@ -231,6 +233,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("grep", grep::grep_cmd),
         ("egrep", grep::egrep_cmd),
         ("fgrep", grep::fgrep_cmd),
+        ("diff", diff::diff_cmd),
     ]
 }
 

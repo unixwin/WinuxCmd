@@ -1,0 +1,1777 @@
+//! `diff` — compare files line by line (`#1488`).
+//!
+//! Ported from `src/commands/diff.cpp` (`std`-only, explicit `Io`/`Ctx`,
+//! zero process globals).
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+
+use winux_core::{CmdResult, Ctx, Io, StdioMeta};
+
+use crate::argopt::{self, OptSpec};
+use crate::bre::Regex;
+use crate::childproc::{self, ChildResolve};
+use crate::diff_engine as de;
+use crate::{fsutil, glob, gnuhelp};
+
+const OPTS: &[OptSpec] = &[
+    OptSpec { short: None, long: "normal", takes_value: false },
+    OptSpec { short: Some('q'), long: "brief", takes_value: false },
+    OptSpec { short: Some('s'), long: "report-identical-files", takes_value: false },
+    OptSpec { short: Some('c'), long: "context", takes_value: true },
+    OptSpec { short: Some('C'), long: "", takes_value: true },
+    OptSpec { short: Some('u'), long: "unified", takes_value: true },
+    OptSpec { short: Some('U'), long: "", takes_value: true },
+    OptSpec { short: Some('e'), long: "ed", takes_value: false },
+    OptSpec { short: Some('f'), long: "forward-ed", takes_value: false },
+    OptSpec { short: Some('n'), long: "rcs", takes_value: false },
+    OptSpec { short: Some('y'), long: "side-by-side", takes_value: false },
+    OptSpec { short: Some('W'), long: "width", takes_value: true },
+    OptSpec { short: None, long: "left-column", takes_value: false },
+    OptSpec { short: None, long: "suppress-common-lines", takes_value: false },
+    OptSpec { short: Some('p'), long: "show-c-function", takes_value: false },
+    OptSpec { short: Some('F'), long: "show-function-line", takes_value: true },
+    OptSpec { short: None, long: "label", takes_value: true },
+    OptSpec { short: Some('t'), long: "expand-tabs", takes_value: false },
+    OptSpec { short: Some('T'), long: "initial-tab", takes_value: false },
+    OptSpec { short: None, long: "tabsize", takes_value: true },
+    OptSpec { short: None, long: "suppress-blank-empty", takes_value: false },
+    OptSpec { short: Some('l'), long: "paginate", takes_value: false },
+    OptSpec { short: Some('r'), long: "recursive", takes_value: false },
+    OptSpec { short: None, long: "no-dereference", takes_value: false },
+    OptSpec { short: Some('N'), long: "new-file", takes_value: false },
+    OptSpec { short: None, long: "unidirectional-new-file", takes_value: false },
+    OptSpec { short: None, long: "ignore-file-name-case", takes_value: false },
+    OptSpec { short: None, long: "no-ignore-file-name-case", takes_value: false },
+    OptSpec { short: Some('x'), long: "exclude", takes_value: true },
+    OptSpec { short: Some('X'), long: "exclude-from", takes_value: true },
+    OptSpec { short: Some('S'), long: "starting-file", takes_value: true },
+    OptSpec { short: None, long: "from-file", takes_value: true },
+    OptSpec { short: None, long: "to-file", takes_value: true },
+    OptSpec { short: Some('i'), long: "ignore-case", takes_value: false },
+    OptSpec { short: Some('E'), long: "ignore-tab-expansion", takes_value: false },
+    OptSpec { short: Some('Z'), long: "ignore-trailing-space", takes_value: false },
+    OptSpec { short: Some('b'), long: "ignore-space-change", takes_value: false },
+    OptSpec { short: Some('w'), long: "ignore-all-space", takes_value: false },
+    OptSpec { short: Some('B'), long: "ignore-blank-lines", takes_value: false },
+    OptSpec { short: Some('I'), long: "ignore-matching-lines", takes_value: true },
+    OptSpec { short: Some('a'), long: "text", takes_value: false },
+    OptSpec { short: None, long: "strip-trailing-cr", takes_value: false },
+    OptSpec { short: Some('D'), long: "ifdef", takes_value: true },
+    OptSpec { short: None, long: "old-group-format", takes_value: true },
+    OptSpec { short: None, long: "new-group-format", takes_value: true },
+    OptSpec { short: None, long: "changed-group-format", takes_value: true },
+    OptSpec { short: None, long: "unchanged-group-format", takes_value: true },
+    OptSpec { short: None, long: "line-format", takes_value: true },
+    OptSpec { short: None, long: "old-line-format", takes_value: true },
+    OptSpec { short: None, long: "new-line-format", takes_value: true },
+    OptSpec { short: None, long: "unchanged-line-format", takes_value: true },
+    OptSpec { short: Some('d'), long: "minimal", takes_value: false },
+    OptSpec { short: None, long: "horizon-lines", takes_value: true },
+    OptSpec { short: None, long: "speed-large-files", takes_value: false },
+    OptSpec { short: None, long: "color", takes_value: true },
+    OptSpec { short: None, long: "palette", takes_value: true },
+    OptSpec { short: None, long: "binary", takes_value: false },
+    OptSpec { short: None, long: "diff-program", takes_value: true },
+    OptSpec { short: None, long: "exclude-dir", takes_value: true },
+    OptSpec { short: Some('v'), long: "version", takes_value: false },
+];
+
+const HELP: &str = "\
+Usage: diff [OPTION]... FILES
+Compare FILES line by line.
+
+      --normal                  output a normal diff (the default)
+  -q, --brief                   report only when files differ
+  -s, --report-identical-files  report when two files are the same
+  -c, -C NUM, --context[=NUM]   output NUM (default 3) lines of copied context
+  -u, -U NUM, --unified[=NUM]   output NUM (default 3) lines of unified context
+  -e, --ed                      output an ed script
+  -n, --rcs                     output an RCS format diff
+  -y, --side-by-side            output in two columns
+  -W, --width=NUM               output at most NUM (default 130) print columns
+      --left-column             output only the left column of common lines
+      --suppress-common-lines   do not output common lines
+  -p, --show-c-function         show which C function each change is in
+  -F, --show-function-line=RE   show the most recent line matching RE
+      --label LABEL             use LABEL instead of file name and timestamp
+  -t, --expand-tabs             expand tabs to spaces in output
+  -T, --initial-tab             make tabs line up by prepending a tab
+      --tabsize=NUM             tab stops every NUM (default 8) print columns
+  -l, --paginate                pass output through 'pr' to paginate it
+  -r, --recursive               recursively compare any subdirectories found
+  -N, --new-file                treat absent files as empty
+      --unidirectional-new-file treat absent first files as empty
+  -x, --exclude=PAT             exclude files that match PAT
+  -X, --exclude-from=FILE       exclude files that match any pattern in FILE
+      --exclude-dir=PAT         exclude directories that match PAT
+  -S, --starting-file=FILE      start with FILE when comparing directories
+      --from-file=FILE1         compare FILE1 to all operands
+      --to-file=FILE2           compare all operands to FILE2
+  -i, --ignore-case             ignore case differences in file contents
+  -E, --ignore-tab-expansion    ignore changes due to tab expansion
+  -Z, --ignore-trailing-space   ignore white space at line end
+  -b, --ignore-space-change     ignore changes in the amount of white space
+  -w, --ignore-all-space        ignore all white space
+  -B, --ignore-blank-lines      ignore changes where lines are all blank
+  -I, --ignore-matching-lines=RE  ignore changes where all lines match RE
+  -a, --text                    treat all files as text
+      --strip-trailing-cr       strip trailing carriage return on input
+  -D, --ifdef=NAME              output merged file with '#ifdef NAME' diffs
+      --help                    display this help and exit
+  -v, --version                 output version information and exit
+";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutputMode {
+    Normal,
+    Unified,
+    Context,
+    SideBySide,
+    Ed,
+    ForwardEd,
+    Rcs,
+    Format,
+}
+
+#[derive(Default, Clone)]
+struct FormatDirectives {
+    changed_group: String,
+    old_group: String,
+    new_group: String,
+    unchanged_group: String,
+    line: String,
+    old_line: String,
+    new_line: String,
+    unchanged_line: String,
+}
+
+impl FormatDirectives {
+    fn has_any(&self) -> bool {
+        !self.changed_group.is_empty()
+            || !self.old_group.is_empty()
+            || !self.new_group.is_empty()
+            || !self.unchanged_group.is_empty()
+            || !self.line.is_empty()
+            || !self.old_line.is_empty()
+            || !self.new_line.is_empty()
+            || !self.unchanged_line.is_empty()
+    }
+}
+
+struct DiffColors {
+    on: bool,
+}
+
+impl DiffColors {
+    fn bold(&self, s: &str) -> String {
+        if self.on { format!("\x1b[1m{s}\x1b[0m") } else { s.to_string() }
+    }
+    fn cyan(&self, s: &str) -> String {
+        if self.on { format!("\x1b[36m{s}\x1b[0m") } else { s.to_string() }
+    }
+    fn red(&self, s: &str) -> String {
+        if self.on { format!("\x1b[31m{s}\x1b[0m") } else { s.to_string() }
+    }
+    fn green(&self, s: &str) -> String {
+        if self.on { format!("\x1b[32m{s}\x1b[0m") } else { s.to_string() }
+    }
+}
+
+struct PairConfig {
+    brief: bool,
+    ignore_all_space: bool,
+    ignore_blank_lines: bool,
+    ignore_space_change: bool,
+    ignore_case: bool,
+    ignore_trailing_space: bool,
+    ignore_tab_expansion: bool,
+    strip_trailing_cr: bool,
+    report_identical: bool,
+    new_file: bool,
+    unidirectional_new_file: bool,
+    tabsize: i32,
+    expand_tabs: bool,
+    ignore_matching: de::IgnoreMatchingPatterns,
+    output_mode: OutputMode,
+    context: usize,
+    side_width: i32,
+    suppress_common: bool,
+    left_column: bool,
+    colors: DiffColors,
+    func_re: Option<Regex>,
+    func_show_c: bool,
+    formats: FormatDirectives,
+    diff_program: String,
+}
+
+#[derive(Clone)]
+struct DiffLabel {
+    text: String,
+    custom: bool,
+}
+
+struct DiffHunk {
+    edit_start: usize,
+    edit_end: usize,
+    file1_start: usize,
+    file1_end: usize,
+    file2_start: usize,
+    file2_end: usize,
+}
+
+fn build_diff_hunks(
+    edits: &[de::Edit],
+    line1_count: usize,
+    line2_count: usize,
+    context: usize,
+) -> Vec<DiffHunk> {
+    if edits.is_empty() {
+        return Vec::new();
+    }
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    if context == 0 {
+        let mut in_run = false;
+        let mut run_start = 0usize;
+        for (i, e) in edits.iter().enumerate() {
+            if e.kind == de::EditType::Keep {
+                if in_run {
+                    groups.push((run_start, i));
+                    in_run = false;
+                }
+            } else if !in_run {
+                run_start = i;
+                in_run = true;
+            }
+        }
+        if in_run {
+            groups.push((run_start, edits.len()));
+        }
+    } else {
+        let mut hunk_start = 0usize;
+        let mut have_prev = false;
+        let mut prev1 = 0usize;
+        let mut prev2 = 0usize;
+        for (i, e) in edits.iter().enumerate() {
+            if e.kind == de::EditType::Keep {
+                continue;
+            }
+            if have_prev {
+                let gap1 = e.line1_index.saturating_sub(prev1 + 1);
+                let gap2 = e.line2_index.saturating_sub(prev2 + 1);
+                if gap1.max(gap2) > context.saturating_mul(2) {
+                    groups.push((hunk_start, i));
+                    hunk_start = i;
+                }
+            }
+            have_prev = true;
+            prev1 = e.line1_index;
+            prev2 = e.line2_index;
+        }
+        groups.push((hunk_start, edits.len()));
+    }
+
+    let mut hunks = Vec::with_capacity(groups.len());
+    for (gs, ge) in groups {
+        let mut f1s = line1_count;
+        let mut f1e = 0usize;
+        let mut f2s = line2_count;
+        let mut f2e = 0usize;
+        for e in &edits[gs..ge] {
+            if e.kind == de::EditType::Del {
+                f1s = f1s.min(e.line1_index);
+                f1e = f1e.max(e.line1_index + 1);
+            } else if e.kind == de::EditType::Ins {
+                f2s = f2s.min(e.line2_index);
+                f2e = f2e.max(e.line2_index + 1);
+            }
+        }
+        if f1s == line1_count {
+            f1s = edits[gs].line1_index;
+            f1e = f1s;
+        }
+        if f2s == line2_count {
+            f2s = edits[gs].line2_index;
+            f2e = f2s;
+        }
+        hunks.push(DiffHunk {
+            edit_start: gs,
+            edit_end: ge,
+            file1_start: f1s.saturating_sub(context),
+            file1_end: (f1e + context).min(line1_count),
+            file2_start: f2s.saturating_sub(context),
+            file2_end: (f2e + context).min(line2_count),
+        });
+    }
+    hunks
+}
+
+fn find_function_line(
+    lines: &[String],
+    bound: usize,
+    func_re: Option<&Regex>,
+    func_show_c: bool,
+) -> String {
+    let mut i = bound.min(lines.len());
+    while i > 0 {
+        i -= 1;
+        let line = &lines[i];
+        let matched = if let Some(re) = func_re {
+            re.matches_anywhere(line.as_bytes())
+        } else if func_show_c && !line.is_empty() {
+            let b = line.as_bytes()[0];
+            b.is_ascii_alphabetic() || b == b'_' || b == b'$'
+        } else {
+            false
+        };
+        if matched {
+            let mut text = line.clone();
+            if text.len() > 40 {
+                text.truncate(40);
+            }
+            while text.ends_with([' ', '\r']) {
+                text.pop();
+            }
+            return text;
+        }
+    }
+    String::new()
+}
+
+fn format_unified_range(start: usize, count: usize) -> String {
+    if count == 1 {
+        start.to_string()
+    } else {
+        format!("{start},{count}")
+    }
+}
+
+fn format_context_range(start: usize, count: usize) -> String {
+    if count == 1 {
+        start.to_string()
+    } else if count == 0 {
+        format!("{start},0")
+    } else {
+        format!("{start},{}", start + count - 1)
+    }
+}
+
+fn drop_ignored_hunks(
+    edits: &[de::Edit],
+    lines1: &[String],
+    lines2: &[String],
+    ignore_blank: bool,
+    ignore_matching: &de::IgnoreMatchingPatterns,
+) -> Vec<de::Edit> {
+    if !ignore_blank && ignore_matching.empty() {
+        return edits.to_vec();
+    }
+    let mut result = Vec::with_capacity(edits.len());
+    let mut pending_l: Vec<usize> = Vec::new();
+    let mut pending_r: Vec<usize> = Vec::new();
+    let mut k = 0usize;
+    while k < edits.len() {
+        if edits[k].kind == de::EditType::Keep {
+            let start = k;
+            while k < edits.len() && edits[k].kind == de::EditType::Keep {
+                k += 1;
+            }
+            let mut left = std::mem::take(&mut pending_l);
+            let mut right = std::mem::take(&mut pending_r);
+            for e in &edits[start..k] {
+                left.push(e.line1_index);
+                right.push(e.line2_index);
+            }
+            let paired = left.len().min(right.len());
+            for i in 0..paired {
+                result.push(de::Edit {
+                    kind: de::EditType::Keep,
+                    line1_index: left[i],
+                    line2_index: right[i],
+                });
+            }
+            pending_l.extend_from_slice(&left[paired..]);
+            pending_r.extend_from_slice(&right[paired..]);
+            continue;
+        }
+        let start = k;
+        while k < edits.len() && edits[k].kind != de::EditType::Keep {
+            k += 1;
+        }
+        let all_ignored = edits[start..k].iter().all(|e| {
+            let line = if e.kind == de::EditType::Del {
+                &lines1[e.line1_index]
+            } else {
+                &lines2[e.line2_index]
+            };
+            (ignore_blank && de::line_is_blank(line)) || ignore_matching.matches_line(line)
+        });
+        if all_ignored {
+            for e in &edits[start..k] {
+                if e.kind == de::EditType::Del {
+                    pending_l.push(e.line1_index);
+                } else {
+                    pending_r.push(e.line2_index);
+                }
+            }
+            continue;
+        }
+        result.extend_from_slice(&edits[start..k]);
+    }
+    result
+}
+
+fn output_unified_diff(
+    lines1: &[String],
+    lines2: &[String],
+    edits: &[de::Edit],
+    context: usize,
+    label1: &DiffLabel,
+    label2: &DiffLabel,
+    cfg: &PairConfig,
+    out: &mut String,
+) {
+    let hunks = build_diff_hunks(edits, lines1.len(), lines2.len(), context);
+    if hunks.is_empty() {
+        return;
+    }
+    out.push_str(&cfg.colors.bold(&format!("--- {}", label1.text)));
+    out.push('\n');
+    out.push_str(&cfg.colors.bold(&format!("+++ {}", label2.text)));
+    out.push('\n');
+
+    for hunk in &hunks {
+        let mut header = format!(
+            "@@ -{} +{} @@",
+            format_unified_range(hunk.file1_start + 1, hunk.file1_end - hunk.file1_start),
+            format_unified_range(hunk.file2_start + 1, hunk.file2_end - hunk.file2_start),
+        );
+        if cfg.func_re.is_some() || cfg.func_show_c {
+            let func = find_function_line(lines1, hunk.file1_start, cfg.func_re.as_ref(), cfg.func_show_c);
+            if !func.is_empty() {
+                header.push(' ');
+                header.push_str(&func);
+            }
+        }
+        out.push_str(&cfg.colors.cyan(&header));
+        out.push('\n');
+
+        let mut i1 = hunk.file1_start;
+        let mut i2 = hunk.file2_start;
+        for edit in &edits[hunk.edit_start..hunk.edit_end] {
+            match edit.kind {
+                de::EditType::Keep => {
+                    if edit.line1_index < hunk.file1_start
+                        || edit.line1_index >= hunk.file1_end
+                        || edit.line2_index < hunk.file2_start
+                        || edit.line2_index >= hunk.file2_end
+                    {
+                        continue;
+                    }
+                    while i1 < edit.line1_index && i1 < hunk.file1_end {
+                        out.push(' ');
+                        out.push_str(&lines1[i1]);
+                        out.push('\n');
+                        i1 += 1;
+                        i2 += 1;
+                    }
+                    out.push(' ');
+                    out.push_str(&lines1[edit.line1_index]);
+                    out.push('\n');
+                    i1 += 1;
+                    i2 += 1;
+                }
+                de::EditType::Del => {
+                    if edit.line1_index < hunk.file1_start || edit.line1_index >= hunk.file1_end {
+                        continue;
+                    }
+                    while i1 < edit.line1_index && i1 < hunk.file1_end {
+                        out.push(' ');
+                        out.push_str(&lines1[i1]);
+                        out.push('\n');
+                        i1 += 1;
+                        i2 += 1;
+                    }
+                    out.push_str(&cfg.colors.red(&format!("-{}", lines1[edit.line1_index])));
+                    out.push('\n');
+                    i1 += 1;
+                }
+                de::EditType::Ins => {
+                    if edit.line2_index < hunk.file2_start || edit.line2_index >= hunk.file2_end {
+                        continue;
+                    }
+                    while i2 < edit.line2_index && i2 < hunk.file2_end {
+                        out.push(' ');
+                        out.push_str(&lines2[i2]);
+                        out.push('\n');
+                        i1 += 1;
+                        i2 += 1;
+                    }
+                    out.push_str(&cfg.colors.green(&format!("+{}", lines2[edit.line2_index])));
+                    out.push('\n');
+                    i2 += 1;
+                }
+            }
+        }
+        while i1 < hunk.file1_end && i2 < hunk.file2_end {
+            out.push(' ');
+            out.push_str(&lines1[i1]);
+            out.push('\n');
+            i1 += 1;
+            i2 += 1;
+        }
+    }
+}
+
+fn output_context_diff(
+    lines1: &[String],
+    lines2: &[String],
+    edits: &[de::Edit],
+    context: usize,
+    label1: &DiffLabel,
+    label2: &DiffLabel,
+    cfg: &PairConfig,
+    out: &mut String,
+) {
+    let hunks = build_diff_hunks(edits, lines1.len(), lines2.len(), context);
+    if hunks.is_empty() {
+        return;
+    }
+    out.push_str(&cfg.colors.bold(&format!("*** {}", label1.text)));
+    out.push('\n');
+    out.push_str(&cfg.colors.bold(&format!("--- {}", label2.text)));
+    out.push('\n');
+
+    for hunk in &hunks {
+        let has_del = edits[hunk.edit_start..hunk.edit_end]
+            .iter()
+            .any(|e| e.kind == de::EditType::Del);
+        let has_ins = edits[hunk.edit_start..hunk.edit_end]
+            .iter()
+            .any(|e| e.kind == de::EditType::Ins);
+        let mixed = has_del && has_ins;
+
+        out.push_str(&cfg.colors.bold("***************"));
+        out.push('\n');
+        let mut old_hdr = format!(
+            "*** {} ****",
+            format_context_range(hunk.file1_start + 1, hunk.file1_end - hunk.file1_start)
+        );
+        if cfg.func_re.is_some() || cfg.func_show_c {
+            let func = find_function_line(lines1, hunk.file1_start, cfg.func_re.as_ref(), cfg.func_show_c);
+            if !func.is_empty() {
+                old_hdr.push(' ');
+                old_hdr.push_str(&func);
+            }
+        }
+        out.push_str(&cfg.colors.cyan(&old_hdr));
+        out.push('\n');
+
+        let mut i1 = hunk.file1_start;
+        for edit in &edits[hunk.edit_start..hunk.edit_end] {
+            if edit.kind == de::EditType::Ins {
+                continue;
+            }
+            if edit.line1_index < hunk.file1_start || edit.line1_index >= hunk.file1_end {
+                continue;
+            }
+            while i1 < edit.line1_index && i1 < hunk.file1_end {
+                out.push_str("  ");
+                out.push_str(&lines1[i1]);
+                out.push('\n');
+                i1 += 1;
+            }
+            if edit.kind == de::EditType::Keep {
+                out.push_str("  ");
+            } else {
+                out.push_str(if mixed { "! " } else { "- " });
+            }
+            out.push_str(&lines1[edit.line1_index]);
+            out.push('\n');
+            i1 += 1;
+        }
+        while i1 < hunk.file1_end {
+            out.push_str("  ");
+            out.push_str(&lines1[i1]);
+            out.push('\n');
+            i1 += 1;
+        }
+
+        let new_hdr = format!(
+            "--- {} ----",
+            format_context_range(hunk.file2_start + 1, hunk.file2_end - hunk.file2_start)
+        );
+        out.push_str(&cfg.colors.cyan(&new_hdr));
+        out.push('\n');
+
+        let mut i2 = hunk.file2_start;
+        for edit in &edits[hunk.edit_start..hunk.edit_end] {
+            if edit.kind == de::EditType::Del {
+                continue;
+            }
+            if edit.line2_index < hunk.file2_start || edit.line2_index >= hunk.file2_end {
+                continue;
+            }
+            while i2 < edit.line2_index && i2 < hunk.file2_end {
+                out.push_str("  ");
+                out.push_str(&lines2[i2]);
+                out.push('\n');
+                i2 += 1;
+            }
+            if edit.kind == de::EditType::Keep {
+                out.push_str("  ");
+            } else {
+                out.push_str(if mixed { "! " } else { "+ " });
+            }
+            out.push_str(&lines2[edit.line2_index]);
+            out.push('\n');
+            i2 += 1;
+        }
+        while i2 < hunk.file2_end {
+            out.push_str("  ");
+            out.push_str(&lines2[i2]);
+            out.push('\n');
+            i2 += 1;
+        }
+    }
+}
+
+fn output_ed_script(edits: &[de::Edit], lines2: &[String], forward: bool, out: &mut String) {
+    let hunks = de::build_script_hunks(edits);
+    let fmt_ed = |s: usize, c: usize| {
+        if c > 1 { format!("{s},{}", s + c - 1) } else { s.to_string() }
+    };
+    let fmt_fwd = |s: usize, c: usize| {
+        if c > 1 { format!("{s} {}", s + c - 1) } else { s.to_string() }
+    };
+    if forward {
+        for h in &hunks {
+            if h.old_count > 0 && h.new_count > 0 {
+                out.push_str(&format!("c{}\n", fmt_fwd(h.old_start, h.old_count)));
+                for &idx in &h.ins_idx {
+                    out.push_str(&lines2[idx]);
+                    out.push('\n');
+                }
+                out.push_str(".\n");
+            } else if h.new_count > 0 {
+                out.push_str(&format!("a{}\n", fmt_fwd(h.ins_anchor, 1)));
+                for &idx in &h.ins_idx {
+                    out.push_str(&lines2[idx]);
+                    out.push('\n');
+                }
+                out.push_str(".\n");
+            } else {
+                out.push_str(&format!("d{}\n", fmt_fwd(h.old_start, h.old_count)));
+            }
+        }
+    } else {
+        for h in hunks.iter().rev() {
+            if h.old_count > 0 && h.new_count > 0 {
+                out.push_str(&format!("{}c\n", fmt_ed(h.old_start, h.old_count)));
+                for &idx in &h.ins_idx {
+                    out.push_str(&lines2[idx]);
+                    out.push('\n');
+                }
+                out.push_str(".\n");
+            } else if h.new_count > 0 {
+                out.push_str(&format!("{}a\n", h.ins_anchor));
+                for &idx in &h.ins_idx {
+                    out.push_str(&lines2[idx]);
+                    out.push('\n');
+                }
+                out.push_str(".\n");
+            } else {
+                out.push_str(&format!("{}d\n", fmt_ed(h.old_start, h.old_count)));
+            }
+        }
+    }
+}
+
+fn output_rcs_diff(edits: &[de::Edit], lines2: &[String], out: &mut String) {
+    let hunks = de::build_script_hunks(edits);
+    for h in &hunks {
+        if h.old_count > 0 {
+            out.push_str(&format!("d{} {}\n", h.old_start, h.old_count));
+        }
+        if h.new_count > 0 {
+            let anchor = if h.old_count > 0 {
+                h.old_start + h.old_count - 1
+            } else {
+                h.old_start.saturating_sub(1)
+            };
+            out.push_str(&format!("a{anchor} {}\n", h.new_count));
+            for &idx in &h.ins_idx {
+                out.push_str(&lines2[idx]);
+                out.push('\n');
+            }
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct GroupInfo {
+    old_start: usize,
+    old_count: usize,
+    new_start: usize,
+    new_count: usize,
+}
+
+fn expand_format(
+    fmt: &str,
+    lines1: &[String],
+    lines2: &[String],
+    group: GroupInfo,
+    single_line: Option<(&str, usize, bool)>,
+) -> String {
+    let mut out = String::new();
+    let bytes = fmt.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            out.push(bytes[i] as char);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i >= bytes.len() {
+            out.push('%');
+            break;
+        }
+        match bytes[i] {
+            b'%' => {
+                out.push('%');
+                i += 1;
+            }
+            b'<' => {
+                if let Some((sl, _, from_old)) = single_line {
+                    if from_old {
+                        out.push_str(sl);
+                    }
+                } else {
+                    for k in 0..group.old_count {
+                        out.push_str(&lines1[group.old_start - 1 + k]);
+                        out.push('\n');
+                    }
+                }
+                i += 1;
+            }
+            b'>' => {
+                if let Some((sl, _, from_old)) = single_line {
+                    if !from_old {
+                        out.push_str(sl);
+                    }
+                } else {
+                    for k in 0..group.new_count {
+                        out.push_str(&lines2[group.new_start - 1 + k]);
+                        out.push('\n');
+                    }
+                }
+                i += 1;
+            }
+            b'=' => {
+                if let Some((sl, _, _)) = single_line {
+                    out.push_str(sl);
+                } else {
+                    for k in 0..group.old_count {
+                        out.push_str(&lines1[group.old_start - 1 + k]);
+                        out.push('\n');
+                    }
+                }
+                i += 1;
+            }
+            b'L' => {
+                if let Some((sl, _, _)) = single_line {
+                    out.push_str(sl);
+                }
+                i += 1;
+            }
+            b'l' => {
+                if let Some((sl, _, _)) = single_line {
+                    out.push_str(sl.strip_suffix('\n').unwrap_or(sl));
+                }
+                i += 1;
+            }
+            other => {
+                out.push('%');
+                out.push(other as char);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn output_format_diff(
+    edits: &[de::Edit],
+    lines1: &[String],
+    lines2: &[String],
+    formats: &FormatDirectives,
+    out: &mut String,
+) {
+    let mut i = 0usize;
+    while i < edits.len() {
+        if edits[i].kind == de::EditType::Keep {
+            let mut j = i;
+            while j < edits.len() && edits[j].kind == de::EditType::Keep {
+                j += 1;
+            }
+            let group = GroupInfo {
+                old_start: edits[i].line1_index + 1,
+                old_count: j - i,
+                new_start: edits[i].line2_index + 1,
+                new_count: j - i,
+            };
+            if !formats.unchanged_group.is_empty() {
+                out.push_str(&expand_format(
+                    &formats.unchanged_group,
+                    lines1,
+                    lines2,
+                    group,
+                    None,
+                ));
+            } else {
+                let lf = if !formats.unchanged_line.is_empty() {
+                    &formats.unchanged_line
+                } else {
+                    &formats.line
+                };
+                for e in &edits[i..j] {
+                    let mut line = lines1[e.line1_index].clone();
+                    if !line.ends_with('\n') {
+                        line.push('\n');
+                    }
+                    if lf.is_empty() {
+                        out.push_str(&line);
+                    } else {
+                        let one = GroupInfo {
+                            old_start: e.line1_index + 1,
+                            new_start: e.line1_index + 1,
+                            ..Default::default()
+                        };
+                        out.push_str(&expand_format(
+                            lf,
+                            lines1,
+                            lines2,
+                            one,
+                            Some((&line, e.line1_index + 1, true)),
+                        ));
+                    }
+                }
+            }
+            i = j;
+            continue;
+        }
+        let mut j = i;
+        let mut group = GroupInfo::default();
+        while j < edits.len() && edits[j].kind != de::EditType::Keep {
+            if edits[j].kind == de::EditType::Del {
+                if group.old_count == 0 {
+                    group.old_start = edits[j].line1_index + 1;
+                }
+                group.old_count += 1;
+            } else {
+                if group.new_count == 0 {
+                    group.new_start = edits[j].line2_index + 1;
+                }
+                group.new_count += 1;
+            }
+            j += 1;
+        }
+        let chosen = if group.old_count > 0 && group.new_count > 0 {
+            &formats.changed_group
+        } else if group.old_count > 0 {
+            &formats.old_group
+        } else {
+            &formats.new_group
+        };
+        if !chosen.is_empty() {
+            out.push_str(&expand_format(chosen, lines1, lines2, group, None));
+        } else {
+            let old_lf = if !formats.old_line.is_empty() {
+                &formats.old_line
+            } else {
+                &formats.line
+            };
+            let new_lf = if !formats.new_line.is_empty() {
+                &formats.new_line
+            } else {
+                &formats.line
+            };
+            for e in &edits[i..j] {
+                let from_old = e.kind == de::EditType::Del;
+                let mut line = if from_old {
+                    lines1[e.line1_index].clone()
+                } else {
+                    lines2[e.line2_index].clone()
+                };
+                if !line.ends_with('\n') {
+                    line.push('\n');
+                }
+                let lf = if from_old { old_lf } else { new_lf };
+                if lf.is_empty() {
+                    out.push_str(&line);
+                } else {
+                    let ln = if from_old { e.line1_index + 1 } else { e.line2_index + 1 };
+                    out.push_str(&expand_format(
+                        lf,
+                        lines1,
+                        lines2,
+                        GroupInfo {
+                            old_start: e.line1_index + 1,
+                            new_start: e.line2_index + 1,
+                            ..Default::default()
+                        },
+                        Some((&line, ln, from_old)),
+                    ));
+                }
+            }
+        }
+        i = j;
+    }
+}
+
+fn output_normal_diff(
+    lines1: &[String],
+    lines2: &[String],
+    edits: &[de::Edit],
+    out: &mut String,
+) {
+    let mut hunks = build_diff_hunks(edits, lines1.len(), lines2.len(), 0);
+    if hunks.is_empty() {
+        return;
+    }
+    hunks.sort_by_key(|h| (h.file1_start, h.file2_start));
+    let fmt_range = |start: usize, count: usize| {
+        if count > 1 {
+            format!("{start},{}", start + count - 1)
+        } else {
+            start.to_string()
+        }
+    };
+    for hunk in &hunks {
+        let mut dels = Vec::new();
+        let mut inss = Vec::new();
+        for e in &edits[hunk.edit_start..hunk.edit_end] {
+            if e.kind == de::EditType::Del {
+                dels.push(e.line1_index);
+            } else if e.kind == de::EditType::Ins {
+                inss.push(e.line2_index);
+            }
+        }
+        dels.sort_unstable();
+        inss.sort_unstable();
+        if dels.is_empty() && inss.is_empty() {
+            continue;
+        }
+        let n_del = hunk.file1_end - hunk.file1_start;
+        let n_ins = hunk.file2_end - hunk.file2_start;
+        if n_del == 0 {
+            out.push_str(&format!(
+                "{}a{}\n",
+                hunk.file1_start,
+                fmt_range(hunk.file2_start + 1, n_ins)
+            ));
+        } else if n_ins == 0 {
+            out.push_str(&format!(
+                "{}d{}\n",
+                fmt_range(hunk.file1_start + 1, n_del),
+                hunk.file2_start
+            ));
+        } else {
+            out.push_str(&format!(
+                "{}c{}\n",
+                fmt_range(hunk.file1_start + 1, n_del),
+                fmt_range(hunk.file2_start + 1, n_ins)
+            ));
+        }
+        for idx in &dels {
+            out.push_str("< ");
+            out.push_str(&lines1[*idx]);
+            out.push('\n');
+        }
+        if !dels.is_empty() && !inss.is_empty() {
+            out.push_str("---\n");
+        }
+        for idx in &inss {
+            out.push_str("> ");
+            out.push_str(&lines2[*idx]);
+            out.push('\n');
+        }
+    }
+}
+
+fn compare_file_pair(
+    file1: &str,
+    file2: &str,
+    label1: &DiffLabel,
+    label2: &DiffLabel,
+    cfg: &PairConfig,
+    ctx: &Ctx,
+    io: &mut Io,
+    out: &mut String,
+) -> u32 {
+    if !cfg.diff_program.is_empty() && !de::operand_is_stdin(file1) && !de::operand_is_stdin(file2)
+    {
+        if let ChildResolve::Found(launch) = childproc::resolve_child(&cfg.diff_program, ctx) {
+            let mut cmd = childproc::build_child_command(
+                &launch,
+                &[file1.to_string(), file2.to_string()],
+                ctx,
+            );
+            if let Ok(output) = cmd.output() {
+                out.push_str(&String::from_utf8_lossy(&output.stdout));
+                let _ = io.stderr.write_all(&output.stderr);
+                let code = output.status.code().unwrap_or(2);
+                return if code > 1 { 2 } else { code as u32 };
+            }
+        }
+        let _ = writeln!(io.stderr, "diff: cannot execute {}", cfg.diff_program);
+        return 2;
+    }
+
+    let in1 = match de::read_file_lines_result(ctx, io, file1) {
+        Ok(v) => v,
+        Err(e) => {
+            if cfg.new_file || cfg.unidirectional_new_file {
+                de::FileLines::default()
+            } else {
+                let _ = writeln!(io.stderr, "diff: {e}");
+                return 2;
+            }
+        }
+    };
+    let in2 = match de::read_file_lines_result(ctx, io, file2) {
+        Ok(v) => v,
+        Err(e) => {
+            if cfg.new_file {
+                de::FileLines::default()
+            } else {
+                let _ = writeln!(io.stderr, "diff: {e}");
+                return 2;
+            }
+        }
+    };
+
+    let normalize = |lines: &[String]| -> Vec<String> {
+        let mut c = lines.to_vec();
+        if cfg.strip_trailing_cr {
+            c = de::strip_trailing_cr_lines(&c);
+        }
+        if cfg.ignore_trailing_space {
+            c = de::strip_trailing_space_lines(&c);
+        }
+        if cfg.ignore_tab_expansion {
+            c = de::normalize_tab_expansion_lines(&c, cfg.tabsize.max(1) as usize);
+        }
+        c = de::normalize_lines_for_compare(&c, cfg.ignore_all_space);
+        if cfg.ignore_space_change {
+            c = de::normalize_lines_space_change(&c);
+        }
+        if cfg.ignore_case {
+            c = de::normalize_lines_case(&c);
+        }
+        c
+    };
+
+    let mut cmp1 = normalize(&in1.lines);
+    let mut cmp2 = normalize(&in2.lines);
+    let nl_insens = cfg.ignore_trailing_space || cfg.ignore_space_change || cfg.ignore_all_space;
+    de::mark_incomplete_last_line(&mut cmp1, in1.ends_with_newline, nl_insens);
+    de::mark_incomplete_last_line(&mut cmp2, in2.ends_with_newline, nl_insens);
+
+    if cfg.brief {
+        if cmp1 != cmp2 {
+            out.push_str(&format!("Files {file1} and {file2} differ\n"));
+            return 1;
+        }
+        if cfg.report_identical {
+            out.push_str(&format!("Files {file1} and {file2} are identical\n"));
+        }
+        return 0;
+    }
+
+    let ignore_hunks = cfg.ignore_blank_lines || !cfg.ignore_matching.empty();
+    let raw_edits = de::compute_diff(&cmp1, &cmp2);
+    let final_edits = if ignore_hunks {
+        drop_ignored_hunks(
+            &raw_edits,
+            &in1.lines,
+            &in2.lines,
+            cfg.ignore_blank_lines,
+            &cfg.ignore_matching,
+        )
+    } else {
+        raw_edits.clone()
+    };
+
+    let has_real_changes = final_edits.iter().any(|e| e.kind != de::EditType::Keep);
+    let no_real_changes = cmp1 == cmp2 || (ignore_hunks && !has_real_changes);
+    if no_real_changes {
+        if cfg.report_identical {
+            out.push_str(&format!("Files {file1} and {file2} are identical\n"));
+            return 0;
+        }
+        if cfg.output_mode != OutputMode::SideBySide || cfg.suppress_common {
+            return 0;
+        }
+    }
+
+    match cfg.output_mode {
+        OutputMode::Unified => output_unified_diff(
+            &in1.lines,
+            &in2.lines,
+            &final_edits,
+            cfg.context,
+            label1,
+            label2,
+            cfg,
+            out,
+        ),
+        OutputMode::Context => output_context_diff(
+            &in1.lines,
+            &in2.lines,
+            &final_edits,
+            cfg.context,
+            label1,
+            label2,
+            cfg,
+            out,
+        ),
+        OutputMode::SideBySide => {
+            let script = de::build_sdiff_script(
+                &raw_edits,
+                &in1.lines,
+                &in2.lines,
+                cfg.ignore_blank_lines,
+                &cfg.ignore_matching,
+            );
+            let style = de::SdiffStyle {
+                tabsize: cfg.tabsize.max(1) as usize,
+                expand_tabs: cfg.expand_tabs,
+            };
+            let cols = de::sdiff_columns(cfg.side_width, cfg.tabsize, cfg.expand_tabs);
+            for sec in &script.sections {
+                if !sec.is_hunk && cfg.suppress_common {
+                    continue;
+                }
+                de::append_sdiff_section_rows(
+                    sec,
+                    &in1.lines,
+                    &in2.lines,
+                    in1.ends_with_newline,
+                    in2.ends_with_newline,
+                    cols,
+                    style,
+                    cfg.left_column,
+                    out,
+                );
+            }
+        }
+        OutputMode::Ed => output_ed_script(&final_edits, &in2.lines, false, out),
+        OutputMode::ForwardEd => output_ed_script(&final_edits, &in2.lines, true, out),
+        OutputMode::Rcs => output_rcs_diff(&final_edits, &in2.lines, out),
+        OutputMode::Format => {
+            output_format_diff(&final_edits, &in1.lines, &in2.lines, &cfg.formats, out)
+        }
+        OutputMode::Normal => output_normal_diff(&in1.lines, &in2.lines, &final_edits, out),
+    }
+
+    u32::from(!no_real_changes)
+}
+
+fn glob_match_pattern(name: &str, pattern: &str) -> bool {
+    let nb = name.as_bytes();
+    let pb = pattern.as_bytes();
+    let (mut n, mut p) = (0usize, 0usize);
+    let (mut star_p, mut star_n) = (None, 0usize);
+    while n < nb.len() {
+        if p < pb.len() && (pb[p] == b'?' || pb[p] == nb[n]) {
+            n += 1;
+            p += 1;
+        } else if p < pb.len() && pb[p] == b'*' {
+            star_p = Some(p);
+            p += 1;
+            star_n = n;
+        } else if let Some(sp) = star_p {
+            p = sp + 1;
+            star_n += 1;
+            n = star_n;
+        } else {
+            return false;
+        }
+    }
+    while p < pb.len() && pb[p] == b'*' {
+        p += 1;
+    }
+    p == pb.len()
+}
+
+fn compare_directory_pair(
+    dir1: &str,
+    dir2: &str,
+    cfg: &PairConfig,
+    recursive: bool,
+    exclude_pats: &[String],
+    exclude_dir_pats: &[String],
+    header_prefix: &str,
+    ctx: &Ctx,
+    io: &mut Io,
+    out: &mut String,
+) -> u32 {
+    let list_dir = |dir: &str| -> Option<Vec<String>> {
+        let resolved = fsutil::resolve(ctx, dir);
+        let rd = fs::read_dir(resolved).ok()?;
+        let mut names: Vec<String> = rd
+            .flatten()
+            .filter_map(|e| {
+                let s = e.file_name().to_string_lossy().into_owned();
+                if s == "." || s == ".." { None } else { Some(s) }
+            })
+            .collect();
+        names.sort();
+        Some(names)
+    };
+    let Some(e1) = list_dir(dir1) else {
+        let _ = writeln!(io.stderr, "diff: cannot read directory '{dir1}'");
+        return 2;
+    };
+    let Some(e2) = list_dir(dir2) else {
+        let _ = writeln!(io.stderr, "diff: cannot read directory '{dir2}'");
+        return 2;
+    };
+    let join = |d: &str, m: &str| {
+        if d.ends_with('/') || d.ends_with('\\') {
+            format!("{d}{m}")
+        } else {
+            format!("{d}/{m}")
+        }
+    };
+    let is_dir = |p: &str| {
+        fs::metadata(fsutil::resolve(ctx, p))
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+    };
+
+    let mut worst = 0u32;
+    for dir_pass in [false, true] {
+        let (mut i1, mut i2) = (0usize, 0usize);
+        while i1 < e1.len() || i2 < e2.len() {
+            let take1 = i1 < e1.len() && (i2 >= e2.len() || e1[i1] <= e2[i2]);
+            let take2 = i2 < e2.len() && (i1 >= e1.len() || e2[i2] <= e1[i1]);
+            let name1 = if take1 { &e1[i1] } else { &e2[i2] };
+            let name2 = if take2 { &e2[i2] } else { name1 };
+            let full1 = join(dir1, name1);
+            let full2 = join(dir2, name2);
+            let d1 = take1 && is_dir(&full1);
+            let d2 = take2 && is_dir(&full2);
+            let excl = exclude_pats.iter().any(|p| glob_match_pattern(name1, p))
+                || ((d1 || d2) && exclude_dir_pats.iter().any(|p| glob_match_pattern(name1, p)));
+            if excl {
+                if take1 { i1 += 1; }
+                if take2 { i2 += 1; }
+                continue;
+            }
+            let both_dirs = d1 && d2;
+            if dir_pass != both_dirs {
+                if take1 { i1 += 1; }
+                if take2 { i2 += 1; }
+                continue;
+            }
+            if take1 && take2 && name1 == name2 {
+                if both_dirs {
+                    if recursive {
+                        let st = compare_directory_pair(
+                            &full1,
+                            &full2,
+                            cfg,
+                            recursive,
+                            exclude_pats,
+                            exclude_dir_pats,
+                            header_prefix,
+                            ctx,
+                            io,
+                            out,
+                        );
+                        if st == 2 {
+                            return 2;
+                        }
+                        worst = worst.max(st);
+                    } else {
+                        out.push_str(&format!("Common subdirectories: {full1} and {full2}\n"));
+                        worst = worst.max(1);
+                    }
+                } else {
+                    let mut body = String::new();
+                    let l1 = DiffLabel { text: full1.clone(), custom: false };
+                    let l2 = DiffLabel { text: full2.clone(), custom: false };
+                    let st = compare_file_pair(&full1, &full2, &l1, &l2, cfg, ctx, io, &mut body);
+                    let ident = format!("Files {full1} and {full2} are identical\n");
+                    if !cfg.brief && !body.is_empty() && body != ident {
+                        out.push_str(&format!("{header_prefix} {full1} {full2}\n"));
+                    }
+                    out.push_str(&body);
+                    if st == 2 {
+                        return 2;
+                    }
+                    worst = worst.max(st);
+                }
+            } else {
+                let only_dir = if take1 { dir1 } else { dir2 };
+                let only_name = if take1 { name1 } else { name2 };
+                out.push_str(&format!("Only in {only_dir}: {only_name}\n"));
+                worst = worst.max(1);
+            }
+            if take1 { i1 += 1; }
+            if take2 { i2 += 1; }
+        }
+    }
+    worst
+}
+
+fn normalize_diff_args(args: &[OsString]) -> Vec<OsString> {
+    let mut out = Vec::with_capacity(args.len() * 2);
+    let mut after_dd = false;
+    for arg in args {
+        let s = arg.to_string_lossy();
+        if after_dd {
+            out.push(arg.clone());
+            continue;
+        }
+        if s == "--" {
+            after_dd = true;
+            out.push(arg.clone());
+            continue;
+        }
+        if s == "-c" || s == "--context" {
+            out.push(OsString::from("--context=3"));
+            continue;
+        }
+        if s == "-u" || s == "--unified" {
+            out.push(OsString::from("--unified=3"));
+            continue;
+        }
+        if s == "--color" {
+            out.push(OsString::from("--color=auto"));
+            continue;
+        }
+        if let Some(rest) = s.strip_prefix("-c") {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                out.push(OsString::from("-C"));
+                out.push(OsString::from(rest));
+                continue;
+            }
+        }
+        if let Some(rest) = s.strip_prefix("-u") {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                out.push(OsString::from("-U"));
+                out.push(OsString::from(rest));
+                continue;
+            }
+        }
+        out.push(arg.clone());
+    }
+    out
+}
+
+pub fn diff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+    diff_with_meta(args, io, ctx, &StdioMeta::pipe())
+}
+
+pub fn diff_with_meta(
+    args: &[OsString],
+    io: &mut Io,
+    ctx: &Ctx,
+    stdio: &StdioMeta,
+) -> CmdResult {
+    let norm = normalize_diff_args(args);
+    let parsed = match argopt::parse("diff", &norm, OPTS, io, ctx, 2) {
+        Ok(p) => p,
+        Err(rc) => return Ok(rc),
+    };
+
+    if parsed.has("help") {
+        let _ = write!(io.stdout, "{HELP}");
+        return Ok(0);
+    }
+    if parsed.has("version") {
+        let _ = write!(
+            io.stdout,
+            "{}",
+            gnuhelp::coreutils_version("diff", "WinuxCmd")
+        );
+        return Ok(0);
+    }
+
+    let mut mode = OutputMode::Normal;
+    let mut style_seen = false;
+    let mut context = 3usize;
+
+    for ev in &parsed.events {
+        let next = match ev.key.as_str() {
+            "normal" => Some(OutputMode::Normal),
+            "unified" | "U" => {
+                if let Some(v) = ev.value.as_deref() {
+                    let n = if v.is_empty() { 0 } else {
+                        match v.parse::<i64>() {
+                            Ok(x) if x >= 0 => x as usize,
+                            _ => {
+                                let _ = writeln!(io.stderr, "diff: invalid context length '{v}'\ndiff: Try 'diff --help' for more information.");
+                                return Ok(2);
+                            }
+                        }
+                    };
+                    context = n;
+                }
+                Some(OutputMode::Unified)
+            }
+            "context" | "C" => {
+                if let Some(v) = ev.value.as_deref() {
+                    let n = if v.is_empty() { 0 } else {
+                        match v.parse::<i64>() {
+                            Ok(x) if x >= 0 => x as usize,
+                            _ => {
+                                let _ = writeln!(io.stderr, "diff: invalid context length '{v}'\ndiff: Try 'diff --help' for more information.");
+                                return Ok(2);
+                            }
+                        }
+                    };
+                    context = n;
+                }
+                Some(OutputMode::Context)
+            }
+            "side-by-side" => Some(OutputMode::SideBySide),
+            "ed" => Some(OutputMode::Ed),
+            "forward-ed" => Some(OutputMode::ForwardEd),
+            "rcs" => Some(OutputMode::Rcs),
+            _ => None,
+        };
+        if let Some(m) = next {
+            if style_seen && mode != m {
+                let _ = writeln!(
+                    io.stderr,
+                    "diff: conflicting output style options\nTry 'diff --help' for more information."
+                );
+                return Ok(2);
+            }
+            style_seen = true;
+            mode = m;
+        }
+    }
+
+    let ifdef_name = parsed.value_of("ifdef").unwrap_or("").to_string();
+    if !ifdef_name.is_empty() && style_seen {
+        let _ = writeln!(
+            io.stderr,
+            "diff: conflicting output style options\nTry 'diff --help' for more information."
+        );
+        return Ok(2);
+    }
+
+    let mut formats = FormatDirectives {
+        changed_group: parsed.value_of("changed-group-format").unwrap_or("").to_string(),
+        old_group: parsed.value_of("old-group-format").unwrap_or("").to_string(),
+        new_group: parsed.value_of("new-group-format").unwrap_or("").to_string(),
+        unchanged_group: parsed.value_of("unchanged-group-format").unwrap_or("").to_string(),
+        line: parsed.value_of("line-format").unwrap_or("").to_string(),
+        old_line: parsed.value_of("old-line-format").unwrap_or("").to_string(),
+        new_line: parsed.value_of("new-line-format").unwrap_or("").to_string(),
+        unchanged_line: parsed.value_of("unchanged-line-format").unwrap_or("").to_string(),
+    };
+    if !ifdef_name.is_empty() {
+        formats = FormatDirectives {
+            changed_group: format!("#ifndef {ifdef_name}\n%<#else /* {ifdef_name} */\n%>#endif /* {ifdef_name} */\n"),
+            old_group: format!("#ifndef {ifdef_name}\n%<#endif /* ! {ifdef_name} */\n"),
+            new_group: format!("#ifdef {ifdef_name}\n%>#endif /* {ifdef_name} */\n"),
+            unchanged_group: "%=".to_string(),
+            unchanged_line: "%L".to_string(),
+            old_line: "%L".to_string(),
+            new_line: "%L".to_string(),
+            line: formats.line,
+        };
+        mode = OutputMode::Format;
+    } else if formats.has_any() {
+        mode = OutputMode::Format;
+    }
+
+    let ignore_texts: Vec<String> = parsed
+        .events
+        .iter()
+        .filter(|e| e.key == "ignore-matching-lines")
+        .filter_map(|e| e.value.clone())
+        .collect();
+    let ignore_matching = match de::compile_ignore_matching_patterns(&ignore_texts) {
+        Ok(p) => p,
+        Err(bad) => {
+            let _ = writeln!(io.stderr, "diff: invalid regular expression '{bad}'");
+            return Ok(2);
+        }
+    };
+
+    let func_re = if let Some(ft) = parsed.value_of("show-function-line") {
+        match Regex::compile(ft) {
+            Ok(r) => Some(r),
+            Err(_) => {
+                let _ = writeln!(io.stderr, "diff: invalid regular expression '{ft}'");
+                return Ok(2);
+            }
+        }
+    } else {
+        None
+    };
+
+    let color_on = match parsed.value_of("color") {
+        Some("always") => true,
+        Some("never") | None => false,
+        Some("auto") => stdio.is_tty(1),
+        Some(other) => {
+            let _ = writeln!(
+                io.stderr,
+                "diff: invalid color '{other}'\nTry 'diff --help' for more information."
+            );
+            return Ok(2);
+        }
+    };
+
+    let mut exclude_pats: Vec<String> = parsed
+        .events
+        .iter()
+        .filter(|e| e.key == "exclude")
+        .filter_map(|e| e.value.clone())
+        .collect();
+    for ev in parsed.events.iter().filter(|e| e.key == "exclude-from") {
+        if let Some(ref path) = ev.value {
+            match de::read_file_lines_result(ctx, io, path) {
+                Ok(fl) => exclude_pats.extend(fl.lines.into_iter().filter(|l| !l.is_empty())),
+                Err(e) => {
+                    let _ = writeln!(io.stderr, "diff: {e}");
+                    return Ok(2);
+                }
+            }
+        }
+    }
+    let exclude_dir_pats: Vec<String> = parsed
+        .events
+        .iter()
+        .filter(|e| e.key == "exclude-dir")
+        .filter_map(|e| e.value.clone())
+        .collect();
+
+    let cfg = PairConfig {
+        brief: parsed.has("brief"),
+        ignore_all_space: parsed.has("ignore-all-space"),
+        ignore_blank_lines: parsed.has("ignore-blank-lines"),
+        ignore_space_change: parsed.has("ignore-space-change"),
+        ignore_case: parsed.has("ignore-case"),
+        ignore_trailing_space: parsed.has("ignore-trailing-space"),
+        ignore_tab_expansion: parsed.has("ignore-tab-expansion"),
+        strip_trailing_cr: parsed.has("strip-trailing-cr"),
+        report_identical: parsed.has("report-identical-files"),
+        new_file: parsed.has("new-file"),
+        unidirectional_new_file: parsed.has("unidirectional-new-file"),
+        tabsize: parsed.value_of("tabsize").and_then(|s| s.parse().ok()).unwrap_or(8),
+        expand_tabs: parsed.has("expand-tabs"),
+        ignore_matching,
+        output_mode: mode,
+        context,
+        side_width: parsed.value_of("width").and_then(|s| s.parse().ok()).unwrap_or(130),
+        suppress_common: parsed.has("suppress-common-lines"),
+        left_column: parsed.has("left-column"),
+        colors: DiffColors { on: color_on },
+        func_re,
+        func_show_c: parsed.has("show-c-function"),
+        formats,
+        diff_program: parsed.value_of("diff-program").unwrap_or("").to_string(),
+    };
+
+    let labels: Vec<String> = parsed
+        .events
+        .iter()
+        .filter(|e| e.key == "label")
+        .filter_map(|e| e.value.clone())
+        .collect();
+
+    let from_file = parsed.value_of("from-file").unwrap_or("");
+    let to_file = parsed.value_of("to-file").unwrap_or("");
+    if !from_file.is_empty() && !to_file.is_empty() {
+        let _ = writeln!(io.stderr, "diff: --from-file and --to-file are mutually exclusive");
+        return Ok(2);
+    }
+
+    let mut files = Vec::new();
+    for pos in &parsed.positionals {
+        let arg = pos.to_string_lossy().into_owned();
+        if glob::contains_wildcard(&arg) {
+            if let Some(expanded) = glob::glob_expand_in(ctx, &arg) {
+                if !expanded.is_empty() {
+                    files.extend(expanded);
+                    continue;
+                }
+            }
+        }
+        files.push(arg);
+    }
+
+    let mut out = String::new();
+    if !from_file.is_empty() || !to_file.is_empty() {
+        if files.is_empty() {
+            let _ = writeln!(io.stderr, "diff: missing operand\nTry 'diff --help' for more information.");
+            return Ok(2);
+        }
+        let mut worst = 0u32;
+        for op in &files {
+            let a = if from_file.is_empty() { op.as_str() } else { from_file };
+            let b = if to_file.is_empty() { op.as_str() } else { to_file };
+            let l1 = DiffLabel {
+                text: labels.first().cloned().unwrap_or_else(|| a.to_string()),
+                custom: !labels.is_empty(),
+            };
+            let l2 = DiffLabel {
+                text: labels.get(1).cloned().unwrap_or_else(|| b.to_string()),
+                custom: labels.len() > 1,
+            };
+            let st = compare_file_pair(a, b, &l1, &l2, &cfg, ctx, io, &mut out);
+            if st == 2 {
+                let _ = write!(io.stdout, "{out}");
+                return Ok(2);
+            }
+            worst = worst.max(st);
+        }
+        let _ = write!(io.stdout, "{out}");
+        return Ok(worst);
+    }
+
+    if files.is_empty() {
+        let _ = writeln!(io.stderr, "diff: missing operand\nTry 'diff --help' for more information.");
+        return Ok(2);
+    }
+    if files.len() < 2 {
+        let _ = writeln!(
+            io.stderr,
+            "diff: missing operand after '{}'\nTry 'diff --help' for more information.",
+            files[0]
+        );
+        return Ok(2);
+    }
+    if files.len() > 2 {
+        let _ = writeln!(
+            io.stderr,
+            "diff: extra operand '{}'\nTry 'diff --help' for more information.",
+            files[2]
+        );
+        return Ok(2);
+    }
+
+    let mut file1 = files[0].clone();
+    let mut file2 = files[1].clone();
+    if de::operand_is_stdin(&file1) && de::operand_is_stdin(&file2) {
+        if cfg.report_identical {
+            let _ = writeln!(io.stdout, "Files {file1} and {file2} are identical");
+        }
+        return Ok(0);
+    }
+
+    let is_dir = |p: &str| {
+        !de::operand_is_stdin(p)
+            && fs::metadata(fsutil::resolve(ctx, p))
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+    };
+    let d1 = is_dir(&file1);
+    let d2 = is_dir(&file2);
+
+    if d1 && d2 {
+        let st = compare_directory_pair(
+            &file1,
+            &file2,
+            &cfg,
+            parsed.has("recursive"),
+            &exclude_pats,
+            &exclude_dir_pats,
+            "diff",
+            ctx,
+            io,
+            &mut out,
+        );
+        let _ = write!(io.stdout, "{out}");
+        return Ok(st);
+    }
+
+    if d1 && !d2 {
+        let base = Path::new(&file2).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        file1 = format!("{}/{base}", file1.trim_end_matches(['/', '\\']));
+    } else if d2 && !d1 {
+        let base = Path::new(&file1).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        file2 = format!("{}/{base}", file2.trim_end_matches(['/', '\\']));
+    }
+
+    let l1 = DiffLabel {
+        text: labels.first().cloned().unwrap_or_else(|| file1.clone()),
+        custom: !labels.is_empty(),
+    };
+    let l2 = DiffLabel {
+        text: labels.get(1).cloned().unwrap_or_else(|| file2.clone()),
+        custom: labels.len() > 1,
+    };
+    let st = compare_file_pair(&file1, &file2, &l1, &l2, &cfg, ctx, io, &mut out);
+    let _ = write!(io.stdout, "{out}");
+    Ok(st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::diff_cmd;
+    use std::ffi::OsString;
+    use std::fs;
+    use winux_core::test_support::{MemIo, ScratchCtx};
+
+    fn run(sc: &ScratchCtx, args: &[&str]) -> (u32, String, String) {
+        let owned: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let mut io = MemIo::new("");
+        let rc = diff_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
+        (rc, io.out(), io.err())
+    }
+
+    #[test]
+    fn normal_unified_and_context_diff() {
+        let sc = ScratchCtx::new("diff_formats");
+        fs::write(sc.path("a.txt"), b"one\ntwo\nthree\n").unwrap();
+        fs::write(sc.path("b.txt"), b"one\nTWO\nthree\n").unwrap();
+
+        let (rc, out, err) = run(&sc, &["a.txt", "b.txt"]);
+        assert_eq!(rc, 1, "err={err}");
+        assert_eq!(out, "2c2\n< two\n---\n> TWO\n");
+
+        let (rc_u, out_u, err_u) = run(&sc, &["-u", "--label", "A", "--label", "B", "a.txt", "b.txt"]);
+        assert_eq!(rc_u, 1, "err={err_u}");
+        assert!(out_u.contains("--- A\n+++ B\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n"));
+
+        let (rc_c, out_c, err_c) = run(&sc, &["-c", "a.txt", "b.txt"]);
+        assert_eq!(rc_c, 1, "err={err_c}");
+        assert!(out_c.contains("! two") && out_c.contains("! TWO"));
+    }
+
+    #[test]
+    fn brief_identical_and_ignore_flags() {
+        let sc = ScratchCtx::new("diff_flags");
+        fs::write(sc.path("a.txt"), b"hello   world\n").unwrap();
+        fs::write(sc.path("b.txt"), b"HELLO world\n").unwrap();
+
+        let (rc, out, err) = run(&sc, &["-i", "-w", "-s", "a.txt", "b.txt"]);
+        assert_eq!(rc, 0, "err={err}");
+        assert!(out.contains("are identical"));
+
+        let (rc2, out2, _) = run(&sc, &["-q", "a.txt", "b.txt"]);
+        assert_eq!(rc2, 1);
+        assert!(out2.contains("differ"));
+    }
+
+    #[test]
+    fn conflicting_styles_return_two() {
+        let sc = ScratchCtx::new("diff_conflict");
+        let (rc, _, err) = run(&sc, &["-u", "-c", "a.txt", "b.txt"]);
+        assert_eq!(rc, 2);
+        assert!(err.contains("conflicting output style options"));
+    }
+}
