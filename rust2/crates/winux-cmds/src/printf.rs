@@ -931,10 +931,11 @@ impl Ext80 {
             r2.shl_bits(1);
             r2.cmp_val(&den)
         };
-        // Ensure bit 63 is set (if qv had 65 bits, shift right by 1)
+        // Ensure bit 63 is set (if q had 65 bits, shift right by 1 including bit 64)
         if q.bit_len() > 64 {
             let odd = (qv & 1) != 0;
-            qv >>= 1;
+            let bit64 = u64::from(*q.limbs.get(2).unwrap_or(&0)) & 1;
+            qv = (qv >> 1) | (bit64 << 63);
             base_exp2 += 1;
             let round_up = if odd {
                 cmp_half != std::cmp::Ordering::Less || !rem.is_zero() || (qv & 1) != 0
