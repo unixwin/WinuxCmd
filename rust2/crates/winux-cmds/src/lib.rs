@@ -48,6 +48,7 @@ pub mod hostid;
 pub mod hostname;
 pub mod id;
 pub mod join;
+pub mod less;
 pub mod ln;
 pub mod ls;
 pub mod messages;
@@ -231,6 +232,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("grep", grep::grep_cmd),
         ("egrep", grep::egrep_cmd),
         ("fgrep", grep::fgrep_cmd),
+        ("less", less::less_cmd),
     ]
 }
 
