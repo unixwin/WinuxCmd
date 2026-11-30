@@ -346,6 +346,9 @@ fn run_uniq(cfg: &Config, io: &mut Io, ctx: &Ctx) -> Result<(), (u32, String)> {
 pub fn uniq_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut cfg = Config::default();
     let mut raw_operands: Vec<String> = Vec::new();
+    // Operands after `--`: files verbatim — the obsolete +NUM form is
+    // recognized only for operands seen before `--` (uniq.c case 1).
+    let mut after_dashdash: Vec<String> = Vec::new();
     let mut explicit_skip_fields = false;
     let mut obsolete_digits: Vec<String> = Vec::new();
     let mut group_occ: Option<Option<String>> = None;
@@ -357,7 +360,7 @@ pub fn uniq_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if arg == "--" {
             idx += 1;
             for a in &args[idx..] {
-                raw_operands.push(a.to_string_lossy().into_owned());
+                after_dashdash.push(a.to_string_lossy().into_owned());
             }
             break;
         }
@@ -632,7 +635,11 @@ pub fn uniq_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(1);
     }
 
-    // [GNU] +NUM obsolete skip-chars operand
+    // [GNU] +NUM obsolete skip-chars operand. uniq.c:507-545: getopt
+    // returns pre-`--` operands as case 1, where a whole-token +NUM is
+    // skip-chars; operands after `--` arrive via the optc == -1 tail
+    // and are files verbatim (#1878) — so the conversion applies to
+    // raw_operands only, and after_dashdash joins as plain files.
     let mut files_only: Vec<String> = Vec::new();
     for op in raw_operands {
         if let Some(rest) = op.strip_prefix('+') {
@@ -643,6 +650,7 @@ pub fn uniq_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
         files_only.push(op);
     }
+    files_only.extend(after_dashdash);
 
     // [native-glob] expand wildcard on INPUT operand when enabled
     if !files_only.is_empty() && crate::glob::contains_wildcard(&files_only[0]) {
@@ -762,6 +770,45 @@ mod tests {
             "uniq: printing all duplicated lines and repeat counts is meaningless\n\
              Try 'uniq --help' for more information.\n"
         );
+    }
+
+    #[test]
+    fn plus_num_after_dashdash_is_a_file_operand() {
+        // #1878 (uniq.c:507-545): after `--`, +NUM is a file name, not
+        // the obsolete skip-chars form — GNU errors on the missing file
+        // instead of processing the real input operand.
+        let (rc, _, err) = run_mem(&["--", "+3", "u.txt"], "a\na\nb\n");
+        assert_eq!(rc, 1);
+        assert!(err.contains("+3: No such file or directory"), "{err}");
+
+        // It also counts toward the two-operand limit as a file.
+        let (rc, _, err) = run_mem(&["--", "+3", "a", "b"], "");
+        assert_eq!(rc, 1);
+        assert!(err.contains("extra operand 'b'"), "{err}");
+
+        // Before `--` the obsolete form still applies (and a later `--`
+        // does not undo it).
+        let (rc, out, _) = run_mem(&["+3"], "aaax\naaax\nbbbx\n");
+        assert_eq!(rc, 0);
+        assert_eq!(out, "aaax\n");
+        let (rc, out, _) = run_mem(&["+3", "--"], "aaax\naaax\nbbbx\n");
+        assert_eq!(rc, 0);
+        assert_eq!(out, "aaax\n");
+    }
+
+    #[test]
+    fn plus_num_after_dashdash_reads_a_file_of_that_name() {
+        // GNU (oracle): with a file literally named +3 present,
+        // `uniq -- +3` reads it.
+        let sc = ScratchCtx::new("uniq-dd-plus");
+        std::fs::write(sc.path("+3"), "p\np\nq\n").unwrap();
+        let mut io = MemIo::new("");
+        let ctx = sc.ctx();
+        let args: Vec<OsString> = ["--", "+3"].iter().map(OsString::from).collect();
+        let rc = uniq_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(io.out(), "p\nq\n");
+        assert!(io.err().is_empty());
     }
 
     #[test]
