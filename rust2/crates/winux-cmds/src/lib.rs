@@ -68,6 +68,7 @@ pub mod paste;
 pub mod pathchk;
 pub mod pinky;
 pub mod printenv;
+pub mod printf;
 pub mod ptx;
 pub mod pwd;
 pub mod readlink;
@@ -231,6 +232,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("grep", grep::grep_cmd),
         ("egrep", grep::egrep_cmd),
         ("fgrep", grep::fgrep_cmd),
+        ("printf", printf::printf_cmd),
     ]
 }
 
