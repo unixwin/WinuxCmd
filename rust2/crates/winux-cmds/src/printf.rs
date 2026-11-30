@@ -927,7 +927,7 @@ impl Ext80 {
         let (mut q, rem) = num.div_rem_big(&den);
         let mut qv = q.to_u64();
         let mut cmp_half = {
-            let mut r2 = rem;
+            let mut r2 = rem.clone();
             r2.shl_bits(1);
             r2.cmp_val(&den)
         };
