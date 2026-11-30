@@ -56,6 +56,7 @@ pub mod mkfifo;
 pub mod mknod;
 pub mod mktemp;
 pub mod modemap;
+pub mod more;
 pub mod mv;
 pub mod nice;
 pub mod nohup;
@@ -231,6 +232,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("grep", grep::grep_cmd),
         ("egrep", grep::egrep_cmd),
         ("fgrep", grep::fgrep_cmd),
+        ("more", more::more_cmd),
     ]
 }
 
