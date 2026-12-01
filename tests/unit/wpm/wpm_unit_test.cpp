@@ -2984,20 +2984,41 @@ TEST(wpm, wpm_install_json_prints_payload_only) {
   EXPECT_EQ(r.exit_code, 0);
   // stdout carries exactly one machine-readable payload; human progress
   // belongs on stderr (#1156).
-  EXPECT_EQ_TEXT(r.stdout_text,
-                 "{\n"
-                 "  \"failed\": 0,\n"
-                 "  \"results\": [\n"
-                 "    {\n"
-                 "      \"dry_run\": false,\n"
-                 "      \"errors\": [],\n"
-                 "      \"name\": \"jq\",\n"
-                 "      \"status\": \"installed\",\n"
-                 "      \"version\": \"1.0.0\"\n"
-                 "    }\n"
-                 "  ],\n"
-                 "  \"schema\": 1\n"
-                 "}\n");
+  // #2013: the payload also reports the user-PATH ensure. The entry is
+  // this test's own <root>\bin (a fresh TempDir entry is always an add),
+  // interpolated - JSON-escaped - because it carries the temp path.
+  std::string entry_json;
+  for (const char c : (tmp.path / L"bin").string()) {
+    if (c == '\\') {
+      entry_json += "\\\\";
+    } else if (c == '"') {
+      entry_json += "\\\"";
+    } else {
+      entry_json += c;
+    }
+  }
+  const std::string expected_payload =
+      "{\n"
+      "  \"failed\": 0,\n"
+      "  \"results\": [\n"
+      "    {\n"
+      "      \"dry_run\": false,\n"
+      "      \"errors\": [],\n"
+      "      \"name\": \"jq\",\n"
+      "      \"status\": \"installed\",\n"
+      "      \"version\": \"1.0.0\"\n"
+      "    }\n"
+      "  ],\n"
+      "  \"schema\": 1,\n"
+      "  \"user_path\": {\n"
+      "    \"action\": \"added\",\n"
+      "    \"changed\": true,\n"
+      "    \"entry\": \"" +
+      entry_json +
+      "\"\n"
+      "  }\n"
+      "}\n";
+  EXPECT_EQ_TEXT(r.stdout_text, expected_payload);
   EXPECT_EQ(tmp.read("usr/bin/jq.exe"), "external exe\n");
 
   Pipeline again;
@@ -3829,4 +3850,485 @@ TEST(wpm, wpm_unexpose_removes_link_via_receipt_when_payload_missing) {
   EXPECT_EQ(unexpose.run().exit_code, 0);
   EXPECT_FALSE(std::filesystem::exists(bin_tool));
   EXPECT_TRUE(std::filesystem::exists(receipt_tool));
+}
+
+// Issue #2013: the user-PATH ensure pins. wpm's commands are black-box
+// here and the ensure's seam is the real HKCU\Environment\Path value, so
+// each pin plants the exact value it needs through this save/restore
+// fixture and the guard puts the account's original value (or its
+// absence) back on scope exit. The product computation is pinned through
+// the seam: after a run, the registry value must equal the expected
+// string byte-for-byte.
+class UserPathFixture {
+ public:
+  UserPathFixture() {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_QUERY_VALUE,
+                      &key) != ERROR_SUCCESS)
+      return;
+    DWORD type = 0;
+    DWORD bytes = 0;
+    if (RegQueryValueExW(key, L"Path", nullptr, &type, nullptr, &bytes) ==
+        ERROR_SUCCESS) {
+      std::wstring value(bytes / sizeof(wchar_t), L'\0');
+      if (RegQueryValueExW(key, L"Path", nullptr, nullptr,
+                           reinterpret_cast<LPBYTE>(value.data()),
+                           &bytes) == ERROR_SUCCESS) {
+        value.resize(bytes / sizeof(wchar_t));
+        if (!value.empty() && value.back() == L'\0') value.pop_back();
+        saved_ = value;
+        saved_type_ = type;
+      }
+    }
+    RegCloseKey(key);
+  }
+
+  ~UserPathFixture() {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Environment", 0, nullptr,
+                        REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, nullptr,
+                        &key, nullptr) != ERROR_SUCCESS)
+      return;
+    if (saved_) {
+      RegSetValueExW(key, L"Path", 0, saved_type_,
+                     reinterpret_cast<const BYTE*>(saved_->c_str()),
+                     static_cast<DWORD>((saved_->size() + 1) *
+                                        sizeof(wchar_t)));
+    } else {
+      RegDeleteValueW(key, L"Path");
+    }
+    RegCloseKey(key);
+  }
+
+  UserPathFixture(const UserPathFixture&) = delete;
+  UserPathFixture& operator=(const UserPathFixture&) = delete;
+
+  auto set(const std::wstring& value) const -> bool {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Environment", 0, nullptr,
+                        REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, nullptr,
+                        &key, nullptr) != ERROR_SUCCESS)
+      return false;
+    const LONG status = RegSetValueExW(
+        key, L"Path", 0, REG_EXPAND_SZ,
+        reinterpret_cast<const BYTE*>(value.c_str()),
+        static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(key);
+    return status == ERROR_SUCCESS;
+  }
+
+  auto clear() const -> bool {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_SET_VALUE,
+                      &key) != ERROR_SUCCESS)
+      return false;
+    const LONG status = RegDeleteValueW(key, L"Path");
+    RegCloseKey(key);
+    return status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND;
+  }
+
+  auto get() const -> std::optional<std::wstring> {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_QUERY_VALUE,
+                      &key) != ERROR_SUCCESS)
+      return std::nullopt;
+    DWORD type = 0;
+    DWORD bytes = 0;
+    LONG status =
+        RegQueryValueExW(key, L"Path", nullptr, &type, nullptr, &bytes);
+    if (status == ERROR_FILE_NOT_FOUND) {
+      RegCloseKey(key);
+      return std::wstring{};
+    }
+    if (status != ERROR_SUCCESS) {
+      RegCloseKey(key);
+      return std::nullopt;
+    }
+    std::wstring value(bytes / sizeof(wchar_t), L'\0');
+    status = RegQueryValueExW(key, L"Path", nullptr, nullptr,
+                              reinterpret_cast<LPBYTE>(value.data()), &bytes);
+    RegCloseKey(key);
+    if (status != ERROR_SUCCESS) return std::nullopt;
+    value.resize(bytes / sizeof(wchar_t));
+    if (!value.empty() && value.back() == L'\0') value.pop_back();
+    return value;
+  }
+
+ private:
+  // Declared FIRST on purpose: members construct in declaration order and
+  // destroy in reverse, so the lock is acquired before the fixture saves
+  // PATH and released only after the destructor has restored it. The
+  // whole set -> command -> read window of a pin is therefore exclusive
+  // against every other PATH writer (other pins' fixtures, and every
+  // pre-existing install/expose test, whose Pipeline::run() takes the
+  // same mutex for PATH-writing wpm invocations).
+  UserPathLock lock_;
+  std::optional<std::wstring> saved_;
+  DWORD saved_type_ = REG_EXPAND_SZ;
+};
+
+namespace {
+
+auto plant_rebuild_root(const TempDir& tmp) -> void {
+  const auto root_exe = canonical_exe(tmp.path, L"winuxcmd.exe");
+  std::filesystem::create_directories(root_exe.parent_path());
+  std::filesystem::copy_file(build_winuxcmd_path(), root_exe,
+                             std::filesystem::copy_options::overwrite_existing);
+}
+
+auto run_links_rebuild(const TempDir& tmp,
+                       std::initializer_list<const wchar_t*> extra)
+    -> CommandResult {
+  std::vector<std::wstring> args = {L"wpm", L"links", L"rebuild"};
+  for (const wchar_t* flag : extra) args.emplace_back(flag);
+  args.emplace_back(L"--root");
+  args.emplace_back(tmp.wpath());
+  Pipeline p;
+  p.add(L"winuxcmd.exe", args);
+  return p.run();
+}
+
+}  // namespace
+
+// Issue #2013: `links rebuild --path` appends <root>\bin to the user PATH
+// value - with exactly one separator, onto an empty or absent value as
+// the value itself, and never with a doubled separator.
+TEST(wpm, wpm_user_path_rebuild_appends_bin_entry) {
+  TempDir tmp;
+  plant_rebuild_root(tmp);
+  const std::wstring entry = (tmp.path / L"bin").wstring();
+  UserPathFixture path;
+
+  ASSERT_TRUE(path.set(L"C:\\Tools;C:\\Windows"));
+  auto r = run_links_rebuild(tmp, {L"--path"});
+  EXPECT_EQ(r.exit_code, 0);
+  auto after = path.get();
+  ASSERT_TRUE(after.has_value());
+  EXPECT_TRUE(*after == L"C:\\Tools;C:\\Windows;" + entry);
+
+  // A value already ending in ';' gains no second separator.
+  ASSERT_TRUE(path.set(L"C:\\Tools;"));
+  r = run_links_rebuild(tmp, {L"--path"});
+  EXPECT_EQ(r.exit_code, 0);
+  after = path.get();
+  ASSERT_TRUE(after.has_value());
+  EXPECT_TRUE(*after == L"C:\\Tools;" + entry);
+
+  // An empty value becomes just the entry.
+  ASSERT_TRUE(path.set(L""));
+  r = run_links_rebuild(tmp, {L"--path"});
+  EXPECT_EQ(r.exit_code, 0);
+  after = path.get();
+  ASSERT_TRUE(after.has_value());
+  EXPECT_TRUE(*after == entry);
+
+  // An absent value is created holding just the entry.
+  ASSERT_TRUE(path.clear());
+  r = run_links_rebuild(tmp, {L"--path"});
+  EXPECT_EQ(r.exit_code, 0);
+  after = path.get();
+  ASSERT_TRUE(after.has_value());
+  EXPECT_TRUE(*after == entry);
+}
+
+// Issue #2013: an entry that is already present - spelled with different
+// case or with a trailing backslash - is left byte-for-byte unchanged.
+TEST(wpm, wpm_user_path_rebuild_keeps_present_entry) {
+  TempDir tmp;
+  plant_rebuild_root(tmp);
+  const std::wstring entry = (tmp.path / L"bin").wstring();
+  UserPathFixture path;
+
+  std::wstring upper = entry;
+  for (auto& c : upper) {
+    if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - L'a' + L'A');
+  }
+  const std::wstring by_case = upper + L";C:\\Tools";
+  ASSERT_TRUE(path.set(by_case));
+  auto r = run_links_rebuild(tmp, {L"--path"});
+  EXPECT_EQ(r.exit_code, 0);
+  auto after = path.get();
+  ASSERT_TRUE(after.has_value());
+  EXPECT_TRUE(*after == by_case);
+
+  const std::wstring by_slash = entry + L"\\;C:\\Tools";
+  ASSERT_TRUE(path.set(by_slash));
+  r = run_links_rebuild(tmp, {L"--path"});
+  EXPECT_EQ(r.exit_code, 0);
+  after = path.get();
+  ASSERT_TRUE(after.has_value());
+  EXPECT_TRUE(*after == by_slash);
+}
+
+// Issue #2013: unrelated entries (spaces, %VAR% spellings) survive
+// byte-for-byte, and a second ensure changes nothing (idempotent).
+TEST(wpm, wpm_user_path_rebuild_preserves_entries_and_is_idempotent) {
+  TempDir tmp;
+  plant_rebuild_root(tmp);
+  const std::wstring entry = (tmp.path / L"bin").wstring();
+  UserPathFixture path;
+
+  const std::wstring before = L"C:\\Program Files\\X;%JAVA_HOME%\\bin";
+  ASSERT_TRUE(path.set(before));
+  auto r = run_links_rebuild(tmp, {L"--path"});
+  EXPECT_EQ(r.exit_code, 0);
+  auto after = path.get();
+  ASSERT_TRUE(after.has_value());
+  EXPECT_TRUE(*after == before + L";" + entry);
+
+  r = run_links_rebuild(tmp, {L"--path"});
+  EXPECT_EQ(r.exit_code, 0);
+  auto again = path.get();
+  ASSERT_TRUE(again.has_value());
+  EXPECT_TRUE(*again == *after);
+}
+
+// Issue #2013 consent gate: a plain `links rebuild` - the exact command
+// line the niubash installer's [Run] step ships - never writes PATH,
+// whether or not the user took the installer's `path` task. The ensure
+// on this verb is the --path opt-in only.
+TEST(wpm, wpm_user_path_rebuild_without_path_flag_writes_nothing) {
+  TempDir tmp;
+  plant_rebuild_root(tmp);
+  UserPathFixture path;
+
+  ASSERT_TRUE(path.set(L"C:\\Tools"));
+  auto r = run_links_rebuild(tmp, {});
+  EXPECT_EQ(r.exit_code, 0);
+  auto after = path.get();
+  ASSERT_TRUE(after.has_value());
+  EXPECT_TRUE(*after == L"C:\\Tools");
+  EXPECT_CONTAINS(r.stdout_text, "user PATH not updated");
+}
+
+// Issue #2013: --dry-run never writes, even with the --path opt-in; the
+// plan is reported instead.
+TEST(wpm, wpm_user_path_rebuild_dry_run_writes_nothing) {
+  TempDir tmp;
+  plant_rebuild_root(tmp);
+  UserPathFixture path;
+
+  ASSERT_TRUE(path.set(L"C:\\Tools"));
+  auto r = run_links_rebuild(tmp, {L"--path", L"--dry-run"});
+  EXPECT_EQ(r.exit_code, 0);
+  auto after = path.get();
+  ASSERT_TRUE(after.has_value());
+  EXPECT_TRUE(*after == L"C:\\Tools");
+  EXPECT_CONTAINS(r.stdout_text, "would add");
+  EXPECT_CONTAINS(r.stdout_text, "to the user PATH");
+}
+
+// Issue #2013: `wpm install` (the portable-install moment) appends the
+// root's bin entry to the user PATH.
+TEST(wpm, wpm_user_path_install_adds_bin_entry) {
+  TempDir tmp;
+  const auto artifact_path = tmp.path / L"source" / L"jq.exe";
+  const auto index_path = tmp.path / L"fixture-install-index.json";
+  const auto root_exe = canonical_exe(tmp.path, L"winuxcmd.exe");
+  std::filesystem::create_directories(root_exe.parent_path());
+  std::filesystem::copy_file(build_winuxcmd_path(), root_exe,
+                             std::filesystem::copy_options::overwrite_existing);
+  tmp.write("source/jq.exe", "external exe\n");
+  tmp.write("fixture-install-index.json",
+            install_fixture_index_json(artifact_path));
+  const std::wstring entry = (tmp.path / L"bin").wstring();
+  UserPathFixture path;
+  ASSERT_TRUE(path.set(L"C:\\Tools;C:\\Windows"));
+
+  Pipeline add;
+  add.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"add", L"fixture",
+           widen_ascii(file_url(index_path)), L"--root", tmp.wpath()});
+  EXPECT_EQ(add.run().exit_code, 0);
+
+  Pipeline use;
+  use.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"use", L"fixture", L"--root", tmp.wpath()});
+  EXPECT_EQ(use.run().exit_code, 0);
+
+  Pipeline install;
+  install.add(L"winuxcmd.exe",
+              {L"wpm", L"install", L"jq", L"--root", tmp.wpath()});
+  auto r = install.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_CONTAINS(r.stdout_text, "to the user PATH");
+  auto after = path.get();
+  ASSERT_TRUE(after.has_value());
+  EXPECT_TRUE(*after == L"C:\\Tools;C:\\Windows;" + entry);
+}
+
+// Issue #2013: the install JSON payload reports the PATH action -
+// "added" on the first install, "already_present" (and no value change)
+// on the repeat.
+TEST(wpm, wpm_user_path_install_json_reports_action_and_is_idempotent) {
+  TempDir tmp;
+  const auto artifact_path = tmp.path / L"source" / L"jq.exe";
+  const auto index_path = tmp.path / L"fixture-install-index.json";
+  const auto root_exe = canonical_exe(tmp.path, L"winuxcmd.exe");
+  std::filesystem::create_directories(root_exe.parent_path());
+  std::filesystem::copy_file(build_winuxcmd_path(), root_exe,
+                             std::filesystem::copy_options::overwrite_existing);
+  tmp.write("source/jq.exe", "external exe\n");
+  tmp.write("fixture-install-index.json",
+            install_fixture_index_json(artifact_path));
+  const std::wstring entry = (tmp.path / L"bin").wstring();
+  UserPathFixture path;
+  ASSERT_TRUE(path.set(L"C:\\Tools"));
+
+  Pipeline add;
+  add.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"add", L"fixture",
+           widen_ascii(file_url(index_path)), L"--root", tmp.wpath()});
+  EXPECT_EQ(add.run().exit_code, 0);
+
+  Pipeline use;
+  use.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"use", L"fixture", L"--root", tmp.wpath()});
+  EXPECT_EQ(use.run().exit_code, 0);
+
+  Pipeline install;
+  install.add(L"winuxcmd.exe",
+              {L"wpm", L"install", L"jq", L"--json", L"--root", tmp.wpath()});
+  auto r = install.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_CONTAINS(r.stdout_text, "\"user_path\":");
+  EXPECT_CONTAINS(r.stdout_text, "\"action\": \"added\"");
+  auto after = path.get();
+  ASSERT_TRUE(after.has_value());
+  EXPECT_TRUE(*after == L"C:\\Tools;" + entry);
+
+  Pipeline again;
+  again.add(L"winuxcmd.exe",
+            {L"wpm", L"install", L"jq", L"--json", L"--root", tmp.wpath()});
+  auto repeat = again.run();
+  EXPECT_EQ(repeat.exit_code, 0);
+  EXPECT_CONTAINS(repeat.stdout_text, "\"action\": \"already_present\"");
+  auto still = path.get();
+  ASSERT_TRUE(still.has_value());
+  EXPECT_TRUE(*still == *after);
+}
+
+// Issue #2013: --dry-run and --no-path both leave the value untouched,
+// reported as skipped_dry_run / skipped_declined in the JSON payload.
+TEST(wpm, wpm_user_path_install_dry_run_and_no_path_write_nothing) {
+  TempDir tmp;
+  const auto artifact_path = tmp.path / L"source" / L"jq.exe";
+  const auto index_path = tmp.path / L"fixture-install-index.json";
+  const auto root_exe = canonical_exe(tmp.path, L"winuxcmd.exe");
+  std::filesystem::create_directories(root_exe.parent_path());
+  std::filesystem::copy_file(build_winuxcmd_path(), root_exe,
+                             std::filesystem::copy_options::overwrite_existing);
+  tmp.write("source/jq.exe", "external exe\n");
+  tmp.write("fixture-install-index.json",
+            install_fixture_index_json(artifact_path));
+  UserPathFixture path;
+  ASSERT_TRUE(path.set(L"C:\\Tools"));
+
+  Pipeline add;
+  add.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"add", L"fixture",
+           widen_ascii(file_url(index_path)), L"--root", tmp.wpath()});
+  EXPECT_EQ(add.run().exit_code, 0);
+
+  Pipeline use;
+  use.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"use", L"fixture", L"--root", tmp.wpath()});
+  EXPECT_EQ(use.run().exit_code, 0);
+
+  Pipeline dry;
+  dry.add(L"winuxcmd.exe", {L"wpm", L"install", L"jq", L"--dry-run",
+                            L"--json", L"--root", tmp.wpath()});
+  auto dry_r = dry.run();
+  EXPECT_EQ(dry_r.exit_code, 0);
+  EXPECT_CONTAINS(dry_r.stdout_text, "\"action\": \"skipped_dry_run\"");
+  auto after = path.get();
+  ASSERT_TRUE(after.has_value());
+  EXPECT_TRUE(*after == L"C:\\Tools");
+
+  Pipeline no_path;
+  no_path.add(L"winuxcmd.exe", {L"wpm", L"install", L"jq", L"--no-path",
+                                L"--json", L"--root", tmp.wpath()});
+  auto no_path_r = no_path.run();
+  EXPECT_EQ(no_path_r.exit_code, 0);
+  EXPECT_CONTAINS(no_path_r.stdout_text, "\"action\": \"skipped_declined\"");
+  after = path.get();
+  ASSERT_TRUE(after.has_value());
+  EXPECT_TRUE(*after == L"C:\\Tools");
+  // The --no-path install itself still installed the package.
+  EXPECT_TRUE(std::filesystem::exists(canonical_exe(tmp.path, L"jq.exe")));
+}
+
+// Issue #2013: `wpm expose` is the other direct user moment that puts
+// commands into <root>\bin - it ensures the PATH entry too, and its JSON
+// payload reports the action.
+TEST(wpm, wpm_user_path_expose_adds_bin_entry) {
+  TempDir tmp;
+  const auto artifact_path = tmp.path / L"source" / L"tool.exe";
+  const auto index_path = tmp.path / L"fixture-shim-index.json";
+  const auto root_exe = canonical_exe(tmp.path, L"winuxcmd.exe");
+  const auto bin_tool = tmp.path / L"bin" / L"tool.exe";
+  std::filesystem::create_directories(root_exe.parent_path());
+  std::filesystem::copy_file(build_winuxcmd_path(), root_exe,
+                             std::filesystem::copy_options::overwrite_existing);
+  tmp.write("source/tool.exe", "external exe\n");
+  tmp.write("fixture-shim-index.json",
+            "{\n"
+            "  \"schema\": 1,\n"
+            "  \"name\": \"fixture\",\n"
+            "  \"version\": \"fixture-shim\",\n"
+            "  \"packages\": [\n"
+            "    {\"name\":\"tool\",\"version\":\"1.0.0\","
+            "\"description\":\"shim fixture\",\"kind\":\"external\","
+            "\"commands\":[\"tool\"],\"artifacts\":{\"" +
+                current_arch_key() +
+                "\":{\"type\":\"exe\","
+                "\"sha256\":\"5140f4f6bf8b5691b7bccc1c4f00a2027dae00b2110d38"
+                "a1e090af291226f322\",\"layout\":\"shim\","
+                "\"urls\":[\"" +
+                file_url(artifact_path) +
+                "\"],\"files\":[{\"from\":\"tool.exe\","
+                "\"to\":\"tool.exe\"}]}}}\n"
+                "  ]\n"
+                "}\n");
+  const std::wstring entry = (tmp.path / L"bin").wstring();
+  UserPathFixture path;
+  ASSERT_TRUE(path.set(L"C:\\Tools"));
+
+  Pipeline add;
+  add.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"add", L"fixture",
+           widen_ascii(file_url(index_path)), L"--root", tmp.wpath()});
+  EXPECT_EQ(add.run().exit_code, 0);
+
+  Pipeline use;
+  use.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"use", L"fixture", L"--root", tmp.wpath()});
+  EXPECT_EQ(use.run().exit_code, 0);
+
+  Pipeline install;
+  install.add(L"winuxcmd.exe",
+              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+  EXPECT_EQ(install.run().exit_code, 0);
+  EXPECT_TRUE(std::filesystem::exists(bin_tool));
+
+  // Revoke, reset the PATH value to one without the entry, then expose:
+  // the expose ensure must be what puts the entry back.
+  Pipeline unexpose;
+  unexpose.add(L"winuxcmd.exe",
+               {L"wpm", L"unexpose", L"tool", L"--root", tmp.wpath()});
+  EXPECT_EQ(unexpose.run().exit_code, 0);
+  EXPECT_FALSE(std::filesystem::exists(bin_tool));
+  ASSERT_TRUE(path.set(L"C:\\Tools"));
+
+  Pipeline expose;
+  expose.add(L"winuxcmd.exe",
+             {L"wpm", L"expose", L"tool", L"--json", L"--root", tmp.wpath()});
+  auto r = expose.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_CONTAINS(r.stdout_text, "\"user_path\":");
+  EXPECT_CONTAINS(r.stdout_text, "\"action\": \"added\"");
+  EXPECT_TRUE(std::filesystem::exists(bin_tool));
+  auto after = path.get();
+  ASSERT_TRUE(after.has_value());
+  EXPECT_TRUE(*after == L"C:\\Tools;" + entry);
 }
