@@ -4271,7 +4271,7 @@ TEST(wpm, wpm_user_path_expose_adds_bin_entry) {
             "  \"packages\": [\n"
             "    {\"name\":\"tool\",\"version\":\"1.0.0\","
             "\"description\":\"shim fixture\",\"kind\":\"external\","
-            "\"commands\":[\"tool\"],\"artifacts\":{\""
+            "\"commands\":[\"tool\"],\"artifacts\":{\"" +
                 current_arch_key() +
                 "\":{\"type\":\"exe\","
                 "\"sha256\":\"5140f4f6bf8b5691b7bccc1c4f00a2027dae00b2110d38"
