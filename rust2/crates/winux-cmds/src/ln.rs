@@ -36,6 +36,7 @@ struct LnOpts {
     force: bool,
     interactive: bool,
     symbolic: bool,
+    junction: bool,
     verbose: bool,
     no_dereference: bool,
     directory: bool,
@@ -78,6 +79,7 @@ pub fn ln_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         force: false,
         interactive: false,
         symbolic: false,
+        junction: false,
         verbose: false,
         no_dereference: false,
         directory: false,
@@ -124,6 +126,7 @@ pub fn ln_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     opts.interactive = true;
                 }
                 "symbolic" => opts.symbolic = true,
+                "junction" => opts.junction = true,
                 "verbose" => opts.verbose = true,
                 "no-dereference" => opts.no_dereference = true,
                 "directory" => opts.directory = true,
@@ -186,6 +189,7 @@ pub fn ln_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     opts.interactive = true;
                 }
                 's' => opts.symbolic = true,
+                'j' => opts.junction = true,
                 'v' => opts.verbose = true,
                 'n' => opts.no_dereference = true,
                 'd' | 'F' => opts.directory = true,
@@ -259,6 +263,14 @@ pub fn ln_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // "Try" hint — creating nothing; issue #1462 audit, ln.c:571-572, and
     // the 1.x C++ build prints the same shape, which the corpus case
     // corpus/ln/36-relative-without-symbolic pins).
+    if opts.junction && opts.symbolic {
+        let _ = writeln!(io.stderr, "ln: cannot combine --junction with --symbolic");
+        return Ok(1);
+    }
+    if opts.junction && opts.relative {
+        let _ = writeln!(io.stderr, "ln: cannot do --relative with --junction");
+        return Ok(1);
+    }
     if opts.relative && !opts.symbolic {
         let _ = writeln!(io.stderr, "ln: cannot do --relative without --symbolic");
         return Ok(1);
@@ -524,6 +536,13 @@ fn remove_existing(io: &mut Io, ctx: &Ctx, opts: &LnOpts, dst: &str) -> RemoveOu
     // read-only attribute before deleting, which would silently unlink
     // the exact case the corpus pins (readonly dest -> "failed to remove
     // 'link.txt': Permission denied", the GNU-on-Windows/MSYS shape)
+    if std::fs::symlink_metadata(&full)
+        .map(|m| m.is_dir() && m.file_type().is_symlink())
+        .unwrap_or(false)
+        && std::fs::remove_dir(&full).is_ok()
+    {
+        return RemoveOutcome::Gone;
+    }
     if fs_win::delete_file(ctx, dst).is_ok() {
         RemoveOutcome::Gone
     } else {
@@ -557,7 +576,16 @@ fn link_one(
     // source must exist for hard links (GNU: failed to access 'X'); a
     // symbolic link may dangle — GNU creates it without touching SOURCE
     // (probed: `ln -s missing sl` succeeds silently, rc 0)
-    let src_meta = std::fs::symlink_metadata(resolve(ctx, src));
+    if opts.junction && is_unc_operand(ctx, src) {
+        let _ = writeln!(
+            io.stderr,
+            "ln: failed to create junction '{dst}': UNC paths are not supported"
+        );
+        *ok = false;
+        return false;
+    }
+    let src_resolved = resolve(ctx, src);
+    let src_meta = std::fs::symlink_metadata(&src_resolved);
     if src_meta.is_err() {
         if opts.symbolic {
             // dangling symlink: fall through to creation
@@ -571,10 +599,18 @@ fn link_one(
         }
     }
     let src_is_dir = src_meta.map(|m| m.is_dir()).unwrap_or(false);
+    if opts.junction && !src_is_dir {
+        let _ = writeln!(
+            io.stderr,
+            "ln: '{src}': junction target must be a directory"
+        );
+        *ok = false;
+        return false;
+    }
     if opts.symbolic && src_is_dir {
         // -s to a directory operand: the symlink points at the directory
     }
-    if !opts.symbolic && src_is_dir {
+    if !opts.symbolic && !opts.junction && src_is_dir {
         // hard link to a directory: refused (Windows never allows it)
         let _ = writeln!(io.stderr, "ln: {src}: hard link not allowed for directory");
         *ok = false;
@@ -637,7 +673,9 @@ fn link_one(
                     let _ = writeln!(
                         io.stderr,
                         "ln: failed to create {} '{dst}': File exists",
-                        if opts.symbolic {
+                        if opts.junction {
+                            "junction"
+                        } else if opts.symbolic {
                             "symbolic link"
                         } else {
                             "hard link"
@@ -654,7 +692,10 @@ fn link_one(
             }
         }
     }
-    let rc = if opts.symbolic {
+    let rc = if opts.junction {
+        let target_abs = src_resolved.to_string_lossy().into_owned();
+        fs_win::create_junction(ctx, &target_abs, dst)
+    } else if opts.symbolic {
         let dir_flag = src_is_dir;
         let link_target = if opts.relative {
             relative_target(ctx, src, dst)
@@ -668,7 +709,7 @@ fn link_one(
     match rc {
         Ok(()) => {
             if opts.verbose {
-                let arrow = if opts.symbolic { "->" } else { "=>" };
+                let arrow = if opts.symbolic || opts.junction { "->" } else { "=>" };
                 let shown = if opts.symbolic && opts.relative {
                     relative_target(ctx, src, dst)
                 } else {
@@ -703,7 +744,9 @@ fn link_one(
                     }
                 }
             }
-            let kind = if opts.symbolic {
+            let kind = if opts.junction {
+                "junction"
+            } else if opts.symbolic {
                 "symbolic link"
             } else {
                 "hard link"
@@ -717,6 +760,17 @@ fn link_one(
             false
         }
     }
+}
+
+fn is_unc_operand(ctx: &Ctx, operand: &str) -> bool {
+    fn looks_unc(p: &str) -> bool {
+        let norm = p.replace('/', "\\");
+        if norm.len() >= 8 && norm[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+            return true;
+        }
+        norm.starts_with(r"\\") && !norm.starts_with(r"\\?\") && !norm.starts_with(r"\\.\")
+    }
+    looks_unc(operand) || looks_unc(&fs_win::api_path(ctx, operand))
 }
 
 fn src_full_exists(ctx: &Ctx, src: &str) -> bool {
@@ -1200,5 +1254,79 @@ mod tests {
         let (r, _, e) = run_sc(&sc, &["-f", "a", "a"], "");
         assert_eq!(r, 1);
         assert!(e.contains("are the same file"));
+    }
+
+    #[test]
+    fn junction_rejects_symbolic_relative_file_and_unc() {
+        let sc = setup("ln-junction-guards");
+        let (r, _, e) = run_sc(&sc, &["-j", "-s", "sub", "j1"], "");
+        assert_eq!(r, 1);
+        assert!(e.contains("cannot combine --junction with --symbolic"));
+
+        let (r, _, e) = run_sc(&sc, &["-j", "-r", "sub", "j2"], "");
+        assert_eq!(r, 1);
+        assert!(e.contains("cannot do --relative with --junction"));
+
+        let (r, _, e) = run_sc(&sc, &["-j", "a", "j3"], "");
+        assert_eq!(r, 1);
+        assert!(e.contains("junction target must be a directory"));
+
+        let (r, _, e) = run_sc(&sc, &["-j", r"\\server\share\dir", "j4"], "");
+        assert_eq!(r, 1);
+        assert!(e.contains("UNC paths are not supported"));
+    }
+
+    #[test]
+    fn junction_mount_point_reparse_buffer_layout() {
+        let subst: Vec<u16> = r"\??\C:\tmp\dir".encode_utf16().collect();
+        let print: Vec<u16> = r"C:\tmp\dir".encode_utf16().collect();
+        let buf = fs_win::mount_point_reparse_buffer(&subst, &print);
+        let u32_at = |off: usize| u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+        let u16_at = |off: usize| u16::from_le_bytes(buf[off..off + 2].try_into().unwrap());
+        assert_eq!(u32_at(0), 0xA000_0003);
+        assert_eq!(u16_at(4) as usize, 8 + (subst.len() + print.len() + 2) * 2);
+        assert_eq!(u16_at(6), 0);
+        assert_eq!(u16_at(8), 0);
+        assert_eq!(u16_at(10) as usize, subst.len() * 2);
+        assert_eq!(u16_at(12) as usize, (subst.len() + 1) * 2);
+        assert_eq!(u16_at(14) as usize, print.len() * 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_creates_directory_link_and_rm_r_preserves_target() {
+        let sc = setup("ln-junction-live");
+        std::fs::create_dir_all(sc.path("sub")).unwrap();
+        std::fs::write(sc.path("sub/inside.txt"), b"keep-me").unwrap();
+
+        let (r, out, e) = run_sc(&sc, &["-j", "-v", "sub", "jdir"], "");
+        assert_eq!(r, 0, "err={e}");
+        assert!(out.contains("'jdir' -> 'sub'"), "out={out}");
+        assert_eq!(
+            std::fs::read_to_string(sc.path("jdir/inside.txt")).unwrap(),
+            "keep-me"
+        );
+
+        // Overwrite existing junction with -jf
+        std::fs::create_dir_all(sc.path("sub2")).unwrap();
+        std::fs::write(sc.path("sub2/other.txt"), b"second").unwrap();
+        let (r, _, e) = run_sc(&sc, &["-jf", "sub2", "jdir"], "");
+        assert_eq!(r, 0, "err={e}");
+        assert_eq!(
+            std::fs::read_to_string(sc.path("jdir/other.txt")).unwrap(),
+            "second"
+        );
+
+        // rm -r on the junction must delete only the junction, leaving sub2 intact
+        let mut rm_io = winux_core::Io::buffered();
+        let rm_ctx = Ctx::new(sc.cwd_str(), &[]);
+        let rm_args: Vec<OsString> = vec![OsString::from("-r"), OsString::from("jdir")];
+        let rm_rc = crate::rm::rm_cmd(&rm_args, &mut rm_io, &rm_ctx).unwrap();
+        assert_eq!(rm_rc, 0, "rm -r stderr={}", String::from_utf8_lossy(&rm_io.stderr_bytes()));
+        assert!(!sc.path("jdir").exists());
+        assert_eq!(
+            std::fs::read_to_string(sc.path("sub2/other.txt")).unwrap(),
+            "second"
+        );
     }
 }
