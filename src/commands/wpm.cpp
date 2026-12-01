@@ -385,13 +385,26 @@ auto write_bytes(const fs::path& path, std::span<const std::byte> data)
 }
 
 auto parse_json_text(std::string_view text) -> std::optional<nlohmann::json> {
-  try {
-    return nlohmann::json::parse(text.begin(), text.end());
-  } catch (const std::exception& e) {
+  // The winuxcmd binary is built without /EHsc (the top-level CMakeLists
+  // strips it): a throw cannot unwind to a catch here - it terminates the
+  // process with 0xc0000409 (see tests/CMakeLists.txt). Parse without
+  // exceptions so a malformed document fails cleanly (nullopt, which every
+  // caller already treats as "invalid/absent") instead of killing the
+  // process. A malformed index fetched during `wpm install` used to do
+  // exactly that: the fetch path is the only one that can meet a
+  // never-before-parsed document, and no pin had fed it one until #2013's
+  // expose pin (whose fixture JSON was missing a brace).
+  const nlohmann::json parsed =
+      nlohmann::json::parse(text.begin(), text.end(), nullptr, false);
+  if (parsed.is_discarded()) {
+    // Keep the one {} argument the catalog strings carry (every locale
+    // spells this key with a placeholder); the non-throwing parse gives
+    // no error detail, so the detail is the fact itself.
     safeErrorPrintLn(wpm_text("command.wpm.error.invalid_json",
-                              "wpm: invalid JSON: {}", e.what()));
+                              "wpm: invalid JSON: {}", "malformed document"));
     return std::nullopt;
   }
+  return parsed;
 }
 
 auto load_config(const fs::path& root) -> nlohmann::json {

@@ -3955,6 +3955,14 @@ class UserPathFixture {
   }
 
  private:
+  // Declared FIRST on purpose: members construct in declaration order and
+  // destroy in reverse, so the lock is acquired before the fixture saves
+  // PATH and released only after the destructor has restored it. The
+  // whole set -> command -> read window of a pin is therefore exclusive
+  // against every other PATH writer (other pins' fixtures, and every
+  // pre-existing install/expose test, whose Pipeline::run() takes the
+  // same mutex for PATH-writing wpm invocations).
+  UserPathLock lock_;
   std::optional<std::wstring> saved_;
   DWORD saved_type_ = REG_EXPAND_SZ;
 };
@@ -4279,7 +4287,7 @@ TEST(wpm, wpm_user_path_expose_adds_bin_entry) {
                 "\"urls\":[\"" +
                 file_url(artifact_path) +
                 "\"],\"files\":[{\"from\":\"tool.exe\","
-                "\"to\":\"tool.exe\"}]}}\n"
+                "\"to\":\"tool.exe\"}]}}}\n"
                 "  ]\n"
                 "}\n");
   const std::wstring entry = (tmp.path / L"bin").wstring();
