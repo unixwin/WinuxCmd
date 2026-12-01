@@ -5857,6 +5857,381 @@ auto uninstall_packages(const Options& opts,
   return failed == 0 ? 0 : 1;
 }
 
+/// The normalized destination keys one package's install receipt records.
+/// Unexpose accepts a bin path the receipt recorded as this package's entry
+/// link when the payload it pointed at has gone missing and identity can no
+/// longer be checked against it, so the link can still be revoked
+/// (unixwin/WinuxCmd#1835). A bundled package carries no receipt and yields
+/// an empty set - only the payload-identity prong applies there.
+auto receipt_destination_keys(const fs::path& root, std::string_view package)
+    -> std::set<std::wstring> {
+  std::set<std::wstring> keys;
+  auto text = read_text(receipt_path(root, package));
+  if (!text) return keys;
+  auto receipt = parse_json_text(*text);
+  if (!receipt || !receipt->contains("destinations") ||
+      !(*receipt)["destinations"].is_array())
+    return keys;
+  for (const auto& dest : (*receipt)["destinations"]) {
+    if (dest.is_string())
+      keys.insert(normalized_path_key(fs::path(dest.get<std::string>())));
+  }
+  return keys;
+}
+
+/// Keep an install receipt's `destinations` in step with the exposure change
+/// an expose/unexpose switch made: entry links that exist are recorded, entry
+/// links that were revoked are dropped. Without the drop, the
+/// receipt-records check ("every recorded destination still exists") would
+/// read a revoked package as uninstalled (unixwin/WinuxCmd#1835). A bundled
+/// package carries no receipt at all and is left that way - only wpm-managed
+/// state is touched. For unexpose, only destinations whose links the pass
+/// actually removed (or found already gone) are dropped: a link skipped as
+/// not-this-package's keeps its record, so the receipt never reports a
+/// removal that did not happen.
+auto sync_receipt_entry_links(const fs::path& root, const nlohmann::json& pkg,
+                              const nlohmann::json& artifact, bool exposed,
+                              const std::set<std::wstring>& removed_link_keys =
+                                  {}) -> void {
+  const std::string name = pkg.value("name", "");
+  if (name.empty()) return;
+  auto text = read_text(receipt_path(root, name));
+  if (!text) return;
+  auto receipt = parse_json_text(*text);
+  if (!receipt || !receipt->contains("destinations") ||
+      !(*receipt)["destinations"].is_array())
+    return;
+
+  std::set<std::wstring> link_keys;
+  for (const auto& [payload, link] :
+       package_entry_links(root, pkg, artifact)) {
+    (void)payload;
+    link_keys.insert(normalized_path_key(link));
+  }
+
+  auto& destinations = (*receipt)["destinations"];
+  bool changed = false;
+  if (!exposed) {
+    nlohmann::json kept = nlohmann::json::array();
+    for (const auto& dest : destinations) {
+      if (!dest.is_string()) {
+        kept.push_back(dest);
+        continue;
+      }
+      const std::wstring key =
+          normalized_path_key(fs::path(dest.get<std::string>()));
+      if (link_keys.contains(key) && removed_link_keys.contains(key)) {
+        changed = true;
+        continue;
+      }
+      kept.push_back(dest);
+    }
+    if (changed) destinations = std::move(kept);
+  } else {
+    std::set<std::wstring> recorded;
+    for (const auto& dest : destinations) {
+      if (dest.is_string())
+        recorded.insert(
+            normalized_path_key(fs::path(dest.get<std::string>())));
+    }
+    for (const auto& [payload, link] :
+         package_entry_links(root, pkg, artifact)) {
+      (void)payload;
+      std::error_code exists_ec;
+      // Only links that actually materialized are recorded, or the receipt
+      // existence check would read the package as uninstalled.
+      if (!fs::exists(link, exists_ec)) continue;
+      if (recorded.contains(normalized_path_key(link))) continue;
+      destinations.push_back(link.string());
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  write_text(receipt_path(root, name), receipt->dump(2) + "\n");
+}
+
+/// The post-install expose/revoke switch (unixwin/WinuxCmd#1835): `wpm
+/// expose` materializes an installed package's declared commands as entry
+/// links in <root>/bin - the same hardlink-or-copy materialization install
+/// uses, idempotent like `links rebuild`. `wpm unexpose` removes those
+/// entry links, but only ones verifiably this package's (payload identity,
+/// or - when the payload itself is gone - the install receipt's destination
+/// record); a same-named foreign file is skipped and reported, never
+/// deleted. The payload, the shims and the rest of .wpm stay, so the
+/// package remains installed.
+auto expose_package(const Options& opts, const nlohmann::json& index,
+                    std::string_view requested, bool expose,
+                    nlohmann::json* json_result) -> int {
+  const bool json = json_result != nullptr;
+  std::vector<std::string> errors;
+  const std::string name(requested);
+  auto finish = [&](bool ok, const std::string& status,
+                    nlohmann::json extra = nlohmann::json::object()) -> int {
+    if (json_result != nullptr) {
+      nlohmann::json result = {{"name", name},
+                               {"status", status},
+                               {"errors", errors},
+                               {"dry_run", opts.dry_run}};
+      result.update(extra);
+      *json_result = std::move(result);
+    }
+    return ok ? 0 : 1;
+  };
+
+  auto pkg = find_package(index, name);
+  if (!pkg) return finish(false, "not_found");
+
+  // Alias entries (git -> niugit) expose the provider's commands.
+  if (const auto resolved = resolve_package_alias(index, name);
+      resolved.name != name) {
+    if (resolved.cycle) {
+      errors.push_back(
+          wpm_text("command.wpm.error.alias_cycle",
+                   "wpm: '{}' is part of an alias cycle: {}", name,
+                   format_package_alias_chain(resolved.chain)));
+      safeErrorPrintLn(errors.back());
+      return finish(false, "alias_cycle");
+    }
+    pkg = find_package(index, resolved.name);
+    if (!pkg) {
+      errors.push_back(
+          wpm_text("command.wpm.error.alias_target",
+                   "wpm: '{}' is an alias for '{}', which is not in the index",
+                   name, resolved.name));
+      safeErrorPrintLn(errors.back());
+      return finish(false, "alias_target_missing");
+    }
+  }
+
+  const std::string package = pkg->value("name", "");
+  auto artifact = artifact_for_current_arch(*pkg);
+  if (!artifact) {
+    errors.push_back(wpm_text("command.wpm.error.expose_not_installable",
+                              "wpm: package '{}' has no {} artifact", package,
+                              detect_arch_key()));
+    safeErrorPrintLn(errors.back());
+    return finish(false, "not_installable");
+  }
+
+  // Expose only works on packages already on disk - including bundled ones,
+  // which have payload destinations but no receipt (.wpm is not shipped with
+  // the bundle, niubash#1052).
+  if (!package_has_receipt(opts.root, package) &&
+      !package_is_installed(opts.root, *pkg)) {
+    errors.push_back(
+        wpm_text("command.wpm.error.expose_not_installed",
+                 "wpm: package '{}' is not installed", package));
+    safeErrorPrintLn(errors.back());
+    return finish(false, "not_installed");
+  }
+
+  nlohmann::json paths = nlohmann::json::array();
+  nlohmann::json skipped = nlohmann::json::array();
+  bool ok = true;
+  const fs::path current = current_exe_path();
+  if (expose) {
+    for (const auto& [payload, link] :
+         package_entry_links(opts.root, *pkg, *artifact)) {
+      std::error_code ec;
+      if (!fs::exists(payload, ec)) {
+        errors.push_back(
+            wpm_text("command.wpm.error.expose_payload_missing",
+                     "wpm: cannot expose '{}': payload not found: {}", link
+                         .filename()
+                         .string(),
+                     payload.string()));
+        safeErrorPrintLn(errors.back());
+        ok = false;
+        continue;
+      }
+      if (same_path_name(current, link)) continue;
+      if ((fs::exists(link, ec) &&
+           (same_file(payload, link) || files_equal(payload, link)))) {
+        paths.push_back(link.string());
+        continue;
+      }
+      if (fs::exists(link, ec) && !opts.force) {
+        errors.push_back(
+            wpm_text("command.wpm.error.destination_exists",
+                     "wpm: destination exists; use --force: {}",
+                     link.string()));
+        safeErrorPrintLn(errors.back());
+        ok = false;
+        continue;
+      }
+      if (opts.dry_run) {
+        safePrintLn(wpm_text("command.wpm.status.link", "link {} -> {}",
+                             link.string(), payload.string()));
+        paths.push_back(link.string());
+        continue;
+      }
+      if (!materialize_file(payload, link, true, ec)) {
+        errors.push_back(wpm_text("command.wpm.error.create_link",
+                                  "wpm: failed to create hard link '{}': {}",
+                                  link.string(), ec.message()));
+        safeErrorPrintLn(errors.back());
+        ok = false;
+        continue;
+      }
+      paths.push_back(link.string());
+      if (opts.verbose)
+        safePrintLn(wpm_text("command.wpm.status.linked", "linked {}",
+                             link.string()));
+    }
+    if (!opts.dry_run)
+      sync_receipt_entry_links(opts.root, *pkg, *artifact, true);
+  } else {
+    // Unexpose removes this package's entry links from <root>/bin, but a
+    // name is deleted only when it is verifiably this package's link. When
+    // the payload package_entry_links resolves for the command is present,
+    // file identity with it decides (same_file for a hardlink, files_equal
+    // for a physical copy; a forwarder-routed command resolves to the shim
+    // source). When the payload itself is gone, identity cannot be checked
+    // and the install receipt's destination record is the proof instead. A
+    // same-named file that meets neither test belongs to someone else: it
+    // is skipped and reported, never deleted.
+    std::map<std::wstring, fs::path> payload_by_link;
+    for (const auto& [payload, link] :
+         package_entry_links(opts.root, *pkg, *artifact)) {
+      payload_by_link[normalized_path_key(link)] = payload;
+    }
+    const auto recorded = receipt_destination_keys(opts.root, package);
+    std::set<std::wstring> removed_link_keys;
+    for (const auto& item : package_commands_json(*pkg)) {
+      if (!item.is_string()) continue;
+      const std::string command = item.get<std::string>();
+      const fs::path link = entry_dir(opts.root) / exe_suffix(command);
+      const std::wstring link_key = normalized_path_key(link);
+      std::error_code ec;
+      if (!fs::exists(link, ec)) {
+        // Already gone: the receipt sync below drops its destination
+        // record, so the package still reads as installed.
+        removed_link_keys.insert(link_key);
+        continue;
+      }
+      if (same_path_name(current, link)) continue;
+      if (fs::is_directory(link, ec)) {
+        errors.push_back(
+            wpm_text("command.wpm.error.refuse_directory",
+                     "wpm: refusing to replace directory: {}",
+                     link.string()));
+        safeErrorPrintLn(errors.back());
+        ok = false;
+        continue;
+      }
+      const auto payload_it = payload_by_link.find(link_key);
+      const bool payload_missing =
+          payload_it == payload_by_link.end() ||
+          !fs::exists(payload_it->second, ec);
+      bool ours;
+      if (!payload_missing) {
+        ours = same_file(payload_it->second, link) ||
+               files_equal(payload_it->second, link);
+      } else {
+        ours = recorded.contains(link_key);
+      }
+      if (!ours) {
+        skipped.push_back({{"command", command},
+                           {"path", link.string()},
+                           {"status", "skipped_not_package_link"}});
+        safeErrorPrintLn(wpm_text(
+            "command.wpm.warn.unexpose_foreign_link",
+            "wpm: skipping '{}': not this package's entry link",
+            link.string()));
+        continue;
+      }
+      paths.push_back(link.string());
+      if (opts.dry_run) {
+        safePrintLn(wpm_text("command.wpm.status.remove", "remove {}",
+                             link.string()));
+        continue;
+      }
+      if (!delete_file_name(link)) {
+        errors.push_back(
+            wpm_text("command.wpm.error.remove",
+                     "wpm: failed to remove '{}': {}", link.string(),
+                     win32_error_text(GetLastError())));
+        safeErrorPrintLn(errors.back());
+        ok = false;
+        continue;
+      }
+      removed_link_keys.insert(link_key);
+    }
+    if (!opts.dry_run)
+      sync_receipt_entry_links(opts.root, *pkg, *artifact, false,
+                               removed_link_keys);
+  }
+
+  if (!opts.dry_run) {
+    auto line = wpm_text(
+        expose ? "command.wpm.status.exposed" : "command.wpm.status.unexposed",
+        expose ? "wpm: exposed {}" : "wpm: unexposed {}", package);
+    if (json) {
+      safeErrorPrintLn(line);
+    } else {
+      safePrintLn(line);
+    }
+  }
+  return finish(ok,
+                !ok                              ? "error"
+                : opts.dry_run                   ? (expose ? "would_expose"
+                                                         : "would_unexpose")
+                : (expose ? "exposed" : "unexposed"),
+                {{"links", std::move(paths)},
+                 {"skipped", std::move(skipped)}});
+}
+
+auto expose_packages(const Options& opts,
+                     std::span<const std::string_view> names, bool expose)
+    -> int {
+  auto index = load_index(opts.root);
+  nlohmann::json results = nlohmann::json::array();
+  int failed = 0;
+  int changed = 0;
+  bool refreshed = false;
+
+  for (const auto& name_view : names) {
+    const std::string name(name_view);
+    if (!find_package(index, name) && !refreshed) {
+      // The package list can be newer than the local index (a bundled root
+      // carries no .wpm at all until something fetches one).
+      refreshed = refresh_index_once(opts,
+                                     "package not found in local index");
+      if (refreshed) index = load_index(opts.root);
+    }
+    nlohmann::json result;
+    const int rc =
+        expose_package(opts, index, name, expose,
+                       opts.json ? &result : nullptr);
+    if (!opts.json) result = {{"name", name}};
+    if (rc != 0) {
+      ++failed;
+    } else {
+      ++changed;
+    }
+    if (opts.json) results.push_back(std::move(result));
+    if (!find_package(index, name)) {
+      safeErrorPrintLn(
+          wpm_text("command.wpm.error.uninstall_not_found",
+                   "wpm: package not found in index: {}", name));
+    }
+  }
+
+  if (opts.json) {
+    nlohmann::json payload = {
+        {"schema", 1}, {"results", std::move(results)}, {"failed", failed}};
+    safePrintLn(payload.dump(2));
+    return failed == 0 ? 0 : 1;
+  }
+  safePrintLn(wpm_text(
+      expose ? "command.wpm.status.expose_summary"
+             : "command.wpm.status.unexpose_summary",
+      expose ? "wpm: expose complete changed={} failed={}"
+             : "wpm: unexpose complete changed={} failed={}",
+      changed, failed));
+  return failed == 0 ? 0 : 1;
+}
+
 auto package_list_entry(std::string line) -> std::optional<std::string> {
   line = trim_ascii(std::move(line));
   if (line.empty() || line.starts_with('#')) return std::nullopt;
@@ -6104,6 +6479,12 @@ auto print_usage() -> int {
       "  outdated                              list installed packages with "
       "updates\n"
       "  uninstall|remove|erase <package>...   uninstall one or more packages\n"
+      "  expose <package>...                   create bin\\ command links for "
+      "an\n"
+      "                                        installed package\n"
+      "  unexpose <package>...                 revoke a package's bin\\ "
+      "command\n"
+      "                                        links without uninstalling\n"
       "  update|upgrade winuxcmd               update WinuxCmd from local "
       "index\n"
       "\n"
@@ -6298,6 +6679,21 @@ auto dispatch(const Options& opts, std::span<const std::string_view> args)
                                "[--from <manifest>]"));
     return 1;
   }
+  if (args[0] == "expose" || args[0] == "unexpose") {
+    const bool expose = args[0] == "expose";
+    if (args.size() >= 2) {
+      std::vector<std::string_view> packages;
+      packages.reserve(args.size() - 1);
+      for (size_t i = 1; i < args.size(); ++i) packages.push_back(args[i]);
+      return expose_packages(opts, packages, expose);
+    }
+    safeErrorPrintLn(wpm_text(
+        expose ? "command.wpm.error.usage.expose"
+               : "command.wpm.error.usage.unexpose",
+        expose ? "wpm: usage: wpm expose <package>... [--force] [--dry-run]"
+               : "wpm: usage: wpm unexpose <package>... [--dry-run]"));
+    return 1;
+  }
   if (args[0] == "update" || args[0] == "upgrade") {
     if (args.size() >= 2 && (args[1] == "winuxcmd" || args[1] == "coreutils")) {
       return update_winuxcmd(opts);
@@ -6331,6 +6727,8 @@ REGISTER_COMMAND(
     "  wpm source region auto|global|cn\n"
     "  wpm outdated\n"
     "  wpm uninstall <package>\n"
+    "  wpm expose <package>\n"
+    "  wpm unexpose <package>\n"
     "  wpm update winuxcmd",
     "winuxcmd(1), ln(1)", "WinuxCmd Project", "Copyright (c) 2026 WinuxCmd",
     WPM_OPTIONS) {
