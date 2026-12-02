@@ -1318,11 +1318,9 @@ mod tests {
         );
 
         // rm -r on the junction must delete only the junction, leaving sub2 intact
-        let mut rm_io = winux_core::Io::buffered();
-        let rm_ctx = Ctx::new(sc.cwd_str(), &[]);
-        let rm_args: Vec<OsString> = vec![OsString::from("-r"), OsString::from("jdir")];
-        let rm_rc = crate::rm::rm_cmd(&rm_args, &mut rm_io, &rm_ctx).unwrap();
-        assert_eq!(rm_rc, 0, "rm -r stderr={}", String::from_utf8_lossy(&rm_io.stderr_bytes()));
+        let mut rm_io = MemIo::new("");
+        let rm_rc = crate::rm::run(&["-r", "jdir"], &mut rm_io, &mut sc.ctx());
+        assert_eq!(rm_rc, 0, "rm -r stderr={}", rm_io.err_str());
         assert!(!sc.path("jdir").exists());
         assert_eq!(
             std::fs::read_to_string(sc.path("sub2/other.txt")).unwrap(),

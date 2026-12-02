@@ -1212,15 +1212,15 @@ pub mod imp {
         let handle = unsafe {
             CreateFileW(
                 link_w.as_ptr(),
-                GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                std::ptr::null(),
+                0x4000_0000, // GENERIC_WRITE
+                FILE_SHARE_ALL,
+                std::ptr::null_mut(),
                 OPEN_EXISTING,
                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
                 std::ptr::null_mut(),
             )
         };
-        if handle == INVALID_HANDLE_VALUE {
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
             let err = kernel32_last_error();
             let _ = std::fs::remove_dir(&link_api);
             return Err(err);
@@ -1230,7 +1230,7 @@ pub mod imp {
             DeviceIoControl(
                 handle,
                 FSCTL_SET_REPARSE_POINT,
-                buffer.as_ptr() as *const _,
+                buffer.as_ptr() as *mut c_void,
                 buffer.len() as DWORD,
                 std::ptr::null_mut(),
                 0,
