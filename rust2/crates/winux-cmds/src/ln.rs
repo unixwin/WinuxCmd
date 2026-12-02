@@ -537,7 +537,7 @@ fn remove_existing(io: &mut Io, ctx: &Ctx, opts: &LnOpts, dst: &str) -> RemoveOu
     // the exact case the corpus pins (readonly dest -> "failed to remove
     // 'link.txt': Permission denied", the GNU-on-Windows/MSYS shape)
     if std::fs::symlink_metadata(&full)
-        .map(|m| m.is_dir() && m.file_type().is_symlink())
+        .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
         && std::fs::remove_dir(&full).is_ok()
     {
