@@ -682,6 +682,22 @@ TEST(shred, shred_dash_stdout_append_only_rejected_issue1974) {
   EXPECT_EQ(tmp.read("log.txt"), "keep me");
 }
 
+// The cmd.exe / MSYS `>>` shape: a writable handle positioned at the end.
+TEST(shred, shred_dash_stdout_positioned_at_end_rejected_issue1974) {
+  TempDir tmp;
+  tmp.write("log.txt", "keep me");
+
+  HANDLE out =
+      open_inheritable((tmp.path / L"log.txt").wstring(), GENERIC_WRITE);
+  ASSERT_TRUE(out != INVALID_HANDLE_VALUE);
+  SetFilePointer(out, 0, nullptr, FILE_END);
+  DWORD rc = run_shred_with_stdout(out, L"-", tmp.wpath());
+  CloseHandle(out);
+
+  EXPECT_EQ(rc, 1u);
+  EXPECT_EQ(tmp.read("log.txt"), "keep me");
+}
+
 TEST(shred, shred_empty_iteration_count_rejected_issue1974) {
   TempDir tmp;
   tmp.write("victim.txt", "still here");

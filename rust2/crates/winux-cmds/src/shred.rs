@@ -371,7 +371,15 @@ mod sys {
         if status < 0 {
             return Err(io::Error::from_raw_os_error(6));
         }
-        Ok(access & FILE_APPEND_DATA != 0 && access & FILE_WRITE_DATA == 0)
+        if access & FILE_APPEND_DATA != 0 && access & FILE_WRITE_DATA == 0 {
+            return Ok(true);
+        }
+        // `>>` in cmd.exe and the MSYS shells hands over a fully writable
+        // handle positioned at the end; rewinding it would destroy the data
+        // being appended to, so that shape is refused too.
+        let size = file.metadata()?.len();
+        let mut handle = file;
+        Ok(size > 0 && std::io::Seek::stream_position(&mut handle)? >= size)
     }
 
     pub fn kind_of(file: &File) -> io::Result<Kind> {
@@ -1617,6 +1625,21 @@ mod tests {
         let (rc, err) = run_stdout(&["-"], &path, true);
         assert_eq!(rc, 1);
         assert_eq!(err, "shred: -: cannot shred append-only file descriptor\n");
+        assert_eq!(fs::read(&path).unwrap(), b"keep");
+
+        // The cmd.exe / MSYS `>>` shape: writable, positioned at the end.
+        let mut io = MemIo::new("");
+        let open = || {
+            let mut f = OpenOptions::new().write(true).open(&path)?;
+            f.seek(SeekFrom::End(0))?;
+            Ok(f)
+        };
+        let rc = shred_with_stdout(&os(&["-"]), &mut io.split(), &sc.ctx(), &open).unwrap();
+        assert_eq!(rc, 1);
+        assert_eq!(
+            io.err(),
+            "shred: -: cannot shred append-only file descriptor\n"
+        );
         assert_eq!(fs::read(&path).unwrap(), b"keep");
     }
 
