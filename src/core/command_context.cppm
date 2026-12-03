@@ -206,6 +206,17 @@ export auto option_policy_for_command(std::string_view command)
   // find's expression parser as the -D alias), and its single-dash
   // predicates are never clusters, so unknown dash tokens pass through
   // as positionals for find itself to judge (#1380).
+  // [GNU] stty.c owns its argument language too (#1985): it runs
+  // getopt_long("-agF:") with opterr off, so every unrecognized token is a
+  // setting ("-echo", "--bogus" -> "invalid argument"), "--" ends the scan
+  // without counting as a setting, unique prefixes of --all/--save/--file
+  // work, and --help/--version print GNU's own texts. The wired rust2 body
+  // (rust2/crates/winux-cmds/src/stty.rs) implements all of it, so the
+  // generic parser and the dispatcher's abbreviation/help/version
+  // pre-passes stand down, exactly as for sed.
+  if (command == "stty") {
+    policy.all_args_are_positionals = true;
+  }
   if (command == "find") {
     policy.allow_long_options = false;
     policy.allow_unknown_short_options_as_positionals = true;

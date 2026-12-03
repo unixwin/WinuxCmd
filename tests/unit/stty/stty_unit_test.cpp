@@ -100,9 +100,7 @@ TEST(stty, stty_output_style_rejects_settings) {
   EXPECT_NE(r.stderr_text.find("modes may not be set"), std::string::npos);
 }
 
-// #1430: `size` is a GNU output-style request, not an apply-mode setting.
-// It used to be accepted as a no-op setting, printing nothing and
-// returning 0 on a real console.
+// #1430: `size` must reach the device (it used to be a silent no-op).
 TEST(stty, stty_size_requires_terminal) {
   Pipeline p;
   p.add(L"stty.exe", {L"size"});
@@ -111,32 +109,34 @@ TEST(stty, stty_size_requires_terminal) {
   expect_inappropriate_ioctl(r);
 }
 
-TEST(stty, stty_size_is_an_output_style) {
+// #1985: GNU 9.4 stty.c handles `size` and `speed` inside apply_settings
+// like any other setting (they print when reached, in argv order); only
+// -a/-g are output styles. The WSL oracle answers `stty size sane` and
+// `stty speed sane` off a terminal with the device error, not "modes may
+// not be set".
+TEST(stty, stty_size_combines_with_settings) {
   Pipeline p;
   p.add(L"stty.exe", {L"size", L"sane"});
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 1);
-  EXPECT_NE(r.stderr_text.find("modes may not be set"), std::string::npos);
+  expect_inappropriate_ioctl(r);
 }
 
-TEST(stty, stty_size_and_all_are_mutually_exclusive) {
+TEST(stty, stty_size_with_all_is_a_setting_under_an_output_style) {
   Pipeline p;
   p.add(L"stty.exe", {L"-a", L"size"});
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 1);
-  EXPECT_NE(r.stderr_text.find("mutually exclusive"), std::string::npos);
+  EXPECT_NE(r.stderr_text.find("modes may not be set"), std::string::npos);
 }
 
-// #1430: `speed` is the same query family as `size`.
-TEST(stty, stty_speed_is_an_output_style) {
+TEST(stty, stty_speed_combines_with_settings) {
   Pipeline p;
   p.add(L"stty.exe", {L"speed", L"sane"});
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 1);
-  EXPECT_NE(r.stderr_text.find("modes may not be set"), std::string::npos);
+  expect_inappropriate_ioctl(r);
 }
 
 // #1430: the rows/cols value forms are valid GNU settings; they must
@@ -150,12 +150,56 @@ TEST(stty, stty_rows_cols_value_form_accepted) {
   EXPECT_EQ(r.stderr_text.find("invalid argument"), std::string::npos);
 }
 
-TEST(stty, stty_rows_noninteger_value_rejected) {
+// #1985: GNU's checking pass skips the rows/cols operand; it is parsed
+// (invalid integer argument) only once the device is open, so off a
+// terminal the device error wins (WSL 9.4 oracle).
+TEST(stty, stty_rows_operand_is_parsed_after_the_device_opens) {
   Pipeline p;
   p.add(L"stty.exe", {L"rows", L"abc"});
   auto r = p.run();
 
+  expect_inappropriate_ioctl(r);
+}
+
+// #1985: the command owns --help/--version (GNU texts, not the
+// registration metadata) and the whole argv.
+TEST(stty, stty_help_and_version_are_gnu_texts) {
+  {
+    Pipeline p;
+    p.add(L"stty.exe", {L"--help"});
+    auto r = p.run();
+
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_EQ(r.stdout_text.rfind(
+                  "Usage: stty [-F DEVICE | --file=DEVICE] [SETTING]...", 0),
+              0u);
+  }
+  {
+    Pipeline p;
+    p.add(L"stty.exe", {L"--version"});
+    auto r = p.run();
+
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_EQ(r.stdout_text.rfind("stty (GNU coreutils) 9.4", 0), 0u);
+  }
+}
+
+TEST(stty, stty_unknown_long_option_is_an_invalid_setting) {
+  Pipeline p;
+  p.add(L"stty.exe", {L"--bogus"});
+  auto r = p.run();
+
   EXPECT_EQ(r.exit_code, 1);
-  EXPECT_NE(r.stderr_text.find("invalid argument"), std::string::npos);
-  EXPECT_NE(r.stderr_text.find("abc"), std::string::npos);
+  EXPECT_NE(r.stderr_text.find("invalid argument '--bogus'"),
+            std::string::npos);
+}
+
+TEST(stty, stty_file_directory_is_not_a_tty) {
+  Pipeline p;
+  p.add(L"stty.exe", {L"-F", L"."});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_NE(r.stderr_text.find(".: Inappropriate ioctl for device"),
+            std::string::npos);
 }
