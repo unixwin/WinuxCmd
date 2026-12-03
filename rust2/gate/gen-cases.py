@@ -2844,6 +2844,119 @@ rev_rows = [
      ["r12"]),
 ]
 
+# `column` — util-linux column 2.39.3 (the WSL oracle, #1979). The wired
+# product hands column its whole argv (all_args_are_positionals), so the
+# util-linux --help/--version bytes and getopt diagnostics are strict rows.
+# Table rows pin -c (neither side may read a terminal width); multi-byte
+# rows ride the harness LC_ALL=C.UTF-8 and the C rows override it. Probed
+# shapes where 2.39.3 loops forever (-E/-T/-W squeezed below one cell,
+# every column at its minimum width) have no rows; the clamps that
+# terminate there are unit-tested in column.rs.
+COL_T1 = "printf 'a 1 x\\nbb 22 yy\\nccc 333 zzz\\n' > t1"
+COL_T2 = "printf 'a 1\\nbb 22\\n' > t2"
+COL_S7 = "printf 'a\\nb\\nc\\nd\\ne\\nf\\ng\\n' > s7"
+COL_TREE = ("printf '1 0 root\\n2 1 child1\\n3 1 child2\\n4 2 grandchild\\n"
+            "5 0 other\\n' > tr")
+COL_W1 = "printf 'aaaa bbbbbbbbbbbbbbbbbbbb cc\\ndd eeeeeeee ffff\\n' > w1"
+COL_CJK = ("printf 'x \\xe4\\xb8\\xad\\xe6\\x96\\x87\\xe4\\xb8\\xad\\xe6\\x96\\x87"
+           "\\xe4\\xb8\\xad\\xe6\\x96\\x87\\xe4\\xb8\\xad\\xe6\\x96\\x87"
+           "\\xe4\\xb8\\xad\\xe6\\x96\\x87 y\\n' > cj")
+COL_HR = "i=1; while [ $i -le 30 ]; do echo \"$i x\"; i=$((i+1)); done > hr"
+COL_TREE_ARGS = ["-N", "ID,PARENT,NAME", "-r", "NAME", "-i", "ID", "-p",
+                 "PARENT", "tr"]
+column_rows = [
+    ("co01-help", "strict", "", "", "", ["--help"]),
+    ("co02-help-short", "strict", "", "", "", ["-h"]),
+    ("co03-version", "strict", "", "", "", ["--version"]),
+    ("co04-version-cluster", "strict", "", "", "", ["-tV"]),
+    ("co05-help-before-bogus", "strict", "", "", "", ["-h", "--bogus"]),
+    ("co06-bogus-before-help", "strict", "", "", "", ["--bogus", "-h"]),
+    ("co07-ambiguous-long", "strict", "", "", "", ["--table-c", "X"]),
+    ("co08-fill-cols", "strict", COL_S7, "", "", ["-c", "20", "s7"]),
+    ("co09-fill-rows", "strict", COL_S7, "", "", ["-x", "-c", "20", "s7"]),
+    ("co10-table", "strict", COL_T1, "", "", ["-t", "-c", "80", "t1"]),
+    ("co11-osep-empty", "strict", COL_T1, "", "",
+     ["-t", "-o", "@EMPTY@", "-c", "80", "t1"]),
+    ("co12-isep-empty", "strict", COL_T1, "", "",
+     ["-t", "-s", "@EMPTY@", "-c", "80", "t1"]),
+    ("co13-width-leading-space", "strict", COL_T1, "", "",
+     ["-c", " 20", "t1"]),
+    ("co14-width-negative", "strict", COL_T1, "", "", ["-c", "-5", "t1"]),
+    ("co15-width-overflow", "strict", COL_T1, "", "",
+     ["-c", "99999999999", "t1"]),
+    ("co16-undefined-name", "strict", COL_T1, "", "",
+     ["-t", "-N", "A,B,C", "-R", "foo", "t1"]),
+    ("co17-undefined-number", "strict", COL_T1, "", "",
+     ["-t", "-N", "A,B,C", "-O", "7", "t1"]),
+    ("co18-right-all", "strict", COL_T1, "", "",
+     ["-t", "-R", "0", "-c", "80", "t1"]),
+    ("co19-right-last", "strict", COL_T1, "", "",
+     ["-t", "-R", "-1", "-c", "80", "t1"]),
+    ("co20-right-neg-range", "strict", COL_T1, "", "",
+     ["-t", "-R", "-3--1", "-c", "80", "t1"]),
+    ("co21-right-range-clipped", "strict", COL_T1, "", "",
+     ["-t", "-R", "2-9", "-c", "80", "t1"]),
+    ("co22-hide-all", "strict", COL_T1, "", "",
+     ["-t", "-N", "A,B,C", "-H", "0", "-c", "80", "t1"]),
+    ("co23-tree", "strict", COL_TREE, "", "",
+     ["-t", "-c", "80"] + COL_TREE_ARGS),
+    ("co24-tree-c-locale", "strict", COL_TREE, "LC_ALL=C", "",
+     ["-t", "-c", "80"] + COL_TREE_ARGS),
+    ("co25-tree-json", "strict", COL_TREE, "", "", ["-J"] + COL_TREE_ARGS),
+    ("co26-wrap", "strict", COL_W1, "", "",
+     ["-t", "-W", "2", "-c", "20", "w1"]),
+    ("co27-wrap-cjk", "strict", COL_CJK, "", "",
+     ["-t", "-W", "2", "-c", "14", "cj"]),
+    ("co28-wrap-last", "strict", COL_W1, "", "",
+     ["-t", "-W", "3", "-c", "15", "w1"]),
+    ("co29-wrap-all-hides", "strict", COL_W1, "", "",
+     ["-t", "-W", "0", "-c", "12", "w1"]),
+    ("co30-trunc-cjk", "strict", COL_CJK, "", "",
+     ["-t", "-T", "2", "-c", "13", "cj"]),
+    ("co31-maxout", "strict", COL_W1, "", "",
+     ["-t", "-m", "-c", "40", "w1"]),
+    ("co32-maxout-overflow", "strict", COL_W1, "", "",
+     ["-t", "-m", "-c", "10", "w1"]),
+    ("co33-header-repeat", "strict", COL_HR, "", "",
+     ["-t", "-e", "-N", "A,B", "-c", "80", "hr"]),
+    ("co34-header-repeat-lines", "strict", COL_HR, "LINES=5", "",
+     ["-t", "-e", "-N", "A,B", "-c", "80", "hr"]),
+    ("co35-cjk-table", "strict",
+     "printf '\\xe4\\xb8\\xad\\xe6\\x96\\x87 a\\nab b\\n' > cj2", "", "",
+     ["-t", "-c", "80", "cj2"]),
+    ("co36-cjk-fill", "strict",
+     "printf '\\xe4\\xb8\\xad\\xe6\\x96\\x87\\nab\\nabcdef\\n"
+     "\\xe6\\xbc\\xa2\\xe5\\xad\\x97\\xe6\\xbc\\xa2\\xe5\\xad\\x97\\n' > cj3",
+     "", "", ["-c", "30", "cj3"]),
+    ("co37-invalid-utf8-table", "strict", "printf 'a\\xffb c\\nd e\\n' > iv",
+     "", "", ["-t", "-c", "80", "iv"]),
+    ("co38-invalid-utf8-fill", "strict", "printf 'a\\xffb c\\nd e\\n' > iv",
+     "", "", ["-c", "30", "iv"]),
+    ("co39-shrink-noextreme", "strict",
+     "printf 'name value\\nshort averyverylongvalue\\n' > ne", "", "",
+     ["-t", "-c", "12", "-E", "2", "ne"]),
+    ("co40-enlarge-empty-noextreme", "strict", COL_T2, "", "",
+     ["-t", "-N", "A,B,C", "-O", "C", "-H", "A", "-c", "80", "t2"]),
+    ("co41-json-types", "strict", COL_T2, "", "",
+     ["-J", "-C", "name=A,json=array-string", "-C", "name=B,json=boolean",
+      "t2"]),
+    ("co42-keep-empty-table", "strict", "printf 'a b\\n\\nc d\\n' > em", "",
+     "", ["-t", "-L", "-c", "80", "em"]),
+    ("co43-missing-fill-status", "strict", "", "", "",
+     ["nosuch1", "nosuch2"]),
+    ("co44-missing-table-status", "strict", "printf 'x y\\n' > f1", "", "",
+     ["-t", "-c", "80", "nosuch", "f1"]),
+    ("co45-exclusive-before-width", "strict", "", "", "",
+     ["-t", "-x", "-c", "abc"]),
+    ("co46-ansi-color-width", "strict",
+     "printf '\\033[31mred\\033[0m x\\nab y\\n' > an", "", "",
+     ["-t", "-c", "80", "an"]),
+    ("co47-table-names-header", "strict", COL_T2, "", "",
+     ["-t", "-N", "A,B,C", "-c", "80", "t2"]),
+    ("co48-column-properties", "strict", COL_T2, "", "",
+     ["-t", "-C", "name=A,right", "-C", "name=B", "-c", "80", "t2"]),
+]
+
 # ---------------------------------------------------------------------------
 # `grep` (#1488 grep wave) — GNU grep 3.11 (WSL oracle) byte-for-byte.
 # BRE/ERE compile through winux-regex; -F is literal; -P is NOT gated here
@@ -6342,6 +6455,8 @@ def collect():
         ("sha256sum", sha256sum_rows), ("sha512sum", sha512sum_rows),
         ("echo", echo_rows),
         ("rev", rev_rows),
+        # #1979: util-linux column (rides the rev util-linux precedent)
+        ("column", column_rows),
         ("arch", arch_rows),
         # wave5 (#1488)
         ("tty", tty_rows), ("mkfifo", mkfifo_rows), ("mknod", mknod_rows),
