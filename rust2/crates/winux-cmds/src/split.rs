@@ -553,11 +553,18 @@ fn announce(cfg: &Config, filename: &str, stdout: &mut dyn Write) {
 /// cmd.exe, as the 1.x body did).
 fn spawn_filter(cfg: &Config, filename: &str, ctx: &Ctx) -> Result<Child, SplitError> {
     let cmd_str = cfg.filter_command.replace("$FILE", filename);
-    let mut cmd = if cfg!(windows) {
+    #[cfg(windows)]
+    let mut cmd = {
+        // cmd.exe does not read MSVCRT backslash-escaped quotes: hand it
+        // the command line verbatim behind /s /c so a filter such as
+        // powershell -Command "..." keeps its own quoting (#1214 tests).
+        use std::os::windows::process::CommandExt;
         let mut c = Command::new("cmd.exe");
-        c.arg("/c").arg(&cmd_str);
+        c.raw_arg(format!("/d /s /c \"{cmd_str}\""));
         c
-    } else {
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
         let mut c = Command::new("sh");
         c.arg("-c").arg(&cmd_str);
         c
@@ -869,9 +876,50 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 cleaned.push(arg.clone());
                 continue;
             }
-            if s.starts_with('-') && s.len() >= 2 && s[1..].bytes().all(|b| b.is_ascii_digit()) {
-                if let Ok(v) = s[1..].parse::<i64>() {
-                    numeric_lines_vals.push(v);
+            if s.len() > 1 && s.starts_with('-') && !s.starts_with("--") {
+                // split.c's optstring "0123456789C:a:b:del:n:t:ux": digits,
+                // -d and -x may sit anywhere in a cluster (-d5, -5d, -dl 5)
+                // and the digits of one argv element accumulate into the
+                // obsolete -NUM line count (saturating). They are taken out
+                // here; argopt sees the remaining letters in order.
+                let chars: Vec<char> = s[1..].chars().collect();
+                if chars
+                    .iter()
+                    .any(|c| c.is_ascii_digit() || *c == 'd' || *c == 'x')
+                {
+                    let mut kept = String::from("-");
+                    let mut digits: Option<i64> = None;
+                    let mut value_follows = false;
+                    for (k, &c) in chars.iter().enumerate() {
+                        if let Some(d) = c.to_digit(10) {
+                            digits = Some(
+                                digits
+                                    .unwrap_or(0)
+                                    .saturating_mul(10)
+                                    .saturating_add(i64::from(d)),
+                            );
+                        } else if c == 'd' {
+                            suffix_events.push((SuffixKind::Numeric, false, String::new()));
+                        } else if c == 'x' {
+                            suffix_events.push((SuffixKind::Hex, false, String::new()));
+                        } else {
+                            kept.push(c);
+                            if "Cablnt".contains(c) {
+                                // a value option takes the rest of the cluster
+                                let rest: String = chars[k + 1..].iter().collect();
+                                value_follows = rest.is_empty();
+                                kept.push_str(&rest);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(v) = digits {
+                        numeric_lines_vals.push(v);
+                    }
+                    if kept.len() > 1 {
+                        cleaned.push(OsString::from(kept));
+                        expect_value = value_follows;
+                    }
                     continue;
                 }
             }
@@ -936,8 +984,12 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         .count();
     let lines_count = parsed.events.iter().filter(|e| e.key == "lines").count();
     let number_count = parsed.events.iter().filter(|e| e.key == "number").count();
-    let total_modes =
-        bytes_count + line_bytes_count + lines_count + number_count + numeric_lines_vals.len();
+    // every -NUM is one digits mode (a later element restarts the count)
+    let total_modes = bytes_count
+        + line_bytes_count
+        + lines_count
+        + number_count
+        + usize::from(!numeric_lines_vals.is_empty());
     if total_modes > 1 {
         let _ = writeln!(io.stderr, "split: cannot split in more than one way");
         let _ = writeln!(io.stderr, "Try 'split --help' for more information.");
@@ -1821,6 +1873,49 @@ mod tests {
         let (rc, _, err) = run_in(&sc, &["-n", "r/2", "--filter=exit 4"], "a\nb\nc\n");
         assert_eq!(rc, 4);
         assert_eq!(err, "split: with FILE=xaa, exit 4 from command: exit 4\n");
+    }
+
+    #[test]
+    fn clusters_mix_digits_and_suffix_flags() {
+        let input: String = (1..=12).map(|i| format!("{i}\n")).collect();
+        // -d5: numeric suffixes plus the obsolete 5-line count
+        let sc = ScratchCtx::new("split-d5");
+        assert_eq!(run_in(&sc, &["-d5"], &input).0, 0);
+        assert_eq!(
+            std::fs::read_to_string(sc.path("x00")).unwrap(),
+            "1\n2\n3\n4\n5\n"
+        );
+        assert_eq!(std::fs::read_to_string(sc.path("x02")).unwrap(), "11\n12\n");
+        // -dl 5: the flag, then -l taking the next argument
+        let sc = ScratchCtx::new("split-dl");
+        assert_eq!(run_in(&sc, &["-dl", "5"], &input).0, 0);
+        assert_eq!(
+            std::fs::read_to_string(sc.path("x01")).unwrap(),
+            "6\n7\n8\n9\n10\n"
+        );
+        // -1 -2: a later element restarts the count, no mode conflict
+        let sc = ScratchCtx::new("split-digits");
+        assert_eq!(run_in(&sc, &["-1", "-2"], "a\nb\nc\n").0, 0);
+        assert_eq!(std::fs::read_to_string(sc.path("xaa")).unwrap(), "a\nb\n");
+        // a letter split does not know is still diagnosed in order
+        let (rc, _, err) = run_in(&sc, &["-dfoo"], "a\n");
+        assert_eq!(rc, 1);
+        assert!(err.contains("invalid option -- 'f'"));
+        let (rc, _, err) = run_in(&sc, &["-5", "-l", "3"], "a\n");
+        assert_eq!(rc, 1);
+        assert!(err.contains("cannot split in more than one way"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn filter_command_line_keeps_its_quotes() {
+        let sc = ScratchCtx::new("split-filter-quotes");
+        let (rc, _, err) = run_in(&sc, &["-l", "1", "--filter=cmd /c \"exit 5\""], "a\n");
+        assert_eq!(rc, 5);
+        assert_eq!(
+            err,
+            "split: with FILE=xaa, exit 5 from command: cmd /c \"exit 5\"\n"
+        );
     }
 
     #[test]
