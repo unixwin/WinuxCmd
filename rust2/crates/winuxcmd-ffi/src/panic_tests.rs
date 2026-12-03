@@ -10,7 +10,6 @@
 //! under `cfg(test)` and are not registry names.
 
 use std::ffi::{c_char, c_int, c_void, CString};
-use std::io::{Read, Write};
 
 use winux_core::stream::{STREAM_IO_ERROR, STREAM_TIMED_OUT};
 use winux_core::Io;
