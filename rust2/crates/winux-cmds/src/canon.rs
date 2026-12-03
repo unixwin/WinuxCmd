@@ -37,7 +37,7 @@ fn is_drive_letter(b: u8) -> bool {
 /// shell-tree leg (niubash#346) was deliberately absent before wave3b and
 /// is inert without a configured shell root.
 pub(crate) fn prepare_operand(ctx: &Ctx, operand: &str) -> String {
-    winux_core::path::prepare_operand(ctx.env, operand)
+    winux_core::path::prepare_operand(ctx.env, ctx.vfs, operand)
 }
 
 /// ENAMETOOLONG marker for fsutil::reason: a component over NAME_MAX in an

@@ -7,6 +7,9 @@
 //!   [`Io`]. Nothing in a command touches process-global stdio.
 //! * Environment and cwd are explicit: [`Ctx`] carries an [`EnvSource`] and a
 //!   cwd the command must treat as its working directory.
+//! * The filesystem is explicit too: [`Ctx::vfs`] is the [`vfs::Vfs`] every
+//!   migrated filesystem operation goes through — the host by default,
+//!   an in-memory [`vfs::MemVfs`] for diskless runs (#1900).
 //! * No process-global mutable state. Commands own no statics; everything
 //!   they need arrives through arguments.
 //! * There is no `exit()`. The command returns a status code
@@ -26,6 +29,7 @@ pub mod host;
 pub mod i18n;
 pub mod path;
 pub mod stream;
+pub mod vfs;
 
 /// Explicit IO bundle injected by the caller.
 ///
@@ -93,30 +97,61 @@ pub trait EnvSource {
     fn entries(&self) -> Vec<(OsString, OsString)>;
 }
 
-/// Explicit execution context: the cwd the command must assume plus the
-/// environment it may read. Nothing else is inherited.
+/// Explicit execution context: the cwd the command must assume, the
+/// environment it may read and the filesystem it operates on. Nothing
+/// else is inherited.
 pub struct Ctx<'e> {
     pub cwd: PathBuf,
     pub env: &'e dyn EnvSource,
     /// Per-invocation host services (message catalog lookup). Defaults to
     /// [`host::DEFAULT_HOST`] — no catalog, English fallbacks everywhere.
     pub host: &'e dyn host::HostServices,
+    /// The filesystem the command operates on. Defaults to
+    /// [`vfs::HOST_VFS`], a zero-sized `std::fs` forwarder; an in-memory
+    /// [`vfs::MemVfs`] runs the same command diskless ([`Ctx::with_vfs`]).
+    pub vfs: &'e dyn vfs::Vfs,
 }
 
 impl<'e> Ctx<'e> {
     /// Context with the default (empty) host: every message lookup misses
-    /// and callers use their compiled-in English fallback.
+    /// and callers use their compiled-in English fallback. The filesystem
+    /// is the host's.
     pub fn new(cwd: PathBuf, env: &'e dyn EnvSource) -> Self {
         Self::with_host(cwd, env, &host::DEFAULT_HOST)
     }
 
-    /// Context with an explicit host (injected catalog / test map).
+    /// Context with an explicit host (injected catalog / test map) on the
+    /// host filesystem.
     pub fn with_host(
         cwd: PathBuf,
         env: &'e dyn EnvSource,
         host: &'e dyn host::HostServices,
     ) -> Self {
-        Ctx { cwd, env, host }
+        Ctx {
+            cwd,
+            env,
+            host,
+            vfs: &vfs::HOST_VFS,
+        }
+    }
+
+    /// The same context on another filesystem:
+    /// `Ctx::new(cwd, &env).with_vfs(&mem)`.
+    pub fn with_vfs(self, vfs: &'e dyn vfs::Vfs) -> Self {
+        Ctx { vfs, ..self }
+    }
+
+    /// A context for another working directory that keeps this one's
+    /// environment, host services and filesystem — how a command derives
+    /// the context of a child invocation (`find -execdir`) without
+    /// silently falling back to the host filesystem.
+    pub fn with_cwd(&self, cwd: PathBuf) -> Ctx<'e> {
+        Ctx {
+            cwd,
+            env: self.env,
+            host: self.host,
+            vfs: self.vfs,
+        }
     }
 }
 
@@ -320,6 +355,28 @@ pub mod test_support {
         }
     }
 
+    /// A per-test directory path under the system temp dir.
+    ///
+    /// Uniqueness = process id + a per-process counter. The clock alone is
+    /// NOT unique: Windows SystemTime advances in coarse ticks (up to
+    /// ~15.6 ms granularity), so parallel test threads that build scratch
+    /// dirs back-to-back can observe the SAME timestamp — two ScratchCtx
+    /// instances then share one directory, and whichever test finishes
+    /// first deletes the other's files mid-run (remove_dir_all in Drop).
+    /// The CI `csplit::tests::prefix_digits_suffix_format` rc-1 flake was
+    /// exactly that shape: the successor run's ENOENT surfaced as a nonzero
+    /// command status. pid separates concurrent cargo test processes; the
+    /// counter separates threads within one.
+    fn unique_temp_path(prefix: &str, tag: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
+        std::env::temp_dir().join(format!(
+            "{prefix}-{tag}-{}-{}",
+            std::process::id(),
+            SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed),
+        ))
+    }
+
     /// Context bound to a fresh scratch directory (caller removes it).
     pub struct ScratchCtx {
         pub dir: PathBuf,
@@ -328,25 +385,7 @@ pub mod test_support {
 
     impl ScratchCtx {
         pub fn new(tag: &str) -> Self {
-            // Uniqueness = process id + a per-process counter. The clock
-            // alone is NOT unique: Windows SystemTime advances in coarse
-            // ticks (up to ~15.6 ms granularity), so parallel test threads
-            // that build scratch dirs back-to-back can observe the SAME
-            // timestamp — two ScratchCtx instances then share one
-            // directory, and whichever test finishes first deletes the
-            // other's files mid-run (remove_dir_all in Drop). The CI
-            // `csplit::tests::prefix_digits_suffix_format` rc-1 flake was
-            // exactly that shape: the successor run's ENOENT surfaced as a
-            // nonzero command status. pid separates concurrent cargo test
-            // processes; the counter separates threads within one.
-            use std::sync::atomic::{AtomicU64, Ordering};
-            static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
-            let dir = std::env::temp_dir().join(format!(
-                "winux-cmds-test-{}-{}-{}",
-                tag,
-                std::process::id(),
-                SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed),
-            ));
+            let dir = unique_temp_path("winux-cmds-test", tag);
             std::fs::create_dir_all(&dir).unwrap();
             ScratchCtx {
                 dir,
@@ -366,6 +405,71 @@ pub mod test_support {
     impl Drop for ScratchCtx {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Diskless context (#1900): a [`vfs::MemVfs`] whose cwd is a unique
+    /// path under the system temp dir that is never created on the host.
+    ///
+    /// That choice makes leaks loud: the in-memory tree holds the cwd, so
+    /// a command that reaches past `ctx.vfs` to the disk finds nothing
+    /// there (its reads fail), cannot create anything below it (its
+    /// writes fail), and [`MemCtx::host_untouched`] catches anything that
+    /// managed to create the directory itself.
+    pub struct MemCtx {
+        pub fs: vfs::MemVfs,
+        pub env: MapEnv,
+        pub cwd: PathBuf,
+    }
+
+    impl MemCtx {
+        pub fn new(tag: &str) -> Self {
+            let cwd = unique_temp_path("winux-memvfs", tag);
+            let fs = vfs::MemVfs::new();
+            vfs::Vfs::create_dir_all(&fs, &cwd).unwrap();
+            MemCtx {
+                fs,
+                env: MapEnv::new(),
+                cwd,
+            }
+        }
+
+        pub fn ctx(&self) -> Ctx<'_> {
+            Ctx::new(self.cwd.clone(), &self.env).with_vfs(&self.fs)
+        }
+
+        pub fn path(&self, rel: &str) -> PathBuf {
+            self.cwd.join(rel)
+        }
+
+        /// Create (or replace) `rel` with `contents`, parents included.
+        pub fn write(&self, rel: &str, contents: impl AsRef<[u8]>) {
+            use vfs::Vfs;
+            let path = self.path(rel);
+            if let Some(parent) = path.parent() {
+                self.fs.create_dir_all(parent).unwrap();
+            }
+            self.fs.write(&path, contents.as_ref()).unwrap();
+        }
+
+        pub fn mkdir(&self, rel: &str) {
+            vfs::Vfs::create_dir_all(&self.fs, &self.path(rel)).unwrap();
+        }
+
+        /// The content of `rel`, `None` when it does not exist.
+        pub fn read(&self, rel: &str) -> Option<String> {
+            vfs::Vfs::read(&self.fs, &self.path(rel))
+                .ok()
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+        }
+
+        pub fn exists(&self, rel: &str) -> bool {
+            vfs::Vfs::symlink_metadata(&self.fs, &self.path(rel)).is_ok()
+        }
+
+        /// Nothing of the sandbox reached the host disk.
+        pub fn host_untouched(&self) -> bool {
+            std::fs::symlink_metadata(&self.cwd).is_err()
         }
     }
 
@@ -393,6 +497,33 @@ pub mod test_support {
             io.err(),
             "sort: bad option\nTry 'sort --help' for more information.\n"
         );
+    }
+
+    #[test]
+    fn ctx_vfs_defaults_and_derivation() {
+        let env = MapEnv::new();
+        let ctx = Ctx::new(PathBuf::from("wd"), &env);
+        assert!(ctx.vfs.is_host(), "the default filesystem is the host's");
+        let mem = vfs::MemVfs::new();
+        let ctx = ctx.with_vfs(&mem);
+        assert!(!ctx.vfs.is_host());
+        // a derived context keeps env, host services and filesystem
+        let child = ctx.with_cwd(PathBuf::from("sub"));
+        assert_eq!(child.cwd, PathBuf::from("sub"));
+        assert!(std::ptr::addr_eq(child.vfs, ctx.vfs));
+        assert!(std::ptr::addr_eq(child.env, ctx.env));
+        assert!(std::ptr::addr_eq(child.host, ctx.host));
+    }
+
+    #[test]
+    fn mem_ctx_is_diskless() {
+        let mc = MemCtx::new("core");
+        mc.write("d/f.txt", "x");
+        assert_eq!(mc.read("d/f.txt").as_deref(), Some("x"));
+        assert!(mc.exists("d") && !mc.exists("nope"));
+        assert!(mc.ctx().vfs.metadata(&mc.path("d")).unwrap().is_dir());
+        assert!(!mc.path("d/f.txt").exists());
+        assert!(mc.host_untouched());
     }
 
     #[test]

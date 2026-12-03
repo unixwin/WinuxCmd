@@ -286,7 +286,9 @@ pub fn tac_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     // probed byte-identical on WSL 9.4 + MSYS. Windows
                     // fails at open instead, so recover GNU's shapes via
                     // metadata + the shared reason helper.
-                    if std::fs::metadata(resolve(ctx, file))
+                    if ctx
+                        .vfs
+                        .metadata(&resolve(ctx, file))
                         .map(|m| m.is_dir())
                         .unwrap_or(false)
                     {

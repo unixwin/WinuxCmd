@@ -911,7 +911,9 @@ pub fn join_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             match crate::fsutil::read_operand_all(ctx, name) {
                 Ok(b) => buf = b,
                 Err(_) => {
-                    if std::fs::metadata(resolve(ctx, name))
+                    if ctx
+                        .vfs
+                        .metadata(&resolve(ctx, name))
                         .map(|m| m.is_dir())
                         .unwrap_or(false)
                     {

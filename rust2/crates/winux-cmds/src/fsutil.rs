@@ -2,11 +2,18 @@
 //! for io errors and lexical path splitting (GNU works on `/`-split strings,
 //! so we do too — no `PathBuf` component normalization that would swallow
 //! empty components or change message text).
+//!
+//! The operand helpers here (`resolve`, `open_read_operand`,
+//! `open_write_operand`, `read_operand_all`, `gnu_open_reason`) are the
+//! filesystem boundary of every command that reads or writes operands:
+//! they reach the disk only through `ctx.vfs` (#1900), so a command built
+//! on them runs unchanged on the host or diskless on a `MemVfs`.
 
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 
+use winux_core::vfs::OpenOptions;
 use winux_core::{tr, Ctx};
 
 /// Map an io error to the GNU strerror-style reason string.
@@ -98,7 +105,10 @@ impl std::io::Read for SynthDeviceReader {
 
 /// The write half of the §5 device model: /dev/{zero,random,urandom}
 /// discard like NUL; /dev/full fails with ENOSPC (os error 28 formats as
-/// "No space left on device (os error 28)", matching GNU's reason).
+/// "No space left on device (os error 28)", matching GNU's reason). The
+/// discard is an in-process sink — like the reader above, the synthesized
+/// devices need no host object, so they behave the same under any VFS.
+/// Every other operand opens through `ctx.vfs`.
 pub fn open_write_operand(
     ctx: &Ctx,
     operand: &str,
@@ -106,17 +116,16 @@ pub fn open_write_operand(
 ) -> io::Result<Box<dyn std::io::Write>> {
     match winux_core::path::synthesized_device(operand) {
         Some(winux_core::path::SynthesizedDevice::Full) => Err(io::Error::from_raw_os_error(28)),
-        Some(_) => std::fs::OpenOptions::new()
-            .write(true)
-            .open("NUL")
-            .map(|f| Box::new(f) as Box<dyn std::io::Write>),
-        None => std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .append(append)
-            .truncate(!append)
-            .open(resolve(ctx, operand))
-            .map(|f| Box::new(f) as Box<dyn std::io::Write>),
+        Some(_) => Ok(Box::new(io::sink())),
+        None => {
+            let opts = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .append(append)
+                .truncate(!append);
+            let file = ctx.vfs.open(&resolve(ctx, operand), opts)?;
+            Ok(file)
+        }
     }
 }
 
@@ -139,11 +148,17 @@ pub fn open_read_operand(ctx: &Ctx, operand: &str) -> io::Result<Box<dyn std::io
         return Ok(Box::new(SynthDeviceReader::new(dev)));
     }
     let path = resolve(ctx, operand);
-    let text = path.to_string_lossy().into_owned();
-    if crate::fs_win::is_winux_fifo_path(&text) {
-        return crate::fs_win::open_fifo_read(&text).map(|r| Box::new(r) as Box<dyn std::io::Read>);
+    // The #1038 fifo bridge is a host object (a marker file plus a named
+    // pipe); no other filesystem has one to rendezvous with.
+    if ctx.vfs.is_host() {
+        let text = path.to_string_lossy().into_owned();
+        if crate::fs_win::is_winux_fifo_path(&text) {
+            return crate::fs_win::open_fifo_read(&text)
+                .map(|r| Box::new(r) as Box<dyn std::io::Read>);
+        }
     }
-    std::fs::File::open(path).map(|f| Box::new(f) as Box<dyn std::io::Read>)
+    let file = ctx.vfs.open_read(&path)?;
+    Ok(file)
 }
 
 /// `std::fs::read` for operands: the synthesized /dev/* devices
@@ -171,7 +186,7 @@ pub fn gnu_open_reason(ctx: &Ctx, operand: &str, e: &io::Error, create: bool) ->
         return "No such file or directory".to_string();
     }
     if let Some(stripped) = operand.strip_suffix('/') {
-        let exists = !stripped.is_empty() && std::fs::metadata(resolve(ctx, stripped)).is_ok();
+        let exists = !stripped.is_empty() && ctx.vfs.metadata(&resolve(ctx, stripped)).is_ok();
         return if exists {
             "Not a directory".to_string()
         } else if create {
@@ -183,7 +198,9 @@ pub fn gnu_open_reason(ctx: &Ctx, operand: &str, e: &io::Error, create: bool) ->
     // A directory operand "opens" on Linux and dies at the read (EISDIR);
     // Windows-native opens fail outright, so recover the reason via a
     // metadata check.
-    if std::fs::metadata(resolve(ctx, operand))
+    if ctx
+        .vfs
+        .metadata(&resolve(ctx, operand))
         .map(|m| m.is_dir())
         .unwrap_or(false)
     {
@@ -218,7 +235,7 @@ pub fn resolve(ctx: &Ctx, operand: impl AsRef<Path>) -> PathBuf {
         return PathBuf::new();
     }
     if let Some(s) = p.to_str() {
-        let mapped = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, s);
+        let mapped = winux_core::path::normalize_operand(ctx.env, ctx.vfs, &ctx.cwd, s);
         // only a claimed spelling changes the resolution — and only when
         // the result stands on its own (an absolute native path, or a
         // device name Win32 resolves cwd-independently). A RELATIVE
@@ -526,7 +543,7 @@ pub(crate) fn preserve_root_refusal_lines(ctx: &Ctx, cmd: &str, operand: &str) -
 /// P8/P10/P12 cells confirm it). Pure lexical: `read_link` + normalize +
 /// the injected-namespace comparison — the link is never followed here.
 pub(crate) fn link_target_is_root(ctx: &Ctx, path: &Path) -> bool {
-    let target = match std::fs::read_link(path) {
+    let target = match ctx.vfs.read_link(path) {
         Ok(t) => t,
         Err(_) => return false,
     };

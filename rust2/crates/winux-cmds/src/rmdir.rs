@@ -65,7 +65,7 @@ pub fn rmdir_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             if let Err(kind) = remove_one(ctx, &name) {
                 if !(ignore_nonempty && kind == FailKind::NonEmpty) {
                     let path = resolve(ctx, &name);
-                    let e = fail_error(&path, kind);
+                    let e = fail_error(ctx, &path, kind);
                     let _ = writeln!(
                         io.stderr,
                         "rmdir: failed to remove {}: {}",
@@ -91,7 +91,7 @@ pub fn rmdir_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         if let Err(kind) = remove_one(ctx, &parent) {
                             if !(ignore_nonempty && kind == FailKind::NonEmpty) {
                                 let path = resolve(ctx, &parent);
-                                let e = fail_error(&path, kind);
+                                let e = fail_error(ctx, &path, kind);
                                 let _ = writeln!(
                                     io.stderr,
                                     "rmdir: failed to remove directory {}: {}",
@@ -118,11 +118,17 @@ enum FailKind {
     Other,
 }
 
-fn fail_error(path: &std::path::Path, kind: FailKind) -> std::io::Error {
+fn fail_error(ctx: &Ctx, path: &std::path::Path, kind: FailKind) -> std::io::Error {
     match kind {
-        FailKind::NotFound => std::fs::remove_dir(path).unwrap_err(),
+        // The removal is retried for its error; should the path have
+        // appeared since (a race), the ENOENT shape still stands.
+        FailKind::NotFound => ctx
+            .vfs
+            .remove_dir(path)
+            .err()
+            .unwrap_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound)),
         FailKind::NonEmpty => {
-            let _ = std::fs::remove_dir(path);
+            let _ = ctx.vfs.remove_dir(path);
             std::io::Error::from(std::io::ErrorKind::DirectoryNotEmpty)
         }
         FailKind::NotADirectory => std::io::Error::from(std::io::ErrorKind::NotADirectory),
@@ -135,13 +141,13 @@ fn remove_one(ctx: &Ctx, name: &str) -> Result<(), FailKind> {
         return Err(FailKind::NotFound);
     }
     let path = resolve(ctx, name);
-    match std::fs::symlink_metadata(&path) {
+    match ctx.vfs.symlink_metadata(&path) {
         Err(_) => Err(FailKind::NotFound),
         Ok(md) => {
             if !md.is_dir() {
                 return Err(FailKind::NotADirectory);
             }
-            match std::fs::remove_dir(&path) {
+            match ctx.vfs.remove_dir(&path) {
                 Ok(()) => Ok(()),
                 Err(e) => match e.kind() {
                     std::io::ErrorKind::NotFound => Err(FailKind::NotFound),

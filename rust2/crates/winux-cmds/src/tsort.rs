@@ -69,7 +69,7 @@ pub fn tsort_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
         Some(name) => {
             let path = resolve(ctx, name);
-            match std::fs::metadata(&path) {
+            match ctx.vfs.metadata(&path) {
                 Ok(m) if m.is_dir() => {
                     let _ = writeln!(io.stderr, "tsort: {name}: read error: Is a directory");
                     return Ok(1);
@@ -82,7 +82,7 @@ pub fn tsort_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     // GNU: error (EXIT_FAILURE, errno, "%s", quotef (file));
                     // the reason text mirrors the three errno shapes tsort
                     // can hit through its open path on this platform.
-                    let reason = if path.exists() {
+                    let reason = if ctx.vfs.exists(&path) {
                         "Permission denied"
                     } else {
                         "No such file or directory"

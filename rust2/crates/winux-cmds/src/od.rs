@@ -1446,7 +1446,9 @@ pub fn od_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         None => f.read_to_end(&mut input),
                     };
                     if read_result.is_err() {
-                        if std::fs::metadata(resolve(ctx, file))
+                        if ctx
+                            .vfs
+                            .metadata(&resolve(ctx, file))
                             .map(|m| m.is_dir())
                             .unwrap_or(false)
                         {

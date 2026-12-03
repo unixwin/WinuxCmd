@@ -27,6 +27,7 @@
 
 use std::path::Path;
 
+use crate::vfs::Vfs;
 use crate::{win32_env_get, EnvSource};
 
 // ---------------------------------------------------------------------------
@@ -653,12 +654,18 @@ pub fn shell_tree_map(env: &dyn EnvSource, normalized: &str) -> Option<String> {
 /// operand through the shell tree, applying the MSYS open order: an
 /// existing as-spelled path wins; otherwise the toolset's `X.exe` leaf
 /// resolves the bare `/usr/bin/X` spelling (`ls /usr/bin/seq`,
-/// `test -f /usr/bin/seq` when only `seq.exe` is on disk).
-pub fn shell_tree_to_native(env: &dyn EnvSource, normalized: &str) -> Option<String> {
+/// `test -f /usr/bin/seq` when only `seq.exe` is on disk). Both existence
+/// probes ask `vfs` — the filesystem the operand will be opened on.
+pub fn shell_tree_to_native(
+    env: &dyn EnvSource,
+    vfs: &dyn Vfs,
+    normalized: &str,
+) -> Option<String> {
     let mut mapped = shell_tree_map(env, normalized)?;
-    if !mapped.is_empty() && !mapped.ends_with('\\') && !imp::attributes(&mapped).is_some() {
+    if !mapped.is_empty() && !mapped.ends_with('\\') && vfs.probe_dir(Path::new(&mapped)).is_none()
+    {
         let exe = format!("{mapped}.exe");
-        if imp::attributes(&exe).is_some() {
+        if vfs.probe_dir(Path::new(&exe)).is_some() {
             mapped = exe;
         }
     }
@@ -746,11 +753,13 @@ pub fn shell_display_path(env: &dyn EnvSource, native: &str) -> String {
 /// separator rule (#1052) needs attribute probes and runs on Windows only:
 /// an operand spelled with a trailing separator that does not name a
 /// directory keeps the separator so the OS rejects the open/create instead
-/// of silently operating on the regular file.
+/// of silently operating on the regular file. Every probe asks `vfs`
+/// (#1900), so an operand resolved for a diskless run never stats the
+/// host.
 ///
 /// Relative and already-native operands pass through unchanged (identity),
 /// so callers can detect a claimed spelling by comparing with the input.
-pub fn normalize_operand(env: &dyn EnvSource, cwd: &Path, path: &str) -> String {
+pub fn normalize_operand(env: &dyn EnvSource, vfs: &dyn Vfs, cwd: &Path, path: &str) -> String {
     if let Some(dev) = resolve_pseudo_device(path) {
         return dev.to_string();
     }
@@ -772,11 +781,11 @@ pub fn normalize_operand(env: &dyn EnvSource, cwd: &Path, path: &str) -> String 
     // operand is a shell-namespace spelling; resolve it through the shell
     // tree exactly like rubash's shell_path_to_windows.
     if !normalized.is_empty() && is_separator(normalized.as_bytes()[0]) {
-        if let Some(mapped) = shell_tree_to_native(env, &normalized) {
+        if let Some(mapped) = shell_tree_to_native(env, vfs, &normalized) {
             normalized = mapped;
         }
     }
-    if had_trailing && imp::trailing_not_directory(cwd, &normalized) {
+    if had_trailing && imp::trailing_not_directory(vfs, cwd, &normalized) {
         normalized.push('\\');
     }
     normalized
@@ -791,7 +800,7 @@ pub fn normalize_operand(env: &dyn EnvSource, cwd: &Path, path: &str) -> String 
 /// C++ resolver leaves /dev/* to the shell-tree decline so realpath
 /// /dev/null stays spelled "/dev/null" instead of naming the Windows
 /// device.
-pub fn prepare_operand(env: &dyn EnvSource, operand: &str) -> String {
+pub fn prepare_operand(env: &dyn EnvSource, vfs: &dyn Vfs, operand: &str) -> String {
     let stripped = strip_trailing_separators(operand).to_string();
     let prefix_folded = fold_posix_drive_prefix(&stripped).unwrap_or_else(|| stripped.clone());
     if let Some(folded) = fold_drive_dialect(&prefix_folded) {
@@ -800,7 +809,7 @@ pub fn prepare_operand(env: &dyn EnvSource, operand: &str) -> String {
     if let Some(carrier) = fold_carrier_colons(&prefix_folded) {
         return carrier;
     }
-    if let Some(mapped) = shell_tree_to_native(env, &prefix_folded) {
+    if let Some(mapped) = shell_tree_to_native(env, vfs, &prefix_folded) {
         return mapped;
     }
     operand.to_string()
@@ -907,8 +916,9 @@ pub mod imp {
     /// directory. Missing targets keep the separator too (ENOENT) —
     /// resolve_pseudo_device spellings never carry the rule (a device is
     /// never spelled "NUL/"). Relative probes anchor against `cwd` (the
-    /// injected working directory, never the process cwd).
-    pub fn trailing_not_directory(cwd: &Path, normalized: &str) -> bool {
+    /// injected working directory, never the process cwd), and the probe
+    /// itself asks `vfs` (on the host: the [`attributes`] probe above).
+    pub fn trailing_not_directory(vfs: &dyn Vfs, cwd: &Path, normalized: &str) -> bool {
         if is_dos_device_name(normalized) {
             return false;
         }
@@ -928,7 +938,7 @@ pub mod imp {
         } else {
             normalized.to_string()
         };
-        !attributes_are_directory(attributes(&probe))
+        !vfs.probe_dir(Path::new(&probe)).unwrap_or(false)
     }
 }
 
@@ -948,7 +958,7 @@ pub mod imp {
         false
     }
 
-    pub fn trailing_not_directory(_cwd: &Path, _normalized: &str) -> bool {
+    pub fn trailing_not_directory(_vfs: &dyn Vfs, _cwd: &Path, _normalized: &str) -> bool {
         false
     }
 
@@ -964,6 +974,7 @@ pub mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vfs::HOST_VFS;
     use crate::MapEnv;
 
     fn env(vars: &[(&str, &str)]) -> MapEnv {
@@ -1434,25 +1445,29 @@ mod tests {
     #[test]
     fn prepare_operand_chain() {
         let e = env(&[("WINUXSH_ROOT", r"D:\shellroot"), ("TMPDIR", r"C:\t")]);
+        let fs = &HOST_VFS;
         // devices stay literal (the canonicalize resolver leaves /dev/* to
         // the shell-tree decline; C++ canonicalize_path_w)
-        assert_eq!(prepare_operand(&e, "/dev/null"), "/dev/null");
-        assert_eq!(prepare_operand(&e, "nul"), "nul");
+        assert_eq!(prepare_operand(&e, fs, "/dev/null"), "/dev/null");
+        assert_eq!(prepare_operand(&e, fs, "nul"), "nul");
         // drive dialect
-        assert_eq!(prepare_operand(&e, "/e/Data"), r"E:\Data");
+        assert_eq!(prepare_operand(&e, fs, "/e/Data"), r"E:\Data");
         // cygdrive prefix
-        assert_eq!(prepare_operand(&e, "/cygdrive/e/f"), r"E:\f");
+        assert_eq!(prepare_operand(&e, fs, "/cygdrive/e/f"), r"E:\f");
         // shell tree
         assert_eq!(
-            prepare_operand(&e, "/etc/passwd"),
+            prepare_operand(&e, fs, "/etc/passwd"),
             r"D:\shellroot\etc\passwd"
         );
-        assert_eq!(prepare_operand(&e, "/tmp/x"), r"C:\t\x");
-        assert_eq!(prepare_operand(&e, "/"), r"D:\shellroot");
+        assert_eq!(prepare_operand(&e, fs, "/tmp/x"), r"C:\t\x");
+        assert_eq!(prepare_operand(&e, fs, "/"), r"D:\shellroot");
         // relative/native identity
-        assert_eq!(prepare_operand(&e, "rel/file"), "rel/file");
-        assert_eq!(prepare_operand(&e, "a/b/"), "a/b/");
-        assert_eq!(prepare_operand(&e, r"C:\native\path"), r"C:\native\path");
+        assert_eq!(prepare_operand(&e, fs, "rel/file"), "rel/file");
+        assert_eq!(prepare_operand(&e, fs, "a/b/"), "a/b/");
+        assert_eq!(
+            prepare_operand(&e, fs, r"C:\native\path"),
+            r"C:\native\path"
+        );
     }
 
     #[cfg(windows)]
@@ -1469,12 +1484,63 @@ mod tests {
         let cwd = dir.clone();
         let reg = dir.join("reg").to_string_lossy().into_owned();
         let adir = dir.join("adir").to_string_lossy().into_owned();
+        let fs = &HOST_VFS;
         assert_eq!(
-            normalize_operand(&e, &cwd, &format!("{reg}/")),
+            normalize_operand(&e, fs, &cwd, &format!("{reg}/")),
             format!("{reg}\\")
         );
-        assert_eq!(normalize_operand(&e, &cwd, &format!("{adir}/")), adir);
-        assert_eq!(normalize_operand(&e, &cwd, &reg), reg);
+        assert_eq!(normalize_operand(&e, fs, &cwd, &format!("{adir}/")), adir);
+        assert_eq!(normalize_operand(&e, fs, &cwd, &reg), reg);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn normalize_trailing_separator_rule_probes_the_given_vfs() {
+        // #1900: the same rule against an in-memory tree whose paths do
+        // not exist on the host — the probe must ask the VFS, never the
+        // disk (a host probe would see nothing and keep every separator).
+        use crate::vfs::{MemVfs, Vfs};
+        let fs = MemVfs::new();
+        let cwd = std::path::PathBuf::from(r"Q:\winux-memvfs\path-trailing");
+        fs.create_dir_all(&cwd.join("adir")).unwrap();
+        fs.write(&cwd.join("reg"), b"x").unwrap();
+        let e = env(&[]);
+        let reg = cwd.join("reg").to_string_lossy().into_owned();
+        let adir = cwd.join("adir").to_string_lossy().into_owned();
+        assert_eq!(
+            normalize_operand(&e, &fs, &cwd, &format!("{reg}/")),
+            format!("{reg}\\")
+        );
+        assert_eq!(normalize_operand(&e, &fs, &cwd, &format!("{adir}/")), adir);
+        // a relative spelling anchors at the injected cwd
+        assert_eq!(normalize_operand(&e, &fs, &cwd, "adir/"), "adir");
+        assert_eq!(normalize_operand(&e, &fs, &cwd, "missing/"), "missing\\");
+    }
+
+    #[test]
+    fn shell_tree_exe_retry_probes_the_given_vfs() {
+        // #1900: the .exe leaf retry asks the filesystem the operand will
+        // be opened on — here an in-memory shell tree.
+        use crate::vfs::{MemVfs, Vfs};
+        let fs = MemVfs::new();
+        let root = r"Q:\winux-memvfs\shellroot";
+        let bin = std::path::PathBuf::from(format!(r"{root}\usr\bin"));
+        fs.create_dir_all(&bin).unwrap();
+        fs.write(&bin.join("seq.exe"), b"x").unwrap();
+        fs.write(&bin.join("awk"), b"x").unwrap();
+        let e = env(&[("WINUXSH_ROOT", root)]);
+        assert_eq!(
+            shell_tree_to_native(&e, &fs, "/usr/bin/seq").as_deref(),
+            Some(format!(r"{root}\usr\bin\seq.exe").as_str())
+        );
+        assert_eq!(
+            shell_tree_to_native(&e, &fs, "/usr/bin/awk").as_deref(),
+            Some(format!(r"{root}\usr\bin\awk").as_str())
+        );
+        assert_eq!(
+            shell_tree_to_native(&e, &fs, "/usr/bin/nothing").as_deref(),
+            Some(format!(r"{root}\usr\bin\nothing").as_str())
+        );
     }
 
     #[cfg(windows)]
@@ -1490,17 +1556,18 @@ mod tests {
         std::fs::write(bin.join("awk"), "x").unwrap();
         let mut e = env(&[]);
         e.set("WINUXSH_ROOT", root.to_string_lossy().as_ref());
+        let fs = &HOST_VFS;
         assert_eq!(
-            shell_tree_to_native(&e, "/usr/bin/seq").as_deref(),
+            shell_tree_to_native(&e, fs, "/usr/bin/seq").as_deref(),
             Some(bin.join("seq.exe").to_string_lossy().as_ref())
         );
         assert_eq!(
-            shell_tree_to_native(&e, "/usr/bin/awk").as_deref(),
+            shell_tree_to_native(&e, fs, "/usr/bin/awk").as_deref(),
             Some(bin.join("awk").to_string_lossy().as_ref())
         );
         // a missing leaf with no .exe sibling keeps the shell-tree spelling
         assert_eq!(
-            shell_tree_to_native(&e, "/usr/bin/nothing").as_deref(),
+            shell_tree_to_native(&e, fs, "/usr/bin/nothing").as_deref(),
             Some(bin.join("nothing").to_string_lossy().as_ref())
         );
     }

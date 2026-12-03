@@ -495,7 +495,8 @@ impl<'a, 'b, 'c> Copier<'a, 'b, 'c> {
                 self.fail(&m);
                 return false;
             }
-            let target = winux_core::path::normalize_operand(self.ctx.env, &self.ctx.cwd, src);
+            let target =
+                winux_core::path::normalize_operand(self.ctx.env, self.ctx.vfs, &self.ctx.cwd, src);
             let is_dir = self.meta(src, true).map(|m| m.is_dir()).unwrap_or(false);
             if let Err(e) = winfs::create_symlink(&self.api(dst), &target, is_dir) {
                 let m = tr!(

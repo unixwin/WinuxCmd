@@ -755,7 +755,9 @@ pub fn head_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             match crate::fsutil::open_read_operand(ctx, file) {
                 Ok(r) => reader = Some(r),
                 Err(e) => {
-                    if std::fs::metadata(resolve(ctx, file))
+                    if ctx
+                        .vfs
+                        .metadata(&resolve(ctx, file))
                         .map(|m| m.is_dir())
                         .unwrap_or(false)
                     {
@@ -805,7 +807,9 @@ pub fn head_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 // above also probes metadata). Any other reason is GNU's
                 // strerror text.
                 let reason = if file != "-"
-                    && std::fs::metadata(resolve(ctx, file))
+                    && ctx
+                        .vfs
+                        .metadata(&resolve(ctx, file))
                         .map(|m| m.is_dir())
                         .unwrap_or(false)
                 {

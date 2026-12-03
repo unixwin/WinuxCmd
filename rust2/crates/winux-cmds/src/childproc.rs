@@ -387,7 +387,7 @@ fn scan_namespace(name: &str, ctx: &Ctx, fallback: &mut ChildResolve) -> Option<
     if !is_posix_rooted(name) {
         return None;
     }
-    let mapped = shell_tree_to_native(ctx.env, name)?;
+    let mapped = shell_tree_to_native(ctx.env, ctx.vfs, name)?;
     if mapped.is_empty() {
         return None;
     }

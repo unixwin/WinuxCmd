@@ -1316,7 +1316,8 @@ pub fn df_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             // the shell-namespace boundary (#1488): a POSIX spelling
             // (/tmp/x, /mnt/d/x, ...) names its native path; the file
             // column keeps the operand text like GNU's get_point.
-            let name = match winux_core::path::normalize_operand(ctx.env, &ctx.cwd, &name) {
+            let name = match winux_core::path::normalize_operand(ctx.env, ctx.vfs, &ctx.cwd, &name)
+            {
                 m if m != name
                     && (Path::new(&m).is_absolute()
                         || winux_core::path::resolve_pseudo_device(&m).is_some()) =>

@@ -12,11 +12,19 @@
 //! (even ones containing '.') never match it. Patterns may carry
 //! wildcards in intermediate segments (`d[12]\*.txt`), which recurse
 //! per directory level.
+//!
+//! Existence probes and directory scans go through `ctx.vfs` (#1900): a
+//! pattern expands over the filesystem the command runs on.
 
 use std::path::Path;
 
 use crate::fs_win;
 use winux_core::Ctx;
+
+/// `Path::exists` on the context's filesystem.
+fn exists(ctx: &Ctx, api_path: &str) -> bool {
+    ctx.vfs.exists(Path::new(api_path))
+}
 
 pub fn contains_wildcard(s: &str) -> bool {
     s.contains('*') || s.contains('?') || s.contains('[')
@@ -148,7 +156,7 @@ fn expand_segment(ctx: &Ctx, disp: &str, segs: &[&str], out: &mut Vec<String>) {
     if !contains_wildcard(seg) {
         let child = join_display(disp, seg);
         if last {
-            if Path::new(&fs_win::api_path(ctx, &child)).exists() {
+            if exists(ctx, &fs_win::api_path(ctx, &child)) {
                 out.push(child);
             }
         } else {
@@ -161,7 +169,7 @@ fn expand_segment(ctx: &Ctx, disp: &str, segs: &[&str], out: &mut Vec<String>) {
     } else {
         std::path::PathBuf::from(fs_win::api_path(ctx, disp))
     };
-    let Ok(entries) = std::fs::read_dir(&fsdir) else {
+    let Ok(entries) = ctx.vfs.read_dir(&fsdir) else {
         return;
     };
     for entry in entries.flatten() {
@@ -189,7 +197,7 @@ pub fn glob_expand_in(ctx: &Ctx, pattern: &str) -> Option<Vec<String>> {
         return None;
     }
     let has_class = pattern.contains('[');
-    if !has_class && std::path::Path::new(&fs_win::api_path(ctx, pattern)).exists() {
+    if !has_class && exists(ctx, &fs_win::api_path(ctx, pattern)) {
         return None; // literal path wins
     }
     let (root, rest) = split_glob_root(pattern);

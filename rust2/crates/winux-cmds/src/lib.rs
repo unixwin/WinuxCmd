@@ -4,6 +4,15 @@
 //! -> CmdResult` — explicit IO handles, explicit env/cwd, no process
 //! globals, status code returned instead of exit(). `dispatch` is the
 //! registry both the CLI driver and the cdylib ABI use.
+//!
+//! Filesystem access goes through `ctx.vfs` (#1900) in the operand layer
+//! (`fsutil`, `glob`, `fs_win::file_meta`) and in the commands migrated so
+//! far — `cat`, `head`, `tac`, `rev`, `cut`, `fold`, `fmt`, `paste`, `od`,
+//! `sum`, `cksum`, the `*sum` digest family, `base64`/`base32`, `expand`,
+//! `unexpand`, `join`, `tsort`, `uniq`, `sort`, `tee`, `mkdir`, `rmdir`
+//! and `test`/`[` — which therefore run diskless on a `MemVfs`
+//! (`diskless_tests`). The rest still reach the host directly, so a
+//! non-host VFS sandboxes only that migrated set.
 
 pub mod arch;
 pub mod argopt;
@@ -106,6 +115,9 @@ pub mod who;
 pub mod whoami;
 pub mod winsys;
 pub mod xargs;
+
+#[cfg(test)]
+mod diskless_tests;
 
 use std::ffi::OsString;
 

@@ -354,7 +354,7 @@ pub mod imp {
         if let Some(dev) = winux_core::path::resolve_pseudo_device(operand) {
             return dev.to_string();
         }
-        let operand = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, operand);
+        let operand = winux_core::path::normalize_operand(ctx.env, ctx.vfs, &ctx.cwd, operand);
         let p = if Path::new(&operand).is_absolute() {
             std::path::PathBuf::from(&operand)
         } else {
@@ -615,7 +615,7 @@ pub mod imp {
     /// "/d/x") and the shell tree fold through the shared operand layer,
     /// everything else is relative to the link (#1652).
     pub fn resolve_symlink_target(ctx: &Ctx, link_api_path: &str, target: &str) -> String {
-        let folded = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, target);
+        let folded = winux_core::path::normalize_operand(ctx.env, ctx.vfs, &ctx.cwd, target);
         if Path::new(&folded).is_absolute() {
             return folded;
         }
@@ -1182,7 +1182,8 @@ pub mod imp {
         // path into the reparse point (#1609). The LINK operand keeps
         // api_path.
         let t = wide(
-            &winux_core::path::normalize_operand(ctx.env, &ctx.cwd, target).replace('/', "\\"),
+            &winux_core::path::normalize_operand(ctx.env, ctx.vfs, &ctx.cwd, target)
+                .replace('/', "\\"),
         );
         let l = wide(&api_path(ctx, link));
         let mut flags = if dir {
@@ -1348,7 +1349,7 @@ pub mod imp {
         None
     }
     pub fn resolve_symlink_target(ctx: &Ctx, link_api_path: &str, target: &str) -> String {
-        let folded = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, target);
+        let folded = winux_core::path::normalize_operand(ctx.env, ctx.vfs, &ctx.cwd, target);
         if std::path::Path::new(&folded).is_absolute() {
             return folded;
         }
@@ -1402,7 +1403,7 @@ pub mod imp {
         if operand.is_empty() {
             return String::new();
         }
-        let mapped = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, operand);
+        let mapped = winux_core::path::normalize_operand(ctx.env, ctx.vfs, &ctx.cwd, operand);
         if Path::new(&mapped).is_absolute() {
             mapped
         } else {
@@ -1412,6 +1413,78 @@ pub mod imp {
 }
 
 pub use imp::*;
+
+/// Metadata snapshot of an operand through the context's filesystem —
+/// the one operand boundary the stat family and the failed-open
+/// translation (`fsutil::failed_open_is_directory`) share. On the host
+/// this is the full Windows value model ([`imp::file_meta`]); any other
+/// [`winux_core::vfs::Vfs`] (#1900) feeds the same snapshot from its
+/// portable metadata: the type bits, size, read-only flag and times it
+/// knows, one link, no volume/file identity, no devices beyond the
+/// in-process synthesized ones. Errors keep the Win32 code shape
+/// ([`win32_reason`] renders them).
+pub fn file_meta(ctx: &Ctx, operand: &str, lstat: bool) -> Result<FileMeta, u32> {
+    if ctx.vfs.is_host() {
+        return imp::file_meta(ctx, operand, lstat);
+    }
+    if winux_core::path::synthesized_device(operand).is_some() {
+        return Ok(FileMeta {
+            links: 1,
+            character_device: true,
+            ..FileMeta::default()
+        });
+    }
+    let path = crate::fsutil::resolve(ctx, operand);
+    let m = if lstat {
+        ctx.vfs.symlink_metadata(&path)
+    } else {
+        ctx.vfs.metadata(&path)
+    }
+    .map_err(|e| win32_code(&e))?;
+    let time = |t: std::io::Result<std::time::SystemTime>| t.map(file_time).unwrap_or_default();
+    let mtime = time(m.modified());
+    Ok(FileMeta {
+        is_symlink: m.is_symlink(),
+        is_dir: m.is_dir(),
+        size: m.len(),
+        links: 1,
+        atime: time(m.accessed()),
+        mtime,
+        ctime: mtime,
+        btime: time(m.created()),
+        read_only: m.readonly(),
+        ..FileMeta::default()
+    })
+}
+
+/// FILETIME of a portable timestamp (pre-1970 instants included).
+fn file_time(t: std::time::SystemTime) -> FileTime {
+    match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => FileTime::from_epoch(d.as_secs() as i64, d.subsec_nanos()),
+        Err(before) => {
+            let d = before.duration();
+            let (secs, nanos) = if d.subsec_nanos() == 0 {
+                (-(d.as_secs() as i64), 0)
+            } else {
+                (-(d.as_secs() as i64) - 1, 1_000_000_000 - d.subsec_nanos())
+            };
+            FileTime::from_epoch(secs, nanos)
+        }
+    }
+}
+
+/// The Win32 error code a portable io error stands for, so non-host
+/// metadata failures read exactly like the host's ([`win32_reason`]).
+fn win32_code(e: &std::io::Error) -> u32 {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::NotFound => 2,         // ERROR_FILE_NOT_FOUND
+        ErrorKind::PermissionDenied => 5, // ERROR_ACCESS_DENIED
+        ErrorKind::AlreadyExists => 183,  // ERROR_ALREADY_EXISTS
+        ErrorKind::NotADirectory => 267,  // ERROR_DIRECTORY
+        _ => 87,                          // ERROR_INVALID_PARAMETER
+    }
+}
 
 /// Bare-name `.exe` transparency for the stat family (unixwin/WinuxCmd#1572):
 /// `file_meta` on an extensionless operand that does not exist retries with

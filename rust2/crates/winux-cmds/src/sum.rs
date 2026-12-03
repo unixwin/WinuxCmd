@@ -146,7 +146,9 @@ pub fn sum_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 Ok(mut f) => {
                     let mut buf = Vec::new();
                     if f.read_to_end(&mut buf).is_err() {
-                        let reason = if std::fs::metadata(resolve(ctx, file))
+                        let reason = if ctx
+                            .vfs
+                            .metadata(&resolve(ctx, file))
                             .map(|m| m.is_dir())
                             .unwrap_or(false)
                         {

@@ -44,6 +44,8 @@
 
 use std::path::Path;
 
+use winux_core::vfs::{Vfs, HOST_VFS};
+
 pub const EXEC_EXTS: [&str; 4] = ["exe", "bat", "cmd", "com"];
 
 pub const SUID: u32 = 0o4000;
@@ -381,26 +383,16 @@ fn is_regular_or_any_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Persist the owner-write mapping: `readonly` true iff the owner-write bit
-/// is absent. Shared by both persistence flavors.
-fn set_readonly(path: &Path, readonly: bool) -> std::io::Result<()> {
-    let md = std::fs::symlink_metadata(path)?;
-    let mut perms = md.permissions();
-    if perms.readonly() != readonly {
-        perms.set_readonly(readonly);
-        std::fs::set_permissions(path, perms)?;
-    }
-    Ok(())
-}
-
 /// Windows-subset persistence: owner-write bit drives the read-only
 /// attribute on files (drvfs mapping); directories are left untouched
 /// (Windows ignores read-only on dirs). Special and execute bits have no
 /// NTFS representation and are not persisted.
 /// Returns Ok(()) even when NTFS cannot represent the change; Err on fs error.
+/// (chmod's path: not migrated onto `ctx.vfs` yet, so it names the host
+/// filesystem explicitly.)
 pub fn apply_mode(path: &Path, bits: u32) -> std::io::Result<()> {
     if is_regular_or_any_file(path) {
-        set_readonly(path, bits & 0o200 == 0)?;
+        HOST_VFS.set_readonly(path, bits & 0o200 == 0)?;
     }
     Ok(())
 }
@@ -414,9 +406,10 @@ pub fn apply_mode(path: &Path, bits: u32) -> std::io::Result<()> {
 /// after the raw mkdir. The Windows representation of an owner-unwritable
 /// directory is FILE_ATTRIBUTE_READONLY (it gates directory deletion), so
 /// `mkdir -m 555 d` must land the attribute on `d`, exactly like the
-/// pre-wiring C++ pilot did (apply_directory_mode, 3a8e0f9f).
-pub fn apply_mode_dir(path: &Path, bits: u32) -> std::io::Result<()> {
-    set_readonly(path, bits & 0o200 == 0)
+/// pre-wiring C++ pilot did (apply_directory_mode, 3a8e0f9f). The flag is
+/// persisted through `vfs` (the context's filesystem, #1900).
+pub fn apply_mode_dir(vfs: &dyn Vfs, path: &Path, bits: u32) -> std::io::Result<()> {
+    vfs.set_readonly(path, bits & 0o200 == 0)
 }
 
 /// Apply a mode spec (octal or symbolic) against a path's current mode.

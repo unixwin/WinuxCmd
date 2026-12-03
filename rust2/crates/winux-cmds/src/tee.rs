@@ -83,24 +83,33 @@ fn tee_files(
     });
     let mut ok = true;
     for name in files {
-        // the one operand boundary (fs_win::api_path): devices resolve
-        // verbatim (tee > NUL discards), POSIX spellings map through the
-        // shell tree (#1488); the reported name keeps the operand text
-        let path = crate::fs_win::api_path(ctx, name);
         // #1038 fifo bridge: a `!<fifo>` marker operand is a named pipe
         // behind an on-disk file — GNU tee opens it O_WRONLY (blocking
         // until a reader arrives, create/truncate never apply) through the
         // rendezvous, NOT through the plain open below, which would clobber
         // the marker and strand every POSIX-blocking reader (the wave3a CI
         // regression; the mkfifo/head rendezvous pins spawn `tee <fifo>` as
-        // the writer). Mirrors 1.x create_binary_file's marker branch.
-        let opened: std::io::Result<Box<dyn Write>> = if crate::fs_win::is_winux_fifo_path(&path) {
-            crate::fs_win::open_fifo_write(&path).map(|f| Box::new(f) as Box<dyn Write>)
+        // the writer). Mirrors 1.x create_binary_file's marker branch. The
+        // bridge is a host object, so only the host filesystem has one; the
+        // probe goes through the one operand boundary (fs_win::api_path):
+        // devices resolve verbatim (tee > NUL discards), POSIX spellings
+        // map through the shell tree (#1488); the reported name keeps the
+        // operand text.
+        let fifo = if ctx.vfs.is_host() {
+            let path = crate::fs_win::api_path(ctx, name);
+            crate::fs_win::is_winux_fifo_path(&path).then_some(path)
         } else {
+            None
+        };
+        let opened: std::io::Result<Box<dyn Write>> = match fifo {
+            Some(path) => {
+                crate::fs_win::open_fifo_write(&path).map(|f| Box::new(f) as Box<dyn Write>)
+            }
             // niubash#993 §5: open_write_operand also answers the
             // synthesized devices — /dev/{zero,random,urandom} discard
-            // like NUL, /dev/full reports ENOSPC.
-            crate::fsutil::open_write_operand(ctx, name, append)
+            // like NUL, /dev/full reports ENOSPC — and opens everything
+            // else through ctx.vfs.
+            None => crate::fsutil::open_write_operand(ctx, name, append),
         };
         match opened {
             Ok(f) => dests.push(Dest {

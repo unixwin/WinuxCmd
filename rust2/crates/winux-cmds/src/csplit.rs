@@ -672,7 +672,7 @@ pub fn csplit_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // GNU has no dialect, but §6 keeps this Windows subset working in 2.0;
     // without the fold, Path::join treated `/d/...` as cwd-relative.
     let prefix = {
-        let mapped = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, &raw_prefix);
+        let mapped = winux_core::path::normalize_operand(ctx.env, ctx.vfs, &ctx.cwd, &raw_prefix);
         if mapped != raw_prefix && std::path::Path::new(&mapped).is_absolute() {
             mapped
         } else {

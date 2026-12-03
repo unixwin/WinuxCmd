@@ -655,7 +655,7 @@ fn read_input(ctx: &Ctx, io: &mut Io, input: &str) -> Result<Vec<u8>, String> {
         return Ok(buf);
     }
     let native = resolve(ctx, input);
-    let meta = std::fs::metadata(&native);
+    let meta = ctx.vfs.metadata(&native);
     if meta.as_ref().is_ok_and(|m| m.is_dir()) {
         return Err("Is a directory".to_string());
     }

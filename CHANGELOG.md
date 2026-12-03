@@ -6,6 +6,10 @@ repository release tags.
 
 ## [Unreleased]
 
+### Added
+
+- **rust2 filesystem seam for diskless execution (#1900)**: `winux_core::Ctx` carries a `vfs: &dyn Vfs`. The default `HostVfs` is a zero-sized `std::fs` forwarder, so host behavior is unchanged; the in-memory `MemVfs` runs commands in-process without touching the disk. The operand layer (`fsutil`, `glob`, the shell-namespace dialect probes) and `cat`, `head`, `tac`, `rev`, `cut`, `fold`, `fmt`, `paste`, `od`, `sum`, `cksum`, the `*sum` digest family, `base64`/`base32`, `expand`, `unexpand`, `join`, `tsort`, `uniq`, `sort`, `tee`, `mkdir`, `rmdir` and `test`/`[` now go through it; the remaining commands migrate incrementally.
+
 ## [1.2.4] - 2026-12-02
 
 ### Added

@@ -1796,7 +1796,9 @@ mod family {
 /// fails outright, so recover GNU's "Is a directory" via a metadata check
 /// (same approach as the print path above).
 fn target_open_reason(e: &std::io::Error, name: &str, ctx: &Ctx) -> String {
-    let is_dir = std::fs::metadata(resolve(ctx, name))
+    let is_dir = ctx
+        .vfs
+        .metadata(&resolve(ctx, name))
         .map(|m| m.is_dir())
         .unwrap_or(false);
     if is_dir {
@@ -1865,7 +1867,9 @@ fn check_file(
                 // byte-identical on WSL 9.4 + MSYS). Windows-native opens
                 // fail outright, so recover the read-error shape via a
                 // metadata check like target_open_reason does.
-                let is_dir = std::fs::metadata(resolve(ctx, operand))
+                let is_dir = ctx
+                    .vfs
+                    .metadata(&resolve(ctx, operand))
                     .map(|m| m.is_dir())
                     .unwrap_or(false);
                 let reason = if is_dir {
@@ -1940,7 +1944,7 @@ fn check_file(
                     let mut buf = Vec::new();
                     std::io::copy(&mut io.stdin, &mut buf).map(|_| buf)
                 } else {
-                    std::fs::read(resolve(ctx, &name))
+                    ctx.vfs.read(&resolve(ctx, &name))
                 };
                 match read {
                     // --ignore-missing: ENOENT targets are skipped silently

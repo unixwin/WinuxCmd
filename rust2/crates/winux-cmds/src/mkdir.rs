@@ -136,10 +136,10 @@ fn create_one(
     io: &mut Io,
 ) -> Result<(), ()> {
     let path = resolve(ctx, fs_name);
-    match std::fs::create_dir(&path) {
+    match ctx.vfs.create_dir(&path) {
         Ok(()) => {
             if let Some(m) = mode {
-                let _ = modemap::apply_mode_dir(&path, m);
+                let _ = modemap::apply_mode_dir(ctx.vfs, &path, m);
             }
             if verbose {
                 verbose_created(io, shown);
@@ -237,7 +237,7 @@ fn create_parents(
             root = parent;
         }
         fs_comps.reverse();
-        return create_parents_walk(root, fs_comps, &shown, mode, verbose, io);
+        return create_parents_walk(ctx, root, fs_comps, &shown, mode, verbose, io);
     }
     let fs_comps: Vec<String> = split_slashes(fs_name)
         .into_iter()
@@ -248,10 +248,11 @@ fn create_parents(
     } else {
         ctx.cwd.clone()
     };
-    create_parents_walk(acc, fs_comps, &shown, mode, verbose, io)
+    create_parents_walk(ctx, acc, fs_comps, &shown, mode, verbose, io)
 }
 
 fn create_parents_walk(
+    ctx: &Ctx,
     root: PathBuf,
     fs_comps: Vec<String>,
     shown_prefixes: &[String],
@@ -273,7 +274,7 @@ fn create_parents_walk(
         acc = acc.join(comp);
         let shown_end = (i + offset).min(shown_prefixes.len().saturating_sub(1));
         let shown = shown_prefixes[shown_end].as_str();
-        match std::fs::symlink_metadata(&acc) {
+        match ctx.vfs.symlink_metadata(&acc) {
             Ok(md) => {
                 if md.is_dir() {
                     continue; // existing dir: silent, not "created"
@@ -282,7 +283,7 @@ fn create_parents_walk(
                 report_error(io, shown, &err);
                 return Err(());
             }
-            Err(_) => match std::fs::create_dir(&acc) {
+            Err(_) => match ctx.vfs.create_dir(&acc) {
                 Ok(()) => {
                     // [GNU] mkdir -p -m MODE applies MODE to the leaf only;
                     // ancestors get the default mode (mkdir.c make_ancestor:
@@ -290,7 +291,7 @@ fn create_parents_walk(
                     // umask & ~(S_IWUSR | S_IXUSR), never options.mode).
                     if i + 1 == fs_comps.len() {
                         if let Some(m) = mode {
-                            let _ = modemap::apply_mode_dir(&acc, m);
+                            let _ = modemap::apply_mode_dir(ctx.vfs, &acc, m);
                         }
                     }
                     if verbose {

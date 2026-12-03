@@ -45,6 +45,9 @@ pub fn run(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult;
   env: &dyn EnvSource }`. `EnvSource::get` is exact-name (Windows process
   env lookup is case-insensitive; GNU `printenv gfoo` must not find `GFoo`,
   so the driver's `ProcessEnv` scans the block with exact comparison).
+* **The filesystem is explicit.** `Ctx.vfs: &dyn Vfs` is the filesystem a
+  migrated command operates on — the host by default, an in-memory tree
+  for diskless runs (see *Filesystem seam* below).
 * **No process-global mutable state.** No statics, no thread-locals, no
   CRT fd assumptions. Everything a command needs arrives via arguments.
 * **No `exit()`.** The function returns `Ok(status)` (`0` success, `1`
@@ -56,6 +59,61 @@ pub fn run(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult;
   foreign host. The ABI (`winuxcmd_run`) passes argv/envp/cwd as C strings
   and stdin/stdout/stderr as explicit byte buffers (`CBuf`, freed by
   `winuxcmd_free_buf`) — no environment stdio crosses the boundary.
+
+### Filesystem seam (VFS, #1900)
+
+`winux_core::vfs` puts the filesystem behind the same injection tier as
+`Io` and `EnvSource`, so a command can run in-process against a sandboxed
+namespace on any platform:
+
+* **`Vfs`** — an object-safe trait with the POSIX-shaped operations the
+  migrated commands use: `open` (`OpenOptions` with std's semantics and
+  validation; the handle is a `Box<dyn VfsFile>` = `Read + Write + Seek`
+  plus `metadata`/`set_len`), `metadata`/`symlink_metadata`, `read_dir`,
+  `read_link`, `canonicalize`, `create_dir`, `remove_file`, `remove_dir`,
+  `rename`, `set_readonly`, and provided `read`/`write`/`exists`/
+  `create_dir_all`. Errors are `io::Error`s whose `ErrorKind` carries the
+  POSIX meaning the commands turn into GNU strerror text. Required methods
+  have no host default: an implementation that misses one fails to
+  compile instead of falling through to the disk.
+* **`HostVfs`** (`HOST_VFS`, the default of every `Ctx` constructor) — a
+  zero-sized forwarder, one `std::fs` call per method: no allocation, no
+  lock, no path rewriting, no extra syscall; an opened file is the boxed
+  `std::fs::File` the operand helpers already boxed. The ABI, the driver
+  and every existing caller keep host behavior byte-for-byte without a
+  code change.
+* **`MemVfs`** — an in-memory tree (files as shared inodes, directories,
+  symlinks; `Send + Sync`) with POSIX semantics over both separator
+  spellings, drive/UNC/`/` roots and the `\\?\` literal prefix the operand
+  boundary emits (full rule list in its doc comment).
+  `test_support::MemCtx` binds one to a cwd that never exists on disk, so
+  a command reaching past `ctx.vfs` fails loudly and `host_untouched()`
+  proves nothing landed on the host.
+
+Layering: the VFS sits below operand resolution. `fsutil::resolve` and
+`fs_win::api_path` still apply the shell-namespace dialect, and the
+dialect's own attribute probes (the #1052 trailing-separator rule, the
+`.exe` leaf retry) ask `Vfs::probe_dir` — the host keeps its exact
+`GetFileAttributesW` probe there. Host-only objects (the #1038 named-pipe
+FIFO bridge, DOS devices, the `fs_win` Windows value model) sit behind
+`Vfs::is_host()`; off the host they do not exist, while the in-process
+`/dev/{zero,random,urandom,full}` devices work everywhere.
+`fs_win::file_meta` feeds its snapshot from the VFS when it is not the
+host. A context derived for a child invocation keeps the filesystem
+(`Ctx::with_cwd`).
+
+Migrated so far (every filesystem touch goes through `ctx.vfs`): the
+operand layer (`fsutil` open/read/write/reason helpers, `glob`), `cat`,
+`head`, `tac`, `rev`, `cut`, `fold`, `fmt`, `paste`, `od`, `sum`, `cksum`,
+the `*sum` digest family, `base64`/`base32`, `expand`, `unexpand`, `join`,
+`tsort`, `uniq`, `sort`, `tee`, `mkdir`, `rmdir`, `test`/`[`.
+`winux-cmds/src/diskless_tests.rs` runs them end to end on a `MemCtx`.
+The remaining commands still reach the host directly, so until they
+migrate a non-host VFS sandboxes only this set; the open items are the
+rest of the command set (`ls`, `stat`, `cp`, `mv`, `rm`, `ln`, `touch`,
+`tail`, `grep -r`, `sed -i`, ...), the temp-namespace probe in
+`path::tmp_base`, an in-process null device for `/dev/null` operands, and
+refusing child-process spawns under a non-host VFS.
 
 ### Why these 15 (wave1)
 

@@ -193,11 +193,7 @@ fn confirm(run: &mut Run, cmd: &str, path: &str) -> bool {
 /// diagnostic is printed GNU-style).
 fn launch(run: &mut Run, args: &[String], dir: Option<PathBuf>, close_stdin: bool) -> Option<i32> {
     let _ = run.out.flush();
-    let child_ctx = Ctx::with_host(
-        dir.unwrap_or_else(|| run.ctx.cwd.clone()),
-        run.ctx.env,
-        run.ctx.host,
-    );
+    let child_ctx = run.ctx.with_cwd(dir.unwrap_or_else(|| run.ctx.cwd.clone()));
     let launch = match resolve_child(&args[0], &child_ctx) {
         ChildResolve::Found(l) => l,
         other => {

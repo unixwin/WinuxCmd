@@ -534,7 +534,7 @@ pub fn expand_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             buf
         } else {
-            match std::fs::metadata(resolve(ctx, file)) {
+            match ctx.vfs.metadata(&resolve(ctx, file)) {
                 Ok(m) if m.is_dir() => {
                     let _ = writeln!(
                         io.stderr,

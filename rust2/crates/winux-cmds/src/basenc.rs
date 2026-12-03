@@ -176,7 +176,9 @@ fn run(name: &str, codec: &b64core::Codec, args: &[OsString], io: &mut Io, ctx: 
                         // Windows-native opens fail with EACCES /
                         // ERROR_INVALID_NAME instead, so recover GNU's
                         // shapes via metadata + the shared helper.
-                        if std::fs::metadata(resolve(ctx, &shown))
+                        if ctx
+                            .vfs
+                            .metadata(&resolve(ctx, &shown))
                             .map(|m| m.is_dir())
                             .unwrap_or(false)
                         {

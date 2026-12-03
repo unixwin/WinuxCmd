@@ -514,12 +514,13 @@ fn parse_integer(ctx: &Ctx, bracket: bool, s: &str) -> Result<i128, TestError> {
     Ok(sign * v)
 }
 
-fn metadata_of(ctx: &Ctx, path: &str, follow: bool) -> Option<std::fs::Metadata> {
+/// The operand's metadata on the context's filesystem (`ctx.vfs`, #1900).
+fn metadata_of(ctx: &Ctx, path: &str, follow: bool) -> Option<winux_core::vfs::Metadata> {
     let p = resolve(ctx, std::path::Path::new(path));
     if follow {
-        std::fs::metadata(&p).ok()
+        ctx.vfs.metadata(&p).ok()
     } else {
-        std::fs::symlink_metadata(&p).ok()
+        ctx.vfs.symlink_metadata(&p).ok()
     }
 }
 
@@ -549,8 +550,8 @@ fn same_file(ctx: &Ctx, a: &str, b: &str) -> bool {
         return sa && sb && a == b;
     }
     match (
-        std::fs::canonicalize(resolve(ctx, std::path::Path::new(a))),
-        std::fs::canonicalize(resolve(ctx, std::path::Path::new(b))),
+        ctx.vfs.canonicalize(&resolve(ctx, std::path::Path::new(a))),
+        ctx.vfs.canonicalize(&resolve(ctx, std::path::Path::new(b))),
     ) {
         (Ok(x), Ok(y)) => x == y,
         _ => false,
@@ -580,7 +581,7 @@ fn unary_operator(
         // Probed GNU 9.4 (WSL /usr/bin/test + bash builtin): /dev/null is
         // a 666 character special — -e/-r/-w/-c/-O/-G true, -f/-d/-s/-x/
         // -L/-h/-b/-p/-S/-u/-g/-k/-N false.
-        _ if is_dos_device_operand(arg) => Ok(dos_device_file_test(op, arg)),
+        _ if is_dos_device_operand(arg) => Ok(dos_device_file_test(ctx, op, arg)),
         "-e" => Ok(metadata_of(ctx, arg, false).is_some()),
         // [WinuxCmd] the kFifoMarker emulation is NOT a regular file to
         // the shell layer: -f is false for a marker FIFO (1.x parser).
@@ -652,13 +653,17 @@ fn is_dos_device_operand(arg: &str) -> bool {
 /// CreateFileW open-probe for a device operand (winux-core
 /// imp::probe_dos_device, the existence gate that replaces the
 /// CRT/GetFileAttributesW path — both reject device names outright; the
-/// probe is shared with stat's dos_device_meta).
-fn dos_device_exists(arg: &str) -> bool {
+/// probe is shared with stat's dos_device_meta). DOS devices are host
+/// objects: under any other filesystem (#1900) they do not exist.
+fn dos_device_exists(ctx: &Ctx, arg: &str) -> bool {
     // /dev/{zero,random,urandom,full} exist on Linux without a Win32
     // object to probe (niubash#993 §5) — the operand itself is the
     // existence proof.
     if winux_core::path::synthesized_device(arg).is_some() {
         return true;
+    }
+    if !ctx.vfs.is_host() {
+        return false;
     }
     let probe = winux_core::path::resolve_pseudo_device(arg).unwrap_or(arg);
     winux_core::path::imp::probe_dos_device(probe)
@@ -669,8 +674,8 @@ fn dos_device_exists(arg: &str) -> bool {
 /// `-c` true; `-b`/`-s` false because it reads empty; `-f`/`-d`/`-x`/
 /// `-L`/`-p`/`-S` and the Unix permission bits all false; `-O`/`-G`
 /// follow the same exists-approximation the ordinary operands use).
-fn dos_device_file_test(op: &str, arg: &str) -> bool {
-    let exists = dos_device_exists(arg);
+fn dos_device_file_test(ctx: &Ctx, op: &str, arg: &str) -> bool {
+    let exists = dos_device_exists(ctx, arg);
     match op {
         "-e" | "-r" | "-w" | "-c" | "-O" | "-G" => exists,
         "-f" | "-d" | "-s" | "-x" | "-L" | "-h" | "-b" | "-p" | "-S" | "-u" | "-g" | "-k"
@@ -684,10 +689,14 @@ fn dos_device_file_test(op: &str, arg: &str) -> bool {
 /// character specials.
 /// The WinuxCmd FIFO emulation: a regular file whose first bytes are
 /// kFifoMarker ("!<fifo>") carrying FILE_ATTRIBUTE_SYSTEM (see
-/// native_path.cppm is_winux_fifo_w; mkfifo/mknod create it).
+/// native_path.cppm is_winux_fifo_w; mkfifo/mknod create it). The marker
+/// pairs with a host named pipe, so only the host filesystem has one.
 fn is_fifo_marker(ctx: &Ctx, name: &str) -> bool {
     use std::os::windows::fs::MetadataExt;
 
+    if !ctx.vfs.is_host() {
+        return false;
+    }
     let path = {
         let p = std::path::Path::new(name);
         if p.is_absolute() {

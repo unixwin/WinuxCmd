@@ -98,6 +98,7 @@ use std::io::{Read, Write};
 use crate::argopt;
 use crate::fsutil;
 use crate::gnuhelp;
+use winux_core::vfs::OpenOptions;
 use winux_core::{CmdResult, Ctx, Io};
 
 // ---------------------------------------------------------------------
@@ -847,7 +848,9 @@ fn init_random_seed(ctx: &Ctx, io: &mut Io, cfg: &mut Cfg) -> Option<u32> {
         return None;
     };
     let native = fsutil::resolve(ctx, &src);
-    if std::fs::metadata(&native)
+    if ctx
+        .vfs
+        .metadata(&native)
         .map(|m| m.is_dir())
         .unwrap_or(false)
     {
@@ -3076,7 +3079,7 @@ fn read_reason(ctx: &Ctx, file: &str, e: &std::io::Error) -> String {
     }
     if let Some(stripped) = file.strip_suffix('/') {
         let exists =
-            !stripped.is_empty() && std::fs::metadata(fsutil::resolve(ctx, stripped)).is_ok();
+            !stripped.is_empty() && ctx.vfs.metadata(&fsutil::resolve(ctx, stripped)).is_ok();
         return if exists {
             "Not a directory".to_string()
         } else {
@@ -3084,7 +3087,9 @@ fn read_reason(ctx: &Ctx, file: &str, e: &std::io::Error) -> String {
         };
     }
     let native = fsutil::resolve(ctx, file);
-    if std::fs::metadata(&native)
+    if ctx
+        .vfs
+        .metadata(&native)
         .map(|m| m.is_dir())
         .unwrap_or(false)
     {
@@ -3116,7 +3121,9 @@ fn append_one_input(
         }
     } else {
         let native = fsutil::resolve(ctx, file);
-        if std::fs::metadata(&native)
+        if ctx
+            .vfs
+            .metadata(&native)
             .map(|m| m.is_dir())
             .unwrap_or(false)
         {
@@ -3174,13 +3181,15 @@ fn check_inputs(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> Result<(), u32> {
         }
         if let Some(stripped) = file.strip_suffix('/') {
             let is_dir = !stripped.is_empty()
-                && std::fs::metadata(fsutil::resolve(ctx, stripped))
+                && ctx
+                    .vfs
+                    .metadata(&fsutil::resolve(ctx, stripped))
                     .map(|m| m.is_dir())
                     .unwrap_or(false);
             if is_dir {
                 continue; // access("/dir/", R_OK) succeeds
             }
-            let exists = std::fs::metadata(fsutil::resolve(ctx, stripped)).is_ok();
+            let exists = ctx.vfs.metadata(&fsutil::resolve(ctx, stripped)).is_ok();
             let reason = if exists {
                 "Not a directory"
             } else {
@@ -3195,13 +3204,15 @@ fn check_inputs(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> Result<(), u32> {
             return Err(2);
         }
         let native = fsutil::resolve(ctx, file);
-        if std::fs::metadata(&native)
+        if ctx
+            .vfs
+            .metadata(&native)
             .map(|m| m.is_dir())
             .unwrap_or(false)
         {
             continue; // R_OK passes on a directory
         }
-        if let Err(e) = std::fs::File::open(&native) {
+        if let Err(e) = ctx.vfs.open_read(&native) {
             let reason = read_reason(ctx, file, &e);
             let _ = writeln!(
                 io.stderr,
@@ -3230,23 +3241,24 @@ fn check_output(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> Result<(), u32> {
         return Err(2);
     }
     let native = fsutil::resolve(ctx, out);
-    let probe = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .open(&native);
-    if probe.is_ok() {
+    let Err(probe_err) = ctx
+        .vfs
+        .open(&native, OpenOptions::new().write(true).create(true))
+    else {
         return Ok(());
-    }
-    let reason = if std::fs::metadata(&native)
+    };
+    let reason = if ctx
+        .vfs
+        .metadata(&native)
         .map(|m| m.is_dir())
         .unwrap_or(false)
-        || (out.ends_with('/') && std::fs::metadata(&native).is_ok())
+        || (out.ends_with('/') && ctx.vfs.metadata(&native).is_ok())
     {
         "Is a directory".to_string()
     } else if out.ends_with('/') {
         "No such file or directory".to_string()
     } else {
-        fsutil::reason(probe.as_ref().unwrap_err()).to_string()
+        fsutil::reason(&probe_err).to_string()
     };
     let _ = writeln!(
         io.stderr,
@@ -3402,12 +3414,10 @@ fn run_sort(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
     const OUT_BUF: usize = 1 << 20;
     let status = if let Some(outfile) = &cfg.outfile {
         let native = fsutil::resolve(ctx, outfile);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&native)
-        {
+        match ctx.vfs.open(
+            &native,
+            OpenOptions::new().write(true).create(true).truncate(true),
+        ) {
             Ok(f) => {
                 let mut w = std::io::BufWriter::with_capacity(OUT_BUF, f);
                 let mut failed = false;
@@ -3435,7 +3445,9 @@ fn run_sort(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
             }
             Err(e) => {
-                let reason = if std::fs::metadata(&native)
+                let reason = if ctx
+                    .vfs
+                    .metadata(&native)
                     .map(|m| m.is_dir())
                     .unwrap_or(false)
                 {
