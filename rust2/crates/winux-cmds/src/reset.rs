@@ -50,7 +50,7 @@ pub fn reset_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     let term = if let Some(first) = p.positionals.first() {
         first.to_string_lossy().into_owned()
-    } else if let Some(env_term) = ctx.env("TERM") {
+    } else if let Some(env_term) = ctx.env.get("TERM") {
         env_term.to_string()
     } else {
         "xterm".to_string()
@@ -70,7 +70,7 @@ pub fn reset_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         writeln!(io.stderr, "Terminal type is {term}.")?;
     }
     if p.has("s") {
-        let shell = ctx.env("SHELL").unwrap_or("");
+        let shell = ctx.env.get("SHELL").unwrap_or("");
         if shell.ends_with("csh") {
             writeln!(io.stdout, "set noglob;")?;
             writeln!(io.stdout, "setenv TERM {term};")?;
@@ -92,7 +92,7 @@ mod tests {
     fn reset_quiet_and_shell_output() {
         let sc = ScratchCtx::new("reset1");
         let mut env = MapEnv::new();
-        env.insert("TERM", "vt100");
+        env.vars.insert("TERM", "vt100");
         let ctx = Ctx::new(sc.dir.clone(), &env);
 
         let mut io = MemIo::new("");
@@ -113,8 +113,8 @@ mod tests {
     fn reset_csh_shell_output() {
         let sc = ScratchCtx::new("reset2");
         let mut env = MapEnv::new();
-        env.insert("SHELL", "/bin/tcsh");
-        env.insert("TERM", "xterm");
+        env.vars.insert("SHELL", "/bin/tcsh");
+        env.vars.insert("TERM", "xterm");
         let ctx = Ctx::new(sc.dir.clone(), &env);
 
         let mut io = MemIo::new("");
