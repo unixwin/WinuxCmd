@@ -144,10 +144,11 @@ TEST(dos2unix, dos2unix_owns_its_options_issue1972) {
     p.add(L"dos2unix.exe", {L"--verb"});
     auto r = p.run();
     EXPECT_EQ(r.exit_code, 1);
-    EXPECT_EQ(r.stdout_text.rfind(
-                  "Usage: dos2unix [options] [file ...] [-n infile outfile ...]\n",
-                  0),
-              0u);
+    EXPECT_EQ(
+        r.stdout_text.rfind(
+            "Usage: dos2unix [options] [file ...] [-n infile outfile ...]\n",
+            0),
+        0u);
   }
   {
     TempDir tmp;
