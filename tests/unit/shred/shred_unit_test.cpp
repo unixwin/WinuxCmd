@@ -576,8 +576,8 @@ TEST(shred, shred_negative_passes_rejected_issue1348) {
 // ---------------------------------------------------------------------------
 namespace {
 
-auto run_shred_with_stdout(HANDLE stdout_handle, const std::wstring& args,
-                            const std::wstring& cwd) -> DWORD {
+auto run_shred_with_stdout(HANDLE stdout_handle, const std::wstring &args,
+                           const std::wstring &cwd) -> DWORD {
   const std::wstring exe = ProjectPaths::exe(L"shred.exe").wstring();
   std::wstring cmd_line = L"\"" + exe + L"\" " + args;
   STARTUPINFOW startup{};
@@ -600,7 +600,7 @@ auto run_shred_with_stdout(HANDLE stdout_handle, const std::wstring& args,
   return exit_code;
 }
 
-auto open_inheritable(const std::wstring& path, DWORD access) -> HANDLE {
+auto open_inheritable(const std::wstring &path, DWORD access) -> HANDLE {
   SECURITY_ATTRIBUTES attrs{};
   attrs.nLength = sizeof(attrs);
   attrs.bInheritHandle = TRUE;
@@ -646,4 +646,69 @@ TEST(shred, shred_dash_stdout_pipe_still_rejected_issue917) {
   EXPECT_EQ(r.exit_code, 1);
   EXPECT_TRUE(r.stderr_text.find("shred: -: invalid file type") !=
               std::string::npos);
+}
+
+// #1974: GNU rewinds a regular-file stdout and rounds the wipe up to a whole
+// block, so a 6-byte file grows to one cluster.
+TEST(shred, shred_dash_stdout_rounds_to_block_issue1974) {
+  TempDir tmp;
+  tmp.write("out.bin", "abcdef");
+
+  HANDLE out = open_inheritable((tmp.path / L"out.bin").wstring(),
+                                GENERIC_READ | GENERIC_WRITE);
+  ASSERT_TRUE(out != INVALID_HANDLE_VALUE);
+  DWORD rc = run_shred_with_stdout(out, L"-n 1 -", tmp.wpath());
+  CloseHandle(out);
+
+  EXPECT_EQ(rc, 0u);
+  std::string content = tmp.read("out.bin");
+  EXPECT_TRUE(content.size() >= 512u);
+  EXPECT_EQ(content.size() % 512u, 0u);
+  EXPECT_NE(content.substr(0, 6), "abcdef");
+}
+
+// #1974: an append-only descriptor is refused and left untouched.
+TEST(shred, shred_dash_stdout_append_only_rejected_issue1974) {
+  TempDir tmp;
+  tmp.write("log.txt", "keep me");
+
+  HANDLE out =
+      open_inheritable((tmp.path / L"log.txt").wstring(), FILE_APPEND_DATA);
+  ASSERT_TRUE(out != INVALID_HANDLE_VALUE);
+  DWORD rc = run_shred_with_stdout(out, L"-", tmp.wpath());
+  CloseHandle(out);
+
+  EXPECT_EQ(rc, 1u);
+  EXPECT_EQ(tmp.read("log.txt"), "keep me");
+}
+
+TEST(shred, shred_empty_iteration_count_rejected_issue1974) {
+  TempDir tmp;
+  tmp.write("victim.txt", "still here");
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"shred.exe", {L"-n", L"", L"victim.txt"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stderr_text.find("invalid number of passes: ''") !=
+              std::string::npos);
+  EXPECT_EQ(tmp.read("victim.txt"), "still here");
+}
+
+TEST(shred, shred_help_uses_upstream_wording_issue1974) {
+  Pipeline p;
+  p.add(L"shred.exe", {L"--help"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stdout_text.find("deallocate and remove file") !=
+              std::string::npos);
+  EXPECT_TRUE(r.stdout_text.find("shred standard output") != std::string::npos);
+}
+
+TEST(shred, shred_nul_operand_succeeds_issue1974) {
+  Pipeline p;
+  p.add(L"shred.exe", {L"/dev/null"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stderr_text.empty());
 }
