@@ -214,9 +214,9 @@ mod tests {
 
     #[test]
     fn substitute_all_and_allowlist() {
-        let sc = ScratchCtx::new("envsubst-basic");
-        sc.set_env("FOO", "hello");
-        sc.set_env("BAR", "world");
+        let mut sc = ScratchCtx::new("envsubst-basic");
+        sc.env.set("FOO", "hello");
+        sc.env.set("BAR", "world");
         let ctx = sc.ctx();
 
         let mut io1 = MemIo::new("$FOO ${BAR} $MISSING");
