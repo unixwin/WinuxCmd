@@ -6,6 +6,10 @@ repository release tags.
 
 ## [Unreleased]
 
+### Changed
+
+- **rust2: the Rust `Ctx`/`Io` API is the canonical command surface (#1998)**: `winux_cmds::run(name, args, &mut Io, &Ctx)` is now the one dispatch every host uses — the gate driver, Rust hosts that link the crates, and the C ABI inside `winuxcmd.exe`. The panic/broken-handle contract (status 125) lives in that Rust call, and the host's stream facts (terminal classes, stdin class, `touch -` stdout retiming) reach commands through `Ctx`'s host instead of per-command metadata entry points. `winuxcmd-ffi` is now a thin, fully panic-contained C shell that only decodes its C arguments and hands back the captured output. Its C symbols and version (2) are unchanged, and the unused cdylib build was dropped (staticlib + rlib remain). The v1 entry now reads the host's stdin buffer in place instead of copying it.
+
 ## [1.2.4] - 2026-12-02
 
 ### Added

@@ -19,9 +19,9 @@ the previous exe.
 
 | decision | choice | why |
 |---|---|---|
-| link shape | **staticlib** (`winuxcmd_ffi.lib`, crate `winuxcmd-ffi` with `crate-type = ["cdylib", "staticlib"]`) | #1487 / niubash#727 traced the FFI breakage to the DLL boundary (load-time CRT stdio binding in a separately linked module). A staticlib is folded into winuxcmd.exe by the same link: one image, one CRT, no load-time binding. The cdylib stays for host experiments only. |
+| link shape | **staticlib** (`winuxcmd_ffi.lib`, crate `winuxcmd-ffi` with `crate-type = ["staticlib", "rlib"]`) | #1487 / niubash#727 traced the FFI breakage to the DLL boundary (load-time CRT stdio binding in a separately linked module). A staticlib is folded into winuxcmd.exe by the same link: one image, one CRT, no load-time binding. The cdylib host experiment was dropped by #1998: a Rust host links `winux-cmds` and calls `winux_cmds::run` directly, so the C shell only serves winuxcmd.exe's C++ host. |
 | CRT | Rust built with `-C target-feature=+crt-static` | rustc's MSVC default is `/defaultlib:msvcrt` (/MD); winuxcmd.exe is `/MT` (`USE_STATIC_CRT=ON`). With the flag the archive asks for `libcmt`. Verified: no LNK4098 in the link. With `USE_STATIC_CRT=OFF` CMake drops the flag. |
-| ABI | `winuxcmd_run` (v1) plus the additive streaming entry `winuxcmd_run_stream` (v2); argv/envp/cwd as UTF-8 C strings, stdout/stderr returned as Rust-owned buffers, `catch_unwind` -> 125 | #1488 "ABI 面只传显式句柄/缓冲". C mirror: `src/shared/rust2_abi.h` (change together with `lib.rs`, bump `WINUXCMD_RUST2_ABI_VERSION`). ABI version is 2 since the streaming adoption (#1556). |
+| ABI | `winuxcmd_run` (v1) plus the additive streaming entry `winuxcmd_run_stream` (v2); argv/envp/cwd as UTF-8 C strings, stdout/stderr returned as Rust-owned buffers, `catch_unwind` -> 125 | #1488 "ABI 面只传显式句柄/缓冲". C mirror: `src/shared/rust2_abi.h` (change together with `lib.rs`, bump `WINUXCMD_RUST2_ABI_VERSION`). ABI version is 2 since the streaming adoption (#1556). Since #1998 the ABI is a thin shell over the canonical Rust entry `winux_cmds::run` (dispatch, the 125 contract and host facts live there); a change to command behavior never touches `winuxcmd-ffi`. |
 | C++/Rust boundary | C++ keeps the `REGISTER_COMMAND` registration (help/man/completion metadata) and the dispatcher's shared pre-handler machinery (sole `--help`/`--version` interception, rewrite hooks, option policy). The **handler body** becomes one call into Rust. | The product's help/version text is WinuxCmd-branded for all 176 applets; moving it per command would break gate 3 and fork the help system. What gets deleted is the C++ code that implements the command. |
 | bridge | `src/bridge/rust2_bridge.cppm`, module `rust2_bridge`, `winux::rust2::run_command(name, ctx.raw_args)` | The only C++ that touches the ABI. Snapshots env (`GetEnvironmentStringsW`, skipping `=C:` pseudo-vars) and cwd (`GetCurrentDirectoryW`), no exceptions (winuxcmd builds without /EHsc), drains stdout/stderr through `safePrint`/`safeErrorPrint` so capture handles and console handling stay on the one output exit. |
 | split engine | when a command keeps one C++ face, Rust exports a **capability predicate** and the C++ handler branches; the retained face is deleted only where unreachable | #1660: `grep -P` stays on PCRE2, so Rust exports `winuxcmd_grep_uses_perl` (additive, ABI stays 2) and the handler routes non-Perl to rust2, `-P` to the retained C++ face. `egrep`/`fgrep` route unconditionally (upstream wrappers are `exec grep -E/-F`; `egrep -P` is a matcher conflict rc 2, never Perl — the 1.x body running Perl there was a standing oracle deviation). |
@@ -407,11 +407,14 @@ column. **Never add a `link` command** (MSVC's `link.exe` name collision;
   non-translating console-layer writer first. (Tracked as part of the i18n
   prerequisite wave; do not silently widen `translate_legacy`.)
 - **Host metadata channel.** Input classification that cannot be observed
-  through injected IO (tail's terminal/pipe/disk class) travels as explicit
-  metadata (`tail::StdinMeta` today; the ABI `stdin_meta` callback is the
-  host_v4 item, #1487). Until it lands, the registry defaults to the pipe
-  class and the driver composes the real class — do not read a process
-  handle from the library to "fix" a gate row.
+  through injected IO (tail's terminal/pipe/disk class, the `isatty`
+  classes, `touch -`'s stdout retiming) is the host's answer through
+  `ctx.host` (`HostServices::stdin_meta` / `stdio` / `set_stdout_times`,
+  #1998); the ABI `stdin_meta` callback is the host_v4 item (#1487). Until
+  it lands, the C shell keeps the default host (pipe class, no terminal)
+  and the driver's `ProcessHost` answers the real classes — do not read a
+  process handle from the library, and do not add a per-command
+  metadata entry point, to "fix" a gate row.
 - **Release / unity build** was exercised once in the pilot wave
   (`-Configuration Release`: BUILD_MODE=RELEASE, unity ON, /LTCG with the
   non-/GL Rust objects): links clean, `truefalse-matrix.sh` old-vs-new
