@@ -222,6 +222,16 @@ export auto option_policy_for_command(std::string_view command)
     // reporting "invalid predicate -context: SELinux is not enabled.").
     policy.all_args_are_positionals = true;
   }
+  // [GNU] glibc locale(1) parses its argv with argp (#2005): -? is --help,
+  // --usage prints argp's compact usage, option errors end with "Try
+  // `locale --help' or `locale --usage' ..." and exit 64, and its
+  // setlocale diagnostics precede even --help. The wired rust2 body
+  // (rust2/crates/winux-cmds/src/locale.rs) implements that front end and
+  // prints glibc's --help/--version, so the generic parser and the branded
+  // help/version interception must hand it every token verbatim.
+  if (command == "locale") {
+    policy.all_args_are_positionals = true;
+  }
   return policy;
 }
 

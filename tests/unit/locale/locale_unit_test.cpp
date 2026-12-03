@@ -151,15 +151,20 @@ TEST(locale, locale_all_locales_long_option) {
   }));
 }
 
-// [#1127 P2c] --usage prints a short usage message and exits 0.
+// [GNU] #2005 item 9: --usage is argp's compact synopsis (-a/-m are
+// OPTION_NO_USAGE), not an option table, and exits 0.
 TEST(locale, locale_usage_option) {
   Pipeline p;
+  p.set_env(L"LC_ALL", L"C");
   p.add(L"locale.exe", {L"--usage"});
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("Usage: locale") != std::string::npos);
-  EXPECT_TRUE(r.stdout_text.find("--all-locales") != std::string::npos);
+  EXPECT_EQ_TEXT(r.stdout_text,
+                 "Usage: locale [-ckv?V] [--category-name] [--keyword-name] "
+                 "[--verbose] [--help]\n"
+                 "            [--usage] [--version] NAME\n"
+                 "  or:  locale [OPTION...] [-a|-m]\n");
 }
 
 // [GNU] glibc locale(1) writes nothing unless NAME operands are given:
@@ -684,4 +689,152 @@ TEST(locale, locale_unknown_category_is_an_unknown_name) {
   const auto r = run_locale_c({L"LC_FOO"});
   EXPECT_EQ(r.exit_code, 1);
   EXPECT_EQ_TEXT(r.stderr_text, "locale: unknown name \"LC_FOO\"\n");
+}
+
+// ---------------------------------------------------------------------------
+// #2005: glibc 2.43 locale(1) faces through the product path (the rust2
+// body owns the whole argv).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Every locale variable pinned empty (glibc treats an empty value like an
+// unset one), then `extra` assignments.
+auto run_locale_env(
+    std::initializer_list<std::pair<std::wstring, std::wstring>> extra,
+    std::initializer_list<std::wstring> args) -> CommandResult {
+  Pipeline p;
+  for (const auto* name :
+       {L"LANG", L"LC_ALL", L"LC_CTYPE", L"LC_NUMERIC", L"LC_TIME",
+        L"LC_COLLATE", L"LC_MONETARY", L"LC_MESSAGES", L"LC_PAPER", L"LC_NAME",
+        L"LC_ADDRESS", L"LC_TELEPHONE", L"LC_MEASUREMENT",
+        L"LC_IDENTIFICATION"}) {
+    p.set_env(name, L"");
+  }
+  for (const auto& [name, value] : extra) {
+    p.set_env(name, value);
+  }
+  p.add(L"locale.exe", args);
+  return p.run();
+}
+
+}  // namespace
+
+// [GNU] items 1-2: with no locale environment every category reports
+// POSIX, and upstream glibc prints no LANGUAGE= line (an Ubuntu patch).
+TEST(locale, locale_report_defaults_to_posix) {
+  const auto r = run_locale_env({}, {});
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text,
+                 "LANG=\n"
+                 "LC_CTYPE=\"POSIX\"\n"
+                 "LC_NUMERIC=\"POSIX\"\n"
+                 "LC_TIME=\"POSIX\"\n"
+                 "LC_COLLATE=\"POSIX\"\n"
+                 "LC_MONETARY=\"POSIX\"\n"
+                 "LC_MESSAGES=\"POSIX\"\n"
+                 "LC_PAPER=\"POSIX\"\n"
+                 "LC_NAME=\"POSIX\"\n"
+                 "LC_ADDRESS=\"POSIX\"\n"
+                 "LC_TELEPHONE=\"POSIX\"\n"
+                 "LC_MEASUREMENT=\"POSIX\"\n"
+                 "LC_IDENTIFICATION=\"POSIX\"\n"
+                 "LC_ALL=\n");
+  EXPECT_EQ_TEXT(r.stderr_text, "");
+}
+
+// [GNU] items 3-4: a category's own variable prints unquoted, inherited
+// values double-quoted, both backslash-escaped for the shell.
+TEST(locale, locale_report_quoting_and_escaping) {
+  const auto r =
+      run_locale_env({{L"LANG", L"sp ace"}, {L"LC_TIME", L"a$b"}}, {});
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text.rfind("LANG=sp\\ ace\n", 0), 0u);
+  EXPECT_TRUE(r.stdout_text.find("\nLC_CTYPE=\"sp ace\"\n") !=
+              std::string::npos);
+  EXPECT_TRUE(r.stdout_text.find("\nLC_TIME=a\\$b\n") != std::string::npos);
+}
+
+// [GNU] item 5: a locale that cannot be loaded is diagnosed the way glibc
+// main()'s setlocale calls fail; the report still prints, exit 0.
+TEST(locale, locale_unloadable_locale_is_diagnosed) {
+  const auto r = run_locale_env({{L"LANG", L"xx_YY.UTF-8"}}, {});
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text.rfind("LANG=xx_YY.UTF-8\n", 0), 0u);
+  EXPECT_EQ_TEXT(r.stderr_text,
+                 "locale: Cannot set LC_CTYPE to default locale: No such file "
+                 "or directory\n"
+                 "locale: Cannot set LC_MESSAGES to default locale: No such "
+                 "file or directory\n"
+                 "locale: Cannot set LC_ALL to default locale: No such file "
+                 "or directory\n");
+}
+
+// [GNU] item 6: -a -v writes glibc's verbose blocks; the built-in C and
+// POSIX have none and are not listed.
+TEST(locale, locale_verbose_all_locales_blocks) {
+  const auto r = run_locale_env({{L"LC_ALL", L"C"}}, {L"-a", L"-v"});
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text.rfind("locale: C.utf8          archive: ", 0), 0u);
+  EXPECT_TRUE(r.stdout_text.find("    title | C locale\n") !=
+              std::string::npos);
+  EXPECT_TRUE(r.stdout_text.find("locale: en_US.utf8      archive: ") !=
+              std::string::npos);
+  EXPECT_TRUE(r.stdout_text.find(" language | English\nterritory | United "
+                                 "States\n  codeset | UTF-8\n") !=
+              std::string::npos);
+  EXPECT_EQ(r.stdout_text.find("locale: POSIX"), std::string::npos);
+}
+
+// [GNU] item 7: the C.UTF-8 record carries glibc's values.
+TEST(locale, locale_c_utf8_values_follow_glibc) {
+  const auto r = run_locale_env(
+      {{L"LC_ALL", L"C.UTF-8"}},
+      {L"-k", L"ctype-mb-cur-max", L"time-era-entries", L"title", L"category"});
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text,
+                 "ctype-mb-cur-max=6\n"
+                 "time-era-entries=\"S\"\n"
+                 "title=\"C locale\"\n"
+                 "category=\"i18n:2012;UTF-8;;;;;;;;;;;\"\n");
+}
+
+// [GNU] item 8: wide-string items are known names that print nothing.
+TEST(locale, locale_wide_string_items_are_silent) {
+  const auto plain = run_locale_c({L"ctype-class"});
+  EXPECT_EQ(plain.exit_code, 0);
+  EXPECT_EQ_TEXT(plain.stdout_text, "");
+  EXPECT_EQ_TEXT(plain.stderr_text, "");
+
+  const auto named = run_locale_c({L"-c", L"-k", L"wide-abday"});
+  EXPECT_EQ(named.exit_code, 0);
+  EXPECT_EQ_TEXT(named.stdout_text, "LC_TIME\n");
+}
+
+// [GNU] item 10: on the product path --help/--version are glibc's argp
+// texts rather than the branded metadata block, and option errors are
+// argp's (exit 64).
+TEST(locale, locale_help_version_and_errors_are_glibc) {
+  const auto help = run_locale_c({L"--help"});
+  EXPECT_EQ(help.exit_code, 0);
+  EXPECT_EQ(help.stdout_text.rfind("Usage: locale [OPTION...] NAME\n"
+                                   "  or:  locale [OPTION...] [-a|-m]\n"
+                                   "Get locale-specific information.\n",
+                                   0),
+            0u);
+  EXPECT_TRUE(help.stdout_text.find("  -?, --help                 Give this "
+                                    "help list\n") != std::string::npos);
+
+  const auto version = run_locale_c({L"--version"});
+  EXPECT_EQ(version.exit_code, 0);
+  EXPECT_EQ(version.stdout_text.rfind("locale (GNU libc) 2.43\n", 0), 0u);
+  EXPECT_TRUE(version.stdout_text.find("Written by Ulrich Drepper.\n") !=
+              std::string::npos);
+
+  const auto bad = run_locale_c({L"-x"});
+  EXPECT_EQ(bad.exit_code, 64);
+  EXPECT_EQ_TEXT(bad.stderr_text,
+                 "locale: invalid option -- 'x'\n"
+                 "Try `locale --help' or `locale --usage' for more "
+                 "information.\n");
 }
