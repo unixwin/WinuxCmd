@@ -35,11 +35,14 @@ auto constexpr FREE_OPTIONS = std::array{
            BOOL_TYPE),
     // [GNU]
     OPTION("-t", "--total", "display a line showing the totals", BOOL_TYPE),
-    // [GNU]
+    // [GNU] procps free.c reads -s through strtod_nol_or_err (fractional
+    // seconds, '.' or ',' as the radix) and -c through strtol_or_err, and
+    // answers a bad value with its own diagnostics; both stay raw strings
+    // so build_config can apply exactly those rules (#1917).
     OPTION("-s", "--seconds",
-           "continuously display memory statistics with delay", INT_TYPE),
+           "continuously display memory statistics with delay", STRING_TYPE),
     // [GNU]
-    OPTION("-c", "--count", "repeat the display COUNT times", INT_TYPE),
+    OPTION("-c", "--count", "repeat the display COUNT times", STRING_TYPE),
     // [GNU]
     OPTION("-w", "--wide", "wide output", BOOL_TYPE),
     // [GNU] --kilo: show output in kilobytes (1000-based SI)
@@ -89,52 +92,158 @@ struct Config {
   bool wide = false;
   bool line = false;
   bool committed = false;
-  int interval = 0;
-  int count = 0;
+  // [GNU] free.c FREE_REPEAT / FREE_REPEATCOUNT: -s and -c both arm the
+  // repeat loop, -c additionally bounds it. The interval is procps' own
+  // float microsecond count (1 s unless -s says otherwise).
+  bool repeat = false;
+  bool repeat_count = false;
+  float repeat_interval_us = 1000000.0F;
+  int repeat_counter = 0;
 };
+
+// [GNU] procps local/strutils.c strtod_nol_or_err(): a locale-independent
+// decimal - optional leading white space and sign, digits, then '.' or ','
+// as the radix and more digits; nothing may follow. procps dies with
+// EINVAL for a stray character before the radix and with the (reset, so
+// zero) errno for anything else, which is what the two messages encode.
+// The arithmetic mirrors procps step by step (integer digits weighted by a
+// precomputed power of ten) so the double it produces - and therefore the
+// "not positive" boundary below - is the same one procps computes.
+auto parse_seconds(std::string_view text) -> cp::Result<double> {
+  auto failed = [&](bool einval) -> cp::Result<double> {
+    return std::unexpected(
+        einval ? winux::i18n::format("command.free.error.seconds_invalid",
+                                     "seconds argument failed: '{}': "
+                                     "Invalid argument",
+                                     text)
+               : winux::i18n::format("command.free.error.seconds_failed",
+                                     "seconds argument failed: '{}'", text));
+  };
+  if (text.empty()) return failed(false);
+  auto is_space = [](char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
+           c == '\r';
+  };
+  auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
+  size_t cp = 0;
+  while (cp < text.size() && is_space(text[cp])) ++cp;
+  bool negative = false;
+  if (cp < text.size() && (text[cp] == '-' || text[cp] == '+')) {
+    negative = text[cp] == '-';
+    ++cp;
+  }
+  double mult = 0.1;
+  for (size_t radix = cp; radix < text.size() && is_digit(text[radix]); ++radix)
+    mult *= 10;
+  double num = 0.0;
+  for (; cp < text.size() && is_digit(text[cp]); ++cp) {
+    num += (text[cp] - '0') * mult;
+    mult /= 10;
+  }
+  if (cp == text.size()) return negative ? -num : num;
+  if (text[cp] != '.' && text[cp] != ',') return failed(true);
+  ++cp;
+  mult = 0.1;
+  for (; cp < text.size() && is_digit(text[cp]); ++cp) {
+    num += (text[cp] - '0') * mult;
+    mult /= 10;
+  }
+  if (cp == text.size()) return negative ? -num : num;
+  return failed(false);
+}
+
+// [GNU] procps strtol_or_err() + free.c's `args.repeat_counter < 1` check.
+// strtol runs in base 10 on the LP64 `long` procps is built with (leading
+// white space and a sign are accepted, trailing bytes are not), and the
+// result is then stored in free.c's `int` repeat_counter - so a value that
+// narrows to a positive int still counts, exactly as on Linux. An overflow
+// and a count below one both report ERANGE.
+auto parse_count(std::string_view text) -> cp::Result<int> {
+  auto failed = [&](bool erange) -> cp::Result<int> {
+    return std::unexpected(
+        erange ? winux::i18n::format("command.free.error.count_range",
+                                     "failed to parse count argument: '{}': "
+                                     "Numerical result out of range",
+                                     text)
+               : winux::i18n::format("command.free.error.count_failed",
+                                     "failed to parse count argument: '{}'",
+                                     text));
+  };
+  if (text.empty()) return failed(false);
+  const std::string buffer(text);
+  errno = 0;
+  char* end = nullptr;
+  const long long parsed = std::strtoll(buffer.c_str(), &end, 10);
+  if (errno == ERANGE) return failed(true);
+  if (end == buffer.c_str() || *end != '\0') return failed(false);
+  const int counter = static_cast<int>(parsed);  // free.c: int repeat_counter
+  if (counter < 1) return failed(true);
+  return counter;
+}
 
 auto build_config(const CommandContext<FREE_OPTIONS.size()>& ctx)
     -> cp::Result<Config> {
   Config cfg;
 
-  // [GNU] free.c check_unit_set(): a second unit option is a hard error,
-  // even a repeat of the same one.
-  const size_t unit_count =
-      ctx.count({"-b", "--bytes", "-k", "--kibi", "-m", "--mebi", "-g",
-                 "--gibi", "--tebi", "--pebi", "--kilo", "--mega", "--giga",
-                 "--tera", "--peta"});
-  if (unit_count > 1) {
-    return std::unexpected("Multiple unit options don't make sense.");
+  // [GNU] free.c validates every option the moment getopt_long returns it,
+  // so the first offender in argv order names the error: `free -s 0 -b -b`
+  // reports the interval, `free -b -b -s 0` the unit clash (#1917).
+  struct Unit {
+    std::string_view name;
+    int exponent;
+    bool si;
+  };
+  static constexpr std::array kUnits{
+      Unit{"--bytes", 1, false}, Unit{"--kibi", 2, false},
+      Unit{"--mebi", 3, false},  Unit{"--gibi", 4, false},
+      Unit{"--tebi", 5, false},  Unit{"--pebi", 6, false},
+      Unit{"--kilo", 2, true},   Unit{"--mega", 3, true},
+      Unit{"--giga", 4, true},   Unit{"--tera", 5, true},
+      Unit{"--peta", 6, true}};
+  bool unit_set = false;
+  for (const auto& occurrence : ctx.options.occurrences()) {
+    if (occurrence.index >= FREE_OPTIONS.size()) continue;
+    const std::string_view name = FREE_OPTIONS[occurrence.index].long_name;
+    const auto* value = std::get_if<std::string>(&occurrence.value);
+
+    // [GNU] free.c check_unit_set(): a second unit option is a hard error,
+    // even a repeat of the same one.
+    if (const auto unit = std::ranges::find(kUnits, name, &Unit::name);
+        unit != kUnits.end()) {
+      if (unit_set) {
+        return std::unexpected("Multiple unit options don't make sense.");
+      }
+      unit_set = true;
+      cfg.exponent = unit->exponent;
+      if (unit->si) cfg.si = true;
+      continue;
+    }
+
+    if (name == "--seconds" && value != nullptr) {
+      cfg.repeat = true;
+      const auto seconds = parse_seconds(*value);
+      if (!seconds) return std::unexpected(seconds.error());
+      // free.c: float repeat_interval = 1000000 * seconds; below one
+      // microsecond (zero, negative, or a vanishing fraction) is refused.
+      cfg.repeat_interval_us = static_cast<float>(1000000 * *seconds);
+      if (cfg.repeat_interval_us < 1) {
+        return std::unexpected(winux::i18n::format(
+            "command.free.error.seconds_not_positive",
+            "seconds argument `{}' is not positive number", *value));
+      }
+      continue;
+    }
+
+    if (name == "--count" && value != nullptr) {
+      cfg.repeat = true;
+      cfg.repeat_count = true;
+      const auto count = parse_count(*value);
+      if (!count) return std::unexpected(count.error());
+      cfg.repeat_counter = *count;
+      continue;
+    }
   }
 
-  if (ctx.get<bool>("--bytes", false) || ctx.get<bool>("-b", false)) {
-    cfg.exponent = 1;
-  } else if (ctx.get<bool>("--kibi", false) || ctx.get<bool>("-k", false)) {
-    cfg.exponent = 2;
-  } else if (ctx.get<bool>("--mebi", false) || ctx.get<bool>("-m", false)) {
-    cfg.exponent = 3;
-  } else if (ctx.get<bool>("--gibi", false) || ctx.get<bool>("-g", false)) {
-    cfg.exponent = 4;
-  } else if (ctx.get<bool>("--tebi", false)) {
-    cfg.exponent = 5;
-  } else if (ctx.get<bool>("--pebi", false)) {
-    cfg.exponent = 6;
-  } else if (ctx.get<bool>("--kilo", false)) {
-    cfg.exponent = 2;
-    cfg.si = true;
-  } else if (ctx.get<bool>("--mega", false)) {
-    cfg.exponent = 3;
-    cfg.si = true;
-  } else if (ctx.get<bool>("--giga", false)) {
-    cfg.exponent = 4;
-    cfg.si = true;
-  } else if (ctx.get<bool>("--tera", false)) {
-    cfg.exponent = 5;
-    cfg.si = true;
-  } else if (ctx.get<bool>("--peta", false)) {
-    cfg.exponent = 6;
-    cfg.si = true;
-  }
   if (ctx.get<bool>("--si", false)) cfg.si = true;
   cfg.human = ctx.get<bool>("--human", false) || ctx.get<bool>("-h", false);
 
@@ -144,21 +253,6 @@ auto build_config(const CommandContext<FREE_OPTIONS.size()>& ctx)
   cfg.line = ctx.get<bool>("--line", false) || ctx.get<bool>("-L", false);
   cfg.committed =
       ctx.get<bool>("--committed", false) || ctx.get<bool>("-v", false);
-  cfg.interval = ctx.get<int>("--seconds", 0);
-  if (cfg.interval == 0) {
-    cfg.interval = ctx.get<int>("-s", 0);
-  }
-  cfg.count = ctx.get<int>("--count", 0);
-  if (cfg.count == 0) {
-    cfg.count = ctx.get<int>("-c", 0);
-  }
-
-  if (cfg.interval < 0) {
-    return std::unexpected("invalid interval");
-  }
-  if (cfg.count < 0) {
-    return std::unexpected("invalid count");
-  }
 
   return cfg;
 }
@@ -349,23 +443,20 @@ auto print_once(const Config& cfg) -> void {
 }
 
 auto run(const Config& cfg) -> int {
-  // [GNU] free.c: -c also arms the repeat loop, with a one-second default
-  // interval when -s is absent.
-  const bool looping = cfg.interval > 0 || cfg.count > 0;
-  const int interval = cfg.interval > 0 ? cfg.interval : 1;
-  const int max_count = looping ? (cfg.count > 0 ? cfg.count : -1) : 1;
-  int iteration = 0;
-
-  while (max_count < 0 || iteration < max_count) {
-    if (iteration > 0) {
-      Sleep(static_cast<DWORD>(interval * 1000));
-    }
-
+  // [GNU] free.c main loop: print, count the display down (-c exits right
+  // after the last one), then - still repeating - print the separator and
+  // sleep. The full table therefore gets a blank line between displays,
+  // while -L, whose line procps leaves open, is just closed by it. -c alone
+  // repeats on procps' one-second default interval.
+  int counter = cfg.repeat_counter;
+  for (;;) {
     print_once(cfg);
-    ++iteration;
+    if (cfg.repeat_count && --counter < 1) return 0;
+    if (!cfg.repeat) return 0;
+    if (!cfg.line) safePrint("\n");
+    std::this_thread::sleep_for(std::chrono::microseconds(
+        static_cast<long long>(cfg.repeat_interval_us)));
   }
-
-  return 0;
 }
 
 }  // namespace free_pipeline

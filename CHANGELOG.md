@@ -9,6 +9,7 @@ repository release tags.
 ### Fixed
 
 - **ptx layout follows GNU's ptx.c (#1906)**: the rust2 port now computes contexts, field widths and wrap-around exactly like coreutils — the keyword column is `width/2 + gap` (L1), a keyword is never cut at small widths (L2), and contexts are sentences that wrap into tail/head fields instead of being cut at the line (L3). Also from the same port: `-t` is the 9.4 no-op, `-G` defaults to roff and takes an output operand, `-f` folds to upper case, `-i`/`-o` read one word per line, `-F/-S/-W` are unescaped, `-g`/`-w` accept `0x`/octal spellings, unreadable files report `ptx: FILE: reason`, and `--format=` is ambiguous. Eight gate rows move from `win` to `strict`, and five strict regression rows are added.
+- **free `-s`/`-c` validation matches procps-ng (#1917)**: `-s` takes fractional seconds (`0.5`, `0,5`) and rejects a non-positive interval (`free -s 0`) with procps' wording; `-c` rejects counts below one; options are validated in argv order; repeated displays are separated by a blank line as in procps.
 
 ## [1.2.4] - 2026-12-02
 
