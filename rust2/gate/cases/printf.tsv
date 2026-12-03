@@ -1,0 +1,34 @@
+# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+# #1995: rust2-predecessor gaps vs GNU coreutils 9.4 printf (glibc 2.39, C.UTF-8 oracle).
+# Rows compare stdout bytes and exit status; the diagnostics are pinned by the printf.rs unit tests.
+pfg01-bin-int	strict				%d %u %x %i %d\n	0b101	0b11	0b101	0B101	-0b101
+pfg02-bin-star	strict				%*d|%.*d|\n	0b101	7	0b11	7
+pfg03-prefix-no-digit	strict				%d|%d|%d|%d|%d\n	0b	0b2	0x	0xg	-0b
+pfg04-partial-runs	strict				%d|%u|%d|%d\n	0b1012	0B11z	08	019
+pfg05-bin-overflow	strict				%d|%u\n	0b11111111111111111111111111111111111111111111111111111111111111111	0b11111111111111111111111111111111111111111111111111111111111111111
+pfg06-empty-int	strict				%d|%u|%x|%i|\n	@EMPTY@	@EMPTY@	@EMPTY@	@EMPTY@
+pfg07-empty-float	strict				%f|%e|%g|%a|\n	@EMPTY@	@EMPTY@	@EMPTY@	@EMPTY@
+pfg08-empty-star	strict				%*d|%.*f|\n	@EMPTY@	5	@EMPTY@	5
+pfg09-blank-arg	strict				%d|%f|%s\n	 	 	end
+pfg10-x-no-digit	strict				abc\xg
+pfg11-x-no-digit-b	strict				%b|%s	ab\xz	next
+pfg12-x-digits	strict				\x41\x4a\x4G|
+pfg13-U-short	strict				a\UD800b
+pfg14-u-surrogate	strict				a\uD800b
+pfg15-U-surrogate-b	strict				%b|	x\U0000DFFFy
+pfg16-U-beyond-max	strict				\U00110000|é|
+pfg17-b-octal	strict				%b|%b|%b|%b|%b|%b|\n	\1	\12	\1012	\0101	\08	\8
+pfg18-fmt-octal	strict				\0101|\101|\400|\8|
+pfg19-c-precision	strict				ab%.2c|	A
+pfg20-c-zero	strict				%05c|	A
+pfg21-c-precision-0	strict				%.0c|	A
+pfg22-c-star-precision	strict				%.*c|	1	A
+pfg23-c-width-flags	strict				%-3c|%3c|%+c|\n	A	B	C
+pfg24-alt-d	strict				%#d|	5
+pfg25-grouping-x	strict				%'x|	5
+pfg26-s-zero	strict				%05s|	A
+pfg27-b-width	strict				%5b|	A
+pfg28-q-flag	strict				%-q|	A
+pfg29-percent-width	strict				%5%|
+pfg30-valid-flags	strict				%'d|%Id|%#x|%#o|%'g|%%\n	12345	5	5	5	2
+pfg31-reuse-prefixes	strict				%s|%d|%x\n	a	0x1G	0b1	b	0b	7
