@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-03T14:34:23.243511+00:00",
+  "recorded_at": "2026-12-03T14:34:54.222777+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here.",
   "locales": {
     "zh-CN": {
@@ -9,6 +9,10 @@
         "command.env.error.chdir_failed",
         "command.env.error.exec_failed",
         "command.env.error.shebang_hint",
+        "command.ln.error.junction_not_directory",
+        "command.ln.error.junction_unc",
+        "command.ln.error.junction_with_relative",
+        "command.ln.error.junction_with_symbolic",
         "command.ln.option.junction",
         "legacy.222df790951f4e9c",
         "legacy.24d1d5a52ccd8e7a",

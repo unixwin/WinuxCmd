@@ -6,6 +6,13 @@
 //! with GNU's error shape and errno text `Operation not permitted`, rc 1 —
 //! the documented 1.x C++ behavior this port inherits).
 //!
+//! `-j`/`--junction` is a WinuxCmd extension (#2016, no GNU option): a
+//! directory junction (IO_REPARSE_TAG_MOUNT_POINT via
+//! FSCTL_SET_REPARSE_POINT) needs no privilege or Developer Mode. The
+//! target must resolve to a local directory and is stored absolute; -s,
+//! -r and UNC targets are refused. -f replaces an existing junction or
+//! directory symlink with RemoveDirectoryW, which drops only the link.
+//!
 //! Operand grammar (ln.c): 2 operands = link src -> dst; more than two =
 //! the last operand must be an existing directory (`target 'X': No such
 //! file or directory` otherwise); 1 operand + no -t = link into `.`.
@@ -30,7 +37,7 @@ use std::ffi::OsString;
 
 use crate::argopt;
 use crate::fs_win;
-use winux_core::{usage_error, CmdResult, Ctx, Io};
+use winux_core::{tr, usage_error, CmdResult, Ctx, Io};
 
 struct LnOpts {
     force: bool,
@@ -263,12 +270,32 @@ pub fn ln_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // "Try" hint — creating nothing; issue #1462 audit, ln.c:571-572, and
     // the 1.x C++ build prints the same shape, which the corpus case
     // corpus/ln/36-relative-without-symbolic pins).
+    // [EXTENSION] -j/--junction (#2016) has no GNU counterpart: a junction
+    // is neither a hard link nor a symlink, so it refuses -s, and its target
+    // is always stored absolute, so it refuses -r. Same bare `ln: ...` shape
+    // and rc 1 as the --relative/--symbolic check below.
     if opts.junction && opts.symbolic {
-        let _ = writeln!(io.stderr, "ln: cannot combine --junction with --symbolic");
+        let _ = writeln!(
+            io.stderr,
+            "ln: {}",
+            tr!(
+                ctx,
+                "command.ln.error.junction_with_symbolic",
+                "cannot combine --junction with --symbolic"
+            )
+        );
         return Ok(1);
     }
     if opts.junction && opts.relative {
-        let _ = writeln!(io.stderr, "ln: cannot do --relative with --junction");
+        let _ = writeln!(
+            io.stderr,
+            "ln: {}",
+            tr!(
+                ctx,
+                "command.ln.error.junction_with_relative",
+                "cannot do --relative with --junction"
+            )
+        );
         return Ok(1);
     }
     if opts.relative && !opts.symbolic {
@@ -532,10 +559,10 @@ fn remove_existing(io: &mut Io, ctx: &Ctx, opts: &LnOpts, dst: &str) -> RemoveOu
     } else if !opts.force {
         return RemoveOutcome::Refused;
     }
-    // DeleteFileW, not std::fs::remove_file: the std helper clears the
-    // read-only attribute before deleting, which would silently unlink
-    // the exact case the corpus pins (readonly dest -> "failed to remove
-    // 'link.txt': Permission denied", the GNU-on-Windows/MSYS shape)
+    // A directory junction or directory symlink is removed with
+    // RemoveDirectoryW (DeleteFileW refuses directory reparse points); that
+    // drops the link only, never the directory it points at. A file
+    // symlink fails here and takes the DeleteFileW path below.
     if std::fs::symlink_metadata(&full)
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
@@ -543,6 +570,10 @@ fn remove_existing(io: &mut Io, ctx: &Ctx, opts: &LnOpts, dst: &str) -> RemoveOu
     {
         return RemoveOutcome::Gone;
     }
+    // DeleteFileW, not std::fs::remove_file: the std helper clears the
+    // read-only attribute before deleting, which would silently unlink
+    // the exact case the corpus pins (readonly dest -> "failed to remove
+    // 'link.txt': Permission denied", the GNU-on-Windows/MSYS shape)
     if fs_win::delete_file(ctx, dst).is_ok() {
         RemoveOutcome::Gone
     } else {
@@ -577,9 +608,16 @@ fn link_one(
     // symbolic link may dangle — GNU creates it without touching SOURCE
     // (probed: `ln -s missing sl` succeeds silently, rc 0)
     if opts.junction && is_unc_operand(ctx, src) {
+        let link = format!("'{dst}'");
         let _ = writeln!(
             io.stderr,
-            "ln: failed to create junction '{dst}': UNC paths are not supported"
+            "ln: {}",
+            tr!(
+                ctx,
+                "command.ln.error.junction_unc",
+                "failed to create junction {link}: UNC paths are not supported",
+                link = link
+            )
         );
         *ok = false;
         return false;
@@ -599,10 +637,20 @@ fn link_one(
         }
     }
     let src_is_dir = src_meta.map(|m| m.is_dir()).unwrap_or(false);
-    if opts.junction && !src_is_dir {
+    // A junction's target only has to BE a directory once resolved: an
+    // existing junction or directory symlink qualifies (mklink /J accepts
+    // it), so this follows links where src_is_dir (lstat) does not.
+    if opts.junction && !src_resolved.is_dir() {
+        let target = format!("'{src}'");
         let _ = writeln!(
             io.stderr,
-            "ln: '{src}': junction target must be a directory"
+            "ln: {}",
+            tr!(
+                ctx,
+                "command.ln.error.junction_not_directory",
+                "{target}: junction target must be a directory",
+                target = target
+            )
         );
         *ok = false;
         return false;
@@ -709,7 +757,11 @@ fn link_one(
     match rc {
         Ok(()) => {
             if opts.verbose {
-                let arrow = if opts.symbolic || opts.junction { "->" } else { "=>" };
+                let arrow = if opts.symbolic || opts.junction {
+                    "->"
+                } else {
+                    "=>"
+                };
                 let shown = if opts.symbolic && opts.relative {
                     relative_target(ctx, src, dst)
                 } else {
@@ -1261,19 +1313,41 @@ mod tests {
         let sc = setup("ln-junction-guards");
         let (r, _, e) = run_sc(&sc, &["-j", "-s", "sub", "j1"], "");
         assert_eq!(r, 1);
-        assert!(e.contains("cannot combine --junction with --symbolic"));
+        assert_eq!(e, "ln: cannot combine --junction with --symbolic\n");
 
         let (r, _, e) = run_sc(&sc, &["-j", "-r", "sub", "j2"], "");
         assert_eq!(r, 1);
-        assert!(e.contains("cannot do --relative with --junction"));
+        assert_eq!(e, "ln: cannot do --relative with --junction\n");
 
         let (r, _, e) = run_sc(&sc, &["-j", "a", "j3"], "");
         assert_eq!(r, 1);
-        assert!(e.contains("junction target must be a directory"));
+        assert_eq!(e, "ln: 'a': junction target must be a directory\n");
+        assert!(!sc.path("j3").exists());
 
         let (r, _, e) = run_sc(&sc, &["-j", r"\\server\share\dir", "j4"], "");
         assert_eq!(r, 1);
-        assert!(e.contains("UNC paths are not supported"));
+        assert_eq!(
+            e,
+            "ln: failed to create junction 'j4': UNC paths are not supported\n"
+        );
+        assert!(!sc.path("j4").exists());
+    }
+
+    /// A junction's target only has to resolve to a directory: an existing
+    /// junction qualifies even though lstat reports a reparse point, and the
+    /// new junction reaches the same tree through it.
+    #[cfg(windows)]
+    #[test]
+    fn junction_target_may_be_a_directory_reached_through_a_link() {
+        let sc = setup("ln-junction-chain");
+        std::fs::create_dir_all(sc.path("real")).unwrap();
+        std::fs::write(sc.path("real/f.txt"), b"x").unwrap();
+
+        let (r, _, e) = run_sc(&sc, &["-j", "real", "j1"], "");
+        assert_eq!(r, 0, "err={e}");
+        let (r, _, e) = run_sc(&sc, &["-j", "j1", "j2"], "");
+        assert_eq!(r, 0, "err={e}");
+        assert_eq!(std::fs::read_to_string(sc.path("j2/f.txt")).unwrap(), "x");
     }
 
     #[test]

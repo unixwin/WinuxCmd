@@ -57,6 +57,31 @@ pub const IO_REPARSE_TAG_MOUNT_POINT: DWORD = 0xA000_0003;
 pub const FSCTL_GET_REPARSE_POINT: DWORD = 0x0009_00A8;
 pub const FSCTL_SET_REPARSE_POINT: DWORD = 0x0009_00A4;
 
+/// Serialize the mount-point `REPARSE_DATA_BUFFER` (ntifs.h) a directory
+/// junction stores (`IO_REPARSE_TAG_MOUNT_POINT`): the 8-byte header (tag,
+/// ReparseDataLength, Reserved), then SubstituteName/PrintName offset and
+/// length pairs in bytes, then both names NUL-terminated in one UTF-16
+/// PathBuffer, substitute first. Pure byte layout, shared by every target:
+/// `imp::create_junction` hands it to FSCTL_SET_REPARSE_POINT.
+pub fn mount_point_reparse_buffer(substitute: &[u16], print: &[u16]) -> Vec<u8> {
+    let path_bytes = (substitute.len() + print.len() + 2) * 2;
+    let mut bytes = Vec::with_capacity(16 + path_bytes);
+    bytes.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+    bytes.extend_from_slice(&((8 + path_bytes) as u16).to_le_bytes()); // ReparseDataLength
+    bytes.extend_from_slice(&0_u16.to_le_bytes()); // Reserved
+    bytes.extend_from_slice(&0_u16.to_le_bytes()); // SubstituteNameOffset
+    bytes.extend_from_slice(&((substitute.len() * 2) as u16).to_le_bytes()); // SubstituteNameLength
+    bytes.extend_from_slice(&(((substitute.len() + 1) * 2) as u16).to_le_bytes()); // PrintNameOffset
+    bytes.extend_from_slice(&((print.len() * 2) as u16).to_le_bytes()); // PrintNameLength
+    for ch in substitute.iter().chain(std::iter::once(&0)) {
+        bytes.extend_from_slice(&ch.to_le_bytes());
+    }
+    for ch in print.iter().chain(std::iter::once(&0)) {
+        bytes.extend_from_slice(&ch.to_le_bytes());
+    }
+    bytes
+}
+
 pub const STD_INPUT_HANDLE: DWORD = -10i32 as DWORD;
 pub const FILE_TYPE_DISK: DWORD = 0x0001;
 pub const FILE_TYPE_CHAR: DWORD = 0x0002;
@@ -1168,29 +1193,6 @@ pub mod imp {
         }
     }
 
-    /// Serialize a mount-point `REPARSE_DATA_BUFFER` for a Windows directory
-    /// junction (`IO_REPARSE_TAG_MOUNT_POINT`).
-    pub fn mount_point_reparse_buffer(substitute: &[u16], print: &[u16]) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(16 + (substitute.len() + print.len() + 2) * 2);
-        let data_len = (8 + (substitute.len() + print.len() + 2) * 2) as u16;
-        bytes.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
-        bytes.extend_from_slice(&data_len.to_le_bytes());
-        bytes.extend_from_slice(&0_u16.to_le_bytes()); // reserved
-        bytes.extend_from_slice(&0_u16.to_le_bytes()); // substitute offset
-        bytes.extend_from_slice(&((substitute.len() * 2) as u16).to_le_bytes());
-        bytes.extend_from_slice(&((substitute.len() + 1) as u16 * 2).to_le_bytes());
-        bytes.extend_from_slice(&((print.len() * 2) as u16).to_le_bytes());
-        for ch in substitute {
-            bytes.extend_from_slice(&ch.to_le_bytes());
-        }
-        bytes.extend_from_slice(&0_u16.to_le_bytes());
-        for ch in print {
-            bytes.extend_from_slice(&ch.to_le_bytes());
-        }
-        bytes.extend_from_slice(&0_u16.to_le_bytes());
-        bytes
-    }
-
     /// Create a Windows directory junction (`IO_REPARSE_TAG_MOUNT_POINT`)
     /// at `link` pointing to `target_abs` (must be an absolute local path,
     /// without UNC). Requires no elevation or Developer Mode.
@@ -1209,10 +1211,11 @@ pub mod imp {
         let buffer = mount_point_reparse_buffer(&substitute_wide, &print_wide);
 
         let link_w = wide(&link_api);
+        const GENERIC_WRITE: DWORD = 0x4000_0000;
         let handle = unsafe {
             CreateFileW(
                 link_w.as_ptr(),
-                0x4000_0000, // GENERIC_WRITE
+                GENERIC_WRITE,
                 FILE_SHARE_ALL,
                 std::ptr::null_mut(),
                 OPEN_EXISTING,
@@ -1460,26 +1463,6 @@ pub mod imp {
     }
     pub fn hard_link(_ctx: &Ctx, _e: &str, _l: &str) -> Result<(), u32> {
         Err(1)
-    }
-    pub fn mount_point_reparse_buffer(substitute: &[u16], print: &[u16]) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(16 + (substitute.len() + print.len() + 2) * 2);
-        let data_len = (8 + (substitute.len() + print.len() + 2) * 2) as u16;
-        bytes.extend_from_slice(&0xA000_0003u32.to_le_bytes());
-        bytes.extend_from_slice(&data_len.to_le_bytes());
-        bytes.extend_from_slice(&0_u16.to_le_bytes());
-        bytes.extend_from_slice(&0_u16.to_le_bytes());
-        bytes.extend_from_slice(&((substitute.len() * 2) as u16).to_le_bytes());
-        bytes.extend_from_slice(&((substitute.len() + 1) as u16 * 2).to_le_bytes());
-        bytes.extend_from_slice(&((print.len() * 2) as u16).to_le_bytes());
-        for ch in substitute {
-            bytes.extend_from_slice(&ch.to_le_bytes());
-        }
-        bytes.extend_from_slice(&0_u16.to_le_bytes());
-        for ch in print {
-            bytes.extend_from_slice(&ch.to_le_bytes());
-        }
-        bytes.extend_from_slice(&0_u16.to_le_bytes());
-        bytes
     }
     pub fn create_junction(_ctx: &Ctx, _t: &str, _l: &str) -> Result<(), u32> {
         Err(1)
