@@ -1,0 +1,39 @@
+# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+# locale gate cases (#1488 port, #2005 glibc compat) - TAB-separated
+# The target is upstream glibc 2.43; the WSL oracle is Ubuntu glibc 2.39.
+# strict rows are faces where the two agree byte for byte. exit rows only
+# compare the status: the report (Ubuntu adds LANGUAGE=), --help (Ubuntu
+# bug URL), --version (Ubuntu prefix, 2.39), the -a inventories (NLS vs
+# locale archive) and C.UTF-8 ctype-translit-tab-size (6527 in 2.43,
+# 6398 in 2.39). Every row pins LC_ALL: the sides inherit different
+# environments.
+lc01-report-lc-all-c	exit		LC_ALL=C	
+lc02-charmap-c	strict		LC_ALL=C		charmap
+lc03-charmap-keyword	strict		LC_ALL=C		-k	charmap
+lc04-numeric-keywords	strict		LC_ALL=C		-k	LC_NUMERIC
+lc05-c-utf8-mb-cur-max	strict		LC_ALL=C.UTF-8		-k	ctype-mb-cur-max
+lc06-c-utf8-era-entries	strict		LC_ALL=C.UTF-8		-k	time-era-entries
+lc07-c-utf8-identification	strict		LC_ALL=C.UTF-8		-k	LC_IDENTIFICATION
+lc08-c-utf8-translit-2.43	exit		LC_ALL=C.UTF-8		-k	ctype-translit-tab-size
+lc09-wide-item	strict		LC_ALL=C		ctype-class
+lc10-wide-item-category	strict		LC_ALL=C		-c	-k	wide-abday
+lc11-usage	strict		LC_ALL=C		--usage
+lc12-help	exit		LC_ALL=C		--help
+lc13-help-short	exit		LC_ALL=C		-?
+lc14-version	exit		LC_ALL=C		-V
+lc15-invalid-short	strict		LC_ALL=C		-x
+lc16-unrecognized-long	strict		LC_ALL=C		--bogus
+lc17-ambiguous-long	strict		LC_ALL=C		--c
+lc18-noarg-value	strict		LC_ALL=C		--verbose=1
+lc19-unknown-name	strict		LC_ALL=C		codeset
+lc20-stops-at-unknown-name	strict		LC_ALL=C		charmap	foo	decimal_point
+lc21-permuted-option	strict		LC_ALL=C		charmap	-k
+lc22-posixly-correct	strict		LC_ALL=C,POSIXLY_CORRECT=1		charmap	-k
+lc23-bare-c-silent	strict		LC_ALL=C		-c
+lc24-unloadable-is-c	strict		LC_ALL=xx_YY		charmap
+lc25-dashdash	strict		LC_ALL=C		--	charmap
+lc26-all-abbrev	exit		LC_ALL=C		--all
+lc27-a-wins-over-m	exit		LC_ALL=C		-m	-a
+lc28-verbose-all	exit		LC_ALL=C		-a	-v
+lc29-time-values	strict		LC_ALL=C		LC_TIME
+lc30-messages-category	strict		LC_ALL=C		-k	-c	LC_MESSAGES
