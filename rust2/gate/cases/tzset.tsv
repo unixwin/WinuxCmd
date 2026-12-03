@@ -1,7 +1,27 @@
 # id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
-tz01-current	win				
+# tzset gate cases (#1488 port, #2010 Cygwin compat) - TAB-separated
+# tzset is a Cygwin utility with no WSL/GNU oracle, so every row is win:
+# the Rust driver's status against the product exe's. The byte oracle is
+# MSYS2 tzset.exe 3.6.3 (Git for Windows), pinned by the tzset.rs unit tests.
+tz01-current	win			
 tz02-utc	win				UTC
 tz03-shanghai	win				Asia/Shanghai
 tz04-unknown	win				Invalid/Zone
 tz05-help	win				--help
 tz06-version	win				-V
+tz07-short-help	win				-h
+tz08-help-abbrev	win				--hel
+tz09-version-long	win				--version
+tz10-unknown-short	win				-x
+tz11-unknown-long	win				--bogus
+tz12-noarg-value	win				--vers=x
+tz13-ambiguous-empty	win				--=x
+tz14-dashdash	win				--
+tz15-dashdash-operand	win				--	x
+tz16-lone-dash	win				-
+tz17-empty-operand	win				@EMPTY@
+tz18-permute-version	win				foo	-V
+tz19-permute-error	win				foo	--bogus
+tz20-posixly-correct	win		POSIXLY_CORRECT=1		foo	-V
+tz21-cluster-help-first	win				-hx
+tz22-cluster-error-first	win				-xh
