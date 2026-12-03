@@ -8,7 +8,8 @@
 //! a character as one unit in all three places; the shapes below are the
 //! captain-triaged repros (triage-1907-1911-2026-11-28) at engine level.
 
-use winux_regex::dfa::{LineDfa, LineMode};
+use winux_regex::dfa::{InputRequirement, LineDfa, LineMode};
+use winux_regex::matcher::{fold_char, fold_variants};
 use winux_regex::{CompileOptions, Regex, Syntax};
 
 fn span(re: &Regex, text: &[u8]) -> Option<(usize, usize)> {
@@ -215,5 +216,127 @@ fn engines_agree_on_multibyte_shapes() {
                 "fastpath/interpreter disagree: pattern {pat} ic={ic} line {line:?}"
             );
         }
+    }
+}
+
+// --- engine agreement outside the triage shapes -----------------------------
+
+/// Every engine (interpreter with and without the fast path, Pike NFA, line
+/// DFA where it claims exactness) must answer `want` for `line`.
+fn assert_all_engines(syntax: Syntax, pat: &[u8], ic: bool, line: &[u8], want: bool) {
+    let re = Regex::compile_bytes_ignore_case(syntax, pat, ic).unwrap();
+    let ctx = format!(
+        "pattern {:?} ic={ic} line {line:x?}",
+        String::from_utf8_lossy(pat)
+    );
+    let mut bare = re.clone();
+    bare.disable_fast_path();
+    assert_eq!(bare.find_at_bytes(line, 0).is_some(), want, "interp: {ctx}");
+    assert_eq!(re.find_at_bytes(line, 0).is_some(), want, "fast: {ctx}");
+    let mut cache = re.new_cache();
+    assert_eq!(re.is_match_with(&mut cache, line), want, "nfa: {ctx}");
+    if let Some(mut dfa) = LineDfa::new(&[&re], LineMode::Contains, b'\n') {
+        let exact = match dfa.input_requirement() {
+            InputRequirement::Any => true,
+            InputRequirement::ValidUtf8 => std::str::from_utf8(line).is_ok(),
+            InputRequirement::Ascii => line.is_ascii(),
+        };
+        if exact {
+            assert_eq!(dfa.is_match_line(line), want, "dfa: {ctx}");
+        }
+    }
+}
+
+#[test]
+fn fold_variants_is_the_exact_fold_class() {
+    use std::collections::{BTreeSet, HashMap};
+    let all = || (0..=0x10_FFFFu32).filter_map(char::from_u32);
+    let mut classes: HashMap<char, BTreeSet<char>> = HashMap::new();
+    for c in all() {
+        classes.entry(fold_char(c)).or_default().insert(c);
+    }
+    for c in all() {
+        let got: BTreeSet<char> = fold_variants(c).into_iter().collect();
+        assert_eq!(got, classes[&fold_char(c)], "U+{:04X}", c as u32);
+        // stored literals are folded once and compared with a fold
+        assert_eq!(fold_char(fold_char(c)), fold_char(c));
+    }
+}
+
+#[test]
+fn ignore_case_fold_class_is_exact_in_every_engine() {
+    let e = Syntax::Extended;
+    // ß upper-cases to "SS": that must not make `-i ß` match a lone S.
+    for pat in ["ß", "[ß]"] {
+        assert_all_engines(e, pat.as_bytes(), true, b"S", false);
+        assert_all_engines(e, pat.as_bytes(), true, "ẞ".as_bytes(), true);
+    }
+    // İ lower-cases to i + U+0307: `-i İ` must not match a plain i.
+    assert_all_engines(e, "İ".as_bytes(), true, b"i", false);
+    // Characters that are neither the upper nor the lower form of their
+    // fold partners (final sigma, micro sign, Ohm sign, dotless i).
+    for (pat, text) in [
+        ("Σ", "ς"),
+        ("σ", "ς"),
+        ("μ", "µ"),
+        ("ω", "\u{2126}"),
+        ("i", "ı"),
+        ("I", "ı"),
+        ("[σ]", "ς"),
+        ("[^σ]", "x"),
+    ] {
+        assert_all_engines(e, pat.as_bytes(), true, text.as_bytes(), true);
+    }
+    assert_all_engines(e, "[^σ]".as_bytes(), true, "ς".as_bytes(), false);
+    // POSIX classes stay C-locale: the Kelvin sign is in none of them.
+    assert_all_engines(e, b"[[:alpha:]]", true, "\u{212A}".as_bytes(), false);
+}
+
+#[test]
+fn ignore_case_range_does_not_fold_its_endpoints() {
+    let e = Syntax::Extended;
+    // ſ folds to s; folding the endpoint used to shrink [a-ſ] to [a-s].
+    for text in ["t", "T", "é", "É"] {
+        assert_all_engines(e, "[a-ſ]".as_bytes(), true, text.as_bytes(), true);
+    }
+    assert_all_engines(e, "[Ā-ſ]".as_bytes(), true, "ā".as_bytes(), true);
+    assert_all_engines(e, b"[A-Z]", true, b"q", true);
+    // A range spanning the surrogate gap must compile under -i.
+    assert_all_engines(e, "[一-！]".as_bytes(), true, "中".as_bytes(), true);
+}
+
+#[test]
+fn ill_formed_bytes_are_not_latin1_characters() {
+    let e = Syntax::Extended;
+    // A lone E9 byte is not é, and a pattern byte E9 is not é either.
+    for ic in [false, true] {
+        assert_all_engines(e, "é".as_bytes(), ic, b"a\xE9b", false);
+        assert_all_engines(e, "é.".as_bytes(), ic, b"\xE9b", false);
+        assert_all_engines(e, "[é]".as_bytes(), ic, b"a\xE9b", false);
+        assert_all_engines(e, b"\xE9", ic, "é".as_bytes(), false);
+        assert_all_engines(e, b"\xE9", ic, b"a\xE9b", true);
+        assert_all_engines(e, b"[\xE9]", ic, b"a\xE9b", true);
+    }
+    // A caseless multibyte literal under -i compares its bytes exactly.
+    assert_all_engines(e, "中".as_bytes(), true, b"\xC4\xB8\xAD", false);
+}
+
+#[test]
+fn ignore_case_captures_follow_the_matched_widths() {
+    for (pat, text, first_end) in [
+        (r"\(s\)\(x\)", "ſx", 2),
+        (r"\([a-z]\)\(x\)", "\u{212A}x", 3),
+        (r"\(ß\)\(x\)", "ẞx", 3),
+    ] {
+        let re = Regex::compile_ignore_case(Syntax::Basic, pat).unwrap();
+        let mut cache = re.new_cache();
+        let m = re
+            .find_at_bytes_with(&mut cache, text.as_bytes(), 0)
+            .expect("matches");
+        assert_eq!(
+            (m.captures[1].begin, m.captures[1].end),
+            (0, first_end),
+            "{pat} on {text}"
+        );
     }
 }

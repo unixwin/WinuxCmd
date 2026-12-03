@@ -889,17 +889,9 @@ impl<'a> Parser<'a> {
                         "invalid range end",
                     ));
                 }
-                // -i folds the endpoints afterwards; the matcher folds the
-                // input character, so `[A-Z]` caseless covers both cases.
-                let (lo, hi) = if self.ignore_case {
-                    (
-                        crate::matcher::fold_char(start),
-                        crate::matcher::fold_char(end),
-                    )
-                } else {
-                    (start, end)
-                };
-                atoms.push(ClassAtom::Range(lo, hi));
+                // Endpoints stay as written; under -i the matcher tries
+                // every case variant of the input character.
+                atoms.push(ClassAtom::Range(start, end));
             } else {
                 atoms.push(ClassAtom::Literal(if self.ignore_case {
                     crate::matcher::fold_char(start)
@@ -970,7 +962,12 @@ impl<'a> Parser<'a> {
             ));
         }
         self.pos = cursor + 2;
-        Ok(ClassAtom::Literal(name[0] as char))
+        let (c, _) = crate::matcher::decode_char_at(name, 0);
+        Ok(ClassAtom::Literal(if self.ignore_case {
+            crate::matcher::fold_char(c)
+        } else {
+            c
+        }))
     }
 }
 

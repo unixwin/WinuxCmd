@@ -26,8 +26,8 @@ pub const RE_DUP_MAX: u32 = 32_767;
 /// Members are CHARACTERS, not bytes (WinuxCmd #1907): the pattern is
 /// decoded as UTF-8 when parsed, so a multibyte member is one atom and a
 /// class consumes one whole character of text. A pattern byte that does
-/// not form a well-formed UTF-8 sequence decodes as the single-byte
-/// character U+0080..=U+00FF of its value — the same decode the matcher
+/// not form a well-formed UTF-8 sequence decodes as a raw-byte stand-in
+/// character (`matcher::decode_char_at`) — the same decode the matcher
 /// applies to ill-formed text bytes, so the two sides stay symmetric.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClassAtom {

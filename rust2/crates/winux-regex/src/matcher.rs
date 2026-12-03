@@ -124,10 +124,35 @@ fn utf8_prev_char_start(text: &[u8], pos: usize) -> usize {
     }
 }
 
+/// Base of the stand-in characters for ill-formed bytes: byte `b >= 0x80`
+/// that is not part of a well-formed UTF-8 sequence is the character
+/// `U+10FF00 + b` (the private-use tail of plane 16). It must not be
+/// `U+0080..=U+00FF`: a lone byte E9 is not `é`.
+const RAW_BYTE_BASE: u32 = 0x10_FF00;
+
+/// The stand-in character of a byte that is not well-formed UTF-8.
+fn raw_byte_char(b: u8) -> char {
+    if b < 0x80 {
+        return b as char;
+    }
+    char::from_u32(RAW_BYTE_BASE + u32::from(b)).expect("plane-16 scalar")
+}
+
+/// The byte a raw-byte stand-in character stands for, if `c` is one.
+pub fn raw_byte_of(c: char) -> Option<u8> {
+    let v = (c as u32).checked_sub(RAW_BYTE_BASE)?;
+    u8::try_from(v).ok().filter(|b| *b >= 0x80)
+}
+
+/// The first byte of the text a character decodes from.
+pub fn first_byte(c: char) -> u8 {
+    raw_byte_of(c).unwrap_or_else(|| c.encode_utf8(&mut [0u8; 4]).as_bytes()[0])
+}
+
 /// Decode the character at `pos`: the scalar of the well-formed UTF-8
-/// sequence starting there, or — for an ASCII byte or an ill-formed byte
-/// (bad lead, bad continuation, overlong/surrogate form) — the
-/// single-byte character of the byte's value, width 1. This is THE decode
+/// sequence starting there, the ASCII byte itself, or — for an ill-formed
+/// byte (bad lead, bad continuation, overlong/surrogate form) — the
+/// raw-byte stand-in character, width 1. This is THE decode
 /// rule of the engine (WinuxCmd #1907/#1910): pattern parsing and every
 /// matcher decode through here, so a character is one atom on both sides
 /// and an ill-formed byte stays one unit, mirroring `utf8_char_width_at`.
@@ -143,7 +168,7 @@ pub fn decode_char_at(text: &[u8], pos: usize) -> (char, usize) {
             }
         }
     }
-    (text[pos] as char, 1)
+    (raw_byte_char(text[pos]), 1)
 }
 
 /// The engine's case fold (WinuxCmd #1909): the canonical Unicode simple
@@ -166,44 +191,65 @@ pub fn fold_char(c: char) -> char {
     single(up.to_lowercase()).unwrap_or(up)
 }
 
-/// Every character whose fold equals `fold_char(c)` that the auxiliary
-/// engines (byte pre-filters, literal sets) may need to enumerate: `c`,
-/// its case-expansion closure, and the two non-ASCII characters whose
-/// fold lands in ASCII (long s `ſ` -> `s`, Kelvin sign -> `k`). A superset
-/// of the true fold class is safe for candidate generation; equality is
-/// always decided by [`fold_char`] itself.
+/// Characters that share a [`fold_char`] result without being its
+/// uppercase or lowercase form (final sigma, micro sign, Kelvin sign,
+/// titlecase digraphs, ...), each with that result. Completeness is pinned
+/// against all of Unicode by `fold_variants_is_the_exact_fold_class`.
+#[rustfmt::skip]
+const FOLD_STRAGGLERS: &[(char, char)] = &[
+    ('\u{B5}', '\u{3BC}'), ('\u{131}', 'i'), ('\u{17F}', 's'), ('\u{1C5}', '\u{1C6}'),
+    ('\u{1C8}', '\u{1C9}'), ('\u{1CB}', '\u{1CC}'), ('\u{1F2}', '\u{1F3}'), ('\u{345}', '\u{3B9}'),
+    ('\u{3C2}', '\u{3C3}'), ('\u{3D0}', '\u{3B2}'), ('\u{3D1}', '\u{3B8}'), ('\u{3D5}', '\u{3C6}'),
+    ('\u{3D6}', '\u{3C0}'), ('\u{3F0}', '\u{3BA}'), ('\u{3F1}', '\u{3C1}'), ('\u{3F4}', '\u{3B8}'),
+    ('\u{3F5}', '\u{3B5}'), ('\u{1C80}', '\u{432}'), ('\u{1C81}', '\u{434}'), ('\u{1C82}', '\u{43E}'),
+    ('\u{1C83}', '\u{441}'), ('\u{1C84}', '\u{442}'), ('\u{1C85}', '\u{442}'), ('\u{1C86}', '\u{44A}'),
+    ('\u{1C87}', '\u{463}'), ('\u{1C88}', '\u{A64B}'), ('\u{1E9B}', '\u{1E61}'), ('\u{1E9E}', '\u{DF}'),
+    ('\u{1F88}', '\u{1F80}'), ('\u{1F89}', '\u{1F81}'), ('\u{1F8A}', '\u{1F82}'), ('\u{1F8B}', '\u{1F83}'),
+    ('\u{1F8C}', '\u{1F84}'), ('\u{1F8D}', '\u{1F85}'), ('\u{1F8E}', '\u{1F86}'), ('\u{1F8F}', '\u{1F87}'),
+    ('\u{1F98}', '\u{1F90}'), ('\u{1F99}', '\u{1F91}'), ('\u{1F9A}', '\u{1F92}'), ('\u{1F9B}', '\u{1F93}'),
+    ('\u{1F9C}', '\u{1F94}'), ('\u{1F9D}', '\u{1F95}'), ('\u{1F9E}', '\u{1F96}'), ('\u{1F9F}', '\u{1F97}'),
+    ('\u{1FA8}', '\u{1FA0}'), ('\u{1FA9}', '\u{1FA1}'), ('\u{1FAA}', '\u{1FA2}'), ('\u{1FAB}', '\u{1FA3}'),
+    ('\u{1FAC}', '\u{1FA4}'), ('\u{1FAD}', '\u{1FA5}'), ('\u{1FAE}', '\u{1FA6}'), ('\u{1FAF}', '\u{1FA7}'),
+    ('\u{1FBC}', '\u{1FB3}'), ('\u{1FBE}', '\u{3B9}'), ('\u{1FCC}', '\u{1FC3}'), ('\u{1FFC}', '\u{1FF3}'),
+    ('\u{2126}', '\u{3C9}'), ('\u{212A}', 'k'), ('\u{212B}', '\u{E5}'),
+];
+
+/// The non-ASCII characters whose fold is ASCII: dotless i, long s and the
+/// Kelvin sign.
+pub(crate) const ASCII_FOLD_OUTSIDERS: [char; 3] = ['\u{131}', '\u{17F}', '\u{212A}'];
+
+/// Exactly the characters whose fold equals `fold_char(c)`. The byte-level
+/// engines (line DFA, pre-filters, literal sets) enumerate this class, so
+/// it must be neither short (a missed match) nor wide (`ß` upper-cases to
+/// "SS", which must not make `-i ß` match `S`).
 pub fn fold_variants(c: char) -> Vec<char> {
-    fn push(out: &mut Vec<char>, x: char) {
-        if !out.contains(&x) {
-            out.push(x);
-        }
-    }
     let f = fold_char(c);
     let mut out = vec![c];
-    for x in c.to_uppercase() {
-        push(&mut out, x);
-    }
-    for x in c.to_lowercase() {
-        push(&mut out, x);
-    }
-    for x in f.to_uppercase() {
-        push(&mut out, x);
-    }
-    for x in f.to_lowercase() {
-        push(&mut out, x);
-    }
-    if f == 's' {
-        push(&mut out, '\u{17F}');
-    }
-    if f == 'k' {
-        push(&mut out, '\u{212A}');
+    let partners = std::iter::once(f)
+        .chain(f.to_uppercase())
+        .chain(f.to_lowercase())
+        .chain(
+            FOLD_STRAGGLERS
+                .iter()
+                .filter(|(_, to)| *to == f)
+                .map(|(from, _)| *from),
+        );
+    for x in partners {
+        if fold_char(x) == f && !out.contains(&x) {
+            out.push(x);
+        }
     }
     out
 }
 
+/// Is every character that folds with `c` (itself included) ASCII?
+pub(crate) fn fold_stays_ascii(c: char) -> bool {
+    c.is_ascii() && fold_variants(c).iter().all(char::is_ascii)
+}
+
 /// The character set of a bracket expression's atoms as sorted, disjoint
-/// codepoint intervals (the set the interpreter tests, BEFORE negation):
-/// literal/range atoms contribute directly (they are stored case-folded
+/// codepoint intervals (before negation and before the `-i` closure):
+/// literal/range atoms contribute directly (literals are stored case-folded
 /// under `ignore_case`), POSIX atoms contribute their C-locale ASCII set
 /// with the same -i cross-fold `class_matches` applies. Shared by the
 /// auxiliary engines so the sets cannot drift.
@@ -252,9 +298,9 @@ pub(crate) fn class_effective_intervals(
 ) -> Option<Vec<(u32, u32)>> {
     let mut set = class_char_intervals(ignore_case, atoms);
     if ignore_case {
-        // Fold preimage: variants of stored characters whose fold lands
-        // back in the stored set. Enumerating the stored set is bounded
-        // by its size; past the cap the caller declines/over-approximates.
+        // Case closure: variants of stored characters that the interpreter
+        // accepts. Enumerating the stored set is bounded by its size; past
+        // the cap the caller declines/over-approximates.
         let total: u64 = set.iter().map(|(lo, hi)| u64::from(hi - lo + 1)).sum();
         if total > 200_000 {
             return None;
@@ -264,10 +310,12 @@ pub(crate) fn class_effective_intervals(
         for (lo, hi) in &set {
             let mut v = *lo;
             loop {
-                let c = char::from_u32(v).expect("stored chars are scalars");
-                for w in fold_variants(c) {
-                    if !contains(&set, w as u32) && contains(&set, fold_char(w) as u32) {
-                        extra.push((w as u32, w as u32));
+                // a range may span the surrogate gap
+                if let Some(c) = char::from_u32(v) {
+                    for w in fold_variants(c) {
+                        if !contains(&set, w as u32) && class_matches(true, false, atoms, w) {
+                            extra.push((w as u32, w as u32));
+                        }
                     }
                 }
                 if v == *hi {
@@ -383,8 +431,10 @@ pub(crate) fn chars_equal(ignore_case: bool, lhs: char, rhs: char) -> bool {
     }
 }
 
-/// The engine's bracket-expression rule (`class_matches`): folds the
-/// character under ignore_case, tests atoms in order, negates at the end.
+/// The engine's bracket-expression rule (`class_matches`): tests atoms in
+/// order, negates at the end. Under ignore_case a literal compares folds
+/// and a range accepts a character when any of its case variants is inside
+/// (folding the endpoints would turn `[a-ſ]` into `[a-s]`).
 /// POSIX classes test the ORIGINAL character and only the case classes
 /// cross-fold under -i (GNU grep -i [[:upper:]] matches lowercase and
 /// vice versa). Free function so the fast-path analysis reuses the
@@ -400,7 +450,18 @@ pub(crate) fn class_matches(
     for atom in atoms {
         matched = match atom {
             ClassAtom::Literal(l) => folded == *l,
-            ClassAtom::Range(lo, hi) => folded >= *lo && folded <= *hi,
+            ClassAtom::Range(lo, hi) => {
+                let inside = |x: char| x >= *lo && x <= *hi;
+                // ASCII non-letters have no case variants
+                inside(c)
+                    || (ignore_case
+                        && !(c.is_ascii() && !c.is_ascii_alphabetic())
+                        // the ASCII other case first: no allocation
+                        && ((c.is_ascii()
+                            && (inside(c.to_ascii_lowercase())
+                                || inside(c.to_ascii_uppercase())))
+                            || fold_variants(c).into_iter().any(inside)))
+            }
             ClassAtom::Posix(class) => posix_matches(ignore_case, *class, c),
         };
         if matched {

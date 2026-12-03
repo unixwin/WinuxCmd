@@ -18,7 +18,7 @@
 
 use winux_regex::ast::Node;
 use winux_regex::dfa::{InputRequirement, LineDfa, LineMode};
-use winux_regex::matcher::{decode_char_at, fold_char, fold_variants};
+use winux_regex::matcher::{decode_char_at, first_byte, fold_char, fold_variants};
 use winux_regex::{ErrorKind, Regex, Syntax};
 
 use super::bytes::{memchr, memrchr, Finder};
@@ -102,15 +102,12 @@ impl LitSet {
                 Some(&b) => {
                     if ic {
                         // Every first byte a fold-equal character can
-                        // start with: the fold variants' encoding leads,
-                        // plus the lone-byte form of a character below
-                        // U+0100 (how an ill-formed byte decodes).
+                        // start with.
                         let (c, _) = decode_char_at(l, 0);
-                        let mut buf = [0u8; 4];
                         for v in fold_variants(c) {
-                            by_first[v.encode_utf8(&mut buf).as_bytes()[0] as usize].push(k as u32);
-                            if (v as u32) < 0x100 {
-                                by_first[v as u8 as usize].push(k as u32);
+                            let slot: &mut Vec<u32> = &mut by_first[first_byte(v) as usize];
+                            if slot.last() != Some(&(k as u32)) {
+                                slot.push(k as u32);
                             }
                         }
                     } else {

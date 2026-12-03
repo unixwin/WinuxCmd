@@ -43,7 +43,10 @@
 //! agree byte-for-byte on every corpus input.
 
 use crate::ast::{ClassAtom, Node};
-use crate::matcher::{chars_equal, class_effective_intervals, fold_char, fold_variants};
+use crate::matcher::{
+    class_effective_intervals, decode_char_at, first_byte, fold_stays_ascii, fold_variants,
+    raw_byte_of,
+};
 use crate::Regex;
 
 /// Cap on the extracted required prefix (regex.cppm `kMaxFastPrefix`).
@@ -247,11 +250,9 @@ fn analyze_first(node: &Node, ignore_case: bool) -> FirstInfo {
 }
 
 /// First bytes of a character satisfying the engine's own literal rule
-/// (`chars_equal` under the compile flags): the first byte of the UTF-8
-/// encoding of every character in the literal's fold class, plus — for a
-/// character below U+0100 — the character's own byte value, which is how
-/// an ill-formed lone byte in the text decodes (regex.cppm
-/// `literal_byte_set`, character-wise since WinuxCmd #1909).
+/// (`chars_equal` under the compile flags): the first byte of every
+/// character in the literal's fold class (regex.cppm `literal_byte_set`,
+/// character-wise since WinuxCmd #1909).
 fn literal_byte_set(ch: char, ignore_case: bool) -> [bool; 256] {
     let mut set = [false; 256];
     let variants: &[char] = if ignore_case {
@@ -259,12 +260,8 @@ fn literal_byte_set(ch: char, ignore_case: bool) -> [bool; 256] {
     } else {
         std::slice::from_ref(&ch)
     };
-    let mut buf = [0u8; 4];
     for v in variants {
-        set[v.encode_utf8(&mut buf).as_bytes()[0] as usize] = true;
-        if (*v as u32) < 0x100 {
-            set[*v as u8 as usize] = true;
-        }
+        set[first_byte(*v) as usize] = true;
     }
     set
 }
@@ -289,10 +286,10 @@ fn expand_class_set(negated: bool, atoms: &[ClassAtom], ignore_case: bool) -> [b
         *hit = match b {
             0x00..=0x7F => in_set(u32::from(b)),
             0x80..=0xFF => {
-                // The lone byte decodes as the Latin-1 character of its
-                // value; a lead byte may also start a well-formed
-                // character anywhere in its codepoint interval.
-                in_set(u32::from(b))
+                // Either an ill-formed lone byte, or a lead byte that
+                // starts a well-formed character anywhere in its
+                // codepoint interval.
+                in_set(u32::from(decode_char_at(&[b], 0).0))
                     || match b {
                         0xC2..=0xDF => range_hit(0x80, 0x7FF),
                         0xE0..=0xEF => range_hit(0x800, 0xFFFF),
@@ -309,31 +306,19 @@ fn expand_class_set(negated: bool, atoms: &[ClassAtom], ignore_case: bool) -> [b
 /// with; false (nothing appended) when a match of `c` can begin with
 /// different bytes, which breaks the fixed byte run:
 ///
-/// * an ASCII character is its own byte; under -i its fold stays in
-///   ASCII and `prefix_matches_at` folds byte-wise — except `k`/`s`,
-///   whose fold classes contain multibyte characters (Kelvin sign,
-///   long s) that a byte prefix cannot spell;
-/// * a character in U+0080..=U+00FF occurs both as a two-byte sequence
-///   and as an ill-formed lone byte — two different first bytes;
-/// * a character at U+0100 or above only occurs as its UTF-8 encoding;
-///   under -i that holds only when its fold class is itself (caseless),
-///   since a cased variant encodes differently.
+/// * an ill-formed byte is left to the interpreter;
+/// * under -i an ASCII character qualifies when its whole fold class is
+///   ASCII (`prefix_matches_at` folds ASCII byte-wise), which excludes
+///   `i`/`k`/`s`; any other character only when it is caseless, since a
+///   cased variant encodes differently.
 fn push_prefix_char(out: &mut Vec<u8>, c: char, ignore_case: bool) -> bool {
-    let mut buf = [0u8; 4];
-    if c.is_ascii() {
-        if ignore_case && matches!(fold_char(c), 'k' | 's') {
-            return false;
-        }
-        out.push(c as u8);
-        return true;
-    }
-    if (c as u32) < 0x100 {
+    if raw_byte_of(c).is_some() {
         return false;
     }
-    if ignore_case && fold_variants(c).len() > 1 {
+    if ignore_case && !fold_stays_ascii(c) && fold_variants(c).len() > 1 {
         return false;
     }
-    out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+    out.extend_from_slice(c.encode_utf8(&mut [0u8; 4]).as_bytes());
     true
 }
 
@@ -453,11 +438,10 @@ impl Regex {
             return false;
         }
         for (i, &p) in prefix.iter().enumerate() {
-            // Byte-wise comparison of the decoded characters: exact for
-            // every prefix extraction can produce (raw UTF-8 encodings
-            // case-sensitively; ASCII bytes under -i, whose fold never
-            // collides with a byte >= 0x80 decoded as Latin-1).
-            if !chars_equal(self.ignore_case, text[pos + i] as char, p as char) {
+            // Byte comparison, folding ASCII only under -i: the other
+            // bytes of a prefix belong to caseless characters.
+            let t = text[pos + i];
+            if t != p && !(self.ignore_case && t.eq_ignore_ascii_case(&p)) {
                 return false;
             }
         }

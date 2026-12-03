@@ -68,7 +68,9 @@
 use std::collections::HashMap;
 
 use crate::ast::Node;
-use crate::matcher::{chars_equal, class_effective_intervals, fold_char, fold_variants};
+use crate::matcher::{
+    chars_equal, class_effective_intervals, fold_stays_ascii, fold_variants, raw_byte_of,
+};
 use crate::Regex;
 
 /// The input lines on which a [`LineDfa`] is exact.
@@ -278,13 +280,18 @@ impl Nfa {
             Node::Empty => next,
             Node::Literal(c) => {
                 let c = *c;
+                // A lone ill-formed byte cannot be told apart from the
+                // same byte inside a character here: interpreter only.
+                if raw_byte_of(c).is_some() {
+                    return None;
+                }
                 // One ASCII byte, decided by the engine's fold — except
-                // the -i fold partners of k/s are multibyte characters,
+                // the -i fold partners of i/k/s are multibyte characters,
                 // and a multibyte literal is a byte chain of its fold
                 // variants' encodings (exact on any input: a chain can
                 // only complete where the interpreter decodes the whole
                 // character, and an ill-formed sequence breaks both).
-                if c.is_ascii() && !(ic && matches!(fold_char(c), 'k' | 's')) {
+                if c.is_ascii() && (!ic || fold_stays_ascii(c)) {
                     self.bytes(
                         ByteSet::from_fn(eol, |b| b < 0x80 && chars_equal(ic, b as char, c)),
                         next,

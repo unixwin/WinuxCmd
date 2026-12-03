@@ -22,7 +22,9 @@
 //! the backtracker for the captures of the (already located) match only.
 
 use crate::ast::{ClassAtom, Node};
-use crate::matcher::{chars_equal, class_matches, decode_char_at, fold_char};
+use crate::matcher::{
+    chars_equal, class_matches, decode_char_at, fold_stays_ascii, ASCII_FOLD_OUTSIDERS,
+};
 use crate::Regex;
 
 const MAX_INSTS: usize = 20_000;
@@ -76,20 +78,22 @@ enum CharPred {
 /// Can this class be decided byte-by-byte with the interpreter's exact
 /// answer? Only a non-negated, ASCII-only class: a negated class can
 /// consume a multibyte character, a multibyte member is not a byte, and
-/// under -i a stored `k`/`s` also matches the Kelvin sign / long s,
+/// under -i `i`/`k`/`s` also match dotless i / Kelvin sign / long s,
 /// which are multibyte characters.
 fn byte_representable_class(ignore_case: bool, negated: bool, atoms: &[ClassAtom]) -> bool {
     if negated {
         return false;
     }
-    atoms.iter().all(|a| match a {
-        ClassAtom::Literal(c) => c.is_ascii() && !(ignore_case && matches!(*c, 'k' | 's')),
-        ClassAtom::Range(lo, hi) => {
-            hi.is_ascii()
-                && !(ignore_case && ((*lo <= 'k' && 'k' <= *hi) || (*lo <= 's' && 's' <= *hi)))
-        }
+    let ascii = atoms.iter().all(|a| match a {
+        ClassAtom::Literal(c) => c.is_ascii(),
+        ClassAtom::Range(_, hi) => hi.is_ascii(),
         ClassAtom::Posix(_) => true,
-    })
+    });
+    ascii
+        && !(ignore_case
+            && ASCII_FOLD_OUTSIDERS
+                .iter()
+                .any(|&c| class_matches(true, false, atoms, c)))
 }
 
 #[derive(Debug, Clone)]
@@ -146,9 +150,8 @@ impl Builder {
                 let c = *c;
                 // Byte set only when every matching character is one
                 // ASCII byte: a multibyte literal, and the -i fold
-                // partners of k/s (Kelvin sign, long s), need the
-                // character predicate.
-                if c.is_ascii() && !(ic && matches!(fold_char(c), 'k' | 's')) {
+                // partners of i/k/s, need the character predicate.
+                if c.is_ascii() && (!ic || fold_stays_ascii(c)) {
                     let s = self.set_of(|b| b < 0x80 && chars_equal(ic, b as char, c));
                     self.push(Inst::Set(s, next))?
                 } else {

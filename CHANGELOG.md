@@ -6,6 +6,10 @@ repository release tags.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Multibyte characters in the shared regex (#1907, #1909, #1910, PR #1921)**: grep, sed and find treat a multibyte character as one unit — bracket expressions match whole characters (`[^：]`, `[一-龥]`), `-i` / sed `I` folds non-ASCII letters (`É`/`é`, `ς`/`Σ`), and a quantifier repeats the character instead of its last byte (`é+`). A byte that is not valid UTF-8 matches only that byte, never the Latin-1 character with the same value.
+
 ## [1.2.4] - 2026-12-02
 
 ### Added
