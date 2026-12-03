@@ -45,7 +45,7 @@ mod tables;
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use winux_core::{CmdResult, Ctx, Io};
@@ -124,7 +124,7 @@ enum FromTo {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Follow {
+enum Symlinks {
     Skip,
     Follow,
     Replace,
@@ -145,7 +145,7 @@ struct Flags {
     conv_mode: u32,
     new_line: bool,
     force: bool,
-    follow: Follow,
+    follow: Symlinks,
     status: u32,
     stdio_mode: bool,
     to_stdout: bool,
@@ -170,7 +170,7 @@ impl Flags {
             conv_mode: CONV_ASCII,
             new_line: false,
             force: false,
-            follow: Follow::Skip,
+            follow: Symlinks::Skip,
             status: 0,
             stdio_mode: true,
             to_stdout: false,
@@ -427,9 +427,13 @@ fn binary_found(r: &mut Run, wide: bool, c: i64, line_nr: u32) {
         }
         let shown = c as u32;
         if wide {
-            r.msg(&format!("Binary symbol 0x00{shown:02X} found at line {line_nr}"));
+            r.msg(&format!(
+                "Binary symbol 0x00{shown:02X} found at line {line_nr}"
+            ));
         } else {
-            r.msg(&format!("Binary symbol 0x{shown:02X} found at line {line_nr}"));
+            r.msg(&format!(
+                "Binary symbol 0x{shown:02X} found at line {line_nr}"
+            ));
         }
     }
 }
@@ -452,7 +456,10 @@ impl Units<'_> {
         match self.wide {
             None => u32::from(self.bytes[i]),
             Some(le) => {
-                let (a, b) = (u32::from(self.bytes[2 * i]), u32::from(self.bytes[2 * i + 1]));
+                let (a, b) = (
+                    u32::from(self.bytes[2 * i]),
+                    u32::from(self.bytes[2 * i + 1]),
+                );
                 if le {
                     a | (b << 8)
                 } else {
@@ -547,7 +554,11 @@ fn conv_mac2unix(r: &mut Run, u: &Units, table: &[u8; 256], s: &mut Sink) -> boo
             if cur == i64::from(LF) {
                 line_nr += 1;
             }
-            let out = if wide { cur as u32 } else { u32::from(table[cur as usize]) };
+            let out = if wide {
+                cur as u32
+            } else {
+                u32::from(table[cur as usize])
+            };
             if !s.put(out, r) {
                 ok = false;
                 reached_eof = false;
@@ -579,12 +590,7 @@ fn conv_mac2unix(r: &mut Run, u: &Units, table: &[u8; 256], s: &mut Sink) -> boo
         }
         prev = cur;
     }
-    if reached_eof
-        && r.f.add_eol
-        && prev != EOF
-        && prev != i64::from(LF)
-        && prev != i64::from(CR)
-    {
+    if reached_eof && r.f.add_eol && prev != EOF && prev != i64::from(LF) && prev != i64::from(CR) {
         if r.f.verbose > 1 {
             r.msg("Added line break to last line.");
         }
@@ -625,24 +631,27 @@ fn conv_unix2dos(r: &mut Run, u: &Units, table: &[u8; 256], s: &mut Sink) -> boo
                 break;
             }
             converted += 1;
-        } else if cur == i64::from(CR) {
-            if i < n {
-                // The character after a CR is written without a binary
-                // check, exactly like upstream's second fgetc.
-                cur = i64::from(u.get(i));
-                i += 1;
-                if !s.put(CR, r) {
-                    ok = false;
-                    reached_eof = false;
-                    break;
-                }
-                prev = i64::from(CR);
+        } else if cur == i64::from(CR) && i < n {
+            // The character after a CR is written without a binary check,
+            // exactly like upstream's second fgetc; a CR at EOF falls
+            // through and is written as itself.
+            cur = i64::from(u.get(i));
+            i += 1;
+            if !s.put(CR, r) {
+                ok = false;
+                reached_eof = false;
+                break;
             }
+            prev = i64::from(CR);
         }
         if cur == i64::from(LF) {
             line_nr += 1;
         }
-        let out = if wide { cur as u32 } else { u32::from(table[cur as usize]) };
+        let out = if wide {
+            cur as u32
+        } else {
+            u32::from(table[cur as usize])
+        };
         if !s.put(out, r) {
             ok = false;
             reached_eof = false;
@@ -694,7 +703,11 @@ fn conv_unix2mac(r: &mut Run, u: &Units, table: &[u8; 256], s: &mut Sink) -> boo
             break;
         }
         if cur != i64::from(LF) {
-            let out = if wide { cur as u32 } else { u32::from(table[cur as usize]) };
+            let out = if wide {
+                cur as u32
+            } else {
+                u32::from(table[cur as usize])
+            };
             if !s.put(out, r) {
                 ok = false;
                 reached_eof = false;
@@ -731,12 +744,7 @@ fn conv_unix2mac(r: &mut Run, u: &Units, table: &[u8; 256], s: &mut Sink) -> boo
             }
         }
     }
-    if reached_eof
-        && r.f.add_eol
-        && prev != EOF
-        && prev != i64::from(LF)
-        && prev != i64::from(CR)
-    {
+    if reached_eof && r.f.add_eol && prev != EOF && prev != i64::from(LF) && prev != i64::from(CR) {
         if r.f.verbose > 1 {
             r.msg("Added line break to last line.");
         }
@@ -1059,6 +1067,9 @@ fn make_temp(target: &Path) -> io::Result<(PathBuf, fs::File)> {
 }
 
 /// POSIX rename: replaces the destination even when it is read-only.
+// set_readonly(false) clears FILE_ATTRIBUTE_READONLY on Windows; the
+// Unix "world-writable" concern of the lint does not apply.
+#[allow(clippy::permissions_set_readonly_false)]
 fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     match fs::rename(from, to) {
         Ok(()) => Ok(()),
@@ -1099,7 +1110,7 @@ fn convert_new_file(r: &mut Run, infile: &str, outfile: &str) -> bool {
     r.f.status = 0;
     let rin = r.resolve(infile);
     let rout = r.resolve(outfile);
-    if is_symlink(&rout) && r.f.follow == Follow::Skip {
+    if is_symlink(&rout) && r.f.follow == Symlinks::Skip {
         r.f.status |= OUTPUTFILE_SYMLINK;
         return false;
     }
@@ -1111,7 +1122,7 @@ fn convert_new_file(r: &mut Run, infile: &str, outfile: &str) -> bool {
         r.f.status |= INPUT_TARGET_NO_REGFILE;
         return false;
     }
-    if is_symlink(&rout) && r.f.follow == Follow::Follow && !regfile_target(r, outfile) {
+    if is_symlink(&rout) && r.f.follow == Symlinks::Follow && !regfile_target(r, outfile) {
         r.f.status |= OUTPUT_TARGET_NO_REGFILE;
         if r.f.error == 0 {
             r.f.error = 1;
@@ -1142,7 +1153,7 @@ fn convert_new_file(r: &mut Run, infile: &str, outfile: &str) -> bool {
     let mut ok = true;
     let mut target = rout.clone();
     let mut resolved_link = false;
-    if is_symlink(&rout) && r.f.follow == Follow::Follow {
+    if is_symlink(&rout) && r.f.follow == Symlinks::Follow {
         match fs::read_link(&rout) {
             Ok(t) => {
                 target = if t.is_absolute() {
@@ -1646,9 +1657,9 @@ fn parse_and_run(r: &mut Run, argv: &[String]) -> u32 {
                     r.f.keep_bom = false;
                     r.f.add_bom = false;
                 }
-                "-S" | "--skip-symlink" => r.f.follow = Follow::Skip,
-                "-F" | "--follow-symlink" => r.f.follow = Follow::Follow,
-                "-R" | "--replace-symlink" => r.f.follow = Follow::Replace,
+                "-S" | "--skip-symlink" => r.f.follow = Symlinks::Skip,
+                "-F" | "--follow-symlink" => r.f.follow = Symlinks::Follow,
+                "-R" | "--replace-symlink" => r.f.follow = Symlinks::Replace,
                 "-V" | "--version" => {
                     let _ = r.io.stdout.write_all(version_text(&prog).as_bytes());
                     return r.f.error;
@@ -1797,7 +1808,13 @@ fn parse_and_run(r: &mut Run, argv: &[String]) -> u32 {
     r.f.error
 }
 
-fn run_line_endings(prog: &str, family: Family, args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+fn run_line_endings(
+    prog: &str,
+    family: Family,
+    args: &[OsString],
+    io: &mut Io,
+    ctx: &Ctx,
+) -> CmdResult {
     let argv = expand_operands(ctx, args);
     let mut r = Run {
         prog,
@@ -1867,7 +1884,10 @@ mod tests {
     #[test]
     fn stdin_conversions_match_the_oracle() {
         let o = d2u(&[], b"a\r\nb\r\n");
-        assert_eq!((o.rc, o.out.as_slice(), o.err.as_str()), (0, &b"a\nb\n"[..], ""));
+        assert_eq!(
+            (o.rc, o.out.as_slice(), o.err.as_str()),
+            (0, &b"a\nb\n"[..], "")
+        );
         let o = d2u(&["-v"], b"a\r\nb\r\n");
         assert_eq!(o.err, "dos2unix: Converted 2 out of 2 line breaks.\n");
         assert_eq!(d2u(&["-e"], b"a\r\nb\r\nc").out, b"a\nb\nc\n");
@@ -1888,11 +1908,17 @@ mod tests {
             "unix2dos: Added line break to last line.\nunix2dos: Converted 1 out of 2 line breaks.\n"
         );
         assert_eq!(u2d(&["-l"], b"a\nb\r\nc\n").out, b"a\r\n\r\nb\r\nc\r\n\r\n");
-        assert_eq!(u2d(&["-c", "mac"], b"a\nb\r\nc\rd\n").out, b"a\rb\r\nc\rd\r");
+        assert_eq!(
+            u2d(&["-c", "mac"], b"a\nb\r\nc\rd\n").out,
+            b"a\rb\r\nc\rd\r"
+        );
         assert_eq!(u2d(&["-l", "-c", "mac"], b"a\nb\n").out, b"a\r\rb\r\r");
         assert_eq!(u2d(&[], b"a\r").out, b"a\r");
         let o = d2u(&["-v"], b"x");
-        assert_eq!((o.out.as_slice(), o.err.as_str()), (&b"x"[..], "dos2unix: Converted 0 out of 0 line breaks.\n"));
+        assert_eq!(
+            (o.out.as_slice(), o.err.as_str()),
+            (&b"x"[..], "dos2unix: Converted 0 out of 0 line breaks.\n")
+        );
     }
 
     #[test]
@@ -1909,7 +1935,9 @@ mod tests {
         assert_eq!(d2u(&["-f"], b"a\x01b\r\n").out, b"a\x01b\n");
         let o = u2d(&[], b"ab\nc\x01");
         assert_eq!(o.out, b"ab\r\nc");
-        assert!(o.err.starts_with("unix2dos: Binary symbol 0x01 found at line 2\n"));
+        assert!(o
+            .err
+            .starts_with("unix2dos: Binary symbol 0x01 found at line 2\n"));
         // Upstream 7.5.4 reads EOF as a binary symbol on an empty input.
         let o = d2u(&[], b"");
         assert_eq!(o.rc, 1);
@@ -1918,7 +1946,10 @@ mod tests {
             "dos2unix: Binary symbol 0xFFFFFFFF found at line 1\ndos2unix: Skipping binary file stdin\n"
         );
         let o = u2d(&["-v"], b"");
-        assert_eq!((o.rc, o.err.as_str()), (0, "unix2dos: Converted 0 out of 0 line breaks.\n"));
+        assert_eq!(
+            (o.rc, o.err.as_str()),
+            (0, "unix2dos: Converted 0 out of 0 line breaks.\n")
+        );
     }
 
     #[test]
@@ -1945,8 +1976,14 @@ mod tests {
             o.err,
             "dos2unix: Input file stdin has UTF-16LE BOM.\ndos2unix: Converted 1 out of 1 line breaks.\n"
         );
-        assert_eq!(d2u(&["-u"], b"\xff\xfea\x00\r\x00\n\x00").out, b"a\x00\n\x00");
-        assert_eq!(d2u(&["-b"], b"\xff\xfea\x00\r\x00\n\x00").out, b"\xef\xbb\xbfa\n");
+        assert_eq!(
+            d2u(&["-u"], b"\xff\xfea\x00\r\x00\n\x00").out,
+            b"a\x00\n\x00"
+        );
+        assert_eq!(
+            d2u(&["-b"], b"\xff\xfea\x00\r\x00\n\x00").out,
+            b"\xef\xbb\xbfa\n"
+        );
         assert_eq!(
             d2u(&["-u", "-m"], b"\xff\xfea\x00\r\x00\n\x00").out,
             b"\xff\xfea\x00\n\x00"
@@ -1959,7 +1996,10 @@ mod tests {
             "dos2unix: Assuming UTF-16LE encoding.\ndos2unix: Converted 1 out of 1 line breaks.\n"
         );
         assert_eq!(d2u(&["-ub"], b"\x00a\x00\r\x00\n").out, b"a\n");
-        assert_eq!(u2d(&["-ul", "-u"], b"a\x00\n\x00").out, b"\xff\xfea\x00\r\x00\n\x00");
+        assert_eq!(
+            u2d(&["-ul", "-u"], b"a\x00\n\x00").out,
+            b"\xff\xfea\x00\r\x00\n\x00"
+        );
         // A surrogate pair decodes to one UTF-8 character.
         assert_eq!(
             d2u(&[], b"\xff\xfe=\xd8\x00\xde\r\x00\n\x00").out,
@@ -1977,7 +2017,9 @@ mod tests {
         assert_eq!(d2u(&[], b"\xff\xfea\x00b").out, b"a");
         assert_eq!(d2u(&[], b"\xff\xfea\x00\x3d\xd8").out, b"a");
         let o = d2u(&["-v"], b"\xff\xfea\x00\x01\x00");
-        assert!(o.err.contains("dos2unix: Binary symbol 0x0001 found at line 1\n"));
+        assert!(o
+            .err
+            .contains("dos2unix: Binary symbol 0x0001 found at line 1\n"));
     }
 
     #[test]
@@ -2019,8 +2061,14 @@ mod tests {
         assert_eq!(d2u(&["-ic"], b"a\nb\n").out, b"");
         assert_eq!(u2d(&["-ic"], b"a\nb\n").out, b"\n");
         assert_eq!(d2u(&["-it"], b"a\x01b\r\n").out, b"  binary\n");
-        assert_eq!(d2u(&["-ib"], b"\xff\xfea\x00\r\x00\n\x00").out, b"  UTF-16LE\n");
-        assert_eq!(d2u(&["-i0"], b"a\r\n").out, b"       1       0       0  no_bom    text  \0");
+        assert_eq!(
+            d2u(&["-ib"], b"\xff\xfea\x00\r\x00\n\x00").out,
+            b"  UTF-16LE\n"
+        );
+        assert_eq!(
+            d2u(&["-i0"], b"a\r\n").out,
+            b"       1       0       0  no_bom    text  \0"
+        );
         assert_eq!(
             d2u(&["-e", "-i"], b"a\r\n").out,
             b"       1       0       0  no_bom    text   dos   \n"
@@ -2035,31 +2083,51 @@ mod tests {
             b"       1       0       0  no_bom    text  \n"
         );
         let o = d2u(&["-ix"], b"");
-        assert_eq!((o.rc, o.err.as_str()), (1, "dos2unix: wrong flag 'x' for option -i or --info\n"));
+        assert_eq!(
+            (o.rc, o.err.as_str()),
+            (1, "dos2unix: wrong flag 'x' for option -i or --info\n")
+        );
     }
 
     #[test]
     fn option_errors_and_texts() {
         let o = d2u(&["--bogus"], b"");
         assert_eq!(o.rc, 1);
-        assert_eq!(String::from_utf8(o.out).unwrap(), usage_text("dos2unix", Family::Dos2Unix));
+        assert_eq!(
+            String::from_utf8(o.out).unwrap(),
+            usage_text("dos2unix", Family::Dos2Unix)
+        );
         // No abbreviations: --verb is a wrong option, `-` too.
         assert_eq!(d2u(&["--verb"], b"").rc, 1);
         assert_eq!(d2u(&["-"], b"").rc, 1);
         let o = d2u(&["-c"], b"");
-        assert_eq!((o.rc, o.err.as_str()), (1, "dos2unix: option '-c' requires an argument\n"));
+        assert_eq!(
+            (o.rc, o.err.as_str()),
+            (1, "dos2unix: option '-c' requires an argument\n")
+        );
         let o = d2u(&["-c", "bogus"], b"");
-        assert_eq!((o.rc, o.err.as_str()), (1, "dos2unix: invalid bogus conversion mode specified\n"));
+        assert_eq!(
+            (o.rc, o.err.as_str()),
+            (1, "dos2unix: invalid bogus conversion mode specified\n")
+        );
         let o = d2u(&["-c", "-v"], b"");
         assert_eq!(o.err, "dos2unix: invalid -v conversion mode specified\n");
         let o = d2u(&["-n", "a", "-o"], b"");
-        assert_eq!((o.rc, o.err.as_str()), (1, "dos2unix: target of file a not specified in new-file mode\n"));
+        assert_eq!(
+            (o.rc, o.err.as_str()),
+            (
+                1,
+                "dos2unix: target of file a not specified in new-file mode\n"
+            )
+        );
         let o = d2u(&["-h", "--bogus"], b"");
         assert_eq!(o.rc, 0);
         let o = d2u(&["--bogus", "-h"], b"");
         assert_eq!(o.rc, 1);
         let help = String::from_utf8(d2u(&["--help"], b"").out).unwrap();
-        assert!(help.starts_with("Usage: dos2unix [options] [file ...] [-n infile outfile ...]\n --allow-chown"));
+        assert!(help.starts_with(
+            "Usage: dos2unix [options] [file ...] [-n infile outfile ...]\n --allow-chown"
+        ));
         assert!(help.contains(" -r, --remove-bom      remove Byte Order Mark (default)\n"));
         assert!(help.ends_with(" -V, --version         display version number\n"));
         let uhelp = String::from_utf8(u2d(&["-h"], b"").out).unwrap();
@@ -2068,7 +2136,9 @@ mod tests {
         assert!(v.starts_with("dos2unix 7.5.4 (2026-01-30)\nWith Unicode UTF-16 support.\n"));
         assert!(v.ends_with("https://dos2unix.sourceforge.io/\n"));
         let l = String::from_utf8(u2d(&["--license"], b"").out).unwrap();
-        assert!(l.starts_with("Copyright (C) 2009-2025 Erwin Waterlander\nCopyright (C) 1994-1995 Benjamin Lin\n"));
+        assert!(l.starts_with(
+            "Copyright (C) 2009-2025 Erwin Waterlander\nCopyright (C) 1994-1995 Benjamin Lin\n"
+        ));
         // -o/-O/-n without files still convert stdin.
         assert_eq!(d2u(&["-O"], b"a\r\n").out, b"a\n");
         assert_eq!(d2u(&["-n"], b"a\r\n").out, b"a\n");
@@ -2079,7 +2149,10 @@ mod tests {
         let sc = ScratchCtx::new("d2u-files");
         std::fs::write(sc.path("f"), b"one\r\ntwo\r\n").unwrap();
         let o = run_bytes(&sc, dos2unix_cmd, &["f"], b"");
-        assert_eq!((o.rc, o.err.as_str()), (0, "dos2unix: converting file f to Unix format...\n"));
+        assert_eq!(
+            (o.rc, o.err.as_str()),
+            (0, "dos2unix: converting file f to Unix format...\n")
+        );
         assert_eq!(std::fs::read(sc.path("f")).unwrap(), b"one\ntwo\n");
 
         std::fs::write(sc.path("f"), b"one\r\ntwo\r\n").unwrap();
@@ -2091,7 +2164,10 @@ mod tests {
 
         std::fs::write(sc.path("in"), b"one\r\ntwo\r\n").unwrap();
         let o = run_bytes(&sc, dos2unix_cmd, &["-n", "in", "out"], b"");
-        assert_eq!(o.err, "dos2unix: converting file in to file out in Unix format...\n");
+        assert_eq!(
+            o.err,
+            "dos2unix: converting file in to file out in Unix format...\n"
+        );
         assert_eq!(std::fs::read(sc.path("in")).unwrap(), b"one\r\ntwo\r\n");
         assert_eq!(std::fs::read(sc.path("out")).unwrap(), b"one\ntwo\n");
 
@@ -2125,7 +2201,10 @@ mod tests {
         assert_eq!((o.rc, o.err.as_str()), (0, ""));
         std::fs::create_dir(sc.path("d")).unwrap();
         let o = run_bytes(&sc, dos2unix_cmd, &["d"], b"");
-        assert_eq!((o.rc, o.err.as_str()), (0, "dos2unix: Skipping d, not a regular file.\n"));
+        assert_eq!(
+            (o.rc, o.err.as_str()),
+            (0, "dos2unix: Skipping d, not a regular file.\n")
+        );
         std::fs::write(sc.path("bin"), b"a\x01b\r\n").unwrap();
         let o = run_bytes(&sc, dos2unix_cmd, &["bin"], b"");
         assert_eq!(o.rc, 0);
@@ -2141,7 +2220,9 @@ mod tests {
         std::fs::write(sc.path("f"), b"a\r\n").unwrap();
         let o = run_bytes(&sc, dos2unix_cmd, &["--", "-f", "f"], b"");
         assert_eq!(o.rc, 2);
-        assert!(o.err.starts_with("dos2unix: -f: No such file or directory\n"));
+        assert!(o
+            .err
+            .starts_with("dos2unix: -f: No such file or directory\n"));
         assert_eq!(std::fs::read(sc.path("f")).unwrap(), b"a\n");
         // No stray temporary files are left behind.
         let leftovers: Vec<_> = std::fs::read_dir(&sc.dir)
@@ -2157,13 +2238,22 @@ mod tests {
         let sc = ScratchCtx::new("d2u-utf16-file");
         std::fs::write(sc.path("u"), b"\xff\xfea\x00\r\x00\n\x00").unwrap();
         let o = run_bytes(&sc, dos2unix_cmd, &["u"], b"");
-        assert_eq!(o.err, "dos2unix: converting UTF-16LE file u to UTF-8 Unix format...\n");
+        assert_eq!(
+            o.err,
+            "dos2unix: converting UTF-16LE file u to UTF-8 Unix format...\n"
+        );
         assert_eq!(std::fs::read(sc.path("u")).unwrap(), b"a\n");
         std::fs::write(sc.path("u"), b"\xff\xfea\x00\r\x00\n\x00").unwrap();
         let o = run_bytes(&sc, dos2unix_cmd, &["-n", "u", "o"], b"");
-        assert_eq!(o.err, "dos2unix: converting UTF-16LE file u to UTF-8 file o in Unix format...\n");
+        assert_eq!(
+            o.err,
+            "dos2unix: converting UTF-16LE file u to UTF-8 file o in Unix format...\n"
+        );
         let o = run_bytes(&sc, dos2unix_cmd, &["-u", "u"], b"");
-        assert_eq!(o.err, "dos2unix: converting UTF-16LE file u to UTF-16LE Unix format...\n");
+        assert_eq!(
+            o.err,
+            "dos2unix: converting UTF-16LE file u to UTF-16LE Unix format...\n"
+        );
 
         std::fs::write(sc.path("f"), b"a\r\n").unwrap();
         std::fs::create_dir(sc.path("sub")).unwrap();
@@ -2187,8 +2277,12 @@ mod tests {
         let sc = ScratchCtx::new("d2u-keep");
         std::fs::write(sc.path("f"), b"a\r\n").unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400 * 30);
-        let file = std::fs::OpenOptions::new().write(true).open(sc.path("f")).unwrap();
-        file.set_times(fs::FileTimes::new().set_modified(old)).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(sc.path("f"))
+            .unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(old))
+            .unwrap();
         drop(file);
         let o = run_bytes(&sc, dos2unix_cmd, &["-k", "f"], b"");
         assert_eq!(o.rc, 0, "{}", o.err);
@@ -2202,7 +2296,10 @@ mod tests {
         let o = run_bytes(&sc, dos2unix_cmd, &["ro"], b"");
         assert_eq!(o.rc, 0, "{}", o.err);
         assert_eq!(std::fs::read(sc.path("ro")).unwrap(), b"a\n");
-        assert!(std::fs::metadata(sc.path("ro")).unwrap().permissions().readonly());
+        assert!(std::fs::metadata(sc.path("ro"))
+            .unwrap()
+            .permissions()
+            .readonly());
     }
 
     #[test]
