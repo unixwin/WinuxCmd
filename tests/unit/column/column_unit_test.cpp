@@ -327,8 +327,11 @@ TEST(column, table_header_repeat_needs_named_columns) {
   EXPECT_EQ(r.stdout_text.find("h1", first + 1), std::string::npos);
 }
 
-// [refs #1127] -E/--table-noextreme: the named column's width gives
-// way when the table must fit the display width.
+// [refs #1127 #1979] -E/--table-noextreme lowers the named column's
+// computed width when the table must fit the display width
+// (libsmartcols calculate.c reduce_to_68), but it never truncates: only
+// -T cuts text, and the last column is printed whole whatever its width
+// (print.c print_data). util-linux 2.39.3 prints the long value intact.
 TEST(column, table_noextreme_shrinks_named_column) {
   Pipeline p;
   p.set_stdin("name value\nshort averyverylongvalue\n");
@@ -337,8 +340,60 @@ TEST(column, table_noextreme_shrinks_named_column) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_CONTAINS(r.stdout_text, "avery");
-  EXPECT_TRUE(r.stdout_text.find("verylong") == std::string::npos);
+  EXPECT_EQ_TEXT(r.stdout_text,
+                 "name   value\n"
+                 "short  averyverylongvalue\n");
+}
+
+// [#1979] The wired product hands column its whole argv: --help and
+// --version print the util-linux text, and an ambiguous abbreviation is
+// glibc getopt's diagnostic with the candidates in longopts order.
+TEST(column, help_version_and_getopt_diagnostics_are_util_linux) {
+  Pipeline help;
+  help.add(L"column.exe", {L"--help"});
+  auto rh = help.run();
+  EXPECT_EQ(rh.exit_code, 0);
+  EXPECT_CONTAINS(rh.stdout_text, "Usage:\n column [options] [<file>...]\n");
+  EXPECT_CONTAINS(rh.stdout_text, "For more details see column(1).\n");
+
+  Pipeline version;
+  version.add(L"column.exe", {L"--version"});
+  auto rv = version.run();
+  EXPECT_EQ(rv.exit_code, 0);
+  EXPECT_EQ_TEXT(rv.stdout_text, "column from util-linux 2.39.3\n");
+
+  Pipeline amb;
+  amb.set_stdin("a b\n");
+  amb.add(L"column.exe", {L"--table-c", L"X"});
+  auto ra = amb.run();
+  EXPECT_EQ(ra.exit_code, 1);
+  EXPECT_CONTAINS(ra.stderr_text,
+                  "column: option '--table-c' is ambiguous; possibilities: "
+                  "'--table-columns' '--table-column' "
+                  "'--table-columns-limit'");
+}
+
+// [#1979] Tree output draws the libsmartcols art; an unknown column name
+// in a list is an error instead of being skipped.
+TEST(column, tree_and_undefined_column_names) {
+  Pipeline tree;
+  tree.set_stdin("1 0 root\n2 1 child\n3 1 last\n");
+  tree.add(L"column.exe", {L"-t", L"-N", L"ID,PARENT,NAME", L"-r", L"NAME",
+                           L"-i", L"ID", L"-p", L"PARENT", L"-c", L"80"});
+  auto rt = tree.run();
+  EXPECT_EQ(rt.exit_code, 0);
+  EXPECT_EQ_TEXT(rt.stdout_text,
+                 "ID  PARENT  NAME\n"
+                 "1   0       root\n"
+                 "2   1       \xE2\x94\x9C\xE2\x94\x80" "child\n"
+                 "3   1       \xE2\x94\x94\xE2\x94\x80" "last\n");
+
+  Pipeline undef;
+  undef.set_stdin("a 1\n");
+  undef.add(L"column.exe", {L"-t", L"-N", L"A,B", L"-R", L"foo"});
+  auto ru = undef.run();
+  EXPECT_EQ(ru.exit_code, 1);
+  EXPECT_CONTAINS(ru.stderr_text, "column: undefined column name 'foo'");
 }
 
 // [refs #1127] There is no --output-fields in the oracle: the

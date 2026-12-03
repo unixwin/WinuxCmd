@@ -168,6 +168,16 @@ export auto option_policy_for_command(std::string_view command)
   if (command == "sed") {
     policy.all_args_are_positionals = true;
   }
+  // [util-linux] column.c owns its argument language the same way (#1979):
+  // the wired rust2 body (rust2/crates/winux-cmds/src/column.rs) runs
+  // column's getopt_long over the util-linux longopts table, prints the
+  // util-linux --help/--version text and glibc's diagnostics (an ambiguous
+  // abbreviation lists its candidates in table order), so the generic
+  // parser and the dispatcher's abbreviation/help/version pre-passes stand
+  // down for it too.
+  if (command == "column") {
+    policy.all_args_are_positionals = true;
+  }
   // [GNU] echo.c also never calls getopt (its hand-rolled scan consumes
   // only leading [-neE]-only tokens and treats everything else — "-0",
   // "-x", "--upper", "--repeat", a non-sole "--help" — as data). The
