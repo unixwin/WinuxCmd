@@ -1629,10 +1629,12 @@ impl Lister<'_, '_> {
         }
     }
 
-    fn printinfo(&mut self, e: &Entry, level: usize) {
+    /// The printinfo listing call; a missing operand (None) has no
+    /// metadata and the type "unknown".
+    fn printinfo(&mut self, e: Option<&Entry>, level: usize) {
         match self.o.format {
             Format::Unix => {
-                let info = self.fillinfo(e);
+                let info = e.map(|e| self.fillinfo(e)).unwrap_or_default();
                 if self.o.metafirst {
                     if info.starts_with('[') {
                         self.put(info.as_bytes());
@@ -1655,10 +1657,11 @@ impl Lister<'_, '_> {
                 if !self.o.noindent {
                     self.tag_indent(level as i64);
                 }
+                let kind = e.map_or(Kind::Other, |e| e.kind);
                 let head = if self.o.format == Format::Json {
-                    format!("{{\"type\":\"{}\"", ftype_name(e.kind))
+                    format!("{{\"type\":\"{}\"", ftype_name(kind))
                 } else {
-                    format!("<{}", ftype_name(e.kind))
+                    format!("<{}", ftype_name(kind))
                 };
                 self.put(head.as_bytes());
             }
@@ -2025,7 +2028,7 @@ impl Lister<'_, '_> {
                 break;
             }
             let has_next = idx + 1 < count;
-            self.printinfo(&e, lev);
+            self.printinfo(Some(&e), lev);
             let path = if es {
                 format!("{dirname}{}", e.name)
             } else {
@@ -2145,9 +2148,7 @@ impl Lister<'_, '_> {
                     n = cnt;
                 }
             }
-            if let Some(inf) = &info {
-                self.printinfo(inf, 0);
-            }
+            self.printinfo(info.as_ref(), 0);
             let descend = dir.is_some() || n != 0;
             let needsclosed = self.printfile(&name, info.as_ref(), i32::from(descend));
             let mut sub = Totals::default();
@@ -3005,13 +3006,14 @@ mod tests {
              </directory>\n  <report>\n    <directories>2</directories>\n    \
              <files>1</files>\n  </report>\n</tree>\n"
         );
-        // json.c after an error: the missing operand has no type, and every
-        // later entry opens a contents list
+        // json.c after an error: the missing operand is an "unknown" with
+        // contents, and every later entry opens a contents list (oracle)
         let (rc, out, _) = run(&sc, &["-J", "nosuch", "d2"]);
         assert_eq!(rc, 2);
         assert_eq!(
             out,
-            "[\n,\"name\":\"nosuch\",\"contents\":[{\"error\": \"error opening dir\"}\n,\n  ]},\n  \
+            "[\n  {\"type\":\"unknown\",\"name\":\"nosuch\",\"contents\":[\
+             {\"error\": \"error opening dir\"}\n,\n  ]},\n  \
              {\"type\":\"directory\",\"name\":\"d2\",\"contents\":[\n    \
              {\"type\":\"directory\",\"name\":\"x\",\"contents\":[\n      \
              {\"type\":\"file\",\"name\":\"q\",\"contents\":[  ]}\n    ]}\n  ]}\n,\n  \
@@ -3020,9 +3022,15 @@ mod tests {
         let (_, out, _) = run(&sc, &["-X", "nosuch"]);
         assert_eq!(
             out,
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tree>\n name=\"nosuch\">\
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tree>\n  <unknown name=\"nosuch\">\
              <error>error opening dir</error>\n  </unknown>\n  <report>\n    \
              <directories>0</directories>\n    <files>0</files>\n  </report>\n</tree>\n"
+        );
+        assert_eq!(
+            run(&sc, &["-J", "-i", "-s", "nosuch"]).1,
+            "[{\"type\":\"unknown\",\"name\":\"nosuch\",\"contents\":[\
+             {\"error\": \"error opening dir\"}]},\
+             {\"type\":\"report\",\"directories\":0,\"files\":0}]\n"
         );
         let (_, out, _) = run(&sc, &["-J", "-p", "-i", "d2/x"]);
         assert_eq!(
