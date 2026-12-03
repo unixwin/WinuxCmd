@@ -222,6 +222,15 @@ export auto option_policy_for_command(std::string_view command)
     // reporting "invalid predicate -context: SELinux is not enabled.").
     policy.all_args_are_positionals = true;
   }
+  // [GNU] dircolors' wired rust2 body (rust2/crates/winux-cmds/src/
+  // dircolors.rs) runs coreutils 9.4's getopt_long loop itself and prints
+  // its own --help (merged -b/--sh/--bourne-shell lines, the
+  // --print-database pointer, the ancillary block) and --version (H. Peter
+  // Anvin) (#1971). Handing it every token keeps the generic parser and the
+  // branded help/version interception from answering first.
+  if (command == "dircolors") {
+    policy.all_args_are_positionals = true;
+  }
   return policy;
 }
 
