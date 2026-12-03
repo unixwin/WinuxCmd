@@ -6312,10 +6312,12 @@ TREE_FX = ("mkdir -p d/sub/deep d/empty d2/x; printf 'hello\\n' > d/a.txt; "
            "printf 0123456789abc > d/b.log; printf x > d/sub/c.txt; "
            "printf '' > d/sub/deep/z; printf yy > d/.hidden; printf q > d2/x/q; "
            "printf B > d/B.txt; printf u > d/_u")
-TREE_TIMES = (TREE_FX + "; touch -d @1546344000 d/B.txt; touch -d @1577880000 d/a.txt; "
-              "touch -d @1609502400 d/b.log; touch -d @1641038400 d/_u; "
-              "touch -d @1672574400 d/sub/c.txt; touch -d @1685620800 d/sub/deep; "
-              "touch -d @1514808000 d/sub d/empty")
+# files only: a Windows-side `touch -d` cannot stamp a directory on every
+# host (the WinuxCmd touch some agents put first on PATH refuses), so the
+# -t rows sort plain files whose name order differs from their age order
+TREE_TIMES = ("mkdir t; printf B > t/B.txt; printf a > t/a.txt; printf b > t/b.log; "
+              "printf u > t/_u; touch -d @1546344000 t/B.txt; touch -d @1577880000 t/a.txt; "
+              "touch -d @1609502400 t/b.log; touch -d @1641038400 t/_u")
 TREE_SZ = "mkdir sz; printf 1 > sz/a; printf 333 > sz/b; printf 22 > sz/c; printf 333 > sz/d"
 TREE_VER = "mkdir v; touch v/f10 v/f9 v/f1 v/f01 v/f001 v/f1.10 v/f1.9 v/f010 v/fa"
 TREE_FL = (TREE_FX + "; mkdir -p fl/big; printf a > fl/big/a; printf b > fl/big/b; "
@@ -6323,7 +6325,9 @@ TREE_FL = (TREE_FX + "; mkdir -p fl/big; printf a > fl/big/a; printf b > fl/big/
 TREE_BIG = "head -c 1280 /dev/zero > f1280; head -c 2000000 /dev/zero > big"
 TREE_SP = "mkdir sp; printf '' > 'sp/a b'; printf '' > sp/é"
 TREE_DATE = TREE_FX + "; touch -d @1560600000 d/a.txt"
-TREE_TERM = "TERM=xterm,LS_COLORS="
+# NO_COLOR pinned empty: a host-exported NO_COLOR reaches the Windows sides
+# but not WSL, and it disables CLICOLOR_FORCE
+TREE_TERM = "TERM=xterm,LS_COLORS=,NO_COLOR="
 
 tree_rows = [
     ("tr01-plain", "strict", TREE_FX, "", "", ["d"]),
@@ -6336,8 +6340,8 @@ tree_rows = [
     ("tr08-dirsfirst", "strict", TREE_FX, "", "", ["--dirsfirst", "d"]),
     ("tr09-filesfirst", "strict", TREE_FX, "", "", ["--filesfirst", "d"]),
     ("tr10-reverse", "strict", TREE_FX, "", "", ["-r", "d"]),
-    ("tr11-mtime-oldest-first", "strict", TREE_TIMES, "", "", ["-t", "d"]),
-    ("tr12-mtime-reverse", "strict", TREE_TIMES, "", "", ["-t", "-r", "d"]),
+    ("tr11-mtime-oldest-first", "strict", TREE_TIMES, "", "", ["-t", "t"]),
+    ("tr12-mtime-reverse", "strict", TREE_TIMES, "", "", ["-t", "-r", "t"]),
     ("tr13-sort-size", "strict", TREE_SZ, "", "", ["--sort=size", "sz"]),
     ("tr14-sort-bogus", "strict", TREE_FX, "", "", ["--sort=bogus", "d"]),
     ("tr15-version-sort", "strict", TREE_VER, "", "", ["-v", "v"]),
@@ -6383,12 +6387,12 @@ tree_rows = [
     ("tr54-ansi-lines", "strict", TREE_FX, "", "", ["-A", "d"]),
     ("tr55-cp437", "strict", TREE_FX, "", "", ["-S", "d"]),
     ("tr56-color-default", "strict", TREE_FX, TREE_TERM, "", ["-C", "d"]),
-    ("tr57-color-ls-colors", "strict", TREE_FX, "TERM=xterm,LS_COLORS=di=01;31:*.txt=01;32",
-     "", ["-C", "d"]),
+    ("tr57-color-ls-colors", "strict", TREE_FX,
+     "TERM=xterm,NO_COLOR=,LS_COLORS=di=01;31:*.txt=01;32", "", ["-C", "d"]),
     ("tr58-color-clicolor-force", "strict", TREE_FX, TREE_TERM + ",CLICOLOR_FORCE=1", "",
      ["d2"]),
-    ("tr59-color-no-color", "strict", TREE_FX, TREE_TERM + ",CLICOLOR_FORCE=1,NO_COLOR=1",
-     "", ["d2"]),
+    ("tr59-color-no-color", "strict", TREE_FX,
+     "TERM=xterm,LS_COLORS=,CLICOLOR_FORCE=1,NO_COLOR=1", "", ["d2"]),
     ("tr60-version", "strict", "", "", "", ["--version"]),
     ("tr61-help", "strict", "", "", "", ["--help"]),
     ("tr62-bad-short", "strict", TREE_FX, "", "", ["-z", "d"]),
