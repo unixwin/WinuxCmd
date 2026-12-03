@@ -1,15 +1,32 @@
-//! `split` — split a file into pieces (`#1488`).
+//! `split` — split a file into pieces (`#1488`; #1977 GNU parity).
 //!
 //! Ported from `src/commands/split.cpp` (`std`-only, explicit `Io`/`Ctx`).
 //! Supports `-l`/`-NUM` (lines), `-b` (bytes), `-C` (line-bytes),
 //! `-n` (`N`, `k/N`, `l/N`, `l/k/N`, `r/N`, `r/k/N`), `-d`/`-x` suffixes
 //! with auto-widening and `-a`, `--additional-suffix`, `--filter`, `-e`,
 //! `-t`, `-u`, `--verbose`, and `---io-blksize`.
+//!
+//! #1977 (coreutils 9.4 `src/split.c`, probed against the WSL oracle):
+//! * `--help`/`--version` are the GNU texts.
+//! * SIZE values follow gnulib xstrtoimax with split's multipliers
+//!   "bEGKkMmPQRTYZ0": `kB`/`mB` are powers of 1000, `KiB`/`kiB` of 1024,
+//!   a bare unit means one of it (`-b K`), `g`/`t`/`B`/`c`/`w` are
+//!   invalid, overflow saturates.
+//! * A failing `--filter` reports `with FILE=xaa, exit N from command: CMD`
+//!   and split exits with the filter's status; `--verbose` prints
+//!   `executing with FILE=...` for filters and quoteaf-quoted
+//!   `creating file 'NAME'` otherwise.
+//! * Diagnostics quote their argument like gnulib quote() (`-t "a'b"` is
+//!   `'a\'b'`), with the ASCII quote pair the product prints everywhere.
+//! * `-u` streams `-n r/...`: every record is written to its output (or
+//!   stdout for `r/K/N`) the moment it is read, with no buffering; the
+//!   round-robin mode streams in both cases and keeps one output (file or
+//!   filter process) open per chunk, like lines_rr.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{BufReader, Read, Write};
-use std::process::{Command, Stdio};
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::process::{Child, Command, Stdio};
 
 use winux_core::{CmdResult, Ctx, Io};
 
@@ -17,29 +34,83 @@ use crate::argopt::{self, OptSpec};
 use crate::{fsutil, glob, gnuhelp};
 
 const OPTS: &[OptSpec] = &[
-    OptSpec { short: Some('b'), long: "bytes", takes_value: true },
-    OptSpec { short: Some('C'), long: "line-bytes", takes_value: true },
-    OptSpec { short: Some('l'), long: "lines", takes_value: true },
-    OptSpec { short: Some('n'), long: "number", takes_value: true },
-    OptSpec { short: Some('d'), long: "numeric-suffixes", takes_value: false },
-    OptSpec { short: Some('x'), long: "hex-suffixes", takes_value: false },
-    OptSpec { short: Some('a'), long: "suffix-length", takes_value: true },
-    OptSpec { short: None, long: "additional-suffix", takes_value: true },
-    OptSpec { short: None, long: "filter", takes_value: true },
-    OptSpec { short: Some('e'), long: "elide-empty-files", takes_value: false },
-    OptSpec { short: None, long: "verbose", takes_value: false },
-    OptSpec { short: Some('t'), long: "separator", takes_value: true },
-    OptSpec { short: Some('u'), long: "unbuffered", takes_value: false },
+    OptSpec {
+        short: Some('b'),
+        long: "bytes",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('C'),
+        long: "line-bytes",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('l'),
+        long: "lines",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('n'),
+        long: "number",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('d'),
+        long: "numeric-suffixes",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('x'),
+        long: "hex-suffixes",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('a'),
+        long: "suffix-length",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "additional-suffix",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "filter",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('e'),
+        long: "elide-empty-files",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "verbose",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('t'),
+        long: "separator",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('u'),
+        long: "unbuffered",
+        takes_value: false,
+    },
 ];
 
+/// `split --help` body, coreutils 9.4 (probed byte-for-byte; the GNU
+/// footer is appended by [`gnuhelp::footer`]).
 const HELP: &str = "\
-Usage: split [OPTION]... [INPUT [PREFIX]]
-Output fixed-size pieces of INPUT to PREFIXaa, PREFIXab, ...
+Usage: split [OPTION]... [FILE [PREFIX]]
+Output pieces of FILE to PREFIXaa, PREFIXab, ...;
+default size is 1000 lines, and default PREFIX is 'x'.
 
-By default, split puts 1000 lines of INPUT (or stdin) into each output file.
+With no FILE, or when FILE is -, read standard input.
 
 Mandatory arguments to long options are mandatory for short options too.
-
   -a, --suffix-length=N   generate suffixes of length N (default 2)
       --additional-suffix=SUFFIX  append an additional SUFFIX to file names
   -b, --bytes=SIZE        put SIZE bytes per output file
@@ -47,7 +118,7 @@ Mandatory arguments to long options are mandatory for short options too.
   -d                      use numeric suffixes starting at 0, not alphabetic
       --numeric-suffixes[=FROM]  same as -d, but allow setting the start value
   -x                      use hex suffixes starting at 0, not alphabetic
-      --hex-suffixes[=FROM]      same as -x, but allow setting the start value
+      --hex-suffixes[=FROM]  same as -x, but allow setting the start value
   -e, --elide-empty-files  do not generate empty output files with '-n'
       --filter=COMMAND    write to shell COMMAND; file name is $FILE
   -l, --lines=NUMBER      put NUMBER lines/records per output file
@@ -57,21 +128,25 @@ Mandatory arguments to long options are mandatory for short options too.
   -u, --unbuffered        immediately copy input to output with '-n r/...'
       --verbose           print a diagnostic just before each
                             output file is opened
-      --help              display this help and exit
-      --version           output version information and exit
+      --help        display this help and exit
+      --version     output version information and exit
 
-SIZE may have a multiplier suffix: b for 512, K for 1K, M for 1M, G for 1G, etc.
+The SIZE argument is an integer and optional unit (example: 10K is 10*1024).
+Units are K,M,G,T,P,E,Z,Y,R,Q (powers of 1024) or KB,MB,... (powers of 1000).
+Binary prefixes can be used, too: KiB=K, MiB=M, and so on.
 
-Examples:
-  split -l 1000 largefile.txt
-  split -b 100M largefile.txt
-  split -C 64K log.txt chunk-
-  split -n 5 largefile.txt
-  split -d -a 3 largefile.txt part
-  split --filter='gzip > $FILE.gz' -b 1M input.dat
-  split -t '\\0' null-delimited.txt
-  split -b 1M -x --additional-suffix=.bin input.dat output
+CHUNKS may be:
+  N       split into N files based on size of input
+  K/N     output Kth of N to stdout
+  l/N     split into N files without splitting lines/records
+  l/K/N   output Kth of N to stdout without splitting lines/records
+  r/N     like 'l' but use round robin distribution
+  r/K/N   likewise but only output Kth of N to stdout
+
 ";
+
+/// split.c AUTHORS (proper_name_lite: the UTF-8 spelling, as du/factor).
+const AUTHORS: &str = "Torbj\u{f6}rn Granlund and Richard M. Stallman";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -115,6 +190,89 @@ struct Config {
     elide_empty: bool,
     verbose: bool,
     separator: u8,
+    unbuffered: bool,
+}
+
+/// A failure that ends split: the diagnostic (without the `split: `
+/// prefix) and the exit status (a failing filter's own status).
+struct SplitError {
+    msg: String,
+    status: u32,
+}
+
+impl From<String> for SplitError {
+    fn from(msg: String) -> Self {
+        SplitError { msg, status: 1 }
+    }
+}
+
+impl From<&str> for SplitError {
+    fn from(msg: &str) -> Self {
+        SplitError {
+            msg: msg.to_string(),
+            status: 1,
+        }
+    }
+}
+
+/// Effective LC_CTYPE codeset (LC_ALL > LC_CTYPE > LANG; unset counts as
+/// UTF-8 on Windows, the ls #1883 rule).
+fn utf8_locale(ctx: &Ctx) -> bool {
+    let pick = ["LC_ALL", "LC_CTYPE", "LANG"].iter().find_map(|k| {
+        ctx.env
+            .get(k)
+            .map(|v| v.to_string_lossy().into_owned())
+            .filter(|v| !v.is_empty())
+    });
+    match pick {
+        Some(v) => {
+            let v = v.to_ascii_lowercase();
+            v.contains("utf-8") || v.contains("utf8")
+        }
+        None => cfg!(windows),
+    }
+}
+
+/// gnulib quote() (locale_quoting_style) with the ASCII quote pair the
+/// product prints: `\` and `'` are backslash-escaped, controls use their
+/// C escapes, other non-printables octal; printable non-ASCII stays
+/// literal under a UTF-8 codeset and is octal under C (probed:
+/// `LC_ALL=C split -t "a'b"` -> 'a\'b', `-t aé` -> 'a\303\251').
+fn quote(s: &str, utf8: bool) -> String {
+    let mut out = String::from("'");
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\u{7}' => out.push_str("\\a"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{b}' => out.push_str("\\v"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' || (!utf8 && !c.is_ascii()) => {
+                let mut buf = [0u8; 4];
+                for b in c.encode_utf8(&mut buf).bytes() {
+                    out.push_str(&format!("\\{b:03o}"));
+                }
+            }
+            c if (0x80..0xa0).contains(&(c as u32)) => {
+                let mut buf = [0u8; 4];
+                for b in c.encode_utf8(&mut buf).bytes() {
+                    out.push_str(&format!("\\{b:03o}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// coreutils quoteaf (shell-escape-always): `creating file 'xaa'`.
+fn quoteaf(name: &str) -> String {
+    crate::ls::shell_escape_quote_display_name(name, true)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,8 +282,8 @@ enum NumberErrno {
     Overflow,
 }
 
-fn quoted_number_error(msgid: &str, arg: &str, errnum: NumberErrno) -> String {
-    let mut message = format!("{msgid}: '{arg}'");
+fn quoted_number_error(msgid: &str, arg: &str, errnum: NumberErrno, utf8: bool) -> String {
+    let mut message = format!("{msgid}: {}", quote(arg, utf8));
     match errnum {
         NumberErrno::Range => message.push_str(": Numerical result out of range"),
         NumberErrno::Overflow => message.push_str(": Value too large for defined data type"),
@@ -204,87 +362,70 @@ fn parse_positive_units(text: &str) -> Result<i64, ()> {
     }
 }
 
-fn checked_mul(value: i64, multiplier: i64) -> Result<i64, ()> {
-    if value <= 0 || multiplier <= 0 {
-        return Err(());
-    }
-    if value > i64::MAX / multiplier {
-        Ok(i64::MAX)
-    } else {
-        Ok(value * multiplier)
-    }
-}
+/// split.c's SIZE multipliers (main: "bEGKkMmPQRTYZ0"; the trailing '0'
+/// admits the "iB"/"B"/"D" second suffixes).
+const MULTIPLIERS: &str = "bEGKkMmPQRTYZ0";
 
+/// gnulib xstrtoimax(arg, 10, MULTIPLIERS) as parse_n_units reads it:
+/// `Ok` with the value saturated on overflow (OVERFLOW_OK), `Err` for an
+/// invalid number or suffix. A bare unit counts one of it (`-b K` is
+/// 1024); `K`/`kiB` scale by 1024, `KB`/`kB`/`KD` by 1000; lowercase `g`,
+/// `t`, `p`, `e` and the `B`, `c`, `w` units are not split's.
 fn parse_size(size_str: &str) -> Result<i64, ()> {
-    if size_str.is_empty() {
-        return Err(());
-    }
-    const K1000: i64 = 1000;
-    const K1024: i64 = 1024;
-    const SUFFIXES: &[(&str, i64)] = &[
-        ("KiB", K1024),
-        ("kiB", K1024),
-        ("MiB", K1024 * K1024),
-        ("miB", K1024 * K1024),
-        ("GiB", K1024 * K1024 * K1024),
-        ("giB", K1024 * K1024 * K1024),
-        ("TiB", K1024 * K1024 * K1024 * K1024),
-        ("tiB", K1024 * K1024 * K1024 * K1024),
-        ("PiB", K1024 * K1024 * K1024 * K1024 * K1024),
-        ("piB", K1024 * K1024 * K1024 * K1024 * K1024),
-        ("EiB", K1024 * K1024 * K1024 * K1024 * K1024 * K1024),
-        ("eiB", K1024 * K1024 * K1024 * K1024 * K1024 * K1024),
-        ("KB", K1000),
-        ("MB", K1000 * K1000),
-        ("GB", K1000 * K1000 * K1000),
-        ("TB", K1000 * K1000 * K1000 * K1000),
-        ("PB", K1000 * K1000 * K1000 * K1000 * K1000),
-        ("EB", K1000 * K1000 * K1000 * K1000 * K1000 * K1000),
-        ("K", K1024),
-        ("M", K1024 * K1024),
-        ("G", K1024 * K1024 * K1024),
-        ("T", K1024 * K1024 * K1024 * K1024),
-        ("P", K1024 * K1024 * K1024 * K1024 * K1024),
-        ("E", K1024 * K1024 * K1024 * K1024 * K1024 * K1024),
-        ("k", K1024),
-        ("m", K1024 * K1024),
-        ("Q", -1),
-        ("R", -1),
-        ("Y", -1),
-        ("Z", -1),
-        ("b", 512),
-    ];
-
-    let mut s = size_str;
-    let mut multiplier = 1i64;
-    for &(suf, factor) in SUFFIXES {
-        if let Some(prefix) = s.strip_suffix(suf) {
-            s = prefix;
-            multiplier = factor;
-            break;
-        }
-    }
-    if s.is_empty() {
-        return Err(());
-    }
-    let value_text = s.strip_prefix('+').unwrap_or(s);
-    if value_text.is_empty() {
-        return Err(());
-    }
-    let value: i64 = match value_text.parse::<i64>() {
-        Ok(v) => v,
-        Err(_) => {
-            if !value_text.starts_with('-') && value_text.bytes().all(|b| b.is_ascii_digit()) {
-                i64::MAX
-            } else {
-                return Err(());
-            }
+    let scan = scan_intmax(size_str);
+    let (mut value, pos) = if scan.any_digits {
+        (scan.value, scan.consumed)
+    } else {
+        // strtoimax converted nothing: only a valid unit right at the
+        // start of the string makes the number 1
+        match size_str.chars().next() {
+            Some(c) if c != '0' && MULTIPLIERS.contains(c) => (1, 0),
+            _ => return Err(()),
         }
     };
-    if multiplier == -1 {
-        return Ok(if value > 0 { i64::MAX } else { value });
+    let rest = &size_str.as_bytes()[pos..];
+    let Some(&unit) = rest.first() else {
+        return Ok(value);
+    };
+    if unit == b'0' || !MULTIPLIERS.as_bytes().contains(&unit) {
+        return Err(());
     }
-    checked_mul(value, multiplier)
+    let mut base: i64 = 1024;
+    let mut used = 1;
+    if b"EGgkKMmPQRTtYZ".contains(&unit) {
+        match rest.get(1) {
+            Some(b'i') if rest.get(2) == Some(&b'B') => used += 2,
+            Some(b'B') | Some(b'D') => {
+                base = 1000;
+                used += 1;
+            }
+            _ => {}
+        }
+    }
+    let power = match unit {
+        b'b' => {
+            value = value.saturating_mul(512);
+            0
+        }
+        b'k' | b'K' => 1,
+        b'M' | b'm' => 2,
+        b'G' => 3,
+        b'T' => 4,
+        b'P' => 5,
+        b'E' => 6,
+        b'Z' => 7,
+        b'Y' => 8,
+        b'R' => 9,
+        b'Q' => 10,
+        _ => return Err(()),
+    };
+    for _ in 0..power {
+        value = value.saturating_mul(base);
+    }
+    if rest.len() > used {
+        return Err(());
+    }
+    Ok(value)
 }
 
 fn parse_suffix_start(value: &str, base: u32) -> Result<u64, &'static str> {
@@ -390,49 +531,86 @@ fn generate_suffix(cfg: &Config, part_num: u64) -> Result<String, &'static str> 
     Ok(out)
 }
 
+fn output_name(cfg: &Config, part_num: u64) -> Result<String, SplitError> {
+    let suffix = generate_suffix(cfg, part_num)?;
+    Ok(format!("{}{suffix}{}", cfg.prefix, cfg.additional_suffix))
+}
+
+/// split.c create(): the --verbose line for an output about to open.
+fn announce(cfg: &Config, filename: &str, stdout: &mut dyn Write) {
+    if !cfg.verbose {
+        return;
+    }
+    if cfg.filter_command.is_empty() {
+        let _ = writeln!(stdout, "creating file {}", quoteaf(filename));
+    } else {
+        let _ = writeln!(stdout, "executing with FILE={}", fsutil::quotef(filename));
+    }
+}
+
+/// Start the filter for one output with FILE set (the command line runs
+/// through the platform shell, `$FILE` also substituted textually for
+/// cmd.exe, as the 1.x body did).
+fn spawn_filter(cfg: &Config, filename: &str, ctx: &Ctx) -> Result<Child, SplitError> {
+    let cmd_str = cfg.filter_command.replace("$FILE", filename);
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("cmd.exe");
+        c.arg("/c").arg(&cmd_str);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(&cmd_str);
+        c
+    };
+    cmd.current_dir(&ctx.cwd)
+        .env("FILE", filename)
+        .stdin(Stdio::piped());
+    cmd.spawn()
+        .map_err(|_| SplitError::from("cannot run filter command"))
+}
+
+/// split.c closeout() for a filter: wait, and turn a failure into GNU's
+/// diagnostic with the filter's own exit status.
+fn reap_filter(cfg: &Config, filename: &str, mut child: Child) -> Result<(), SplitError> {
+    drop(child.stdin.take());
+    let status = child
+        .wait()
+        .map_err(|_| SplitError::from("waiting for child process"))?;
+    if status.success() {
+        return Ok(());
+    }
+    let code = status.code().unwrap_or(1);
+    Err(SplitError {
+        msg: format!(
+            "with FILE={}, exit {code} from command: {}",
+            fsutil::quotef(filename),
+            cfg.filter_command
+        ),
+        status: if code > 0 { code as u32 } else { 1 },
+    })
+}
+
 fn write_chunk(
     cfg: &Config,
     part_num: u64,
     chunk: &[u8],
     stdout: &mut dyn Write,
     ctx: &Ctx,
-) -> Result<bool, String> {
-    let suffix = generate_suffix(cfg, part_num).map_err(|e| e.to_string())?;
-    let filename = format!("{}{suffix}{}", cfg.prefix, cfg.additional_suffix);
+) -> Result<bool, SplitError> {
+    let filename = output_name(cfg, part_num)?;
     if cfg.elide_empty && chunk.is_empty() {
         return Ok(false);
     }
-    if cfg.verbose {
-        let _ = writeln!(stdout, "creating file '{filename}'");
-    }
+    announce(cfg, &filename, stdout);
 
     if !cfg.filter_command.is_empty() {
-        let cmd_str = cfg.filter_command.replace("$FILE", &filename);
-        let mut cmd = if cfg!(windows) {
-            let mut c = Command::new("cmd.exe");
-            c.arg("/c").arg(&cmd_str);
-            c
-        } else {
-            let mut c = Command::new("sh");
-            c.arg("-c").arg(&cmd_str);
-            c
-        };
-        cmd.current_dir(&ctx.cwd)
-            .env("FILE", &filename)
-            .stdin(Stdio::piped());
-        let mut child = cmd
-            .spawn()
-            .map_err(|_| "cannot run filter command".to_string())?;
-        if let Some(mut stdin) = child.stdin.take() {
+        let mut child = spawn_filter(cfg, &filename, ctx)?;
+        if let Some(stdin) = child.stdin.as_mut() {
+            // a filter that stops reading early is not an error (EPIPE is
+            // ignorable with --filter)
             let _ = stdin.write_all(chunk);
         }
-        let status = child
-            .wait()
-            .map_err(|_| "cannot run filter command".to_string())?;
-        if !status.success() {
-            let code = status.code().unwrap_or(1);
-            return Err(format!("filter command exited with status {code}"));
-        }
+        reap_filter(cfg, &filename, child)?;
         return Ok(true);
     }
 
@@ -441,6 +619,195 @@ fn write_chunk(
     out.write_all(chunk)
         .map_err(|_| format!("error writing '{filename}'"))?;
     Ok(true)
+}
+
+/// One output of the round-robin mode (split.c of_t).
+enum RrOutput {
+    Unopened,
+    File(Box<dyn Write>),
+    Filter(Child),
+}
+
+/// split.c lines_rr: stream records from `source` round robin into `n`
+/// outputs, or (`k`) copy every n-th record starting at the k-th to
+/// stdout. Outputs open lazily in order (the --verbose order) and stay
+/// open; `-u` writes each record through at once instead of buffering.
+fn lines_rr(
+    cfg: &Config,
+    k: Option<i64>,
+    n: usize,
+    source: &mut dyn Read,
+    stdout: &mut dyn Write,
+    ctx: &Ctx,
+) -> Result<(), SplitError> {
+    let sep = cfg.separator;
+    let mut buf = vec![0u8; 64 * 1024];
+    if let Some(k) = k {
+        let mut line_no: i64 = 1;
+        loop {
+            let got = match source.read(&mut buf) {
+                Ok(0) => break,
+                Ok(got) => got,
+                Err(_) => return Err("error reading from file".into()),
+            };
+            let mut pos = 0;
+            while pos < got {
+                let (end, next) = match buf[pos..got].iter().position(|&b| b == sep) {
+                    Some(i) => (pos + i + 1, true),
+                    None => (got, false),
+                };
+                if line_no == k {
+                    stdout
+                        .write_all(&buf[pos..end])
+                        .map_err(|_| SplitError::from("write error"))?;
+                    if cfg.unbuffered {
+                        stdout
+                            .flush()
+                            .map_err(|_| SplitError::from("write error"))?;
+                    }
+                }
+                if next {
+                    line_no = if line_no as usize == n {
+                        1
+                    } else {
+                        line_no + 1
+                    };
+                }
+                pos = end;
+            }
+        }
+        return Ok(());
+    }
+
+    // next_file_name for every output first: an exhausted suffix space
+    // fails before any output exists
+    let mut names = Vec::with_capacity(n);
+    for i in 0..n {
+        names.push(output_name(cfg, i as u64)?);
+    }
+    let mut outputs: Vec<RrOutput> = (0..n).map(|_| RrOutput::Unopened).collect();
+    let open =
+        |i: usize, outputs: &mut Vec<RrOutput>, stdout: &mut dyn Write| -> Result<(), SplitError> {
+            if !matches!(outputs[i], RrOutput::Unopened) {
+                return Ok(());
+            }
+            announce(cfg, &names[i], stdout);
+            outputs[i] = if cfg.filter_command.is_empty() {
+                let resolved = fsutil::resolve(ctx, &names[i]);
+                let f =
+                    File::create(resolved).map_err(|_| format!("cannot create '{}'", names[i]))?;
+                if cfg.unbuffered {
+                    RrOutput::File(Box::new(f))
+                } else {
+                    RrOutput::File(Box::new(BufWriter::new(f)))
+                }
+            } else {
+                RrOutput::Filter(spawn_filter(cfg, &names[i], ctx)?)
+            };
+            Ok(())
+        };
+
+    let mut i_file = 0usize;
+    let mut wrapped = false;
+    let mut wrote = false;
+    'read: loop {
+        let got = match source.read(&mut buf) {
+            Ok(0) => break,
+            Ok(got) => got,
+            Err(_) => return Err("error reading from file".into()),
+        };
+        let mut pos = 0;
+        while pos < got {
+            let (end, next) = match buf[pos..got].iter().position(|&b| b == sep) {
+                Some(i) => (pos + i + 1, true),
+                None => (got, false),
+            };
+            open(i_file, &mut outputs, stdout)?;
+            let piece = &buf[pos..end];
+            let ok = match &mut outputs[i_file] {
+                RrOutput::File(w) => {
+                    w.write_all(piece)
+                        .map_err(|_| format!("error writing '{}'", names[i_file]))?;
+                    true
+                }
+                // EPIPE from a filter that quit is ignorable
+                RrOutput::Filter(child) => child
+                    .stdin
+                    .as_mut()
+                    .is_some_and(|s| s.write_all(piece).and_then(|()| s.flush()).is_ok()),
+                RrOutput::Unopened => false,
+            };
+            wrote |= ok;
+            pos = end;
+            if next {
+                i_file += 1;
+                if i_file == n {
+                    wrapped = true;
+                    // no filter accepted a record this round: stop reading
+                    if !wrote {
+                        break 'read;
+                    }
+                    wrote = false;
+                    i_file = 0;
+                }
+            }
+        }
+    }
+
+    // every chunk exists afterwards (unless elided); close in order, the
+    // first failing filter decides the status
+    let ceiling = if wrapped { n } else { i_file };
+    let mut first_err: Option<SplitError> = None;
+    for i in 0..n {
+        if i >= ceiling && !cfg.elide_empty {
+            open(i, &mut outputs, stdout)?;
+        }
+        match std::mem::replace(&mut outputs[i], RrOutput::Unopened) {
+            RrOutput::File(mut w) => {
+                w.flush()
+                    .map_err(|_| format!("error writing '{}'", names[i]))?;
+            }
+            RrOutput::Filter(child) => {
+                if let Err(e) = reap_filter(cfg, &names[i], child) {
+                    first_err.get_or_insert(e);
+                }
+            }
+            RrOutput::Unopened => {}
+        }
+    }
+    match first_err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// Open the input operand (`None` is stdin); a failure is reported with
+/// split.c's quoteaf wording and returned as the exit status.
+fn open_input(
+    cfg: &Config,
+    ctx: &Ctx,
+    stderr: &mut dyn Write,
+) -> Result<Option<BufReader<File>>, u32> {
+    if cfg.input_file.is_empty() || cfg.input_file == "-" {
+        return Ok(None);
+    }
+    let resolved = fsutil::resolve(ctx, &cfg.input_file);
+    let shown = quoteaf(&cfg.input_file);
+    if fs::metadata(&resolved).is_ok_and(|m| m.is_dir()) {
+        let _ = writeln!(
+            stderr,
+            "split: cannot open {shown} for reading: Is a directory"
+        );
+        return Err(1);
+    }
+    match File::open(&resolved) {
+        Ok(f) => Ok(Some(BufReader::new(f))),
+        Err(e) => {
+            let reason = fsutil::reason(&e);
+            let _ = writeln!(stderr, "split: cannot open {shown} for reading: {reason}");
+            Err(1)
+        }
+    }
 }
 
 fn collect_record_spans(input: &[u8], sep: u8) -> Vec<(usize, usize)> {
@@ -502,10 +869,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 cleaned.push(arg.clone());
                 continue;
             }
-            if s.starts_with('-')
-                && s.len() >= 2
-                && s[1..].bytes().all(|b| b.is_ascii_digit())
-            {
+            if s.starts_with('-') && s.len() >= 2 && s[1..].bytes().all(|b| b.is_ascii_digit()) {
                 if let Ok(v) = s[1..].parse::<i64>() {
                     numeric_lines_vals.push(v);
                     continue;
@@ -540,27 +904,36 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Err(rc) => return Ok(rc),
     };
     if parsed.has("help") {
-        let _ = write!(io.stdout, "{HELP}");
+        let _ = write!(
+            io.stdout,
+            "{HELP}{}",
+            gnuhelp::footer("split", "split invocation")
+        );
         return Ok(0);
     }
     if parsed.has("version") {
         let _ = write!(
             io.stdout,
             "{}",
-            gnuhelp::coreutils_version("split", "WinuxCmd")
+            gnuhelp::coreutils_version("split", AUTHORS)
         );
         return Ok(0);
     }
+    let utf8 = utf8_locale(ctx);
 
     if parsed.positionals.len() > 2 {
         let extra = parsed.positionals[2].to_string_lossy();
-        let _ = writeln!(io.stderr, "split: extra operand '{extra}'");
+        let _ = writeln!(io.stderr, "split: extra operand {}", quote(&extra, utf8));
         let _ = writeln!(io.stderr, "Try 'split --help' for more information.");
         return Ok(1);
     }
 
     let bytes_count = parsed.events.iter().filter(|e| e.key == "bytes").count();
-    let line_bytes_count = parsed.events.iter().filter(|e| e.key == "line-bytes").count();
+    let line_bytes_count = parsed
+        .events
+        .iter()
+        .filter(|e| e.key == "line-bytes")
+        .count();
     let lines_count = parsed.events.iter().filter(|e| e.key == "lines").count();
     let number_count = parsed.events.iter().filter(|e| e.key == "number").count();
     let total_modes =
@@ -591,6 +964,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         elide_empty: false,
         verbose: false,
         separator: b'\n',
+        unbuffered: false,
     };
 
     if let Some(b_opt) = parsed.value_of("bytes") {
@@ -603,7 +977,12 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 let _ = writeln!(
                     io.stderr,
                     "split: {}",
-                    quoted_number_error("invalid number of bytes", b_opt, strtoint_errno(b_opt))
+                    quoted_number_error(
+                        "invalid number of bytes",
+                        b_opt,
+                        strtoint_errno(b_opt),
+                        utf8
+                    )
                 );
                 return Ok(1);
             }
@@ -620,7 +999,12 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 let _ = writeln!(
                     io.stderr,
                     "split: {}",
-                    quoted_number_error("invalid number of lines", c_opt, strtoint_errno(c_opt))
+                    quoted_number_error(
+                        "invalid number of lines",
+                        c_opt,
+                        strtoint_errno(c_opt),
+                        utf8
+                    )
                 );
                 return Ok(1);
             }
@@ -637,7 +1021,12 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 let _ = writeln!(
                     io.stderr,
                     "split: {}",
-                    quoted_number_error("invalid number of lines", l_opt, strtoint_errno(l_opt))
+                    quoted_number_error(
+                        "invalid number of lines",
+                        l_opt,
+                        strtoint_errno(l_opt),
+                        utf8
+                    )
                 );
                 return Ok(1);
             }
@@ -649,7 +1038,12 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             let _ = writeln!(
                 io.stderr,
                 "split: {}",
-                quoted_number_error("invalid number of lines", &nl.to_string(), NumberErrno::None)
+                quoted_number_error(
+                    "invalid number of lines",
+                    &nl.to_string(),
+                    NumberErrno::None,
+                    utf8
+                )
             );
             return Ok(1);
         }
@@ -669,7 +1063,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             val = rest;
         }
         let fail_chunks = |arg: &str| {
-            quoted_number_error("invalid number of chunks", arg, strtoint_errno(arg))
+            quoted_number_error("invalid number of chunks", arg, strtoint_errno(arg), utf8)
         };
         let head = scan_intmax(val);
         let rest = &val[head.consumed..];
@@ -684,7 +1078,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 let _ = writeln!(
                     io.stderr,
                     "split: {}",
-                    quoted_number_error("invalid chunk number", k_text, NumberErrno::None)
+                    quoted_number_error("invalid chunk number", k_text, NumberErrno::None, utf8)
                 );
                 return Ok(1);
             }
@@ -737,7 +1131,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             let _ = writeln!(
                 io.stderr,
                 "split: {}",
-                quoted_number_error("invalid suffix length", a_opt, errnum)
+                quoted_number_error("invalid suffix length", a_opt, errnum, utf8)
             );
             return Ok(1);
         }
@@ -785,7 +1179,10 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
-    cfg.additional_suffix = parsed.value_of("additional-suffix").unwrap_or("").to_string();
+    cfg.additional_suffix = parsed
+        .value_of("additional-suffix")
+        .unwrap_or("")
+        .to_string();
     if cfg.additional_suffix.contains(['/', '\\']) {
         let _ = writeln!(io.stderr, "split: additional suffix must not contain slash");
         return Ok(1);
@@ -798,7 +1195,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 let _ = writeln!(
                     io.stderr,
                     "split: {}",
-                    quoted_number_error("invalid IO block size", blk, strtoint_errno(blk))
+                    quoted_number_error("invalid IO block size", blk, strtoint_errno(blk), utf8)
                 );
                 return Ok(1);
             }
@@ -808,6 +1205,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     cfg.filter_command = parsed.value_of("filter").unwrap_or("").to_string();
     cfg.elide_empty = parsed.has("elide-empty-files");
     cfg.verbose = parsed.has("verbose");
+    cfg.unbuffered = parsed.has("unbuffered");
 
     if parsed.has("separator") {
         let mut sep_opt: Option<&str> = None;
@@ -816,7 +1214,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 let v = ev.value.as_deref().unwrap_or("");
                 if let Some(prev) = sep_opt {
                     if prev != v {
-                        let _ = writeln!(io.stderr, "split: multiple separator characters specified");
+                        let _ =
+                            writeln!(io.stderr, "split: multiple separator characters specified");
                         return Ok(1);
                     }
                 }
@@ -832,7 +1231,11 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         } else if s.len() == 1 {
             cfg.separator = s.as_bytes()[0];
         } else {
-            let _ = writeln!(io.stderr, "split: multi-character separator '{s}'");
+            let _ = writeln!(
+                io.stderr,
+                "split: multi-character separator {}",
+                quote(s, utf8)
+            );
             return Ok(1);
         }
     }
@@ -865,34 +1268,34 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         cfg.prefix = pos1.to_string_lossy().into_owned();
     }
 
+    // -n r/[K/]N streams (split.c lines_rr), -u included.
+    if cfg.mode == Mode::Number && cfg.number_mode == NumberMode::RoundRobin {
+        let mut file_reader = match open_input(&cfg, ctx, &mut *io.stderr) {
+            Ok(r) => r,
+            Err(rc) => return Ok(rc),
+        };
+        let source: &mut dyn Read = match file_reader.as_mut() {
+            Some(r) => r,
+            None => &mut io.stdin,
+        };
+        let n = cfg.num_chunks as usize;
+        return match lines_rr(&cfg, cfg.selected_chunk, n, source, &mut *io.stdout, ctx) {
+            Ok(()) => Ok(0),
+            Err(e) => {
+                let _ = writeln!(io.stderr, "split: {}", e.msg);
+                Ok(e.status)
+            }
+        };
+    }
+
     // Stream common fixed-size modes without filter.
     if cfg.filter_command.is_empty()
         && matches!(cfg.mode, Mode::Lines | Mode::Bytes | Mode::LineBytes)
     {
-        let mut file_reader: Option<BufReader<File>> = None;
-        if !cfg.input_file.is_empty() && cfg.input_file != "-" {
-            let resolved = fsutil::resolve(ctx, &cfg.input_file);
-            if fs::metadata(&resolved).is_ok_and(|m| m.is_dir()) {
-                let _ = writeln!(
-                    io.stderr,
-                    "split: cannot open '{}' for reading: Is a directory",
-                    cfg.input_file
-                );
-                return Ok(1);
-            }
-            match File::open(&resolved) {
-                Ok(f) => file_reader = Some(BufReader::new(f)),
-                Err(e) => {
-                    let _ = writeln!(
-                        io.stderr,
-                        "split: cannot open '{}' for reading: {}",
-                        cfg.input_file,
-                        fsutil::reason(&e)
-                    );
-                    return Ok(1);
-                }
-            }
-        }
+        let mut file_reader = match open_input(&cfg, ctx, &mut *io.stderr) {
+            Ok(r) => r,
+            Err(rc) => return Ok(rc),
+        };
         let stdout = &mut io.stdout;
         let stderr = &mut io.stderr;
         let source: &mut dyn Read = match file_reader.as_mut() {
@@ -909,7 +1312,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                      part_num: &mut u64,
                      records: &mut i64,
                      stdout: &mut dyn Write|
-         -> Result<(), String> {
+         -> Result<(), SplitError> {
             if chunk.is_empty() {
                 return Ok(());
             }
@@ -930,9 +1333,11 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         for &b in &buf[..n] {
                             chunk.push(b);
                             if chunk.len() == limit {
-                                if let Err(e) = flush(&mut chunk, &mut part_num, &mut records, stdout) {
-                                    let _ = writeln!(stderr, "split: {e}");
-                                    return Ok(1);
+                                if let Err(e) =
+                                    flush(&mut chunk, &mut part_num, &mut records, stdout)
+                                {
+                                    let _ = writeln!(stderr, "split: {}", e.msg);
+                                    return Ok(e.status);
                                 }
                             }
                         }
@@ -951,7 +1356,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                               part_num: &mut u64,
                               records: &mut i64,
                               stdout: &mut dyn Write|
-             -> Result<(), String> {
+             -> Result<(), SplitError> {
                 if !chunk.is_empty() && chunk.len() + rec.len() > limit {
                     flush(chunk, part_num, records, stdout)?;
                 }
@@ -992,16 +1397,20 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                                     if let Err(e) =
                                         flush(&mut chunk, &mut part_num, &mut records, stdout)
                                     {
-                                        let _ = writeln!(stderr, "split: {e}");
-                                        return Ok(1);
+                                        let _ = writeln!(stderr, "split: {}", e.msg);
+                                        return Ok(e.status);
                                     }
                                 }
                             } else {
-                                if let Err(e) =
-                                    add_record(&record, &mut chunk, &mut part_num, &mut records, stdout)
-                                {
-                                    let _ = writeln!(stderr, "split: {e}");
-                                    return Ok(1);
+                                if let Err(e) = add_record(
+                                    &record,
+                                    &mut chunk,
+                                    &mut part_num,
+                                    &mut records,
+                                    stdout,
+                                ) {
+                                    let _ = writeln!(stderr, "split: {}", e.msg);
+                                    return Ok(e.status);
                                 }
                                 record.clear();
                             }
@@ -1018,8 +1427,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     if let Err(e) =
                         add_record(&record, &mut chunk, &mut part_num, &mut records, stdout)
                     {
-                        let _ = writeln!(stderr, "split: {e}");
-                        return Ok(1);
+                        let _ = writeln!(stderr, "split: {}", e.msg);
+                        return Ok(e.status);
                     }
                 } else {
                     chunk.extend_from_slice(&record);
@@ -1027,8 +1436,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
         }
         if let Err(e) = flush(&mut chunk, &mut part_num, &mut records, stdout) {
-            let _ = writeln!(stderr, "split: {e}");
-            return Ok(1);
+            let _ = writeln!(stderr, "split: {}", e.msg);
+            return Ok(e.status);
         }
         return Ok(0);
     }
@@ -1041,24 +1450,13 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             return Ok(1);
         }
     } else {
-        let resolved = fsutil::resolve(ctx, &cfg.input_file);
-        if fs::metadata(&resolved).is_ok_and(|m| m.is_dir()) {
-            let _ = writeln!(
-                io.stderr,
-                "split: cannot open '{}' for reading: Is a directory",
-                cfg.input_file
-            );
-            return Ok(1);
-        }
-        match fs::read(&resolved) {
-            Ok(data) => input = data,
-            Err(e) => {
-                let _ = writeln!(
-                    io.stderr,
-                    "split: cannot open '{}' for reading: {}",
-                    cfg.input_file,
-                    fsutil::reason(&e)
-                );
+        let opened = match open_input(&cfg, ctx, &mut *io.stderr) {
+            Ok(r) => r,
+            Err(rc) => return Ok(rc),
+        };
+        if let Some(mut reader) = opened {
+            if reader.read_to_end(&mut input).is_err() {
+                let _ = writeln!(io.stderr, "split: error reading from file");
                 return Ok(1);
             }
         }
@@ -1104,51 +1502,15 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             Ok(true) => part_num += 1,
                             Ok(false) => {}
                             Err(e) => {
-                                let _ = writeln!(io.stderr, "split: {e}");
-                                return Ok(1);
+                                let _ = writeln!(io.stderr, "split: {}", e.msg);
+                                return Ok(e.status);
                             }
                         }
                     }
                 }
             }
-            NumberMode::RoundRobin => {
-                let records = collect_record_spans(&input, cfg.separator);
-                let num_chunks = cfg.num_chunks as usize;
-                if let Some(sel) = cfg.selected_chunk {
-                    let mut i = (sel - 1) as usize;
-                    while i < records.len() {
-                        let (rs, re) = records[i];
-                        io.stdout.write_all(&input[rs..re])?;
-                        i += num_chunks;
-                    }
-                } else {
-                    let bucket_count = num_chunks.min(records.len());
-                    let mut chunks: Vec<Vec<u8>> = vec![Vec::new(); bucket_count];
-                    for (i, &(rs, re)) in records.iter().enumerate() {
-                        chunks[i % bucket_count].extend_from_slice(&input[rs..re]);
-                    }
-                    for chunk in &chunks {
-                        match write_chunk(&cfg, part_num, chunk, &mut io.stdout, ctx) {
-                            Ok(true) => part_num += 1,
-                            Ok(false) => {}
-                            Err(e) => {
-                                let _ = writeln!(io.stderr, "split: {e}");
-                                return Ok(1);
-                            }
-                        }
-                    }
-                    for _ in bucket_count..num_chunks {
-                        match write_chunk(&cfg, part_num, &[], &mut io.stdout, ctx) {
-                            Ok(true) => part_num += 1,
-                            Ok(false) => {}
-                            Err(e) => {
-                                let _ = writeln!(io.stderr, "split: {e}");
-                                return Ok(1);
-                            }
-                        }
-                    }
-                }
-            }
+            // streamed by lines_rr before the input is read into memory
+            NumberMode::RoundRobin => {}
             NumberMode::ApproximateBytes => {
                 let total_bytes = input.len();
                 let n = cfg.num_chunks as usize;
@@ -1172,8 +1534,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             Ok(true) => part_num += 1,
                             Ok(false) => {}
                             Err(e) => {
-                                let _ = writeln!(io.stderr, "split: {e}");
-                                return Ok(1);
+                                let _ = writeln!(io.stderr, "split: {}", e.msg);
+                                return Ok(e.status);
                             }
                         }
                     }
@@ -1193,12 +1555,18 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             lines_in_chunk += 1;
             pos = record_end;
             if lines_in_chunk == cfg.chunk_lines || pos == input.len() {
-                match write_chunk(&cfg, part_num, &input[start..record_end], &mut io.stdout, ctx) {
+                match write_chunk(
+                    &cfg,
+                    part_num,
+                    &input[start..record_end],
+                    &mut io.stdout,
+                    ctx,
+                ) {
                     Ok(true) => part_num += 1,
                     Ok(false) => {}
                     Err(e) => {
-                        let _ = writeln!(io.stderr, "split: {e}");
-                        return Ok(1);
+                        let _ = writeln!(io.stderr, "split: {}", e.msg);
+                        return Ok(e.status);
                     }
                 }
                 start = record_end;
@@ -1209,12 +1577,18 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let mut pos = 0usize;
         while pos < input.len() {
             let chunk_size = (cfg.chunk_size as usize).min(input.len() - pos);
-            match write_chunk(&cfg, part_num, &input[pos..pos + chunk_size], &mut io.stdout, ctx) {
+            match write_chunk(
+                &cfg,
+                part_num,
+                &input[pos..pos + chunk_size],
+                &mut io.stdout,
+                ctx,
+            ) {
                 Ok(true) => part_num += 1,
                 Ok(false) => {}
                 Err(e) => {
-                    let _ = writeln!(io.stderr, "split: {e}");
-                    return Ok(1);
+                    let _ = writeln!(io.stderr, "split: {}", e.msg);
+                    return Ok(e.status);
                 }
             }
             pos += chunk_size;
@@ -1251,8 +1625,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 Ok(true) => part_num += 1,
                 Ok(false) => {}
                 Err(e) => {
-                    let _ = writeln!(io.stderr, "split: {e}");
-                    return Ok(1);
+                    let _ = writeln!(io.stderr, "split: {}", e.msg);
+                    return Ok(e.status);
                 }
             }
         }
@@ -1300,6 +1674,198 @@ mod tests {
             OsString::from("in.txt"),
         ];
         assert_eq!(split_cmd(&args2, &mut io2.split(), &ctx).unwrap(), 1);
-        assert!(io2.err().contains("invalid suffix length: '-1': Numerical result out of range"));
+        assert!(io2
+            .err()
+            .contains("invalid suffix length: '-1': Numerical result out of range"));
+    }
+
+    fn run_in(sc: &ScratchCtx, args: &[&str], stdin: &str) -> (u32, String, String) {
+        let ctx = sc.ctx();
+        let mut io = MemIo::new(stdin);
+        let owned: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let rc = split_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        (rc, io.out(), io.err())
+    }
+
+    fn sizes(sc: &ScratchCtx) -> Vec<(String, u64)> {
+        let mut v: Vec<(String, u64)> = std::fs::read_dir(&sc.dir)
+            .unwrap()
+            .flatten()
+            .map(|e| {
+                let len = e.metadata().unwrap().len();
+                (e.file_name().to_string_lossy().into_owned(), len)
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn help_and_version_are_gnu_text() {
+        let sc = ScratchCtx::new("split-help");
+        let (rc, out, _) = run_in(&sc, &["--help"], "");
+        assert_eq!(rc, 0);
+        assert!(out.starts_with(
+            "Usage: split [OPTION]... [FILE [PREFIX]]\nOutput pieces of FILE to PREFIXaa, PREFIXab, ...;\n"
+        ));
+        assert!(out.contains(
+            "  -u, --unbuffered        immediately copy input to output with '-n r/...'\n"
+        ));
+        assert!(out.contains(
+            "Units are K,M,G,T,P,E,Z,Y,R,Q (powers of 1024) or KB,MB,... (powers of 1000).\n"
+        ));
+        assert!(out.ends_with("or available locally via: info '(coreutils) split invocation'\n"));
+        let (rc, out, _) = run_in(&sc, &["--version"], "");
+        assert_eq!(rc, 0);
+        assert!(out.starts_with("split (GNU coreutils) 9.4\n"));
+        assert!(out.ends_with("Written by Torbj\u{f6}rn Granlund and Richard M. Stallman.\n"));
+    }
+
+    #[test]
+    fn size_units_follow_xstrtoimax() {
+        assert_eq!(parse_size("1kB"), Ok(1000));
+        assert_eq!(parse_size("1mB"), Ok(1_000_000));
+        assert_eq!(parse_size("1KB"), Ok(1000));
+        assert_eq!(parse_size("1kD"), Ok(1000));
+        assert_eq!(parse_size("1kiB"), Ok(1024));
+        assert_eq!(parse_size("1KiB"), Ok(1024));
+        assert_eq!(parse_size("1miB"), Ok(1 << 20));
+        assert_eq!(parse_size("2b"), Ok(1024));
+        assert_eq!(parse_size("K"), Ok(1024));
+        assert_eq!(parse_size("kB"), Ok(1000));
+        assert_eq!(parse_size(" 5"), Ok(5));
+        assert_eq!(parse_size("+5"), Ok(5));
+        assert_eq!(parse_size("1Q"), Ok(i64::MAX));
+        assert_eq!(parse_size("1ZB"), Ok(i64::MAX));
+        assert_eq!(parse_size("99999999999999999999"), Ok(i64::MAX));
+        for bad in [
+            "1g", "1gB", "1giB", "1t", "1tB", "1pB", "1eB", "1B", "1bB", "1c", "1w", "0x10", "1e3",
+            "1Kx", "",
+        ] {
+            assert_eq!(parse_size(bad), Err(()), "{bad}");
+        }
+        let sc = ScratchCtx::new("split-units");
+        let data = "x".repeat(3000);
+        assert_eq!(run_in(&sc, &["-b", "1kB"], &data).0, 0);
+        assert_eq!(
+            sizes(&sc),
+            vec![
+                ("xaa".into(), 1000),
+                ("xab".into(), 1000),
+                ("xac".into(), 1000)
+            ]
+        );
+        let (rc, _, err) = run_in(&sc, &["-b", "1gB"], &data);
+        assert_eq!(rc, 1);
+        assert_eq!(err, "split: invalid number of bytes: '1gB'\n");
+        let (rc, _, err) = run_in(&sc, &["-b", "99999999999999999999x"], &data);
+        assert_eq!(rc, 1);
+        assert_eq!(
+            err,
+            "split: invalid number of bytes: '99999999999999999999x': Numerical result out of range\n"
+        );
+        let (_, _, err) = run_in(&sc, &["-C", "1gB"], &data);
+        assert_eq!(err, "split: invalid number of lines: '1gB'\n");
+    }
+
+    #[test]
+    fn diagnostics_quote_like_gnulib() {
+        let sc = ScratchCtx::new("split-quote");
+        let (rc, _, err) = run_in(&sc, &["-t", "a'b"], "x\n");
+        assert_eq!(rc, 1);
+        assert_eq!(err, "split: multi-character separator 'a\\'b'\n");
+        assert_eq!(
+            run_in(&sc, &["-t", "\t\t"], "x\n").2,
+            "split: multi-character separator '\\t\\t'\n"
+        );
+        assert_eq!(
+            run_in(&sc, &["-t", "a\\"], "x\n").2,
+            "split: multi-character separator 'a\\\\'\n"
+        );
+        assert_eq!(quote("a\u{e9}", false), "'a\\303\\251'");
+        assert_eq!(quote("a\u{e9}", true), "'a\u{e9}'");
+        assert_eq!(
+            run_in(&sc, &["-b", "a'b"], "x\n").2,
+            "split: invalid number of bytes: 'a\\'b'\n"
+        );
+        let (_, _, err) = run_in(&sc, &["-", "p", "q"], "x\n");
+        assert_eq!(
+            err,
+            "split: extra operand 'q'\nTry 'split --help' for more information.\n"
+        );
+    }
+
+    #[test]
+    fn verbose_names_use_quoteaf() {
+        let sc = ScratchCtx::new("split-verbose");
+        let (rc, out, _) = run_in(&sc, &["-l", "2", "--verbose", "-", "x"], "l1\nl2\nl3\n");
+        assert_eq!(rc, 0);
+        assert_eq!(out, "creating file 'xaa'\ncreating file 'xab'\n");
+        let (_, out, _) = run_in(&sc, &["-l", "2", "--verbose", "-", "a'b"], "l1\nl2\nl3\n");
+        assert_eq!(out, "creating file \"a'baa\"\ncreating file \"a'bab\"\n");
+        let (_, out, _) = run_in(&sc, &["-l", "2", "--verbose", "-", "a b"], "l1\n");
+        assert_eq!(out, "creating file 'a baa'\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failing_filter_reports_its_status() {
+        let sc = ScratchCtx::new("split-filter");
+        let (rc, out, err) = run_in(&sc, &["-l", "1", "--filter=exit 3"], "a\nb\n");
+        assert_eq!(rc, 3);
+        assert_eq!(out, "");
+        assert_eq!(err, "split: with FILE=xaa, exit 3 from command: exit 3\n");
+        let (rc, out, err) = run_in(&sc, &["-l", "1", "--verbose", "--filter=exit 0"], "a\nb\n");
+        assert_eq!((rc, err.as_str()), (0, ""));
+        assert_eq!(out, "executing with FILE=xaa\nexecuting with FILE=xab\n");
+        let (rc, _, err) = run_in(&sc, &["-n", "r/2", "--filter=exit 4"], "a\nb\nc\n");
+        assert_eq!(rc, 4);
+        assert_eq!(err, "split: with FILE=xaa, exit 4 from command: exit 4\n");
+    }
+
+    #[test]
+    fn round_robin_streams_with_and_without_u() {
+        let input = "l1\nl2\nl3\nl4\nl5\n";
+        for u in [false, true] {
+            let sc = ScratchCtx::new("split-rr");
+            let mut args = vec!["-n", "r/2"];
+            if u {
+                args.insert(0, "-u");
+            }
+            assert_eq!(run_in(&sc, &args, input).0, 0);
+            assert_eq!(
+                std::fs::read_to_string(sc.path("xaa")).unwrap(),
+                "l1\nl3\nl5\n"
+            );
+            assert_eq!(std::fs::read_to_string(sc.path("xab")).unwrap(), "l2\nl4\n");
+            let mut args = vec!["-n", "r/2/2"];
+            if u {
+                args.insert(0, "-u");
+            }
+            assert_eq!(run_in(&sc, &args, input).1, "l2\nl4\n");
+        }
+        // fewer records than chunks: the rest exist empty unless -e
+        let sc = ScratchCtx::new("split-rr-empty");
+        let (_, out, _) = run_in(&sc, &["--verbose", "-n", "r/4"], "a\nb\n");
+        assert_eq!(
+            out,
+            "creating file 'xaa'\ncreating file 'xab'\ncreating file 'xac'\ncreating file 'xad'\n"
+        );
+        assert_eq!(
+            sizes(&sc),
+            vec![
+                ("xaa".into(), 2),
+                ("xab".into(), 2),
+                ("xac".into(), 0),
+                ("xad".into(), 0)
+            ]
+        );
+        let sc = ScratchCtx::new("split-rr-elide");
+        assert_eq!(run_in(&sc, &["-e", "-n", "r/4"], "a\nb\n").0, 0);
+        assert_eq!(sizes(&sc), vec![("xaa".into(), 2), ("xab".into(), 2)]);
+        // a record without its separator still lands whole
+        let sc = ScratchCtx::new("split-rr-tail");
+        assert_eq!(run_in(&sc, &["-u", "-n", "r/2"], "a\nb\nc").0, 0);
+        assert_eq!(std::fs::read_to_string(sc.path("xaa")).unwrap(), "a\nc");
     }
 }
