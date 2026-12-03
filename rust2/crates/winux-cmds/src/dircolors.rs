@@ -365,7 +365,8 @@ fn bracket(pat: &[u8], mut p: usize, ch: u8, pc: bool) -> Bracket {
                     p += 2;
                     break true;
                 }
-                if !(b'a'..b'z').contains(&cc) {
+                // glibc tests `c < 'a' || c >= 'z'`: `z` never belongs.
+                if !(b'a'..=b'y').contains(&cc) {
                     break false;
                 }
                 name.push(cc);
@@ -505,7 +506,8 @@ fn skip_matched(pat: &[u8], mut p: usize, negate: bool) -> Bracket {
                         p += 2;
                         break;
                     }
-                    if !(b'a'..b'z').contains(&cc) {
+                    // The same `c >= 'z'` bound as the class-name scan.
+                    if !(b'a'..=b'y').contains(&cc) {
                         p = start;
                         break;
                     }
