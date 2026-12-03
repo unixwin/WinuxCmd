@@ -33,6 +33,14 @@ export auto option_policy_for_command(std::string_view command)
     // (sed -i.bak, paste -d,) keep the default.
     policy.allow_optional_short_attached_values = false;
   }
+  // [GNU] split.c's argv belongs to the wired rust2 body as a whole
+  // (#1977): rust2/crates/winux-cmds/src/split.rs runs the getopt loop
+  // (obsolete -NUM, --numeric-suffixes[=FROM], ---io-blksize) and prints
+  // GNU's --help/--version text, so the generic parser and the
+  // dispatcher's abbreviation/help/version pre-passes stand down.
+  if (command == "split") {
+    policy.all_args_are_positionals = true;
+  }
   if (command == "env") {
     // #1303: GNU env scans options only up to the first non-option
     // token: an assignment or the command name ends option parsing, so

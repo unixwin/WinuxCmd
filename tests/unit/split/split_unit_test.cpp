@@ -959,3 +959,52 @@ TEST(split, split_chunks_need_min_suffix_length_issue1711) {
   EXPECT_EQ(ra.exit_code, 0);
   EXPECT_TRUE(std::filesystem::exists(tmp.path / "xaa"));
 }
+
+// [#1977] The wired product hands split its whole argv: --help and
+// --version print the GNU coreutils 9.4 text instead of the branded block.
+TEST(split, split_help_and_version_are_gnu_text_issue1977) {
+  Pipeline help;
+  help.add(L"split.exe", {L"--help"});
+  auto rh = help.run();
+  EXPECT_EQ(rh.exit_code, 0);
+  EXPECT_CONTAINS(rh.stdout_text, "Usage: split [OPTION]... [FILE [PREFIX]]\n");
+  EXPECT_CONTAINS(rh.stdout_text,
+                  "or available locally via: info '(coreutils) split "
+                  "invocation'\n");
+
+  Pipeline version;
+  version.add(L"split.exe", {L"--version"});
+  auto rv = version.run();
+  EXPECT_EQ(rv.exit_code, 0);
+  EXPECT_CONTAINS(rv.stdout_text, "split (GNU coreutils) 9.4\n");
+}
+
+// [#1977] xstrtoimax SIZE units: kB is 1000 bytes (KiB/K are 1024).
+TEST(split, split_si_byte_units_issue1977) {
+  TempDir tmp;
+  tmp.write("input.txt", std::string(2500, 'x'));
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"split.exe", {L"-b", L"1kB", L"input.txt", L"part"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(tmp.read("partaa").size(), 1000u);
+  EXPECT_EQ(tmp.read("partab").size(), 1000u);
+  EXPECT_EQ(tmp.read("partac").size(), 500u);
+}
+
+// [#1977] A failing filter is reported with GNU's wording, and split exits
+// with the filter's own status (split.c closeout).
+TEST(split, split_failing_filter_exits_with_its_status_issue1977) {
+  TempDir tmp;
+  tmp.write("input.txt", "a\nb\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"split.exe", {L"--filter=exit 3", L"-l", L"1", L"input.txt"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 3);
+  EXPECT_CONTAINS(r.stderr_text,
+                  "split: with FILE=xaa, exit 3 from command: exit 3");
+}
