@@ -4095,7 +4095,7 @@ struct Resolved {
     eol: u8,
 }
 
-fn time_style_error(ctx: &Ctx, prog: &str, v: &str, ambiguous: bool) -> String {
+fn time_style_error(ctx: &Ctx, v: &str, ambiguous: bool) -> String {
     tr!(
         ctx,
         "command.ls.error.time_style",
@@ -4269,7 +4269,7 @@ fn resolve(c: &Cfg, ctx: &Ctx, io: &mut Io, prog: &'static str) -> Result<Resolv
             match argmatch(st, TS) {
                 Ok(i) => time_style = TS[i].1,
                 Err(amb) => {
-                    ls_error(prog, io, &time_style_error(ctx, prog, st, amb));
+                    ls_error(prog, io, &time_style_error(ctx, st, amb));
                     let _ = writeln!(
                         io.stderr,
                         "{}",

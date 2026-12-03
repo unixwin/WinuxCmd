@@ -95,3 +95,55 @@ TEST(vdir, vdir_forwards_format_option_to_ls) {
   EXPECT_TRUE(r.stdout_text.find("beta.txt") != std::string::npos);
   EXPECT_TRUE(r.stdout_text.find("total ") == std::string::npos);
 }
+
+// ---------------------------------------------------------------------------
+// Issue #1922: GNU vdir is ls.c under program_name "vdir"; its diagnostics
+// name the invoked program (coreutils 9.4: `vdir /nonexistent_xyz` ->
+// "vdir: cannot access ...", rc 2), and -l is a DEFAULT the user's own
+// format option overrides (`vdir -1` prints one name per line).
+// ---------------------------------------------------------------------------
+TEST(vdir, issue1922_missing_operand_names_vdir) {
+  TempDir tmp;
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"vdir.exe", {L"missing_xyz"});
+  auto r = p.run();
+
+  EXPECT_EXIT_CODE(r, 2);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_CONTAINS(r.stderr_text,
+                  "vdir: cannot access 'missing_xyz': No such file or "
+                  "directory");
+  EXPECT_TRUE(r.stderr_text.find("ls:") == std::string::npos);
+}
+
+TEST(vdir, issue1922_one_per_line_overrides_the_long_default) {
+  TempDir tmp;
+  std::ofstream(tmp.path / "alpha.txt") << "a";
+  std::ofstream(tmp.path / "beta.txt") << "b";
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"vdir.exe", {L"-1"});
+  auto r = p.run();
+
+  EXPECT_EXIT_CODE(r, 0);
+  EXPECT_TRUE(r.stderr_text.empty());
+  EXPECT_EQ_TEXT(r.stdout_text, "alpha.txt\nbeta.txt\n");
+}
+
+// ---------------------------------------------------------------------------
+// Issue #1368 + #1922: a failed stdout write is "vdir: write error: ..."
+// with LS_FAILURE = 2, the status vdir shares with ls (same ls.c).
+// ---------------------------------------------------------------------------
+TEST(vdir, issue1368_closed_stdout_reports_write_error_and_exits_2) {
+  TempDir tmp;
+  tmp.write("entry.txt", "x");
+  auto r =
+      run_command_closed_stdout(ProjectPaths::exe(L"vdir.exe"), {tmp.wpath()});
+
+  EXPECT_EXIT_CODE(r, 2);
+  EXPECT_CONTAINS(r.stderr_text, "vdir: write error: ");
+  EXPECT_CONTAINS(r.stderr_text, "Bad file descriptor");
+}

@@ -14,7 +14,6 @@
 import std;
 import core;
 import utils;
-import container;
 import rust2_bridge;
 
 using cmd::meta::OptionMeta;
@@ -181,7 +180,6 @@ auto constexpr DIR_OPTIONS = std::array{
            "default to 1024-byte blocks for file system usage"),
     // [GNU]
     OPTION("", "--zero", "end each output line with NUL, not newline")};
-
 
 REGISTER_COMMAND(
     dir, "dir", "dir [OPTION]... [FILE]...",

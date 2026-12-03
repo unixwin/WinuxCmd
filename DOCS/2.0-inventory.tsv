@@ -30,7 +30,7 @@ dd	1287	mixed(win32-console+win32-direct)	static-mutable	none	audited:notes	unit
 df	1417	win32-console	none	none	audited:clean	unit+differential:3	1	rust-ready	deferred(#1488)	rust2-ready	#1657; #1488
 diff	2409	mixed(crt-stdio+win32-console)	locale/setmode	none	audited:notes	unit	3	c++-only	deferred(#1488)	c++-1.x	#1488 (wave3)
 diff3	1204	mixed(crt-stdio+win32-console+win32-direct)	locale/setmode	none	audited:notes	unit+differential:27	3	c++-only	deferred(#1488)	c++-1.x	#1488 (wave3)
-dir	273	win32-console	none	none	audited:notes	unit	2	c++-only	deferred(#1488)	c++-1.x	#1488 (wave2)
+dir	273	win32-console	none	none	audited:notes	unit	2	wired	rust2-wired	rust2	#1488; #1922 (ls::run_as port + wire, PR #2011; library from #1916)
 dircolors	694	mixed(iostream+win32-console)	none	none	audited:clean	unit+differential:3	3	c++-only	deferred(#1488)	c++-1.x	#1488 (wave3)
 dirname	181	win32-console	none	none	audited:clean	unit+differential:4	1	wired	rust2-wired	rust2	#1488 (wave1 wired; GATE-REPORT.md)
 dos2unix	137	mixed(iostream+win32-console)	none	none	no-oracle(doc-audited)	unit	4	c++-only	deferred(#1488)	c++-1.x	#1488 (wave4)
@@ -162,7 +162,7 @@ unlink	142	win32-console	none	none	audited:notes	unit+differential:1	2	wired	rus
 updatedb	347	mixed(win32-console+win32-direct)	none	none	audited:deviates	unit+differential:1	4	c++-only	deferred(#1488)	c++-1.x	#1488 (wave4)
 uptime	217	win32-console	none	none	audited:notes	unit	2	c++-only	deferred(#1488)	c++-1.x	#1488 (wave2)
 users	135	win32-console	none	none	audited:notes	unit	2	wired	rust2-wired	rust2	#1488 (wave3b wired; GATE-REPORT.md)
-vdir	279	win32-console	none	none	audited:notes	unit	2	c++-only	deferred(#1488)	c++-1.x	#1488 (wave2)
+vdir	279	win32-console	none	none	audited:notes	unit	2	wired	rust2-wired	rust2	#1488; #1922 (ls::run_as port + wire, PR #2011; library from #1916)
 vmstat	967	mixed(win32-console+win32-direct)	static-mutable	none	audited:deviates	unit	3	c++-only	deferred(#1488)	c++-1.x	#1488 (wave3)
 w	470	win32-console	none	none	audited:deviates	none	2	c++-only	deferred(#1488)	c++-1.x	#1488 (wave2)
 watch	490	mixed(crt-stdio+win32-console+win32-direct)	none	none	audited:deviates	unit	4	c++-only	deferred(#1488)	c++-1.x	#1488 (wave4)

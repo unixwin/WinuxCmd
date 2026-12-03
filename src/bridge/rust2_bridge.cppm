@@ -165,8 +165,10 @@ auto write_error_status(const char* name) -> int {
   // diagnosed and escalates to LS_FAILURE = 2 (#1368, pinned by
   // ls.issue1368_closed_stdout_reports_write_error_and_exits_2). The 1.x ls
   // body surfaced it as report_stdout_write_error("ls", 2); the buffered
-  // rust2 drain must keep that status per command.
-  if (view == "ls") return 2;
+  // rust2 drain must keep that status per command. GNU builds dir and vdir
+  // from the same ls.c (only program_name and the format/quoting defaults
+  // differ), so they share LS_FAILURE = 2 for the write error too (#1922).
+  if (view == "ls" || view == "dir" || view == "vdir") return 2;
   return 1;
 }
 
