@@ -94,6 +94,12 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    "install": [
+        "# install gate cases (#1987 on the #1986 rust2 port) — TAB-separated",
+        "# Probed against WSL coreutils 9.4. -C rows pick destinations whose",
+        "# Windows mode-model value equals the chmod'ed GNU mode; in25 is",
+        "# exit-mode: --debug's copy-mechanism line is platform-inherent.",
+    ],
 }
 
 
@@ -6303,6 +6309,100 @@ mv_rows = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# install (#1987, stacked on the #1986 rust2 port). Every expected value was
+# probed against WSL coreutils 9.4 first (oracle/probe-install*.sh in the
+# lane report). -C rows use destinations whose Windows mode-model value
+# equals the GNU mode the setup chmods (0644 plain, 0444 read-only, 0755
+# for a .exe name), so the full-mode comparison is gated byte-for-byte.
+# ---------------------------------------------------------------------------
+IN_S = "printf A > s"
+IN_SD = "printf A > s; printf B > d"
+install_rows = [
+    ("in01-basic", "strict", IN_S, "", "", ["s", "d"]),
+    ("in02-verbose", "strict", IN_S, "", "", ["-v", "s", "d"]),
+    ("in03-verbose-overwrite", "strict", IN_SD, "", "", ["-v", "s", "d"]),
+    ("in04-verbose-into-dir", "strict", IN_S + "; mkdir out; printf B > out/s",
+     "", "", ["-v", "s", "out"]),
+    ("in05-verbose-dir-trailing-slash", "strict", IN_S + "; mkdir out", "", "",
+     ["-v", "s", "out/"]),
+    ("in06-readonly-dest", "strict", IN_SD + "; chmod 444 d", "", "",
+     ["-v", "s", "d"]),
+    ("in07-hardlinked-dest", "strict", IN_SD + "; ln d d2", "", "",
+     ["-v", "s", "d"]),
+    ("in08-backup-empty", "strict", IN_SD, "", "", ["-v", "--backup=", "s", "d"]),
+    ("in09-backup-empty-existing", "strict", IN_SD + "; printf C > d.~1~", "",
+     "", ["-v", "--backup=", "s", "d"]),
+    ("in10-backup-env-numbered", "strict", IN_SD, "VERSION_CONTROL=numbered",
+     "", ["-v", "--backup=", "s", "d"]),
+    ("in11-backup-env-bogus", "strict", IN_SD, "VERSION_CONTROL=bogus", "",
+     ["-b", "s", "d"]),
+    ("in12-backup-env-bogus-explicit", "strict", IN_SD,
+     "VERSION_CONTROL=bogus", "", ["-v", "--backup=numbered", "s", "d"]),
+    ("in13-backup-env-ambiguous", "strict", IN_SD, "VERSION_CONTROL=n", "",
+     ["--backup=", "s", "d"]),
+    ("in14-backup-invalid", "strict", IN_SD, "", "", ["--backup=bogus", "s", "d"]),
+    ("in15-backup-b-verbose", "strict", IN_SD, "", "", ["-v", "-b", "s", "d"]),
+    ("in16-suffix-enables-backup", "strict", IN_SD, "", "",
+     ["-v", "-S", ".bak", "s", "d"]),
+    ("in17-dir-source", "strict", "mkdir dir1", "", "", ["dir1", "dst"]),
+    ("in18-dir-source-mixed", "strict", "mkdir dir1 out; printf A > f", "", "",
+     ["-v", "dir1", "f", "out"]),
+    ("in19-compare-mode-differs", "strict",
+     "printf A > s; printf A > d; chmod 444 d", "", "",
+     ["-C", "-v", "-m", "400", "s", "d"]),
+    ("in20-compare-identical-verbose", "strict",
+     "printf A > s; printf A > d; chmod 644 d", "", "",
+     ["-C", "-v", "-m", "644", "s", "d"]),
+    ("in21-compare-default-mode-on-644", "strict", "printf A > s; printf A > d",
+     "", "", ["-C", "-v", "s", "d"]),
+    ("in22-compare-content-differs", "strict", IN_SD + "; chmod 644 d", "", "",
+     ["-C", "-v", "-m", "644", "s", "d"]),
+    ("in23-compare-special-bits", "strict", "printf A > s; printf A > d", "",
+     "", ["-C", "-v", "-m", "u+s", "s", "d"]),
+    ("in24-compare-755-exe", "strict",
+     "printf A > s; printf A > d.exe; chmod 755 d.exe", "", "",
+     ["-C", "-v", "s", "d.exe"]),
+    # --debug's mechanism line is platform-inherent: GNU on ext4 reports the
+    # copy_file_range offload it used, this read/write copy 'unsupported'.
+    ("in25-debug", "exit", IN_S, "", "", ["--debug", "s", "d"]),
+    ("in26-debug-compare-skip", "strict",
+     "printf A > s; printf A > d.exe; chmod 755 d.exe", "", "",
+     ["--debug", "-C", "s", "d.exe"]),
+    ("in27-debug-dir", "strict", "", "", "", ["--debug", "-d", "x/y"]),
+    ("in28-mode-u-eq", "strict", IN_S, "", "", ["-m", "u=", "s", "d"]),
+    ("in29-mode-a-eq", "strict", IN_S, "", "", ["-m", "a=", "s", "d"]),
+    ("in30-mode-eq", "strict", IN_S, "", "", ["-m", "=", "s", "d"]),
+    ("in31-mode-too-big", "strict", IN_S, "", "", ["-m", "17777", "s", "d"]),
+    ("in32-mode-who-only", "strict", IN_S, "", "", ["-m", "u", "s", "d"]),
+    ("in33-context-arg", "strict", IN_S, "", "", ["--context=foo", "s", "d"]),
+    ("in34-context-bare", "strict", IN_S, "", "", ["--context", "s", "d"]),
+    ("in35-context-empty", "strict", IN_S, "", "", ["--context=", "s", "d"]),
+    ("in36-Z", "strict", IN_S, "", "", ["-Z", "s", "d"]),
+    ("in37-preserve-context", "strict", IN_S, "", "",
+     ["--preserve-context", "s", "d"]),
+    ("in38-suffix-swallows-context", "strict", IN_SD, "", "",
+     ["-S", "--context=x", "-b", "s", "d"]),
+    ("in39-same-file", "strict", IN_S, "", "", ["-v", "s", "s"]),
+    ("in40-same-file-dot", "strict", IN_S, "", "", ["-v", "-b", "s", "./s"]),
+    ("in41-hardlink-src-into-dir", "strict", IN_S + "; mkdir sub; ln s sub/s",
+     "", "", ["-v", "s", "sub"]),
+    ("in42-dir-dest-in-target", "strict", IN_S + "; mkdir -p out/s", "", "",
+     ["s", "out"]),
+    ("in43-T-dir", "strict", IN_S + "; mkdir d", "", "", ["-T", "s", "d"]),
+    ("in44-T-extra", "strict", IN_S, "", "", ["-T", "s", "d", "e"]),
+    ("in45-t-and-T", "strict", IN_S, "", "", ["-t", "d", "-T", "s"]),
+    ("in46-multiple-t", "strict", IN_S, "", "", ["-t", "x", "-t", "y", "s"]),
+    ("in47-D-t-verbose", "strict", IN_S, "", "", ["-v", "-D", "-t", "x/y", "s"]),
+    ("in48-D-verbose", "strict", IN_S, "", "", ["-v", "-D", "s", "a/b/d"]),
+    ("in49-verbose-failed-create", "strict", IN_S, "", "",
+     ["-v", "s", "nodir/d"]),
+    ("in50-mode-before-compare-conflict", "strict", IN_S, "", "",
+     ["-C", "-p", "-m", "bogus", "s", "d"]),
+    ("in51-backup-before-operands", "strict", "", "", "", ["--backup=bogus"]),
+]
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6363,6 +6463,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # install (#1987 predecessor gaps on the #1986 port)
+        ("install", install_rows),
     ]
 
 

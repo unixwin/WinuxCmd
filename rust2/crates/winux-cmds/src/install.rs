@@ -2,9 +2,58 @@
 //!
 //! Ported from `src/commands/install.cpp` (`std`-only, explicit `Io`/`Ctx`,
 //! zero process globals).
+//!
+//! GNU contract (coreutils 9.4 `src/install.c` plus the `copy.c` paths it
+//! drives), probed against the WSL coreutils 9.4 oracle for #1987:
+//!
+//! * Option-loop diagnostics. `--context=CTX` — every spelling that carries
+//!   an argument, `--context=` and abbreviations such as `--conte=CTX`
+//!   included — warns `warning: ignoring --context; it requires an
+//!   SELinux-enabled kernel` once per occurrence, in argv order; the bare
+//!   `-Z`/`--context` forms are silent (optarg is NULL). `--preserve-context`
+//!   warns `WARNING: ignoring --preserve-context; this kernel is not
+//!   SELinux-enabled`. Windows is a non-SELinux kernel, so the oracle's
+//!   wording applies verbatim. getopt stops at the first help/version or
+//!   option error, so no warning is printed for a context option after one.
+//! * Backups. `-b`, `--backup[=CONTROL]` and `-S SUFFIX` all enable backups;
+//!   `xget_version` resolves the last non-empty CONTROL, else
+//!   `$VERSION_CONTROL` (whose diagnostics name the `$VERSION_CONTROL`
+//!   context), else `existing`. `--backup=` is therefore accepted and makes
+//!   an `existing`-style backup (`d~`, or `d.~N+1~` when numbered backups
+//!   already exist).
+//! * Modes. `-m` is compiled by gnulib modechange against 0 with umask 0
+//!   (`mode_adjust (0, false, 0, ...)`), so `u=`, `a=` and `=` are valid and
+//!   mean mode 0; directories use the `dir=true` evaluation (`+X` applies).
+//!   The Windows persistence is the shared [`modemap`] subset: owner-write
+//!   maps to the read-only attribute.
+//! * Copy. install unlinks an existing destination before creating it
+//!   (`unlink_dest_before_opening`), so read-only and hard-linked
+//!   destinations are replaced rather than written through, and `-v`
+//!   reports the unlink as `removed 'DST'`. The `'SRC' -> 'DST'` line is
+//!   printed after the backup/unlink step and before the data copy (a failed
+//!   create still shows it). A destination that is the source itself is
+//!   refused (`'a' and 'a' are the same file`); a distinct hard link to the
+//!   source, or a symlink to it, is replaced. A directory source is
+//!   `omitting directory 'D'` and fails the run (rc 1 on the 9.4 oracle).
+//!   The data copy is a plain read/write loop into the freshly created
+//!   file, so the destination gets a new modification time (`-p` restores
+//!   the source's) and does not inherit the source's attributes.
+//! * `--debug` implies `-v` and prints the copy-mechanism line after each
+//!   data copy. This implementation never uses a copy-offload or reflink
+//!   primitive, so it reports `copy offload: unsupported, reflink:
+//!   unsupported, sparse detection: no` (GNU on ext4 says `yes` for the
+//!   offload it performed).
+//! * `-C` copies unless source and destination are both regular files (not
+//!   symlinks) of the same size, the destination's mode equals the requested
+//!   mode, and the contents match. The destination mode is the shared mode
+//!   model's reconstruction (`modemap::current_mode`: read-only attribute
+//!   plus the executable-extension heuristic), the same value `stat -c %a`
+//!   reports, so `-m 644 -C` over a 0755-model file copies, like GNU.
+//!   Ownership is not modelled. A skipped copy is silent even under `-v`.
+//!   A mode with setuid/setgid/sticky bits disables `-C` with GNU's warning.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -12,7 +61,7 @@ use winux_core::{CmdResult, Ctx, Io};
 
 use crate::argopt::{self, OptSpec};
 use crate::childproc::{self, ChildResolve};
-use crate::{fs_win, fsutil, glob, gnuhelp};
+use crate::{fs_win, fsutil, glob, gnuhelp, modemap};
 
 const OPTS: &[OptSpec] = &[
     OptSpec { short: Some('b'), long: "", takes_value: false },
@@ -76,7 +125,20 @@ locations you choose.
       --version       output version information and exit
 ";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// GNU `DEFAULT_MODE` (install.c): `S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH
+/// | S_IXOTH`, used for files and directories when `-m` is absent.
+const DEFAULT_MODE: u32 = 0o755;
+
+const CONTEXT_WARNING: &str =
+    "warning: ignoring --context; it requires an SELinux-enabled kernel";
+const PRESERVE_CONTEXT_WARNING: &str =
+    "WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled";
+
+/// GNU `emit_debug` line for this implementation's copy mechanism (a plain
+/// read/write loop: no copy offload, no reflink, no hole detection).
+const DEBUG_LINE: &str = "copy offload: unsupported, reflink: unsupported, sparse detection: no";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum BackupControl {
     None,
     Simple,
@@ -84,221 +146,169 @@ enum BackupControl {
     Existing,
 }
 
-fn backup_type_error(ambiguous: bool, raw: &str) -> String {
-    let kind = if ambiguous {
-        "ambiguous argument '"
-    } else {
-        "invalid argument '"
-    };
-    format!(
-        "{kind}{raw}' for 'backup type'\n\
-         Valid arguments are:\n\
-         \x20 - 'none', 'off'\n\
-         \x20 - 'simple', 'never'\n\
-         \x20 - 'existing', 'nil'\n\
-         \x20 - 'numbered', 't'\n\
-         Try 'install --help' for more information."
-    )
-}
+/// gnulib backupfile.c `backup_args` / `backup_types`, in table order.
+const BACKUP_ARGS: [(&str, BackupControl); 8] = [
+    ("none", BackupControl::None),
+    ("off", BackupControl::None),
+    ("simple", BackupControl::Simple),
+    ("never", BackupControl::Simple),
+    ("existing", BackupControl::Existing),
+    ("nil", BackupControl::Existing),
+    ("numbered", BackupControl::Numbered),
+    ("t", BackupControl::Numbered),
+];
 
-fn parse_backup_control(raw: &str, ctx: &Ctx) -> Result<BackupControl, String> {
-    const NAMES: &[(&str, BackupControl)] = &[
-        ("none", BackupControl::None),
-        ("off", BackupControl::None),
-        ("simple", BackupControl::Simple),
-        ("never", BackupControl::Simple),
-        ("existing", BackupControl::Existing),
-        ("nil", BackupControl::Existing),
-        ("numbered", BackupControl::Numbered),
-        ("t", BackupControl::Numbered),
-    ];
-    for &(name, ctrl) in NAMES {
-        if raw == name {
-            return Ok(ctrl);
-        }
-    }
-    if raw.is_empty() {
-        if let Some(env_val) = ctx.env.get("VERSION_CONTROL") {
-            let s = env_val.to_string_lossy();
-            if !s.is_empty() {
-                return parse_backup_control(&s, ctx);
-            }
-        }
-        return Ok(BackupControl::Existing);
-    }
-    let mut matches = 0usize;
-    let mut matched = BackupControl::None;
-    for &(name, ctrl) in NAMES {
-        if name.starts_with(raw) {
-            matches += 1;
-            matched = ctrl;
-        }
-    }
-    if matches == 1 {
-        Ok(matched)
-    } else {
-        Err(backup_type_error(matches > 1, raw))
-    }
-}
-
-#[derive(Clone, Copy)]
-struct ModeState {
-    owner_write: bool,
-    group_write: bool,
-    other_write: bool,
-}
-
-impl Default for ModeState {
-    fn default() -> Self {
-        Self {
-            owner_write: true,
-            group_write: false,
-            other_write: false,
-        }
-    }
-}
-
-fn quote_mode_text(text: &str) -> String {
+/// gnulib `quote()` in the C locale: straight quotes, C escapes for the
+/// control characters that have one, octal for the rest.
+fn quote(text: &str) -> String {
     let mut out = String::from("'");
-    for b in text.bytes() {
-        if b < 0x20 || b == 0x7f {
-            out.push_str(&format!("\\{b:03o}"));
-        } else {
-            out.push(b as char);
+    for ch in text.chars() {
+        match ch {
+            '\x07' => out.push_str("\\a"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x0b' => out.push_str("\\v"),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\{:03o}", c as u32));
+            }
+            c => out.push(c),
         }
     }
     out.push('\'');
     out
 }
 
-fn parse_install_mode(mode_text: &str) -> Result<ModeState, String> {
-    if mode_text.is_empty() {
-        return Ok(ModeState::default());
+/// GNU `quoteaf` (shell-escape-always quoting) for file names in
+/// diagnostics and verbose lines.
+fn q(name: &str) -> String {
+    crate::ls::shell_escape_quote_display_name(name, true)
+}
+
+/// argmatch over [`BACKUP_ARGS`]: exact match, else a prefix that selects
+/// exactly one backup type. `Err(true)` = ambiguous, `Err(false)` = invalid.
+fn argmatch_backup(value: &str) -> Result<BackupControl, bool> {
+    if let Some(&(_, ctrl)) = BACKUP_ARGS.iter().find(|(name, _)| *name == value) {
+        return Ok(ctrl);
     }
-
-    if !mode_text.is_empty()
-        && mode_text.len() <= 6
-        && mode_text.bytes().all(|b| (b'0'..=b'7').contains(&b))
-    {
-        let mut mode = 0u32;
-        for b in mode_text.bytes() {
-            mode = (mode << 3) | u32::from(b - b'0');
+    let mut found: Option<BackupControl> = None;
+    for &(name, ctrl) in &BACKUP_ARGS {
+        if name.starts_with(value) {
+            match found {
+                None => found = Some(ctrl),
+                Some(prev) if prev != ctrl => return Err(true),
+                Some(_) => {}
+            }
         }
-        return Ok(ModeState {
-            owner_write: (mode & 0o200) != 0,
-            group_write: (mode & 0o020) != 0,
-            other_write: (mode & 0o002) != 0,
-        });
     }
+    found.ok_or(false)
+}
 
-    let mut state = ModeState {
-        owner_write: false,
-        group_write: false,
-        other_write: false,
-    };
+/// `argmatch_die` text (without the `install: ` prefix): the diagnostic,
+/// the valid-argument list and the try-help line.
+fn backup_type_error(ambiguous: bool, value: &str, context: &str) -> String {
+    let kind = if ambiguous { "ambiguous" } else { "invalid" };
+    format!(
+        "{kind} argument {} for {}\n\
+         Valid arguments are:\n\
+         \x20 - 'none', 'off'\n\
+         \x20 - 'simple', 'never'\n\
+         \x20 - 'existing', 'nil'\n\
+         \x20 - 'numbered', 't'\n\
+         Try 'install --help' for more information.",
+        quote(value),
+        quote(context)
+    )
+}
 
-    for clause in mode_text.split(',') {
-        if clause.is_empty() {
-            return Err(format!("invalid mode {}", quote_mode_text(mode_text)));
+/// gnulib `xget_version (_("backup type"), version)`: a non-empty CONTROL
+/// wins; otherwise `$VERSION_CONTROL` (diagnosed under that name); an unset
+/// or empty variable means `existing`.
+fn xget_version(ctx: &Ctx, version: Option<&str>) -> Result<BackupControl, String> {
+    if let Some(v) = version.filter(|v| !v.is_empty()) {
+        return argmatch_backup(v).map_err(|amb| backup_type_error(amb, v, "backup type"));
+    }
+    match ctx.env.get("VERSION_CONTROL") {
+        Some(env) if !env.is_empty() => {
+            let v = env.to_string_lossy();
+            argmatch_backup(&v).map_err(|amb| backup_type_error(amb, &v, "$VERSION_CONTROL"))
         }
-        let bytes = clause.as_bytes();
-        let mut i = 0usize;
-        let mut target_user = false;
-        let mut target_group = false;
-        let mut target_other = false;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'u' => target_user = true,
-                b'g' => target_group = true,
-                b'o' => target_other = true,
-                b'a' => {
-                    target_user = true;
-                    target_group = true;
-                    target_other = true;
-                }
-                _ => break,
-            }
-            i += 1;
-        }
-        if !target_user && !target_group && !target_other {
-            target_user = true;
-            target_group = true;
-            target_other = true;
-        }
-        if i >= bytes.len() || !matches!(bytes[i], b'+' | b'-' | b'=') {
-            return Err(format!("invalid mode {}", quote_mode_text(mode_text)));
-        }
-        let op = bytes[i];
-        i += 1;
+        _ => Ok(BackupControl::Existing),
+    }
+}
 
-        let mut perm_write = false;
-        let mut saw_perm = false;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'r' | b'x' | b'X' | b's' | b't' => saw_perm = true,
-                b'w' => {
-                    saw_perm = true;
-                    perm_write = true;
-                }
-                b'u' => {
-                    saw_perm = true;
-                    perm_write = perm_write || state.owner_write;
-                }
-                b'g' => {
-                    saw_perm = true;
-                    perm_write = perm_write || state.group_write;
-                }
-                b'o' => {
-                    saw_perm = true;
-                    perm_write = perm_write || state.other_write;
-                }
-                _ => return Err(format!("invalid mode {}", quote_mode_text(mode_text))),
-            }
-            i += 1;
+/// gnulib `last_component`: skip leading separators, then return the text
+/// after the last separator run that is followed by a non-separator.
+fn last_component(name: &str) -> &str {
+    let is_sep = |c: char| c == '/' || c == '\\';
+    let mut base = name.trim_start_matches(is_sep);
+    let start = name.len() - base.len();
+    let mut last_was_sep = false;
+    let mut base_start = start;
+    for (i, c) in name[start..].char_indices() {
+        if is_sep(c) {
+            last_was_sep = true;
+        } else if last_was_sep {
+            base_start = start + i;
+            last_was_sep = false;
         }
-        if !saw_perm {
-            return Err(format!("invalid mode {}", quote_mode_text(mode_text)));
-        }
+    }
+    if base_start != start {
+        base = &name[base_start..];
+    }
+    base
+}
 
-        let apply_write = |cur: bool| -> bool {
-            match op {
-                b'+' => cur || perm_write,
-                b'-' => cur && !perm_write,
-                _ => perm_write,
-            }
+/// gnulib `file_name_concat (dir, base)`: DIR's trailing separators are
+/// dropped and one `/` joins the parts (`out/` + `s` -> `out/s`, probed);
+/// a root or drive root keeps its own separator.
+fn file_name_concat(dir: &str, base: &str) -> String {
+    let is_sep = |c: char| c == '/' || c == '\\';
+    let trimmed = dir.trim_end_matches(is_sep);
+    if trimmed.is_empty() {
+        return if dir.is_empty() {
+            base.to_string()
+        } else {
+            format!("{}{base}", &dir[..1])
         };
-        if target_user {
-            state.owner_write = apply_write(state.owner_write);
-        }
-        if target_group {
-            state.group_write = apply_write(state.group_write);
-        }
-        if target_other {
-            state.other_write = apply_write(state.other_write);
-        }
     }
-
-    Ok(state)
+    if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
+        // `C:` is drive-relative; `C:\` / `C:/` is the drive root.
+        return if trimmed.len() == dir.len() {
+            format!("{trimmed}{base}")
+        } else {
+            format!("{}{base}", &dir[..3])
+        };
+    }
+    format!("{trimmed}/{base}")
 }
 
-fn file_owner_writable(ctx: &Ctx, path: &str) -> Option<bool> {
-    let resolved = fsutil::resolve(ctx, path);
-    let meta = fs::metadata(resolved).ok()?;
-    Some(!meta.permissions().readonly())
+/// Lexical parent used for `-D` (the directories `mkancesdirs` creates):
+/// everything before the last component, or `None` when there is none.
+fn ancestor_dirs(path: &str) -> Option<&str> {
+    let is_sep = |c: char| c == '/' || c == '\\';
+    let trimmed = path.trim_end_matches(is_sep);
+    let idx = trimmed.rfind(is_sep)?;
+    let parent = trimmed[..idx].trim_end_matches(is_sep);
+    if parent.is_empty() {
+        None
+    } else {
+        Some(parent)
+    }
 }
 
-fn apply_mode_state(ctx: &Ctx, path: &str, mode_state: ModeState) -> bool {
-    let resolved = fsutil::resolve(ctx, path);
-    let Ok(meta) = fs::metadata(&resolved) else {
-        return false;
-    };
-    let mut perms = meta.permissions();
-    let want_readonly = !mode_state.owner_write;
-    if perms.readonly() == want_readonly {
-        return true;
+/// GNU `dir_name` for the same-name check: `.` for a bare name.
+fn dir_name(path: &str) -> &str {
+    let is_sep = |c: char| c == '/' || c == '\\';
+    let trimmed = path.trim_end_matches(is_sep);
+    match trimmed.rfind(is_sep) {
+        Some(0) => &path[..1],
+        Some(i) => &trimmed[..i],
+        None => ".",
     }
-    perms.set_readonly(want_readonly);
-    fs::set_permissions(&resolved, perms).is_ok()
 }
 
 fn create_directories_gnu(
@@ -357,45 +367,30 @@ fn is_stdin_alias(source: &str) -> bool {
     matches!(source, "/dev/stdin" | "/dev/fd/0" | "/proc/self/fd/0")
 }
 
-fn copy_stdin_to_dest(ctx: &Ctx, io: &mut Io, dest: &str) -> std::io::Result<()> {
-    let resolved = fsutil::resolve(ctx, dest);
-    let mut out = File::create(&resolved)?;
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = io.stdin.read(&mut buf)?;
-        if n == 0 {
-            break;
+/// Fill `buf` as far as the reader allows (short reads are not EOF).
+fn read_full(r: &mut dyn Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut got = 0usize;
+    while got < buf.len() {
+        match r.read(&mut buf[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
         }
-        out.write_all(&buf[..n])?;
     }
-    Ok(())
+    Ok(got)
 }
 
-fn files_match(ctx: &Ctx, lhs: &str, rhs: &str) -> bool {
-    let lp = fsutil::resolve(ctx, lhs);
-    let rp = fsutil::resolve(ctx, rhs);
-    let Ok(lmeta) = fs::metadata(&lp) else {
+/// `have_same_content`: byte-for-byte comparison of two regular files.
+fn files_match(lp: &Path, rp: &Path) -> bool {
+    let (Ok(mut lf), Ok(mut rf)) = (File::open(lp), File::open(rp)) else {
         return false;
     };
-    let Ok(rmeta) = fs::metadata(&rp) else {
-        return false;
-    };
-    if lmeta.len() != rmeta.len() {
-        return false;
-    }
-    let Ok(mut lf) = File::open(&lp) else {
-        return false;
-    };
-    let Ok(mut rf) = File::open(&rp) else {
-        return false;
-    };
-    let mut lbuf = [0u8; 64 * 1024];
-    let mut rbuf = [0u8; 64 * 1024];
+    let mut lbuf = vec![0u8; 64 * 1024];
+    let mut rbuf = vec![0u8; 64 * 1024];
     loop {
-        let Ok(lg) = lf.read(&mut lbuf) else {
-            return false;
-        };
-        let Ok(rg) = rf.read(&mut rbuf) else {
+        let (Ok(lg), Ok(rg)) = (read_full(&mut lf, &mut lbuf), read_full(&mut rf, &mut rbuf))
+        else {
             return false;
         };
         if lg != rg || lbuf[..lg] != rbuf[..rg] {
@@ -455,6 +450,23 @@ fn select_backup_path(ctx: &Ctx, dest: &str, ctrl: BackupControl, suffix: &str) 
     }
 }
 
+/// gnulib `set_simple_backup_suffix`: `-S` wins (even when empty), else
+/// `$SIMPLE_BACKUP_SUFFIX`; an empty suffix or one that is not a single
+/// file-name component falls back to `~`.
+fn simple_backup_suffix(ctx: &Ctx, option: Option<&str>) -> String {
+    let chosen = match option {
+        Some(s) => Some(s.to_string()),
+        None => ctx
+            .env
+            .get("SIMPLE_BACKUP_SUFFIX")
+            .map(|v| v.to_string_lossy().into_owned()),
+    };
+    match chosen {
+        Some(s) if !s.is_empty() && last_component(&s) == s => s,
+        _ => "~".to_string(),
+    }
+}
+
 fn account_resolves(name: &str) -> bool {
     if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
         return true;
@@ -491,40 +503,526 @@ fn preserve_timestamps(_ctx: &Ctx, _source: &str, _dest: &str) -> Result<(), Str
     Ok(())
 }
 
-fn normalize_optional_long_args(args: &[OsString]) -> Vec<OsString> {
-    let mut out = Vec::with_capacity(args.len());
-    let mut after_dd = false;
-    for arg in args {
+// ---------------------------------------------------------------------------
+// Option pre-scan: getopt_long's optional-argument long options.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArgKind {
+    None,
+    Required,
+    Optional,
+}
+
+/// install.c `long_options`, in declaration order, plus the implicit
+/// help/version entries (getopt_long resolves abbreviations over this set).
+const LONGOPTS: &[(&str, ArgKind)] = &[
+    ("backup", ArgKind::Optional),
+    ("compare", ArgKind::None),
+    ("context", ArgKind::Optional),
+    ("debug", ArgKind::None),
+    ("directory", ArgKind::None),
+    ("group", ArgKind::Required),
+    ("mode", ArgKind::Required),
+    ("no-target-directory", ArgKind::None),
+    ("owner", ArgKind::Required),
+    ("preserve-timestamps", ArgKind::None),
+    ("preserve-context", ArgKind::None),
+    ("strip", ArgKind::None),
+    ("strip-program", ArgKind::Required),
+    ("suffix", ArgKind::Required),
+    ("target-directory", ArgKind::Required),
+    ("verbose", ArgKind::None),
+    ("help", ArgKind::None),
+    ("version", ArgKind::None),
+];
+
+/// Exact match, else the unique prefix match; `None` when unknown or
+/// ambiguous (the shared parser then reports it).
+fn resolve_long(name: &str) -> Option<(&'static str, ArgKind)> {
+    if let Some(&hit) = LONGOPTS.iter().find(|(n, _)| *n == name) {
+        return Some(hit);
+    }
+    let mut hits = LONGOPTS.iter().filter(|(n, _)| n.starts_with(name));
+    let first = *hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
+    Some(first)
+}
+
+#[derive(Default)]
+struct Prescan {
+    /// The argv handed to the shared parser.
+    args: Vec<OsString>,
+    /// `--backup=CONTROL` values in argv order (GNU keeps the last).
+    backup_values: Vec<String>,
+    /// SELinux warnings in argv order.
+    warnings: Vec<&'static str>,
+}
+
+/// Walk argv the way getopt_long would (permuting, `--` ends options,
+/// required values swallow the next token) and lift out what the shared
+/// parser cannot express: `--backup[=X]` / `--context[=X]` are
+/// `optional_argument` options (only the attached form carries a value),
+/// and the SELinux options warn during the option loop. The walk stops at
+/// the first help/version or option error, exactly where getopt would end
+/// the loop; the remainder passes through untouched for the shared parser
+/// to diagnose.
+fn prescan(args: &[OsString]) -> Prescan {
+    let mut out = Prescan::default();
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
         let s = arg.to_string_lossy();
-        if after_dd {
-            out.push(arg.clone());
-            continue;
-        }
         if s == "--" {
-            after_dd = true;
-            out.push(arg.clone());
+            out.args.extend(args[i..].iter().cloned());
+            break;
+        }
+        if let Some(body) = s.strip_prefix("--") {
+            let (name, value) = match body.split_once('=') {
+                Some((n, v)) => (n, Some(v)),
+                None => (body, None),
+            };
+            let Some((long, kind)) = resolve_long(name) else {
+                out.args.extend(args[i..].iter().cloned());
+                break;
+            };
+            match (long, value) {
+                ("backup", Some(v)) => out.backup_values.push(v.to_string()),
+                ("backup", None) => out.args.push(OsString::from("-b")),
+                ("context", Some(_)) => out.warnings.push(CONTEXT_WARNING),
+                ("context", None) => out.args.push(OsString::from("-Z")),
+                ("help" | "version", _) => {
+                    out.args.extend(args[i..].iter().cloned());
+                    break;
+                }
+                (_, Some(_)) if kind == ArgKind::None => {
+                    // "doesn't allow an argument": the parser reports it.
+                    out.args.extend(args[i..].iter().cloned());
+                    break;
+                }
+                (_, None) if kind == ArgKind::Required => {
+                    out.args.push(arg.clone());
+                    if let Some(next) = args.get(i + 1) {
+                        out.args.push(next.clone());
+                        i += 2;
+                        continue;
+                    }
+                    break;
+                }
+                ("preserve-context", None) => {
+                    out.warnings.push(PRESERVE_CONTEXT_WARNING);
+                    out.args.push(arg.clone());
+                }
+                _ => out.args.push(arg.clone()),
+            }
+            i += 1;
             continue;
         }
-        if let Some(rest) = s.strip_prefix("--") {
-            if !rest.contains('=') && !rest.is_empty() {
-                if "backup".starts_with(rest) {
-                    out.push(OsString::from("-b"));
-                    continue;
-                }
-                if rest.len() >= 3 && "context".starts_with(rest) {
-                    out.push(OsString::from("--context="));
-                    continue;
+        if s.len() > 1 && s.starts_with('-') {
+            // Short cluster over GNU's optstring "bcCsDdg:m:o:pt:TvS:Z".
+            let chars: Vec<char> = s[1..].chars().collect();
+            let mut swallow_next = false;
+            let mut error = false;
+            for (k, c) in chars.iter().enumerate() {
+                match c {
+                    'g' | 'm' | 'o' | 't' | 'S' => {
+                        swallow_next = k + 1 == chars.len();
+                        break;
+                    }
+                    'b' | 'c' | 'C' | 's' | 'D' | 'd' | 'p' | 'T' | 'v' | 'Z' => {}
+                    _ => {
+                        error = true;
+                        break;
+                    }
                 }
             }
+            if error {
+                out.args.extend(args[i..].iter().cloned());
+                break;
+            }
+            out.args.push(arg.clone());
+            if swallow_next {
+                match args.get(i + 1) {
+                    Some(next) => {
+                        out.args.push(next.clone());
+                        i += 2;
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+            i += 1;
+            continue;
         }
-        out.push(arg.clone());
+        out.args.push(arg.clone());
+        i += 1;
     }
     out
 }
 
+// ---------------------------------------------------------------------------
+// Copy machinery (install_file_in_file / copy_file / copy_internal subset).
+// ---------------------------------------------------------------------------
+
+struct Settings {
+    backup: BackupControl,
+    suffix: String,
+    compare: bool,
+    strip: bool,
+    strip_program: String,
+    preserve_timestamps: bool,
+    verbose: bool,
+    debug: bool,
+    mode: u32,
+}
+
+/// Same file identity (volume serial + file index).
+fn same_id(a: &fs_win::FileMeta, b: &fs_win::FileMeta) -> bool {
+    a.volume_serial == b.volume_serial && a.index == b.index
+}
+
+/// gnulib `same_name`: identical last components in the same directory.
+/// The component comparison folds case — NTFS names are case-insensitive,
+/// so `s` and `S` are one directory entry.
+fn same_name(ctx: &Ctx, a: &str, b: &str) -> bool {
+    let is_sep = |c: char| c == '/' || c == '\\';
+    let ba = last_component(a).trim_end_matches(is_sep);
+    let bb = last_component(b).trim_end_matches(is_sep);
+    if ba.to_lowercase() != bb.to_lowercase() {
+        return false;
+    }
+    match (
+        fs_win::file_meta(ctx, dir_name(a), false),
+        fs_win::file_meta(ctx, dir_name(b), false),
+    ) {
+        (Ok(da), Ok(db)) => same_id(&da, &db),
+        _ => false,
+    }
+}
+
+/// POSIX unlink of a non-directory: the file's own read-only attribute
+/// does not protect its name (GNU `unlinkat` needs only directory write
+/// access), so a read-only destination is made writable and retried.
+fn unlink_dest(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            let meta = fs::symlink_metadata(path)?;
+            let mut perms = meta.permissions();
+            if !perms.readonly() {
+                return Err(e);
+            }
+            perms.set_readonly(false);
+            fs::set_permissions(path, perms)?;
+            fs::remove_file(path)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// install.c `need_copy` on the Windows value model.
+fn need_copy(ctx: &Ctx, from: &str, to: &str, mode: u32) -> bool {
+    if mode & !0o777 != 0 {
+        return true;
+    }
+    let src = fsutil::resolve(ctx, from);
+    let dst = fsutil::resolve(ctx, to);
+    let (Ok(sm), Ok(dm)) = (fs::symlink_metadata(&src), fs::symlink_metadata(&dst)) else {
+        return true;
+    };
+    if !sm.is_file() || !dm.is_file() || sm.len() != dm.len() {
+        return true;
+    }
+    if modemap::current_mode(&dst) & modemap::ALL_BITS != mode {
+        return true;
+    }
+    !files_match(&src, &dst)
+}
+
+/// The `copy_internal` subset install reaches (DEREF_ALWAYS, no recursion,
+/// unlink before opening, optional backup).
+fn copy_one(st: &Settings, io: &mut Io, ctx: &Ctx, from: &str, to: &str) -> bool {
+    let src_is_stdin = is_stdin_alias(from);
+    let src_meta = if src_is_stdin {
+        None
+    } else {
+        match fs_win::file_meta(ctx, from, false) {
+            Ok(m) => Some(m),
+            Err(e) => {
+                let _ = writeln!(
+                    io.stderr,
+                    "install: cannot stat {}: {}",
+                    q(from),
+                    fs_win::win32_reason(e)
+                );
+                return false;
+            }
+        }
+    };
+    if src_meta.as_ref().is_some_and(|m| m.is_dir) {
+        let _ = writeln!(io.stderr, "install: omitting directory {}", q(from));
+        return false;
+    }
+
+    let resolved_dest = fsutil::resolve(ctx, to);
+    let mut backup_name: Option<String> = None;
+    if let Ok(dst_link) = fs_win::file_meta(ctx, to, true) {
+        let dst_meta = if dst_link.is_symlink {
+            fs_win::file_meta(ctx, to, false).ok()
+        } else {
+            Some(dst_link.clone())
+        };
+        if let (Some(sm), Some(dm)) = (src_meta.as_ref(), dst_meta.as_ref()) {
+            // same_file_ok with unlink_dest_before_opening: a symlink
+            // destination is fine (the link itself is replaced), and so are
+            // distinct hard links of the source; the same entry is not.
+            let distinct_links = dm.links > 1 && !same_name(ctx, from, to);
+            if same_id(sm, dm) && !dst_link.is_symlink && !distinct_links {
+                let _ = writeln!(io.stderr, "install: {} and {} are the same file", q(from), q(to));
+                return false;
+            }
+        }
+        if dst_meta.as_ref().is_some_and(|m| m.is_dir) {
+            let _ = writeln!(
+                io.stderr,
+                "install: cannot overwrite directory {} with non-directory",
+                q(to)
+            );
+            return false;
+        }
+        if st.backup != BackupControl::None {
+            let backup_path = select_backup_path(ctx, to, st.backup, &st.suffix);
+            let resolved_backup = fsutil::resolve(ctx, &backup_path);
+            if fs::symlink_metadata(&resolved_backup).is_ok() {
+                let _ = unlink_dest(&resolved_backup);
+            }
+            if let Err(e) = fs::rename(&resolved_dest, &resolved_backup) {
+                let _ = writeln!(io.stderr, "install: cannot backup {}: {}", q(to), fsutil::reason(&e));
+                return false;
+            }
+            backup_name = Some(backup_path);
+        } else {
+            match unlink_dest(&resolved_dest) {
+                Ok(()) => {
+                    if st.verbose {
+                        let _ = writeln!(io.stdout, "removed {}", q(to));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    let _ = writeln!(io.stderr, "install: cannot remove {}: {}", q(to), fsutil::reason(&e));
+                    return false;
+                }
+            }
+        }
+    }
+
+    if st.verbose {
+        match &backup_name {
+            Some(b) => {
+                let _ = writeln!(io.stdout, "{} -> {} (backup: {})", q(from), q(to), q(b));
+            }
+            None => {
+                let _ = writeln!(io.stdout, "{} -> {}", q(from), q(to));
+            }
+        }
+    }
+
+    let mut src_file = if src_is_stdin {
+        None
+    } else {
+        match File::open(fsutil::resolve(ctx, from)) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                let _ = writeln!(
+                    io.stderr,
+                    "install: cannot open {} for reading: {}",
+                    q(from),
+                    fsutil::reason(&e)
+                );
+                return false;
+            }
+        }
+    };
+    let mut out = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&resolved_dest)
+    {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = writeln!(
+                io.stderr,
+                "install: cannot create regular file {}: {}",
+                q(to),
+                fsutil::reason(&e)
+            );
+            return false;
+        }
+    };
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = match src_file.as_mut() {
+            Some(f) => f.read(&mut buf),
+            None => io.stdin.read(&mut buf),
+        };
+        let n = match n {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                let _ = writeln!(io.stderr, "install: error reading {}: {}", q(from), fsutil::reason(&e));
+                return false;
+            }
+        };
+        if let Err(e) = out.write_all(&buf[..n]) {
+            let _ = writeln!(io.stderr, "install: error writing {}: {}", q(to), fsutil::reason(&e));
+            return false;
+        }
+    }
+    drop(out);
+    if st.debug {
+        let _ = writeln!(io.stdout, "{DEBUG_LINE}");
+    }
+    true
+}
+
+fn run_strip(st: &Settings, io: &mut Io, ctx: &Ctx, dest: &str) -> bool {
+    let strip_name = if st.strip_program.is_empty() {
+        "strip"
+    } else {
+        st.strip_program.as_str()
+    };
+    let mut strip_failed = false;
+    let mut strip_cannot_run = false;
+    match childproc::resolve_child(strip_name, ctx) {
+        ChildResolve::Found(launch) => {
+            let mut cmd = childproc::build_child_command(&launch, &[dest.to_string()], ctx);
+            match cmd.status() {
+                Ok(status) if status.success() => {}
+                Ok(_) => strip_failed = true,
+                Err(_) => {
+                    strip_failed = true;
+                    strip_cannot_run = true;
+                }
+            }
+        }
+        _ => {
+            strip_failed = true;
+            strip_cannot_run = true;
+        }
+    }
+    if strip_failed {
+        if strip_cannot_run {
+            let _ = writeln!(
+                io.stderr,
+                "install: cannot run {}: No such file or directory",
+                q(strip_name)
+            );
+        }
+        let _ = writeln!(io.stderr, "install: strip process terminated abnormally");
+    }
+    !strip_failed
+}
+
+/// install.c `install_file_in_file`.
+fn install_file_in_file(st: &Settings, io: &mut Io, ctx: &Ctx, from: &str, to: &str) -> bool {
+    if st.preserve_timestamps && !is_stdin_alias(from) {
+        if let Err(e) = fs_win::file_meta(ctx, from, false) {
+            let _ = writeln!(
+                io.stderr,
+                "install: cannot stat {}: {}",
+                q(from),
+                fs_win::win32_reason(e)
+            );
+            return false;
+        }
+    }
+    // copy_file: -C short-circuits the copy but not the attribute step.
+    let copied = !st.compare || need_copy(ctx, from, to, st.mode);
+    if copied && !copy_one(st, io, ctx, from, to) {
+        return false;
+    }
+    let resolved_dest = fsutil::resolve(ctx, to);
+    if copied && st.strip && !run_strip(st, io, ctx, to) {
+        let _ = fs::remove_file(&resolved_dest);
+        return false;
+    }
+    if copied && st.preserve_timestamps {
+        if let Err(reason) = preserve_timestamps(ctx, from, to) {
+            let _ = writeln!(io.stderr, "install: cannot set timestamps for {}: {reason}", q(to));
+            return false;
+        }
+    }
+    if let Err(e) = modemap::apply_mode(&resolved_dest, st.mode) {
+        let _ = writeln!(
+            io.stderr,
+            "install: cannot change permissions of {}: {}",
+            q(to),
+            fsutil::reason(&e)
+        );
+        return false;
+    }
+    true
+}
+
+/// `mkancesdirs` for `-D`: create the missing ancestors of `path`,
+/// announcing each one under `-v`. GNU's failure diagnostic names the
+/// whole operand, not the component that failed.
+fn make_ancestors(io: &mut Io, ctx: &Ctx, verbose: bool, path: &str, report: &str) -> bool {
+    let Some(parent) = ancestor_dirs(path) else {
+        return true;
+    };
+    let mut created = Vec::new();
+    let result = create_directories_gnu(ctx, parent, &mut created);
+    if verbose {
+        for comp in &created {
+            let _ = writeln!(io.stdout, "install: creating directory {}", q(comp));
+        }
+    }
+    if let Err(e) = result {
+        let _ = writeln!(
+            io.stderr,
+            "install: cannot create directory {}: {}",
+            q(report),
+            fsutil::reason(&e)
+        );
+        return false;
+    }
+    true
+}
+
+fn expand_operand(ctx: &Ctx, arg: &str, out: &mut Vec<String>) {
+    if glob::contains_wildcard(arg) {
+        if let Some(expanded) = glob::glob_expand_in(ctx, arg) {
+            if !expanded.is_empty() {
+                out.extend(expanded);
+                return;
+            }
+        }
+    }
+    out.push(arg.to_string());
+}
+
+fn die(io: &mut Io, msg: &str) -> CmdResult {
+    let _ = writeln!(io.stderr, "install: {msg}");
+    Ok(1)
+}
+
+fn die_usage(io: &mut Io, msg: &str) -> CmdResult {
+    let _ = writeln!(io.stderr, "install: {msg}");
+    let _ = writeln!(io.stderr, "Try 'install --help' for more information.");
+    Ok(1)
+}
+
 pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    let norm_args = normalize_optional_long_args(args);
-    let parsed = match argopt::parse("install", &norm_args, OPTS, io, ctx, 1) {
+    let pre = prescan(args);
+    for warning in &pre.warnings {
+        let _ = writeln!(io.stderr, "install: {warning}");
+    }
+    let parsed = match argopt::parse("install", &pre.args, OPTS, io, ctx, 1) {
         Ok(p) => p,
         Err(rc) => return Ok(rc),
     };
@@ -542,490 +1040,263 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(0);
     }
 
-    let mut backup_control = BackupControl::None;
-    let has_backup_trigger = parsed.has("b")
-        || parsed.has("backup")
-        || parsed.has("suffix");
-    if has_backup_trigger {
-        if parsed.has("backup") {
-            if let Some(raw) = parsed.value_of("backup") {
-                if raw.is_empty() {
-                    let _ = writeln!(io.stderr, "install: {}", backup_type_error(true, ""));
-                    return Ok(1);
-                }
-                match parse_backup_control(raw, ctx) {
-                    Ok(c) => backup_control = c,
-                    Err(e) => {
-                        let _ = writeln!(io.stderr, "install: {e}");
-                        return Ok(1);
-                    }
-                }
-            }
-        } else {
-            match parse_backup_control("", ctx) {
-                Ok(c) => backup_control = c,
-                Err(e) => {
-                    let _ = writeln!(io.stderr, "install: {e}");
-                    return Ok(1);
-                }
-            }
-        }
-    }
-
-    let directory_mode = parsed.has("directory");
-    let preserve_timestamps_flag = parsed.has("preserve-timestamps");
-    let compare = parsed.has("compare");
-    let strip = parsed.has("strip");
-    let verbose = parsed.has("verbose") || parsed.has("debug");
-    let create_leading_dirs = parsed.has("D");
-    let no_target_directory = parsed.has("no-target-directory");
-    let preserve_context = parsed.has("preserve-context");
-    let default_context = parsed.has("Z");
-    let selinux_context = parsed.value_of("context").unwrap_or("").to_string();
-
-    let group = parsed.value_of("group").unwrap_or("").to_string();
-    let mode_str = parsed.value_of("mode").unwrap_or("").to_string();
-    let owner = parsed.value_of("owner").unwrap_or("").to_string();
-    let strip_program = parsed.value_of("strip-program").unwrap_or("").to_string();
-
-    let backup_suffix = if let Some(sfx) = parsed.value_of("suffix") {
-        if !sfx.is_empty() {
-            sfx.to_string()
-        } else if let Some(env_sfx) = ctx.env.get("SIMPLE_BACKUP_SUFFIX") {
-            let es = env_sfx.to_string_lossy();
-            if !es.is_empty() {
-                es.into_owned()
-            } else {
-                "~".to_string()
-            }
-        } else {
-            "~".to_string()
-        }
-    } else if let Some(env_sfx) = ctx.env.get("SIMPLE_BACKUP_SUFFIX") {
-        let es = env_sfx.to_string_lossy();
-        if !es.is_empty() {
-            es.into_owned()
-        } else {
-            "~".to_string()
-        }
-    } else {
-        "~".to_string()
-    };
-
-    let target_dir = parsed.value_of("target-directory").unwrap_or("").to_string();
+    // case 't' dies inside the option loop on the second occurrence.
     let target_dir_count = parsed
         .events
         .iter()
         .filter(|e| e.key == "target-directory")
         .count();
     if target_dir_count > 1 {
-        let _ = writeln!(
-            io.stderr,
-            "install: multiple target directories specified\nTry 'install --help' for more information."
-        );
-        return Ok(1);
-    }
-    if !target_dir.is_empty() && no_target_directory {
-        let _ = writeln!(
-            io.stderr,
-            "install: cannot combine --target-directory (-t) and --no-target-directory (-T)\nTry 'install --help' for more information."
-        );
-        return Ok(1);
-    }
-    if directory_mode && strip {
-        let _ = writeln!(
-            io.stderr,
-            "install: the strip option may not be used when installing a directory"
-        );
-        return Ok(1);
-    }
-    if directory_mode && !target_dir.is_empty() {
-        let _ = writeln!(
-            io.stderr,
-            "install: target directory not allowed when installing a directory"
-        );
-        return Ok(1);
-    }
-    if compare && preserve_timestamps_flag {
-        let _ = writeln!(
-            io.stderr,
-            "install: options --compare (-C) and --preserve-timestamps are mutually exclusive\nTry 'install --help' for more information."
-        );
-        return Ok(1);
-    }
-    if compare && strip {
-        let _ = writeln!(
-            io.stderr,
-            "install: options --compare (-C) and --strip are mutually exclusive\nTry 'install --help' for more information."
-        );
-        return Ok(1);
+        return die(io, "multiple target directories specified");
     }
 
-    if !owner.is_empty() && !account_resolves(&owner) {
-        let _ = writeln!(io.stderr, "install: invalid user '{owner}'");
-        return Ok(1);
+    let dir_arg = parsed.has("directory");
+    let strip = parsed.has("strip");
+    let compare = parsed.has("compare");
+    let preserve_ts = parsed.has("preserve-timestamps");
+    let debug = parsed.has("debug");
+    let verbose = parsed.has("verbose") || debug;
+    let create_leading = parsed.has("D");
+    let no_target_directory = parsed.has("no-target-directory");
+    let target_directory = parsed.value_of("target-directory").map(str::to_string);
+    let group = parsed.value_of("group").unwrap_or("").to_string();
+    let owner = parsed.value_of("owner").unwrap_or("").to_string();
+    let specified_mode = parsed.value_of("mode").map(str::to_string);
+    let strip_program = parsed.value_of("strip-program").map(str::to_string);
+
+    if dir_arg && strip {
+        return die(io, "the strip option may not be used when installing a directory");
     }
-    if !group.is_empty() && !account_resolves(&group) {
-        let _ = writeln!(io.stderr, "install: invalid group '{group}'");
-        return Ok(1);
+    if dir_arg && target_directory.is_some() {
+        return die(io, "target directory not allowed when installing a directory");
     }
 
-    if parsed.positionals.is_empty() {
-        let _ = writeln!(
-            io.stderr,
-            "install: missing file operand\nTry 'install --help' for more information."
-        );
-        return Ok(1);
-    }
-
-    let desired_mode = match parse_install_mode(&mode_str) {
-        Ok(m) => m,
-        Err(e) => {
-            let _ = writeln!(io.stderr, "install: {e}");
-            return Ok(1);
+    let make_backups =
+        parsed.has("b") || !pre.backup_values.is_empty() || parsed.has("suffix");
+    let backup = if make_backups {
+        match xget_version(ctx, pre.backup_values.last().map(String::as_str)) {
+            Ok(b) => b,
+            Err(msg) => return die(io, &msg),
         }
+    } else {
+        BackupControl::None
+    };
+    let suffix = simple_backup_suffix(ctx, parsed.value_of("suffix"));
+
+    // Operands (with the Windows-shell wildcard expansion of sources).
+    let raw: Vec<String> = parsed
+        .positionals
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let mut files: Vec<String> = Vec::new();
+    if dir_arg {
+        files = raw;
+    } else {
+        let expand_last = target_directory.is_some();
+        for (i, arg) in raw.iter().enumerate() {
+            if i + 1 == raw.len() && !expand_last {
+                files.push(arg.clone());
+            } else {
+                expand_operand(ctx, arg, &mut files);
+            }
+        }
+    }
+
+    let min_files = if dir_arg || target_directory.is_some() { 1 } else { 2 };
+    if files.len() < min_files {
+        if files.is_empty() {
+            return die_usage(io, "missing file operand");
+        }
+        return die_usage(
+            io,
+            &format!("missing destination file operand after {}", q(&files[0])),
+        );
+    }
+
+    // Target resolution (GNU order: before the mode is compiled).
+    let mut target: Option<String> = None;
+    let mut target_ready = false;
+    if no_target_directory {
+        if target_directory.is_some() {
+            return die(
+                io,
+                "cannot combine --target-directory (-t) and --no-target-directory (-T)",
+            );
+        }
+        if files.len() > 2 {
+            return die_usage(io, &format!("extra operand {}", q(&files[2])));
+        }
+    } else if let Some(t) = &target_directory {
+        match fs::metadata(fsutil::resolve(ctx, t)) {
+            Ok(m) if m.is_dir() => target_ready = true,
+            Ok(_) => return die(io, &format!("failed to access {}: Not a directory", q(t))),
+            Err(e) if create_leading && e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return die(io, &format!("failed to access {}: {}", q(t), fsutil::reason(&e)));
+            }
+        }
+        target = Some(t.clone());
+    } else if !dir_arg {
+        let last = files.last().cloned().unwrap_or_default();
+        match fs::metadata(fsutil::resolve(ctx, &last)) {
+            Ok(m) if m.is_dir() => {
+                files.pop();
+                target = Some(last);
+                target_ready = true;
+            }
+            Ok(_) if files.len() > 2 => {
+                return die(io, &format!("target {}: Not a directory", q(&last)));
+            }
+            Err(e) if files.len() > 2 => {
+                return die(io, &format!("target {}: {}", q(&last), fsutil::reason(&e)));
+            }
+            _ => {}
+        }
+    }
+
+    // install.c compiles -m against 0 with umask 0 for files and dirs.
+    let (mode, dir_mode) = match &specified_mode {
+        Some(text) => match modemap::parse_mode_spec(text) {
+            Ok(spec) => (
+                modemap::eval_spec(0, false, &spec, 0),
+                modemap::eval_spec(0, true, &spec, 0),
+            ),
+            Err(()) => return die(io, &format!("invalid mode {}", quote(text))),
+        },
+        None => (DEFAULT_MODE, DEFAULT_MODE),
     };
 
-    if !strip_program.is_empty() && !strip {
+    if strip_program.is_some() && !strip {
         let _ = writeln!(
             io.stderr,
             "install: WARNING: ignoring --strip-program option as -s option was not specified"
         );
     }
-
+    if compare && preserve_ts {
+        return die_usage(
+            io,
+            "options --compare (-C) and --preserve-timestamps are mutually exclusive",
+        );
+    }
+    if compare && strip {
+        return die_usage(io, "options --compare (-C) and --strip are mutually exclusive");
+    }
     let mut compare_effective = compare;
-    if compare && !mode_str.is_empty() {
-        let non_permission_bits = if mode_str.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
-            let mut val = 0u32;
-            for b in mode_str.bytes() {
-                val = (val << 3) + u32::from(b - b'0');
-            }
-            (val & !0o777) != 0
-        } else {
-            mode_str.contains(['s', 't'])
-        };
-        if non_permission_bits {
-            let _ = writeln!(
-                io.stderr,
-                "install: the --compare (-C) option is ignored when you specify a mode with non-permission bits"
-            );
-            compare_effective = false;
-        }
+    if compare && mode & !0o777 != 0 {
+        let _ = writeln!(
+            io.stderr,
+            "install: the --compare (-C) option is ignored when you specify a mode with non-permission bits"
+        );
+        compare_effective = false;
     }
 
+    // get_ids
+    if !owner.is_empty() && !account_resolves(&owner) {
+        return die(io, &format!("invalid user {}", quote(&owner)));
+    }
+    if !group.is_empty() && !account_resolves(&group) {
+        return die(io, &format!("invalid group {}", quote(&group)));
+    }
     if !group.is_empty() {
         let _ = writeln!(io.stderr, "install: warning: --group is not supported on Windows");
     }
     if !owner.is_empty() {
         let _ = writeln!(io.stderr, "install: warning: --owner is not supported on Windows");
     }
-    if preserve_context || default_context || !selinux_context.is_empty() {
-        let _ = writeln!(
-            io.stderr,
-            "install: warning: SELinux context options are not supported on Windows"
-        );
-    }
 
-    if directory_mode {
-        let mut dir_failure = false;
-        for pos in &parsed.positionals {
-            let dir = pos.to_string_lossy().into_owned();
+    if dir_arg {
+        let mut failure = false;
+        for dir in &files {
             let mut created = Vec::new();
-            if let Err(e) = create_directories_gnu(ctx, &dir, &mut created) {
+            let result = create_directories_gnu(ctx, dir, &mut created);
+            if verbose {
+                for comp in &created {
+                    let _ = writeln!(io.stdout, "install: creating directory {}", q(comp));
+                }
+            }
+            if let Err(e) = result {
                 let _ = writeln!(
                     io.stderr,
-                    "install: cannot create directory '{dir}': {}",
+                    "install: cannot create directory {}: {}",
+                    q(dir),
                     fsutil::reason(&e)
                 );
-                dir_failure = true;
+                failure = true;
                 continue;
             }
-            if verbose {
-                for comp in created {
-                    let _ = writeln!(io.stdout, "install: creating directory '{comp}'");
-                }
-            }
-            if !apply_mode_state(ctx, &dir, desired_mode) {
-                let _ = writeln!(io.stderr, "install: cannot change permissions of '{dir}'");
-                dir_failure = true;
+            if let Err(e) = modemap::apply_mode_dir(&fsutil::resolve(ctx, dir), dir_mode) {
+                let _ = writeln!(
+                    io.stderr,
+                    "install: cannot change permissions of {}: {}",
+                    q(dir),
+                    fsutil::reason(&e)
+                );
+                failure = true;
             }
         }
-        return Ok(u32::from(dir_failure));
+        return Ok(u32::from(failure));
     }
 
-    let mut sources: Vec<String> = Vec::new();
-    let target: String;
-    if !target_dir.is_empty() {
-        for pos in &parsed.positionals {
-            let arg = pos.to_string_lossy().into_owned();
-            if glob::contains_wildcard(&arg) {
-                if let Some(expanded) = glob::glob_expand_in(ctx, &arg) {
-                    if !expanded.is_empty() {
-                        sources.extend(expanded);
-                        continue;
-                    }
-                }
-            }
-            sources.push(arg);
-        }
-        target = target_dir.clone();
-    } else {
-        if parsed.positionals.len() == 1 {
-            let first = parsed.positionals[0].to_string_lossy();
-            let _ = writeln!(
-                io.stderr,
-                "install: missing destination file operand after '{first}'\nTry 'install --help' for more information."
-            );
+    let st = Settings {
+        backup,
+        suffix,
+        compare: compare_effective,
+        strip,
+        strip_program: strip_program.unwrap_or_default(),
+        preserve_timestamps: preserve_ts,
+        verbose,
+        debug,
+        mode,
+    };
+
+    let Some(target) = target else {
+        // install_file_in_file[_parents]
+        let (from, to) = (&files[0], &files[1]);
+        if create_leading && !make_ancestors(io, ctx, verbose, to, to) {
             return Ok(1);
         }
-        for pos in &parsed.positionals[..parsed.positionals.len() - 1] {
-            let arg = pos.to_string_lossy().into_owned();
-            if glob::contains_wildcard(&arg) {
-                if let Some(expanded) = glob::glob_expand_in(ctx, &arg) {
-                    if !expanded.is_empty() {
-                        sources.extend(expanded);
-                        continue;
-                    }
-                }
+        return Ok(u32::from(!install_file_in_file(&st, io, ctx, from, to)));
+    };
+
+    let mut failure = false;
+    for (i, from) in files.iter().enumerate() {
+        let to = file_name_concat(&target, last_component(from));
+        if !target_ready {
+            // install_file_in_dir: only the first file may create the target.
+            if !(i == 0 && create_leading) || !make_ancestors(io, ctx, verbose, &to, &to) {
+                failure = true;
+                continue;
             }
-            sources.push(arg);
-        }
-        target = parsed.positionals.last().unwrap().to_string_lossy().into_owned();
-    }
-
-    if no_target_directory && sources.len() > 1 {
-        let _ = writeln!(
-            io.stderr,
-            "install: extra operand '{}'\nTry 'install --help' for more information.",
-            sources[1]
-        );
-        return Ok(1);
-    }
-
-    let resolved_target = fsutil::resolve(ctx, &target);
-    let mut target_meta = fs::metadata(&resolved_target).ok();
-    let mut target_is_dir = !no_target_directory
-        && target_meta.as_ref().is_some_and(|m| m.is_dir());
-
-    if !target_dir.is_empty() {
-        if !target_is_dir && create_leading_dirs {
-            let mut created = Vec::new();
-            let _ = create_directories_gnu(ctx, &target, &mut created);
-            target_meta = fs::metadata(&resolved_target).ok();
-            target_is_dir = target_meta.as_ref().is_some_and(|m| m.is_dir());
-        }
-        if !target_is_dir {
-            let reason = if target_meta.is_none() {
-                "No such file or directory"
-            } else {
-                "Not a directory"
-            };
-            let _ = writeln!(io.stderr, "install: failed to access '{target}': {reason}");
-            return Ok(1);
-        }
-    }
-
-    if !target_is_dir && sources.len() > 1 {
-        let reason = if target_meta.is_none() {
-            "No such file or directory"
-        } else {
-            "Not a directory"
-        };
-        let _ = writeln!(io.stderr, "install: target '{target}': {reason}");
-        return Ok(1);
-    }
-
-    if no_target_directory && target_meta.as_ref().is_some_and(|m| m.is_dir()) {
-        let _ = writeln!(
-            io.stderr,
-            "install: cannot overwrite directory '{target}' with non-directory"
-        );
-        return Ok(1);
-    }
-
-    let mut had_failure = false;
-    for source in &sources {
-        let mut dest = target.clone();
-        if target_is_dir {
-            let filename = match source.rfind(['/', '\\']) {
-                Some(pos) => &source[pos + 1..],
-                None => source.as_str(),
-            };
-            if !dest.is_empty() && !dest.ends_with('/') && !dest.ends_with('\\') {
-                dest.push(std::path::MAIN_SEPARATOR);
-            }
-            dest.push_str(filename);
-        }
-
-        let dest_owner_writable = file_owner_writable(ctx, &dest);
-        let dest_mode_matches = dest_owner_writable == Some(desired_mode.owner_write);
-        let resolved_dest = fsutil::resolve(ctx, &dest);
-
-        if compare_effective
-            && resolved_dest.exists()
-            && files_match(ctx, source, &dest)
-            && dest_mode_matches
-        {
-            if verbose {
-                let _ = writeln!(io.stderr, "install: skipping identical destination '{dest}'");
-            }
-            continue;
-        }
-
-        if create_leading_dirs {
-            if let Some(parent) = Path::new(&dest).parent() {
-                let parent_str = parent.to_string_lossy();
-                if !parent_str.is_empty() {
-                    let mut created = Vec::new();
-                    if let Err(e) = create_directories_gnu(ctx, &parent_str, &mut created) {
-                        let _ = writeln!(
-                            io.stderr,
-                            "install: cannot create directory '{parent_str}': {}",
-                            fsutil::reason(&e)
-                        );
-                        had_failure = true;
-                        continue;
-                    }
-                    if verbose {
-                        for comp in created {
-                            let _ = writeln!(io.stdout, "install: creating directory '{comp}'");
-                        }
-                    }
-                }
-            }
-        }
-
-        let src_is_stdin = is_stdin_alias(source);
-        if !src_is_stdin {
-            let resolved_src = fsutil::resolve(ctx, source);
-            match fs::metadata(&resolved_src) {
-                Err(_) => {
-                    let _ = writeln!(
-                        io.stderr,
-                        "install: cannot stat '{source}': No such file or directory"
-                    );
-                    had_failure = true;
+            match fs::metadata(fsutil::resolve(ctx, &target)) {
+                Ok(m) if m.is_dir() => target_ready = true,
+                Ok(_) => {
+                    let _ = writeln!(io.stderr, "install: cannot access {}: Not a directory", q(&target));
+                    failure = true;
                     continue;
                 }
-                Ok(m) if m.is_dir() => {
-                    let _ = writeln!(io.stderr, "install: omitting directory '{source}'");
-                    had_failure = true;
-                    continue;
-                }
-                Ok(_) => {}
-            }
-        }
-
-        let mut made_backup_path = String::new();
-        if backup_control != BackupControl::None && resolved_dest.exists() {
-            let backup_path = select_backup_path(ctx, &dest, backup_control, &backup_suffix);
-            let resolved_backup = fsutil::resolve(ctx, &backup_path);
-            if resolved_backup.exists() {
-                let _ = fs::remove_file(&resolved_backup);
-            }
-            if let Err(e) = fs::rename(&resolved_dest, &resolved_backup) {
-                let _ = writeln!(
-                    io.stderr,
-                    "install: cannot backup '{dest}': {}",
-                    fsutil::reason(&e)
-                );
-                had_failure = true;
-                continue;
-            }
-            made_backup_path = backup_path;
-        }
-
-        if verbose {
-            if made_backup_path.is_empty() {
-                let _ = writeln!(io.stdout, "'{source}' -> '{dest}'");
-            } else {
-                let _ = writeln!(
-                    io.stdout,
-                    "'{source}' -> '{dest}' (backup: '{made_backup_path}')"
-                );
-            }
-        }
-
-        if src_is_stdin {
-            if copy_stdin_to_dest(ctx, io, &dest).is_err() {
-                let _ = writeln!(io.stderr, "install: cannot create regular file '{dest}'");
-                had_failure = true;
-                continue;
-            }
-        } else {
-            let resolved_src = fsutil::resolve(ctx, source);
-            if let Err(e) = fs::copy(&resolved_src, &resolved_dest) {
-                let _ = writeln!(
-                    io.stderr,
-                    "install: cannot create regular file '{dest}': {}",
-                    fsutil::reason(&e)
-                );
-                had_failure = true;
-                continue;
-            }
-        }
-
-        if strip {
-            let strip_name = if strip_program.is_empty() {
-                "strip"
-            } else {
-                strip_program.as_str()
-            };
-            let mut strip_failed = false;
-            let mut strip_cannot_run = false;
-            match childproc::resolve_child(strip_name, ctx) {
-                ChildResolve::Found(launch) => {
-                    let mut cmd = childproc::build_child_command(&launch, &[dest.clone()], ctx);
-                    match cmd.status() {
-                        Ok(st) if st.success() => {}
-                        Ok(_) => strip_failed = true,
-                        Err(_) => {
-                            strip_failed = true;
-                            strip_cannot_run = true;
-                        }
-                    }
-                }
-                _ => {
-                    strip_failed = true;
-                    strip_cannot_run = true;
-                }
-            }
-            if strip_failed {
-                if strip_cannot_run {
+                Err(e) => {
                     let _ = writeln!(
                         io.stderr,
-                        "install: cannot run '{strip_name}': No such file or directory"
+                        "install: cannot access {}: {}",
+                        q(&target),
+                        fsutil::reason(&e)
                     );
+                    failure = true;
+                    continue;
                 }
-                let _ = writeln!(io.stderr, "install: strip process terminated abnormally");
-                let _ = fs::remove_file(&resolved_dest);
-                had_failure = true;
-                continue;
             }
         }
-
-        if preserve_timestamps_flag {
-            if let Err(reason) = preserve_timestamps(ctx, source, &dest) {
-                let _ = writeln!(io.stderr, "install: cannot set timestamps for '{dest}': {reason}");
-                had_failure = true;
-                continue;
-            }
-        }
-
-        if !apply_mode_state(ctx, &dest, desired_mode) {
-            let _ = writeln!(io.stderr, "install: cannot change permissions of '{dest}'");
-            had_failure = true;
-            continue;
+        if !install_file_in_file(&st, io, ctx, from, &to) {
+            failure = true;
         }
     }
-
-    Ok(u32::from(had_failure))
+    Ok(u32::from(failure))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::install_cmd;
-    use std::ffi::OsString;
+    use super::*;
     use std::fs;
     use winux_core::test_support::{MemIo, ScratchCtx};
 
@@ -1037,6 +1308,12 @@ mod tests {
         (rc, out, err)
     }
 
+    fn set_readonly(path: &Path, ro: bool) {
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_readonly(ro);
+        fs::set_permissions(path, perms).unwrap();
+    }
+
     #[test]
     fn copy_single_file_and_verbose() {
         let sc = ScratchCtx::new("install_copy");
@@ -1044,7 +1321,7 @@ mod tests {
         let (rc, out, err) = run_in(&sc, &["-v", "src.txt", "dst.txt"], "");
         assert_eq!(rc, 0, "err={err}");
         assert_eq!(fs::read(sc.path("dst.txt")).unwrap(), b"hello install\n");
-        assert!(out.contains("'src.txt' -> 'dst.txt'"), "out={out}");
+        assert_eq!(out, "'src.txt' -> 'dst.txt'\n");
     }
 
     #[test]
@@ -1053,28 +1330,328 @@ mod tests {
         let (rc, out, err) = run_in(&sc, &["-d", "-v", "a/b/c"], "");
         assert_eq!(rc, 0, "err={err}");
         assert!(sc.path("a/b/c").is_dir());
-        assert!(out.contains("install: creating directory 'a/b/c'"), "out={out}");
+        assert_eq!(
+            out,
+            "install: creating directory 'a'\ninstall: creating directory 'a/b'\n\
+             install: creating directory 'a/b/c'\n"
+        );
 
         fs::write(sc.path("file.bin"), b"123").unwrap();
-        let (rc2, _out2, err2) = run_in(&sc, &["-D", "file.bin", "deep/sub/out.bin"], "");
+        let (rc2, out2, err2) = run_in(&sc, &["-v", "-D", "file.bin", "deep/sub/out.bin"], "");
         assert_eq!(rc2, 0, "err={err2}");
         assert_eq!(fs::read(sc.path("deep/sub/out.bin")).unwrap(), b"123");
+        assert_eq!(
+            out2,
+            "install: creating directory 'deep'\ninstall: creating directory 'deep/sub'\n\
+             'file.bin' -> 'deep/sub/out.bin'\n"
+        );
     }
 
     #[test]
-    fn compare_and_backup() {
-        let sc = ScratchCtx::new("install_cmp_bak");
+    fn leading_dirs_for_target_directory_are_announced() {
+        // GNU 9.4: `install -v -D -t x/y s` announces x and x/y, then copies.
+        let sc = ScratchCtx::new("install_dt");
+        fs::write(sc.path("s"), b"a").unwrap();
+        let (rc, out, err) = run_in(&sc, &["-v", "-D", "-t", "x/y", "s"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(
+            out,
+            "install: creating directory 'x'\ninstall: creating directory 'x/y'\n\
+             's' -> 'x/y/s'\n"
+        );
+        assert_eq!(fs::read(sc.path("x/y/s")).unwrap(), b"a");
+    }
+
+    #[test]
+    fn compare_identical_is_silent_even_when_verbose() {
+        // #1987 item 7: GNU prints nothing for a skipped -C copy, -v or not.
+        let sc = ScratchCtx::new("install_cmp_silent");
         fs::write(sc.path("a.txt"), b"same").unwrap();
         fs::write(sc.path("b.txt"), b"same").unwrap();
-        let (rc, _out, err) = run_in(&sc, &["-C", "-v", "a.txt", "b.txt"], "");
+        let (rc, out, err) = run_in(&sc, &["-C", "-v", "-m", "644", "a.txt", "b.txt"], "");
         assert_eq!(rc, 0, "err={err}");
-        assert!(err.contains("skipping identical destination"), "err={err}");
+        assert_eq!(out, "");
+        assert_eq!(err, "");
+    }
 
+    #[test]
+    fn numbered_backup_after_compare_mismatch() {
+        let sc = ScratchCtx::new("install_cmp_bak");
         fs::write(sc.path("a.txt"), b"updated").unwrap();
-        let (rc2, _out2, err2) = run_in(&sc, &["--backup=numbered", "a.txt", "b.txt"], "");
-        assert_eq!(rc2, 0, "err={err2}");
+        fs::write(sc.path("b.txt"), b"same").unwrap();
+        let (rc, out, err) = run_in(&sc, &["-v", "--backup=numbered", "a.txt", "b.txt"], "");
+        assert_eq!(rc, 0, "err={err}");
         assert_eq!(fs::read(sc.path("b.txt")).unwrap(), b"updated");
         assert_eq!(fs::read(sc.path("b.txt.~1~")).unwrap(), b"same");
+        assert_eq!(out, "'a.txt' -> 'b.txt' (backup: 'b.txt.~1~')\n");
+    }
+
+    #[test]
+    fn compare_uses_the_full_mode() {
+        // #1987 item 4: a 0444-model destination with `-m 400 -C` has the
+        // same owner-write bit but a different mode, so GNU copies.
+        let sc = ScratchCtx::new("install_cmp_mode");
+        fs::write(sc.path("s"), b"same\n").unwrap();
+        fs::write(sc.path("d"), b"same\n").unwrap();
+        set_readonly(&sc.path("d"), true);
+        let (rc, out, err) = run_in(&sc, &["-C", "-v", "-m", "400", "s", "d"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "removed 'd'\n's' -> 'd'\n");
+        assert!(fs::metadata(sc.path("d")).unwrap().permissions().readonly());
+
+        // Equal model mode (0444) and content: skipped, silently.
+        let (rc2, out2, err2) = run_in(&sc, &["-C", "-v", "-m", "444", "s", "d"], "");
+        assert_eq!(rc2, 0, "err={err2}");
+        assert_eq!(out2, "");
+
+        // A 0644-model destination with the default 0755 mode: copies.
+        set_readonly(&sc.path("d"), false);
+        let (rc3, out3, _) = run_in(&sc, &["-C", "-v", "s", "d"], "");
+        assert_eq!(rc3, 0);
+        assert_eq!(out3, "removed 'd'\n's' -> 'd'\n");
+    }
+
+    #[test]
+    fn compare_ignores_special_bits_with_warning() {
+        let sc = ScratchCtx::new("install_cmp_special");
+        fs::write(sc.path("s"), b"x").unwrap();
+        fs::write(sc.path("d"), b"x").unwrap();
+        let (rc, out, err) = run_in(&sc, &["-C", "-v", "-m", "u+s", "s", "d"], "");
+        assert_eq!(rc, 0);
+        assert_eq!(
+            err,
+            "install: the --compare (-C) option is ignored when you specify a mode with non-permission bits\n"
+        );
+        assert_eq!(out, "removed 'd'\n's' -> 'd'\n");
+        // o+s is silently dropped by modechange: mode 0, no warning.
+        let (rc2, _, err2) = run_in(&sc, &["-C", "-m", "o+s", "s", "d"], "");
+        assert_eq!(rc2, 0);
+        assert_eq!(err2, "");
+    }
+
+    #[test]
+    fn verbose_overwrite_reports_the_unlink() {
+        // #1987 item 5: `removed 'd'` precedes the copy line.
+        let sc = ScratchCtx::new("install_removed");
+        fs::write(sc.path("s"), b"new").unwrap();
+        fs::write(sc.path("d"), b"old").unwrap();
+        let (rc, out, err) = run_in(&sc, &["-v", "s", "d"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "removed 'd'\n's' -> 'd'\n");
+        // With a backup the destination is renamed, not removed.
+        let (rc2, out2, _) = run_in(&sc, &["-v", "-b", "s", "d"], "");
+        assert_eq!(rc2, 0);
+        assert_eq!(out2, "'s' -> 'd' (backup: 'd~')\n");
+        // Into a directory: the join uses GNU's '/' and the unlink names it.
+        fs::create_dir(sc.path("out")).unwrap();
+        fs::write(sc.path("out/s"), b"old").unwrap();
+        let (rc3, out3, _) = run_in(&sc, &["-v", "s", "out/"], "");
+        assert_eq!(rc3, 0);
+        assert_eq!(out3, "removed 'out/s'\n's' -> 'out/s'\n");
+    }
+
+    #[test]
+    fn verbose_line_precedes_a_failed_create() {
+        let sc = ScratchCtx::new("install_create_fail");
+        fs::write(sc.path("s"), b"new").unwrap();
+        let (rc, out, err) = run_in(&sc, &["-v", "s", "nodir/d"], "");
+        assert_eq!(rc, 1);
+        assert_eq!(out, "'s' -> 'nodir/d'\n");
+        assert!(
+            err.starts_with("install: cannot create regular file 'nodir/d': "),
+            "err={err}"
+        );
+    }
+
+    #[test]
+    fn readonly_destination_is_replaced() {
+        // #1987 item 3: GNU unlinks first, so a read-only target is fine.
+        let sc = ScratchCtx::new("install_ro_dest");
+        fs::write(sc.path("s"), b"new").unwrap();
+        fs::write(sc.path("d"), b"old").unwrap();
+        set_readonly(&sc.path("d"), true);
+        let (rc, _out, err) = run_in(&sc, &["s", "d"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(fs::read(sc.path("d")).unwrap(), b"new");
+        // Default mode 0755 has owner-write: the new file is writable.
+        assert!(!fs::metadata(sc.path("d")).unwrap().permissions().readonly());
+    }
+
+    #[test]
+    fn hard_linked_destination_is_replaced_not_written_through() {
+        let sc = ScratchCtx::new("install_hardlink");
+        fs::write(sc.path("s"), b"new").unwrap();
+        fs::write(sc.path("d"), b"old").unwrap();
+        fs::hard_link(sc.path("d"), sc.path("d2")).unwrap();
+        let (rc, _out, err) = run_in(&sc, &["s", "d"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(fs::read(sc.path("d")).unwrap(), b"new");
+        assert_eq!(fs::read(sc.path("d2")).unwrap(), b"old");
+    }
+
+    #[test]
+    fn same_file_is_refused_and_the_source_survives() {
+        let sc = ScratchCtx::new("install_same");
+        fs::write(sc.path("s"), b"keep").unwrap();
+        let (rc, out, err) = run_in(&sc, &["-v", "s", "s"], "");
+        assert_eq!(rc, 1);
+        assert_eq!(out, "");
+        assert_eq!(err, "install: 's' and 's' are the same file\n");
+        let (rc2, _, err2) = run_in(&sc, &["-b", "s", "./s"], "");
+        assert_eq!(rc2, 1);
+        assert_eq!(err2, "install: 's' and './s' are the same file\n");
+        assert_eq!(fs::read(sc.path("s")).unwrap(), b"keep");
+        // A distinct hard link of the source is replaced (GNU: rc 0).
+        fs::create_dir(sc.path("sub")).unwrap();
+        fs::hard_link(sc.path("s"), sc.path("sub/s")).unwrap();
+        let (rc3, out3, err3) = run_in(&sc, &["-v", "s", "sub"], "");
+        assert_eq!(rc3, 0, "err={err3}");
+        assert_eq!(out3, "removed 'sub/s'\n's' -> 'sub/s'\n");
+        assert_eq!(fs::read(sc.path("sub/s")).unwrap(), b"keep");
+        assert_eq!(fs::read(sc.path("s")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn directory_source_is_omitted_and_fails() {
+        // GNU 9.4 oracle: "omitting directory 'dir1'", rc 1; later
+        // operands are still installed.
+        let sc = ScratchCtx::new("install_dirsrc");
+        fs::create_dir(sc.path("dir1")).unwrap();
+        fs::create_dir(sc.path("out")).unwrap();
+        fs::write(sc.path("f"), b"x").unwrap();
+        let (rc, _out, err) = run_in(&sc, &["dir1", "f", "out"], "");
+        assert_eq!(rc, 1);
+        assert_eq!(err, "install: omitting directory 'dir1'\n");
+        assert_eq!(fs::read(sc.path("out/f")).unwrap(), b"x");
+    }
+
+    #[test]
+    fn directory_destination_inside_target_is_refused() {
+        let sc = ScratchCtx::new("install_dirdest");
+        fs::write(sc.path("s"), b"x").unwrap();
+        fs::create_dir_all(sc.path("out/s")).unwrap();
+        let (rc, _out, err) = run_in(&sc, &["s", "out"], "");
+        assert_eq!(rc, 1);
+        assert_eq!(
+            err,
+            "install: cannot overwrite directory 'out/s' with non-directory\n"
+        );
+    }
+
+    #[test]
+    fn debug_implies_verbose_and_reports_the_copy() {
+        // #1987 item 6.
+        let sc = ScratchCtx::new("install_debug");
+        fs::write(sc.path("s"), b"data").unwrap();
+        let (rc, out, err) = run_in(&sc, &["--debug", "s", "d"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, format!("'s' -> 'd'\n{DEBUG_LINE}\n"));
+        let (rc2, out2, _) = run_in(&sc, &["--debug", "s", "d"], "");
+        assert_eq!(rc2, 0);
+        assert_eq!(out2, format!("removed 'd'\n's' -> 'd'\n{DEBUG_LINE}\n"));
+        let (rc3, out3, _) = run_in(&sc, &["--debug", "-d", "x/y"], "");
+        assert_eq!(rc3, 0);
+        assert_eq!(
+            out3,
+            "install: creating directory 'x'\ninstall: creating directory 'x/y'\n"
+        );
+    }
+
+    #[test]
+    fn empty_backup_argument_is_existing_control() {
+        // #1987 item 1: --backup= is accepted and backs up (GNU rc 0).
+        let sc = ScratchCtx::new("install_backup_empty");
+        fs::write(sc.path("s"), b"new").unwrap();
+        fs::write(sc.path("d"), b"old").unwrap();
+        let (rc, out, err) = run_in(&sc, &["-v", "--backup=", "s", "d"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "'s' -> 'd' (backup: 'd~')\n");
+        assert_eq!(fs::read(sc.path("d~")).unwrap(), b"old");
+        // `existing`: numbered once a numbered backup exists.
+        fs::write(sc.path("d.~1~"), b"older").unwrap();
+        let (rc2, _, _) = run_in(&sc, &["--backup=", "s", "d"], "");
+        assert_eq!(rc2, 0);
+        assert_eq!(fs::read(sc.path("d.~2~")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn version_control_environment_drives_backups() {
+        let mut sc = ScratchCtx::new("install_vc_env");
+        sc.env.set("VERSION_CONTROL", "numbered");
+        fs::write(sc.path("s"), b"new").unwrap();
+        fs::write(sc.path("d"), b"old").unwrap();
+        let (rc, _, err) = run_in(&sc, &["--backup=", "s", "d"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(fs::read(sc.path("d.~1~")).unwrap(), b"old");
+
+        let mut bad = ScratchCtx::new("install_vc_bad");
+        bad.env.set("VERSION_CONTROL", "bogus");
+        fs::write(bad.path("s"), b"new").unwrap();
+        fs::write(bad.path("d"), b"old").unwrap();
+        for args in [&["-b", "s", "d"][..], &["-S", ".bak", "s", "d"], &["--backup", "s", "d"]] {
+            let (rc, _, err) = run_in(&bad, args, "");
+            assert_eq!(rc, 1, "{args:?}");
+            assert!(
+                err.starts_with(
+                    "install: invalid argument 'bogus' for '$VERSION_CONTROL'\nValid arguments are:\n"
+                ),
+                "{args:?}: {err}"
+            );
+            assert!(err.ends_with("Try 'install --help' for more information.\n"));
+        }
+        // An explicit CONTROL never consults the variable.
+        let (rc2, _, err2) = run_in(&bad, &["--backup=numbered", "s", "d"], "");
+        assert_eq!(rc2, 0, "err={err2}");
+        assert_eq!(fs::read(bad.path("d.~1~")).unwrap(), b"old");
+
+        let mut amb = ScratchCtx::new("install_vc_amb");
+        amb.env.set("VERSION_CONTROL", "n");
+        let (rc3, _, err3) = run_in(&amb, &["--backup=", "s", "d"], "");
+        assert_eq!(rc3, 1);
+        assert!(err3.starts_with("install: ambiguous argument 'n' for '$VERSION_CONTROL'\n"));
+    }
+
+    #[test]
+    fn backup_type_errors_name_the_backup_type() {
+        let sc = ScratchCtx::new("install_backup_bad");
+        let (rc, _, err) = run_in(&sc, &["--backup=bogus", "a", "b"], "");
+        assert_eq!(rc, 1);
+        assert!(err.starts_with("install: invalid argument 'bogus' for 'backup type'\n"));
+        let (rc2, _, err2) = run_in(&sc, &["--backup=n", "a", "b"], "");
+        assert_eq!(rc2, 1);
+        assert!(err2.starts_with("install: ambiguous argument 'n' for 'backup type'\n"));
+        // The backup type is resolved before the operand count (probed).
+        let (rc3, _, err3) = run_in(&sc, &["--backup=bogus"], "");
+        assert_eq!(rc3, 1);
+        assert!(err3.starts_with("install: invalid argument 'bogus' for 'backup type'\n"));
+    }
+
+    #[test]
+    fn symbolic_modes_compile_against_zero() {
+        // #1987 item 8: u= / a= / = are valid and mean mode 0.
+        let sc = ScratchCtx::new("install_modes");
+        fs::write(sc.path("s"), b"z").unwrap();
+        for m in ["u=", "a=", "=", "+", "u+", "a-w", "u=,a+r"] {
+            let (rc, _, err) = run_in(&sc, &["-m", m, "s", "d"], "");
+            assert_eq!(rc, 0, "{m}: {err}");
+            assert!(
+                fs::metadata(sc.path("d")).unwrap().permissions().readonly(),
+                "{m}"
+            );
+        }
+        for m in ["u=rw,go=", "ug=rw", "u=rwx,g=u-w", "644", "00000755"] {
+            let (rc, _, err) = run_in(&sc, &["-m", m, "s", "d"], "");
+            assert_eq!(rc, 0, "{m}: {err}");
+            assert!(
+                !fs::metadata(sc.path("d")).unwrap().permissions().readonly(),
+                "{m}"
+            );
+        }
+        for m in ["17777", "x", "u", "a=r,", ",a=r"] {
+            let (rc, _, err) = run_in(&sc, &["-m", m, "s", "d"], "");
+            assert_eq!(rc, 1, "{m}");
+            assert_eq!(err, format!("install: invalid mode '{m}'\n"));
+        }
     }
 
     #[test]
@@ -1087,18 +1664,107 @@ mod tests {
     }
 
     #[test]
+    fn selinux_options_warn_like_a_non_selinux_kernel() {
+        // #1987 item 9.
+        let sc = ScratchCtx::new("install_selinux");
+        fs::write(sc.path("s"), b"z").unwrap();
+        for args in [&["-Z", "s", "d"][..], &["--context", "s", "d"]] {
+            let (rc, _, err) = run_in(&sc, args, "");
+            assert_eq!(rc, 0, "{args:?}");
+            assert_eq!(err, "", "{args:?}");
+        }
+        let warn = format!("install: {CONTEXT_WARNING}\n");
+        for args in [
+            &["--context=foo", "s", "d"][..],
+            &["--conte=foo", "s", "d"],
+            &["--context=", "s", "d"],
+            &["-d", "--context=foo", "x"],
+        ] {
+            let (rc, _, err) = run_in(&sc, args, "");
+            assert_eq!(rc, 0, "{args:?}");
+            assert_eq!(err, warn, "{args:?}");
+        }
+        let (rc, _, err) = run_in(&sc, &["-Z", "--context=a", "--context=b", "s", "d"], "");
+        assert_eq!(rc, 0);
+        assert_eq!(err, format!("{warn}{warn}"));
+        let (rc2, _, err2) = run_in(&sc, &["--preserve-context", "s", "d"], "");
+        assert_eq!(rc2, 0);
+        assert_eq!(err2, format!("install: {PRESERVE_CONTEXT_WARNING}\n"));
+        // -S swallows the next token as its value: no warning (probed).
+        let (rc3, _, err3) = run_in(&sc, &["-S", "--context=x", "-b", "s", "d"], "");
+        assert_eq!(rc3, 0, "err={err3}");
+        assert_eq!(err3, "");
+        // An option error ends the getopt loop before a later warning.
+        let (rc4, _, err4) = run_in(&sc, &["--bogus", "--context=x"], "");
+        assert_eq!(rc4, 1);
+        assert!(!err4.contains("SELinux"), "err={err4}");
+        let (rc5, _, err5) = run_in(&sc, &["--context=x", "--bogus"], "");
+        assert_eq!(rc5, 1);
+        assert!(err5.starts_with(&warn), "err={err5}");
+    }
+
+    #[test]
     fn option_conflicts_fail() {
         let sc = ScratchCtx::new("install_conflicts");
         let (rc1, _, e1) = run_in(&sc, &["-C", "-p", "a", "b"], "");
         assert_eq!(rc1, 1);
-        assert!(e1.contains("mutually exclusive"));
+        assert_eq!(
+            e1,
+            "install: options --compare (-C) and --preserve-timestamps are mutually exclusive\n\
+             Try 'install --help' for more information.\n"
+        );
 
         let (rc2, _, e2) = run_in(&sc, &["-d", "-s", "dir"], "");
         assert_eq!(rc2, 1);
-        assert!(e2.contains("strip option may not be used"));
+        assert_eq!(
+            e2,
+            "install: the strip option may not be used when installing a directory\n"
+        );
 
+        // die(): no try-help line (probed).
         let (rc3, _, e3) = run_in(&sc, &["-t", "dir", "-T", "a"], "");
         assert_eq!(rc3, 1);
-        assert!(e3.contains("cannot combine"));
+        assert_eq!(
+            e3,
+            "install: cannot combine --target-directory (-t) and --no-target-directory (-T)\n"
+        );
+
+        // -T: the extra operand is the third one.
+        let (rc4, _, e4) = run_in(&sc, &["-T", "a", "b", "c"], "");
+        assert_eq!(rc4, 1);
+        assert_eq!(
+            e4,
+            "install: extra operand 'c'\nTry 'install --help' for more information.\n"
+        );
+
+        // The mode is compiled before the -C conflicts are judged.
+        let (rc5, _, e5) = run_in(&sc, &["-C", "-p", "-m", "bogus", "a", "b"], "");
+        assert_eq!(rc5, 1);
+        assert_eq!(e5, "install: invalid mode 'bogus'\n");
+
+        let (rc6, _, e6) = run_in(&sc, &["-t", "x", "-t", "y", "a"], "");
+        assert_eq!(rc6, 1);
+        assert_eq!(e6, "install: multiple target directories specified\n");
+    }
+
+    #[test]
+    fn helpers_follow_gnulib() {
+        assert_eq!(last_component("a/b"), "b");
+        assert_eq!(last_component("a/b/"), "b/");
+        assert_eq!(last_component("/"), "");
+        assert_eq!(last_component("s"), "s");
+        assert_eq!(file_name_concat("out", "s"), "out/s");
+        assert_eq!(file_name_concat("out/", "s"), "out/s");
+        assert_eq!(file_name_concat("out\\", "s"), "out/s");
+        assert_eq!(file_name_concat("/", "s"), "/s");
+        assert_eq!(file_name_concat("C:\\", "s"), "C:\\s");
+        assert_eq!(file_name_concat("C:", "s"), "C:s");
+        assert_eq!(ancestor_dirs("a/b/d"), Some("a/b"));
+        assert_eq!(ancestor_dirs("x/"), None);
+        assert_eq!(ancestor_dirs("d"), None);
+        assert_eq!(argmatch_backup("nu"), Ok(BackupControl::Numbered));
+        assert_eq!(argmatch_backup("n"), Err(true));
+        assert_eq!(argmatch_backup("zz"), Err(false));
+        assert_eq!(quote("a\nb"), "'a\\nb'");
     }
 }
