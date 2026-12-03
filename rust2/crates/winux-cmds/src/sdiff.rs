@@ -1,0 +1,644 @@
+//! `sdiff` — side-by-side merge of file differences (`#1488`).
+//!
+//! Ported from `src/commands/sdiff.cpp` (`std`-only, explicit `Io`/`Ctx`,
+//! zero process globals).
+
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+
+use winux_core::{CmdResult, Ctx, Io};
+
+use crate::argopt::{self, OptSpec};
+use crate::childproc::{self, ChildResolve};
+use crate::diff_engine as de;
+use crate::{fsutil, glob, gnuhelp};
+
+const OPTS: &[OptSpec] = &[
+    OptSpec { short: Some('o'), long: "output", takes_value: true },
+    OptSpec { short: Some('i'), long: "ignore-case", takes_value: false },
+    OptSpec { short: Some('E'), long: "ignore-tab-expansion", takes_value: false },
+    OptSpec { short: Some('Z'), long: "ignore-trailing-space", takes_value: false },
+    OptSpec { short: Some('b'), long: "ignore-space-change", takes_value: false },
+    OptSpec { short: Some('W'), long: "ignore-all-space", takes_value: false },
+    OptSpec { short: Some('B'), long: "ignore-blank-lines", takes_value: false },
+    OptSpec { short: Some('I'), long: "ignore-matching-lines", takes_value: true },
+    OptSpec { short: None, long: "strip-trailing-cr", takes_value: false },
+    OptSpec { short: Some('a'), long: "text", takes_value: false },
+    OptSpec { short: Some('w'), long: "width", takes_value: true },
+    OptSpec { short: Some('l'), long: "left-column", takes_value: false },
+    OptSpec { short: Some('s'), long: "suppress-common-lines", takes_value: false },
+    OptSpec { short: Some('t'), long: "expand-tabs", takes_value: false },
+    OptSpec { short: None, long: "tabsize", takes_value: true },
+    OptSpec { short: Some('d'), long: "minimal", takes_value: false },
+    OptSpec { short: Some('H'), long: "speed-large-files", takes_value: false },
+    OptSpec { short: None, long: "diff-program", takes_value: true },
+];
+
+const HELP: &str = "\
+Usage: sdiff [OPTION]... FILE1 FILE2
+Side-by-side merge of differences between FILE1 and FILE2.
+
+  -o, --output=FILE            operate interactively, sending output to FILE
+  -i, --ignore-case            consider upper- and lower-case to be the same
+  -E, --ignore-tab-expansion   ignore changes due to tab expansion
+  -Z, --ignore-trailing-space  ignore white space at line end
+  -b, --ignore-space-change    ignore changes in the amount of white space
+  -W, --ignore-all-space       ignore all white space
+  -B, --ignore-blank-lines     ignore changes whose lines are all blank
+  -I, --ignore-matching-lines=RE  ignore changes all whose lines match RE
+      --strip-trailing-cr      strip trailing carriage return on input
+  -a, --text                   treat all files as text
+  -w, --width=NUM              output at most NUM (default 130) print columns
+  -l, --left-column            output only the left column of common lines
+  -s, --suppress-common-lines  do not output common lines
+  -t, --expand-tabs            expand tabs to spaces in output
+      --tabsize=NUM            tab stops at every NUM (default 8) print columns
+  -d, --minimal                try hard to find a smaller set of changes
+  -H, --speed-large-files      assume large files, many scattered small changes
+      --diff-program=PROGRAM   use PROGRAM to compare files
+      --help                   display this help and exit
+  -v, --version                output version information and exit
+";
+
+const INTERACT_HELP: &str = "\
+ed:\tEdit then use both versions, each decorated with a header.
+eb:\tEdit then use both versions.
+el or e1:\tEdit then use the left version.
+er or e2:\tEdit then use the right version.
+e:\tDiscard both versions then edit a new one.
+l or 1:\tUse the left version.
+r or 2:\tUse the right version.
+s:\tSilently include common lines.
+v:\tVerbosely include common lines.
+q:\tQuit.
+";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MergeCmd {
+    Left,
+    Right,
+    Suppress,
+    Verbose,
+    Quit,
+    EditDecorated,
+    EditBoth,
+    EditLeft,
+    EditRight,
+    EditNew,
+    EndOfInput,
+}
+
+fn read_byte(stdin: &mut dyn Read) -> Option<u8> {
+    let mut b = [0u8; 1];
+    match stdin.read(&mut b) {
+        Ok(1) => Some(b[0]),
+        _ => None,
+    }
+}
+
+fn skip_white(stdin: &mut dyn Read) -> Option<u8> {
+    loop {
+        let c = read_byte(stdin)?;
+        if !c.is_ascii_whitespace() || c == b'\n' {
+            return Some(c);
+        }
+    }
+}
+
+fn flush_line(stdin: &mut dyn Read) {
+    while let Some(c) = read_byte(stdin) {
+        if c == b'\n' {
+            break;
+        }
+    }
+}
+
+fn expect_blank_rest(io: &mut Io) -> bool {
+    if skip_white(io.stdin) == Some(b'\n') {
+        return true;
+    }
+    let _ = write!(io.stderr, "{INTERACT_HELP}");
+    flush_line(io.stdin);
+    false
+}
+
+fn read_merge_command(io: &mut Io) -> MergeCmd {
+    loop {
+        let _ = write!(io.stdout, "%");
+        let Some(cmd0) = skip_white(io.stdin) else {
+            return MergeCmd::EndOfInput;
+        };
+        match cmd0 {
+            b'1' | b'l' | b'2' | b'r' | b's' | b'v' | b'q' => {
+                if !expect_blank_rest(io) {
+                    continue;
+                }
+                return match cmd0 {
+                    b'1' | b'l' => MergeCmd::Left,
+                    b'2' | b'r' => MergeCmd::Right,
+                    b's' => MergeCmd::Suppress,
+                    b'v' => MergeCmd::Verbose,
+                    _ => MergeCmd::Quit,
+                };
+            }
+            b'e' => {
+                let Some(cmd1) = skip_white(io.stdin) else {
+                    return MergeCmd::EndOfInput;
+                };
+                match cmd1 {
+                    b'1' | b'l' | b'2' | b'r' | b'b' | b'd' => {
+                        if !expect_blank_rest(io) {
+                            continue;
+                        }
+                        return match cmd1 {
+                            b'1' | b'l' => MergeCmd::EditLeft,
+                            b'2' | b'r' => MergeCmd::EditRight,
+                            b'b' => MergeCmd::EditBoth,
+                            _ => MergeCmd::EditDecorated,
+                        };
+                    }
+                    b'\n' => return MergeCmd::EditNew,
+                    _ => {
+                        let _ = write!(io.stderr, "{INTERACT_HELP}");
+                        flush_line(io.stdin);
+                    }
+                }
+            }
+            b'\n' => {
+                let _ = write!(io.stderr, "{INTERACT_HELP}");
+            }
+            _ => {
+                flush_line(io.stdin);
+                let _ = write!(io.stderr, "{INTERACT_HELP}");
+            }
+        }
+    }
+}
+
+fn run_editor_hunk(
+    cmd: MergeCmd,
+    hunk: &de::SdiffSection,
+    lines1: &[String],
+    lines2: &[String],
+    eol1: bool,
+    eol2: bool,
+    name1: &str,
+    name2: &str,
+    ctx: &Ctx,
+    io: &mut Io,
+) -> Option<String> {
+    let mut content = String::new();
+    let append_span = |out: &mut String, lines: &[String], begin: usize, end: usize, eol: bool| {
+        for i in begin..end {
+            out.push_str(&lines[i]);
+            if i + 1 < lines.len() || eol {
+                out.push('\n');
+            }
+        }
+    };
+    let header = |mark: &str, name: &str, begin: usize, end: usize| {
+        if end - begin > 1 {
+            format!("{mark}{name} {},{}\n", begin + 1, end)
+        } else {
+            format!("{mark}{name} {}\n", begin + 1)
+        }
+    };
+    match cmd {
+        MergeCmd::EditDecorated => {
+            if hunk.left_end > hunk.left_begin {
+                content.push_str(&header("--- ", name1, hunk.left_begin, hunk.left_end));
+            }
+            append_span(&mut content, lines1, hunk.left_begin, hunk.left_end, eol1);
+            if hunk.right_end > hunk.right_begin {
+                content.push_str(&header("+++ ", name2, hunk.right_begin, hunk.right_end));
+            }
+            append_span(&mut content, lines2, hunk.right_begin, hunk.right_end, eol2);
+        }
+        MergeCmd::EditBoth => {
+            append_span(&mut content, lines1, hunk.left_begin, hunk.left_end, eol1);
+            append_span(&mut content, lines2, hunk.right_begin, hunk.right_end, eol2);
+        }
+        MergeCmd::EditLeft => {
+            append_span(&mut content, lines1, hunk.left_begin, hunk.left_end, eol1);
+        }
+        MergeCmd::EditRight => {
+            append_span(&mut content, lines2, hunk.right_begin, hunk.right_end, eol2);
+        }
+        _ => {}
+    }
+
+    let tmp_path = fsutil::resolve(ctx, ".sdiff_edit_tmp");
+    if fs::write(&tmp_path, content.as_bytes()).is_err() {
+        let _ = writeln!(io.stderr, "sdiff: cannot create temporary file");
+        return None;
+    }
+
+    let editor = ctx
+        .env
+        .get("EDITOR")
+        .map(|v| v.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "ed".to_string());
+
+    let tmp_str = tmp_path.to_string_lossy().into_owned();
+    let status = match childproc::resolve_child(&editor, ctx) {
+        ChildResolve::Found(launch) => {
+            let mut c = childproc::build_child_command(&launch, &[tmp_str], ctx);
+            match c.status() {
+                Ok(st) => st.code(),
+                Err(_) => {
+                    let _ = fs::remove_file(&tmp_path);
+                    let _ = writeln!(io.stderr, "sdiff: subsidiary program '{editor}' not found");
+                    return None;
+                }
+            }
+        }
+        _ => {
+            let _ = fs::remove_file(&tmp_path);
+            let _ = writeln!(io.stderr, "sdiff: subsidiary program '{editor}' not found");
+            return None;
+        }
+    };
+
+    if status != Some(0) {
+        let _ = fs::remove_file(&tmp_path);
+        let _ = writeln!(
+            io.stderr,
+            "sdiff: subsidiary program '{editor}' failed (exit status {})",
+            status.unwrap_or(1)
+        );
+        return None;
+    }
+
+    let edited = match fs::read_to_string(&tmp_path) {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = fs::remove_file(&tmp_path);
+            let _ = writeln!(io.stderr, "sdiff: cannot read temporary file");
+            return None;
+        }
+    };
+    let _ = fs::remove_file(&tmp_path);
+    Some(edited)
+}
+
+fn try_help(io: &mut Io, msg: &str) -> u32 {
+    let _ = writeln!(io.stderr, "sdiff: {msg}");
+    let _ = writeln!(io.stderr, "sdiff: Try 'sdiff --help' for more information.");
+    2
+}
+
+pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+    let parsed = match argopt::parse("sdiff", args, OPTS, io, ctx, 2) {
+        Ok(p) => p,
+        Err(rc) => return Ok(rc),
+    };
+
+    if parsed.has("help") {
+        let _ = write!(io.stdout, "{HELP}");
+        return Ok(0);
+    }
+    if parsed.has("version") {
+        let _ = write!(
+            io.stdout,
+            "{}",
+            gnuhelp::coreutils_version("sdiff", "WinuxCmd")
+        );
+        return Ok(0);
+    }
+
+    let output_file = parsed.value_of("output").unwrap_or("").to_string();
+    let left_column = parsed.has("left-column");
+    let suppress_common = parsed.has("suppress-common-lines");
+    let expand_tabs = parsed.has("expand-tabs");
+    let ignore_case = parsed.has("ignore-case");
+    let ignore_all_space = parsed.has("ignore-all-space");
+    let ignore_space_change = parsed.has("ignore-space-change");
+    let ignore_blank_lines = parsed.has("ignore-blank-lines");
+    let ignore_trailing_space = parsed.has("ignore-trailing-space");
+    let ignore_tab_expansion = parsed.has("ignore-tab-expansion");
+    let strip_trailing_cr = parsed.has("strip-trailing-cr");
+
+    let width: i32 = match parsed.value_of("width") {
+        Some(w) => match w.parse() {
+            Ok(v) => v,
+            Err(_) => return Ok(try_help(io, &format!("invalid width '{w}'"))),
+        },
+        None => 130,
+    };
+    let tabsize: i32 = match parsed.value_of("tabsize") {
+        Some(t) => match t.parse() {
+            Ok(v) if v > 0 => v,
+            _ => return Ok(try_help(io, &format!("invalid tabsize '{t}'"))),
+        },
+        None => 8,
+    };
+
+    let mut files = Vec::new();
+    for pos in &parsed.positionals {
+        let arg = pos.to_string_lossy().into_owned();
+        if glob::contains_wildcard(&arg) {
+            if let Some(expanded) = glob::glob_expand_in(ctx, &arg) {
+                if !expanded.is_empty() {
+                    files.extend(expanded);
+                    continue;
+                }
+            }
+        }
+        files.push(arg);
+    }
+
+    if files.len() < 2 {
+        let last = args
+            .last()
+            .map(|a| a.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "sdiff".to_string());
+        return Ok(try_help(io, &format!("missing operand after '{last}'")));
+    }
+    if files.len() > 2 {
+        return Ok(try_help(io, &format!("extra operand '{}'", files[2])));
+    }
+    let file1 = &files[0];
+    let file2 = &files[1];
+
+    let ignore_texts: Vec<String> = parsed
+        .events
+        .iter()
+        .filter(|e| e.key == "ignore-matching-lines")
+        .filter_map(|e| e.value.clone())
+        .collect();
+    let ignore_matching = match de::compile_ignore_matching_patterns(&ignore_texts) {
+        Ok(p) => p,
+        Err(bad) => {
+            let _ = writeln!(io.stderr, "diff: invalid regular expression '{bad}'");
+            return Ok(2);
+        }
+    };
+
+    let in1 = match de::read_file_lines_result(ctx, io, file1) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = writeln!(io.stderr, "diff: {e}");
+            return Ok(2);
+        }
+    };
+    let in2 = match de::read_file_lines_result(ctx, io, file2) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = writeln!(io.stderr, "diff: {e}");
+            return Ok(2);
+        }
+    };
+
+    let normalize = |lines: &[String]| -> Vec<String> {
+        let mut out = lines.to_vec();
+        if strip_trailing_cr {
+            out = de::strip_trailing_cr_lines(&out);
+        }
+        if ignore_trailing_space {
+            out = de::strip_trailing_space_lines(&out);
+        }
+        if ignore_tab_expansion {
+            out = de::normalize_tab_expansion_lines(&out, tabsize as usize);
+        }
+        out = de::normalize_lines_for_compare(&out, ignore_all_space);
+        if ignore_space_change {
+            out = de::normalize_lines_space_change(&out);
+        }
+        if ignore_case {
+            out = de::normalize_lines_case(&out);
+        }
+        out
+    };
+
+    let mut cmp1 = normalize(&in1.lines);
+    let mut cmp2 = normalize(&in2.lines);
+    let nl_insens = ignore_trailing_space || ignore_space_change || ignore_all_space;
+    de::mark_incomplete_last_line(&mut cmp1, in1.ends_with_newline, nl_insens);
+    de::mark_incomplete_last_line(&mut cmp2, in2.ends_with_newline, nl_insens);
+
+    let edits = de::compute_diff(&cmp1, &cmp2);
+    let script = de::build_sdiff_script(
+        &edits,
+        &in1.lines,
+        &in2.lines,
+        ignore_blank_lines,
+        &ignore_matching,
+    );
+
+    let shown1 = if strip_trailing_cr {
+        de::strip_trailing_cr_lines(&in1.lines)
+    } else {
+        in1.lines.clone()
+    };
+    let shown2 = if strip_trailing_cr {
+        de::strip_trailing_cr_lines(&in2.lines)
+    } else {
+        in2.lines.clone()
+    };
+
+    let style = de::SdiffStyle {
+        tabsize: tabsize as usize,
+        expand_tabs,
+    };
+    let cols = de::sdiff_columns(width, tabsize, expand_tabs);
+    let eol1 = in1.ends_with_newline;
+    let eol2 = in2.ends_with_newline;
+
+    if output_file.is_empty() {
+        let mut out = String::new();
+        for section in &script.sections {
+            if !section.is_hunk && suppress_common {
+                continue;
+            }
+            de::append_sdiff_section_rows(
+                section,
+                &shown1,
+                &shown2,
+                eol1,
+                eol2,
+                cols,
+                style,
+                left_column,
+                &mut out,
+            );
+            if !out.is_empty() {
+                let _ = write!(io.stdout, "{out}");
+                out.clear();
+            }
+        }
+        return Ok(u32::from(script.differ));
+    }
+
+    if de::operand_is_stdin(file1) || de::operand_is_stdin(file2) {
+        let _ = writeln!(io.stderr, "sdiff: cannot interactively merge standard input");
+        return Ok(2);
+    }
+
+    let out_path = fsutil::resolve(ctx, &output_file);
+    let mut out_file = match File::create(&out_path) {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = writeln!(io.stderr, "sdiff: {output_file}: {}", fsutil::reason(&e));
+            return Ok(2);
+        }
+    };
+
+    let append_span = |pending: &mut String, lines: &[String], eol: bool, begin: usize, end: usize| {
+        for i in begin..end {
+            pending.push_str(&lines[i]);
+            if i + 1 < lines.len() || eol {
+                pending.push('\n');
+            }
+        }
+    };
+
+    let append_auto_merge = |pending: &mut String, hunk: &de::SdiffSection| {
+        append_span(pending, &in1.lines, eol1, hunk.left_begin, hunk.left_end);
+        let paired = (hunk.left_end - hunk.left_begin).min(hunk.right_end - hunk.right_begin);
+        append_span(
+            pending,
+            &in2.lines,
+            eol2,
+            hunk.right_begin + paired,
+            hunk.right_end,
+        );
+    };
+
+    let mut interactive = true;
+    let mut suppress = suppress_common;
+    let mut aborted = false;
+
+    for section in &script.sections {
+        let mut rows = String::new();
+        if !section.is_hunk {
+            if !suppress {
+                de::append_sdiff_section_rows(
+                    section, &shown1, &shown2, eol1, eol2, cols, style, left_column, &mut rows,
+                );
+            }
+            if !rows.is_empty() {
+                let _ = write!(io.stdout, "{rows}");
+            }
+            let mut pending = String::new();
+            append_span(&mut pending, &in1.lines, eol1, section.left_begin, section.left_end);
+            if out_file.write_all(pending.as_bytes()).is_err() {
+                let _ = writeln!(io.stderr, "sdiff: {output_file}: write failed");
+                return Ok(2);
+            }
+            continue;
+        }
+
+        de::append_sdiff_section_rows(
+            section, &shown1, &shown2, eol1, eol2, cols, style, left_column, &mut rows,
+        );
+        if !rows.is_empty() {
+            let _ = write!(io.stdout, "{rows}");
+        }
+
+        let mut pending = String::new();
+        if !interactive {
+            append_auto_merge(&mut pending, section);
+        } else {
+            loop {
+                match read_merge_command(io) {
+                    MergeCmd::Left => {
+                        append_span(&mut pending, &in1.lines, eol1, section.left_begin, section.left_end);
+                        break;
+                    }
+                    MergeCmd::Right => {
+                        append_span(&mut pending, &in2.lines, eol2, section.right_begin, section.right_end);
+                        break;
+                    }
+                    MergeCmd::Suppress => suppress = true,
+                    MergeCmd::Verbose => suppress = false,
+                    MergeCmd::Quit => {
+                        aborted = true;
+                        break;
+                    }
+                    MergeCmd::EndOfInput => {
+                        interactive = false;
+                        append_auto_merge(&mut pending, section);
+                        break;
+                    }
+                    cmd @ (MergeCmd::EditDecorated
+                    | MergeCmd::EditBoth
+                    | MergeCmd::EditLeft
+                    | MergeCmd::EditRight
+                    | MergeCmd::EditNew) => {
+                        let Some(edited) = run_editor_hunk(
+                            cmd, section, &in1.lines, &in2.lines, eol1, eol2, file1, file2, ctx, io,
+                        ) else {
+                            return Ok(2);
+                        };
+                        pending.push_str(&edited);
+                        break;
+                    }
+                }
+            }
+        }
+        if aborted {
+            break;
+        }
+        if out_file.write_all(pending.as_bytes()).is_err() {
+            let _ = writeln!(io.stderr, "sdiff: {output_file}: write failed");
+            return Ok(2);
+        }
+    }
+
+    if aborted {
+        return Ok(2);
+    }
+    Ok(u32::from(script.differ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sdiff_cmd;
+    use std::ffi::OsString;
+    use std::fs;
+    use winux_core::test_support::{MemIo, ScratchCtx};
+
+    fn run(sc: &ScratchCtx, args: &[&str], stdin_data: &str) -> (u32, String, String) {
+        let owned: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let mut io = MemIo::new(stdin_data);
+        let rc = sdiff_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
+        (rc, io.out(), io.err())
+    }
+
+    #[test]
+    fn side_by_side_and_suppress_common() {
+        let sc = ScratchCtx::new("sdiff_basic");
+        fs::write(sc.path("a.txt"), b"same\nleft\n").unwrap();
+        fs::write(sc.path("b.txt"), b"same\nright\n").unwrap();
+
+        let (rc, out, err) = run(&sc, &["-w", "40", "-s", "a.txt", "b.txt"], "");
+        assert_eq!(rc, 1, "err={err}");
+        assert!(!out.contains("same"));
+        assert!(out.contains("left") && out.contains('|') && out.contains("right"));
+    }
+
+    #[test]
+    fn interactive_merge_and_eof_automerge() {
+        let sc = ScratchCtx::new("sdiff_merge");
+        fs::write(sc.path("l.txt"), b"common\nold1\nold2\n").unwrap();
+        fs::write(sc.path("r.txt"), b"common\nnew1\nnew2\n").unwrap();
+
+        let (rc, _out, err) = run(&sc, &["-o", "merged.txt", "l.txt", "r.txt"], "r\n");
+        assert_eq!(rc, 1, "err={err}");
+        assert_eq!(
+            fs::read_to_string(sc.path("merged.txt")).unwrap(),
+            "common\nnew1\nnew2\n"
+        );
+    }
+
+    #[test]
+    fn ignore_blank_lines_returns_zero() {
+        let sc = ScratchCtx::new("sdiff_blank");
+        fs::write(sc.path("a.txt"), b"x\n\ny\n").unwrap();
+        fs::write(sc.path("b.txt"), b"x\ny\n").unwrap();
+        let (rc, _out, err) = run(&sc, &["-B", "a.txt", "b.txt"], "");
+        assert_eq!(rc, 0, "err={err}");
+    }
+}

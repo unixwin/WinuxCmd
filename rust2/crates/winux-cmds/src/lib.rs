@@ -78,6 +78,7 @@ pub mod realpath;
 pub mod rev;
 pub mod rm;
 pub mod rmdir;
+pub mod sdiff;
 pub mod runcon;
 pub mod sed;
 pub mod seq;
@@ -238,6 +239,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("egrep", grep::egrep_cmd),
         ("fgrep", grep::fgrep_cmd),
         ("diff", diff::diff_cmd),
+        ("sdiff", sdiff::sdiff_cmd),
     ]
 }
 
