@@ -4,7 +4,9 @@
 //!
 //! Semantics carried over from chown.rs's SID machinery (the same
 //! LookupAccountNameW / Get+SetNamedSecurityInfoW tier the 1.x C++ applet
-//! uses): a GROUP spec is either numeric (probed: a leading `+` is
+//! uses). Symlinks and junctions go through a handle instead (see
+//! `link_group`), so -h and the -P walk change the link's own group, dangling
+//! or not, while dereference mode changes the referent. A GROUP spec is either numeric (probed: a leading `+` is
 //! accepted, `+1` rc 0; beyond the 32-bit gid range GNU answers
 //! `invalid group` — '99999999999' rc 1), the empty string (probed:
 //! `chgrp "" f` is a silent no-change, rc 0), or a group name resolved
@@ -182,6 +184,217 @@ fn parse_group_spec(spec: &str) -> Result<GroupTarget, String> {
         .ok_or_else(|| spec.to_string())
 }
 
+/// Win32 error for a reparse chain that cannot be resolved (ELOOP).
+const ERROR_CANT_RESOLVE_FILENAME: i32 = 1921;
+
+/// Group access to a symlink or junction through a handle, so the caller
+/// chooses between the link and its referent. The by-name
+/// Get/SetNamedSecurityInfoW calls cannot express that choice: probed on a
+/// junction, they act on the link itself.
+#[cfg(windows)]
+mod link_group {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    const SE_FILE_OBJECT: u32 = 1;
+    const GROUP_SECURITY_INFORMATION: u32 = 0x2;
+    const READ_CONTROL: u32 = 0x0002_0000;
+    const WRITE_OWNER: u32 = 0x0008_0000;
+    const FILE_SHARE_ALL: u32 = 0x7;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            security: *mut c_void,
+            disposition: u32,
+            flags: u32,
+            template: *mut c_void,
+        ) -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn LocalFree(hmem: *mut c_void) -> *mut c_void;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn GetSecurityInfo(
+            handle: *mut c_void,
+            object_type: u32,
+            security_info: u32,
+            ppsid_owner: *mut *mut u8,
+            ppsid_group: *mut *mut u8,
+            pp_dacl: *mut *mut u8,
+            pp_sacl: *mut *mut u8,
+            pp_security_descriptor: *mut *mut c_void,
+        ) -> u32;
+        fn SetSecurityInfo(
+            handle: *mut c_void,
+            object_type: u32,
+            security_info: u32,
+            psid_owner: *const u8,
+            psid_group: *const u8,
+            p_dacl: *const u8,
+            p_sacl: *const u8,
+        ) -> u32;
+        fn GetLengthSid(psid: *const u8) -> u32;
+    }
+
+    struct Handle(*mut c_void);
+
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            // SAFETY: the handle came from a successful CreateFileW
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    fn open(path: &Path, follow: bool, access: u32) -> Result<Handle, u32> {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let flags = if follow {
+            FILE_FLAG_BACKUP_SEMANTICS
+        } else {
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+        };
+        // SAFETY: `wide` is NUL-terminated and outlives the call
+        let raw = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                access,
+                FILE_SHARE_ALL,
+                std::ptr::null_mut(),
+                OPEN_EXISTING,
+                flags,
+                std::ptr::null_mut(),
+            )
+        };
+        if raw as isize == -1 {
+            return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32);
+        }
+        Ok(Handle(raw))
+    }
+
+    pub fn get(path: &Path, follow: bool) -> Result<Option<Vec<u8>>, u32> {
+        let handle = open(path, follow, READ_CONTROL)?;
+        let mut group: *mut u8 = std::ptr::null_mut();
+        let mut descriptor: *mut c_void = std::ptr::null_mut();
+        // SAFETY: the SID points into `descriptor`, copied before LocalFree
+        unsafe {
+            let rc = GetSecurityInfo(
+                handle.0,
+                SE_FILE_OBJECT,
+                GROUP_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                &mut group,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut descriptor,
+            );
+            if rc != 0 {
+                return Err(rc);
+            }
+            let sid = (!group.is_null())
+                .then(|| std::slice::from_raw_parts(group, GetLengthSid(group) as usize).to_vec());
+            LocalFree(descriptor);
+            Ok(sid)
+        }
+    }
+
+    pub fn set(path: &Path, follow: bool, sid: &[u8]) -> Result<(), u32> {
+        let handle = open(path, follow, READ_CONTROL | WRITE_OWNER)?;
+        // SAFETY: `sid` is a complete SID copied from the security APIs
+        let rc = unsafe {
+            SetSecurityInfo(
+                handle.0,
+                SE_FILE_OBJECT,
+                GROUP_SECURITY_INFORMATION,
+                std::ptr::null(),
+                sid.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(rc)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod link_group {
+    use std::path::Path;
+
+    pub fn get(_path: &Path, _follow: bool) -> Result<Option<Vec<u8>>, u32> {
+        Err(1)
+    }
+
+    pub fn set(_path: &Path, _follow: bool, _sid: &[u8]) -> Result<(), u32> {
+        Err(1)
+    }
+}
+
+/// Symlinks and junctions both count as links.
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+/// The group SID of `path`; for a link, `follow` picks referent or link.
+fn read_group(path: &Path, follow: bool) -> Result<Option<Vec<u8>>, u32> {
+    if is_link(path) {
+        link_group::get(path, follow)
+    } else {
+        get_owner_group(path).map(|(_, group)| group)
+    }
+}
+
+fn write_group(path: &Path, follow: bool, sid: &[u8]) -> Result<(), u32> {
+    if is_link(path) {
+        link_group::set(path, follow, sid)
+    } else {
+        set_owner_group(path, None, Some(sid))
+    }
+}
+
+/// GNU 9.4 chown-core.c for a link that had to be followed and could not be:
+/// `cannot dereference 'X': <errno>`.
+fn report_dereference_failure(
+    io: &mut Io,
+    ctx: &Ctx,
+    display: &str,
+    err: &std::io::Error,
+    silent: bool,
+) {
+    if silent {
+        return;
+    }
+    let reason = if err.raw_os_error() == Some(ERROR_CANT_RESOLVE_FILENAME) {
+        "Too many levels of symbolic links"
+    } else if err.kind() == std::io::ErrorKind::PermissionDenied {
+        "Permission denied"
+    } else {
+        "No such file or directory"
+    };
+    let _ = writeln!(
+        io.stderr,
+        "chgrp: {}: {reason}",
+        tr!(
+            ctx,
+            "command.chgrp.error.cannot_dereference",
+            "cannot dereference '{file}'",
+            file = display
+        )
+    );
+}
+
 pub fn chgrp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let p = match argopt::parse("chgrp", args, OPTS, io, ctx, 1) {
         Ok(p) => p,
@@ -244,8 +457,9 @@ pub fn chgrp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let target: GroupTarget;
     if let Some(rfile) = p.value_of("reference") {
         let rpath = resolve(ctx, rfile);
-        let (_, group) = match get_owner_group(&rpath) {
-            Ok(pair) => pair,
+        // RFILE is always dereferenced
+        let group = match read_group(&rpath, true) {
+            Ok(group) => group,
             Err(_) => {
                 // probed case 4 wording (reference checked first)
                 if !silent {
@@ -264,7 +478,7 @@ pub fn chgrp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 return Ok(1);
             }
         };
-        // missing reference: get_owner_group succeeds with empty SIDs on a
+        // missing reference: read_group succeeds with empty SIDs on a
         // missing path only if the OS declines; the metadata check gates it
         if rpath.metadata().is_err() {
             if !silent {
@@ -357,10 +571,8 @@ pub fn chgrp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         // roots and reparse points resolving onto roots are refused even
         // without --preserve-root; the shell-namespace sandbox stays
         // walkable exactly like GNU "/". Flag-independent.
-        let is_link = std::fs::symlink_metadata(&resolved)
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(false);
-        let link_carries_root = recursive && is_link && link_target_is_root(ctx, &resolved);
+        let link_carries_root =
+            recursive && is_link(&resolved) && link_target_is_root(ctx, &resolved);
         if recursive && (is_native_root_operand(ctx, file, &resolved) || link_carries_root) {
             for line in preserve_root_refusal_lines(ctx, "chgrp", file) {
                 let _ = writeln!(io.stderr, "{line}");
@@ -401,40 +613,46 @@ fn process_file(
     // dereference policy: GNU non-recursive dereferences command-line
     // links (probed G13/G15), -h acts on the link itself (G14), and -R
     // with -H/-L follows links to directories (G17/G18).
-    let is_link = std::fs::symlink_metadata(resolved)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false);
-    if is_link {
-        if deref.recursive && deref.bit == BitMode::Physical {
-            // GNU default -P recursion lchowns the link itself and never
-            // descends (probed G16). Windows NamedSecurityInfo calls follow
-            // reparse points, so the link's own group is not touchable —
-            // mapped through upstream's lchown EOPNOTSUPP rule (chown-core.c
-            // ignores EOPNOTSUPP on links): silent, successful, no output.
-            return true;
-        }
-        if deref.recursive || deref.affect_symlink_referent() {
-            // dereference: command-line links act on the referent (-H/-L
-            // also traverse it when it is a directory).
-            let meta = match resolved.metadata() {
-                Ok(m) => m,
-                Err(_) => {
-                    if !silent {
-                        let _ = writeln!(
-                            io.stderr,
-                            "chgrp: {}: No such file or directory",
-                            tr!(
-                                ctx,
-                                "command.chgrp.error.cannot_access",
-                                "cannot access '{file}'",
-                                file = file
-                            )
-                        );
-                    }
+    let follow = deref.affect_symlink_referent();
+    // A trailing separator asks for the referent, so it is not a link
+    // operand (GNU: `cannot access 'dangling/'`).
+    if !file.ends_with(['/', '\\']) && is_link(resolved) {
+        // GNU default -P recursion (probed G16) and non-recursive -h act on
+        // the link itself and never descend, dangling or not.
+        let link_only = if deref.recursive {
+            deref.bit == BitMode::Physical
+        } else {
+            !follow
+        };
+        let meta = if link_only {
+            None
+        } else {
+            // command-line links are traversed (-H/-L descend when the
+            // referent is a directory)
+            match resolved.metadata() {
+                Ok(m) => Some(m),
+                // -h given after -H/-L: still the link's own group
+                Err(_) if !follow => None,
+                Err(e) => {
+                    report_dereference_failure(io, ctx, file, &e, silent);
                     return false;
                 }
-            };
-            let mut ok = apply_group(
+            }
+        };
+        let mut ok = apply_group(
+            io,
+            ctx,
+            resolved,
+            file,
+            target,
+            verbose,
+            changes_only,
+            silent,
+            follow && !link_only,
+        );
+        if deref.recursive && meta.is_some_and(|m| m.is_dir()) {
+            let mut visited = std::collections::HashSet::new();
+            ok &= walk_dir(
                 io,
                 ctx,
                 resolved,
@@ -443,27 +661,11 @@ fn process_file(
                 verbose,
                 changes_only,
                 silent,
+                deref,
+                &mut visited,
             );
-            if deref.recursive && meta.is_dir() {
-                let mut visited = std::collections::HashSet::new();
-                ok &= walk_dir(
-                    io,
-                    ctx,
-                    resolved,
-                    file,
-                    target,
-                    verbose,
-                    changes_only,
-                    silent,
-                    deref,
-                    &mut visited,
-                );
-            }
-            return ok;
         }
-        // non-recursive -h: GNU lchowns the link; Windows cannot — same
-        // EOPNOTSUPP mapping as above: silent success.
-        return true;
+        return ok;
     }
     let meta = match resolved.metadata() {
         Ok(m) => m,
@@ -507,13 +709,12 @@ fn process_file(
         verbose,
         changes_only,
         silent,
+        follow,
     )
 }
 
-/// Physical traversal with the upstream link policy: -P/default leaves
-/// symlink entries untouched on Windows (upstream lchowns the link itself;
-/// NamedSecurityInfo follows reparse points, so the link's own group is
-/// unreachable here — the EOPNOTSUPP-ignored mapping), while -H/-L
+/// Physical traversal with the upstream link policy: -P/default changes the
+/// group of link entries themselves and never descends them, while -H/-L
 /// dereference link entries and -L additionally descends through
 /// link-to-directory entries with a cycle guard (fts FTS_LOGICAL; the M2
 /// G22 loop cell shows upstream silently refusing to re-descend).
@@ -530,7 +731,18 @@ fn walk_dir(
     deref: &DerefMachine,
     visited: &mut std::collections::HashSet<PathBuf>,
 ) -> bool {
-    let mut ok = apply_group(io, ctx, dir, display, target, verbose, changes_only, silent);
+    let follow = deref.affect_symlink_referent();
+    let mut ok = apply_group(
+        io,
+        ctx,
+        dir,
+        display,
+        target,
+        verbose,
+        changes_only,
+        silent,
+        follow,
+    );
     // shared cycle guard: -L descends through links, so a link-to-ancestor
     // must not re-enter a visited directory (fts FTS_DC skips silently).
     let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
@@ -549,9 +761,18 @@ fn walk_dir(
             Err(_) => continue,
         };
         if ft.is_symlink() {
-            if !deref.affect_symlink_referent() {
-                // upstream lchowns the link itself; unreachable on Windows
-                // (NamedSecurityInfo follows) — EOPNOTSUPP mapping: silent.
+            if !follow {
+                ok &= apply_group(
+                    io,
+                    ctx,
+                    &child,
+                    &child_display,
+                    target,
+                    verbose,
+                    changes_only,
+                    silent,
+                    follow,
+                );
                 continue;
             }
             // dereference the entry (upstream -H/-L behavior, probed G3/G4):
@@ -575,6 +796,7 @@ fn walk_dir(
                 verbose,
                 changes_only,
                 silent,
+                follow,
             );
             let follows_dir = deref.bit == BitMode::Logical
                 && std::fs::metadata(&child)
@@ -619,6 +841,7 @@ fn walk_dir(
                 verbose,
                 changes_only,
                 silent,
+                follow,
             );
         }
     }
@@ -638,10 +861,17 @@ fn apply_group(
     verbose: bool,
     changes_only: bool,
     silent: bool,
+    follow: bool,
 ) -> bool {
-    let (_, current) = match get_owner_group(path) {
-        Ok(pair) => pair,
+    let current = match read_group(path, follow) {
+        Ok(group) => group,
         Err(code) => {
+            if follow && is_link(path) {
+                if let Err(e) = std::fs::metadata(path) {
+                    report_dereference_failure(io, ctx, display, &e, silent);
+                    return false;
+                }
+            }
             if !silent {
                 let reason = if code == 2 {
                     "No such file or directory"
@@ -682,7 +912,7 @@ fn apply_group(
                 }
                 return true;
             }
-            match set_owner_group(path, None, Some(sid)) {
+            match write_group(path, follow, sid) {
                 Ok(()) => {
                     if verbose || changes_only {
                         let from = current
@@ -901,6 +1131,117 @@ mod tests {
         let (r, out, err) = run_in(&sc, &["-R", "-v", "Everyone", "sub"]);
         let _ = (out, err);
         assert!(r == 0 || r == 1);
+    }
+
+    /// A junction needs no privilege and, like a symlink, is a link to std.
+    fn junction(sc: &ScratchCtx, link: &str, target: &str) {
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            // mklink reads a forward slash as a switch
+            .arg(sc.path(&link.replace('/', "\\")))
+            .arg(sc.path(target))
+            .output()
+            .expect("mklink /J");
+        assert!(out.status.success(), "mklink /J {link} failed");
+    }
+
+    fn group_of(sc: &ScratchCtx, name: &str, follow: bool) -> Option<Vec<u8>> {
+        read_group(&sc.path(name), follow).expect("group")
+    }
+
+    fn sid_of(name: &str) -> Option<Vec<u8>> {
+        Some(lookup_account(name).expect("built-in group").0)
+    }
+
+    #[test]
+    fn dangling_link_no_dereference_regroups_the_link() {
+        // GNU 9.4: `chgrp -h daemon dangling` is rc 0 and the link itself
+        // ends up in daemon; without -h it cannot be dereferenced.
+        let sc = ScratchCtx::new("chgrp-dang");
+        junction(&sc, "dang", "gone");
+        let users = sid_of("Users");
+        let everyone = sid_of("Everyone");
+
+        let (r, out, err) = run_in(&sc, &["-h", "Users", "dang"]);
+        assert_eq!((r, out.as_str(), err.as_str()), (0, "", ""));
+        assert_eq!(group_of(&sc, "dang", false), users);
+        let (r, out, _) = run_in(&sc, &["-hv", "Everyone", "dang"]);
+        assert_eq!(r, 0);
+        assert!(out.starts_with("changed group of 'dang' from "), "{out}");
+        assert_eq!(group_of(&sc, "dang", false), everyone);
+        let (r, out, _) = run_in(&sc, &["-hv", "Everyone", "dang"]);
+        assert_eq!(r, 0);
+        assert!(out.starts_with("group of 'dang' retained as "), "{out}");
+
+        const MSG: &str = "chgrp: cannot dereference 'dang': No such file or directory\n";
+        for args in [
+            vec!["Users", "dang"],
+            vec!["--dereference", "Users", "dang"],
+            vec!["-RH", "Users", "dang"],
+            vec!["-RL", "Users", "dang"],
+        ] {
+            let (r, _, err) = run_in(&sc, &args);
+            assert_eq!((r, err.as_str()), (1, MSG), "{args:?}");
+        }
+        let (r, _, err) = run_in(&sc, &["-f", "Users", "dang"]);
+        assert_eq!((r, err.as_str()), (1, ""));
+        assert_eq!(group_of(&sc, "dang", false), everyone);
+        // a trailing separator asks for the referent
+        let (r, _, err) = run_in(&sc, &["-h", "Users", "dang/"]);
+        assert_eq!(r, 1);
+        assert!(err.contains("cannot access 'dang/'"), "{err}");
+        // default -R (physical) acts on the link operand, dangling or not
+        let (r, _, err) = run_in(&sc, &["-R", "Users", "dang"]);
+        assert_eq!((r, err.as_str()), (0, ""));
+        assert_eq!(group_of(&sc, "dang", false), users);
+    }
+
+    #[test]
+    fn live_link_follow_and_no_follow_pick_different_objects() {
+        let sc = ScratchCtx::new("chgrp-live");
+        std::fs::create_dir(sc.path("d")).unwrap();
+        junction(&sc, "j", "d");
+        let users = sid_of("Users");
+        let everyone = sid_of("Everyone");
+        let initial = group_of(&sc, "d", true);
+
+        assert_eq!(run_in(&sc, &["-h", "Users", "j"]).0, 0);
+        assert_eq!(group_of(&sc, "j", false), users);
+        assert_eq!(group_of(&sc, "d", true), initial, "-h touched the referent");
+        assert_eq!(run_in(&sc, &["Everyone", "j"]).0, 0);
+        assert_eq!(group_of(&sc, "d", true), everyone);
+        assert_eq!(group_of(&sc, "j", false), users, "deref touched the link");
+        // RFILE is always dereferenced
+        std::fs::write(sc.path("f"), "x").unwrap();
+        assert_eq!(run_in(&sc, &["--reference=j", "f"]).0, 0);
+        assert_eq!(group_of(&sc, "f", true), everyone);
+    }
+
+    #[test]
+    fn recursive_walk_regroups_link_entries() {
+        // GNU 9.4 `chgrp -R` changes each link entry itself; -L follows and
+        // reports the dangling one.
+        let sc = ScratchCtx::new("chgrp-walk-links");
+        std::fs::create_dir(sc.path("t")).unwrap();
+        std::fs::create_dir(sc.path("outside")).unwrap();
+        junction(&sc, "t/live", "outside");
+        junction(&sc, "t/dang", "gone");
+        let users = sid_of("Users");
+        let initial = group_of(&sc, "outside", true);
+
+        let (r, _, err) = run_in(&sc, &["-R", "Users", "t"]);
+        assert_eq!((r, err.as_str()), (0, ""));
+        assert_eq!(group_of(&sc, "t/live", false), users);
+        assert_eq!(group_of(&sc, "t/dang", false), users);
+        assert_eq!(group_of(&sc, "outside", true), initial);
+
+        let (r, _, err) = run_in(&sc, &["-RL", "Everyone", "t"]);
+        assert_eq!(r, 1);
+        assert_eq!(
+            err,
+            "chgrp: cannot dereference 't/dang': No such file or directory\n"
+        );
+        assert_eq!(group_of(&sc, "outside", true), sid_of("Everyone"));
     }
 
     #[test]

@@ -748,3 +748,39 @@ TEST(chgrp, chgrp_recursive_descendant_failure_reaches_exit_code) {
   EXPECT_NE(r.stderr_text.find("changing group of 'tree/sub/inner.txt'"),
             std::string::npos);
 }
+
+// WinuxCmd#2007: `chgrp -h` on a dangling link regroups the link itself;
+// without -h GNU 9.4 cannot dereference it.
+TEST(chgrp, chgrp_no_dereference_dangling_symlink) {
+  TempDir tmp;
+  // A junction needs no privilege; commands treat it like a symlink.
+  const std::wstring command = L"mklink /J \"" + (tmp.path / "dang").wstring() +
+                               L"\" \"" + (tmp.path / "gone").wstring() +
+                               L"\" >nul";
+  EXPECT_EQ(_wsystem(command.c_str()), 0);
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"chgrp.exe", {L"-h", L"Users", L"dang"});
+  auto r = p.run();
+
+  TEST_LOG_EXIT_CODE(r);
+  TEST_LOG("chgrp stderr", r.stderr_text);
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stderr_text.empty());
+  // The by-name query reads a junction itself, not its (absent) target.
+  EXPECT_EQ(get_group_name_for_path(tmp.path / "dang"), "Users");
+
+  Pipeline follow;
+  follow.set_cwd(tmp.wpath());
+  follow.add(L"chgrp.exe", {L"Users", L"dang"});
+  auto r2 = follow.run();
+
+  TEST_LOG_EXIT_CODE(r2);
+  TEST_LOG("chgrp stderr", r2.stderr_text);
+
+  EXPECT_EQ(r2.exit_code, 1);
+  EXPECT_NE(r2.stderr_text.find("chgrp: cannot dereference 'dang'"),
+            std::string::npos);
+}
