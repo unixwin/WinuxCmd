@@ -1,39 +1,61 @@
-//! winuxcmd-ffi: the C ABI surface for in-process (host-side) invocation.
+//! winuxcmd-ffi: the thin C shell over the canonical Rust API (#1998).
 //!
-//! ABI rules per #1488 ("ABI 面只传显式句柄/缓冲，不传环境状态"):
-//! * everything the command sees arrives as arguments: argv array, an
-//!   explicit `envp` array (`name=value`), an explicit cwd string, and
-//!   explicit buffers (v1: stdin whole-buffer; v2: a streaming pull
-//!   callback, see [`winuxcmd_run_stream`]) for stdin/stdout/stderr bytes;
-//! * the boundary is `catch_unwind`-guarded: a panicking command is
-//!   converted to status [`winux_core::ABI_FAILURE_STATUS`] (125) instead of
-//!   unwinding into a foreign caller;
-//! * no CRT fd binding, no process stdio access, no thread-locals — the
-//!   #1487 lesson. The streaming entry (v2) keeps the same red line: the
-//!   host reads its own console/pipe and hands over plain byte buffers
-//!   through the callback; Rust sees only buffer contents.
+//! The command library's API is Rust: [`winux_cmds::run`]`(name, args,
+//! &mut Io, &Ctx)` with injected IO and an explicit context. A Rust host
+//! (niu) links `winux-cmds` and calls that directly; it never needs this
+//! crate. This crate exists only because winuxcmd.exe's host is C++, so an
+//! `extern "C"` boundary is still needed inside the one statically linked
+//! image (a staticlib; the cdylib experiment is gone — #1487/niubash#727
+//! traced the FFI breakage to exactly that DLL/load-time boundary).
 //!
-//! Status contract: `Ok(n)` -> n; `Err(CmdError::Io)` -> 125 as well (the
-//! host injected a broken handle); panic -> 125; v2 host-stops-feeding ->
-//! 124 (`winux_core::stream::STREAM_TIMEOUT_STATUS`).
+//! Every export has the same thin shape and owns no command logic:
+//! 1. decode the C inputs into owned Rust values — argv/envp/cwd as UTF-8
+//!    strings, stdin as a `Read` (the v1 whole buffer, read in place; the
+//!    v2 pull callback through [`StreamReader`]);
+//! 2. call the canonical API with a `Ctx`/`Io` built from them: dispatch,
+//!    the 125 contract (panic, broken handle) and the host facts all live
+//!    there, shared with every other host;
+//! 3. hand the captured stdout/stderr back as Rust-owned [`CBuf`]s.
+//!
+//! The whole body of every export runs under [`contain`], so not even the
+//! decoding can unwind into the C++ host.
+//!
+//! ABI rules per #1488 ("ABI 面只传显式句柄/缓冲，不传环境状态"): everything
+//! the command sees arrives as arguments; no CRT fd binding, no process
+//! stdio access, no thread-locals — the #1487 lesson. The streaming entry
+//! (v2) keeps the same red line: the host reads its own console/pipe and
+//! hands over plain byte buffers through the callback.
+//!
+//! The C ABI carries no host stream facts (terminal classes, stdin class,
+//! stdout retiming), so every run gets the default host — the honest
+//! description of captured buffers. The planned channel is the host_v4
+//! table (DOCS/2.0-abi-stdin-meta-design.md).
+//!
+//! Status contract: the command's status; 125
+//! ([`winux_core::ABI_FAILURE_STATUS`]) on panic, handle IO error, unknown
+//! command or invalid host input (NULL name/cwd/argv slot/output slot); v2
+//! host-stops-feeding -> 124 ([`StreamReader::status_for`]).
 //!
 //! Versioning: `winuxcmd_abi_version()` stayed 1 while v2 was additive; it
 //! is 2 since the C++ bridge adopted `winuxcmd_run_stream` (#1488 streaming
 //! ABI v2 bridge adoption) — rust2_abi.h + rust2_bridge.cppm bumped in the
 //! same commit, per the header's own rule. See rust2/README.md.
 
-use std::ffi::{c_char, c_int, CStr};
+use std::ffi::{c_char, c_int, c_void, CStr, OsString};
 use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
 use winux_core::stream::{StreamReadFn, StreamReader};
-use winux_core::{Ctx, Io, MapEnv};
+use winux_core::{Ctx, Io, MapEnv, Outcome, ABI_FAILURE_STATUS};
 
 #[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
 mod tests;
+
+/// The status for "the boundary could not run the command".
+const FAILURE: c_int = ABI_FAILURE_STATUS as c_int;
 
 /// Opaque byte buffer handed back to the host. Freed with
 /// `winuxcmd_free_buf`.
@@ -65,12 +87,118 @@ impl CBuf {
     }
 }
 
-/// Host-supplied strings parsed once, shared by both ABI entries.
-struct HostInputs {
+/// Run an export's body with every panic stopped here: the export returns
+/// `fallback` instead of unwinding into the C++ host.
+fn contain<T>(fallback: T, body: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(body)).unwrap_or(fallback)
+}
+
+/// One decoded run request: owned copies of the explicit C inputs plus
+/// the host's output slots.
+struct Call {
     name: String,
-    args: Vec<std::ffi::OsString>,
+    args: Vec<OsString>,
     env: MapEnv,
     cwd: PathBuf,
+    stdout_buf: *mut CBuf,
+    stderr_buf: *mut CBuf,
+}
+
+impl Call {
+    /// Decode the explicit host inputs. `None` on a NULL name, cwd, argv
+    /// slot or output slot.
+    ///
+    /// # Safety
+    /// The non-NULL pointers follow the [`winuxcmd_run`] contract.
+    unsafe fn decode(
+        name: *const c_char,
+        argc: c_int,
+        argv: *const *const c_char,
+        envp: *const *const c_char,
+        cwd: *const c_char,
+        stdout_buf: *mut CBuf,
+        stderr_buf: *mut CBuf,
+    ) -> Option<Call> {
+        if name.is_null() || cwd.is_null() || stdout_buf.is_null() || stderr_buf.is_null() {
+            return None;
+        }
+        Some(Call {
+            name: c_str(name),
+            args: host_args(argc, argv)?,
+            env: host_env(envp),
+            cwd: PathBuf::from(c_str(cwd)),
+            stdout_buf,
+            stderr_buf,
+        })
+    }
+
+    /// Run through the canonical API with the default host, capturing
+    /// stdout/stderr into the host's slots. `None` = not a library command
+    /// (the slots stay untouched).
+    fn run(self, stdin: &mut dyn Read) -> Option<Outcome> {
+        let ctx = Ctx::new(self.cwd, &self.env);
+        let mut out: Vec<u8> = Vec::new();
+        let mut err: Vec<u8> = Vec::new();
+        let outcome = winux_cmds::run(
+            &self.name,
+            &self.args,
+            &mut Io::new(stdin, &mut out, &mut err),
+            &ctx,
+        )?;
+        // SAFETY: decode() checked both slots for NULL; the host keeps them
+        // valid for the whole call.
+        unsafe {
+            *self.stdout_buf = CBuf::from_vec(out);
+            *self.stderr_buf = CBuf::from_vec(err);
+        }
+        Some(outcome)
+    }
+}
+
+/// A host C string as owned UTF-8 (lossy, like every string the ABI
+/// decodes).
+unsafe fn c_str(p: *const c_char) -> String {
+    CStr::from_ptr(p).to_string_lossy().into_owned()
+}
+
+/// Host argv span (`argc` NUL-terminated UTF-8 strings, argv[0] NOT
+/// included) as owned OsStrings. `None` on a NULL slot, or a NULL `argv`
+/// with `argc > 0`.
+unsafe fn host_args(argc: c_int, argv: *const *const c_char) -> Option<Vec<OsString>> {
+    let count = usize::try_from(argc).unwrap_or(0);
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    if argv.is_null() {
+        return None;
+    }
+    (0..count)
+        .map(|i| {
+            let p = *argv.add(i);
+            (!p.is_null()).then(|| OsString::from(c_str(p)))
+        })
+        .collect()
+}
+
+/// Host environment: a NULL-terminated `name=value` array (NULL = empty
+/// environment), in the host's order; entries without `=` are skipped.
+unsafe fn host_env(envp: *const *const c_char) -> MapEnv {
+    let mut env = MapEnv::new();
+    if envp.is_null() {
+        return env;
+    }
+    let mut i = 0;
+    loop {
+        let p = *envp.add(i);
+        if p.is_null() {
+            break;
+        }
+        if let Some((key, value)) = c_str(p).split_once('=') {
+            env.vars.push((OsString::from(key), OsString::from(value)));
+        }
+        i += 1;
+    }
+    env
 }
 
 /// ABI surface version, bumped on signature changes. 2 since the C++ side
@@ -78,77 +206,6 @@ struct HostInputs {
 #[no_mangle]
 pub extern "C" fn winuxcmd_abi_version() -> c_int {
     2
-}
-
-/// Parse the explicit host strings into owned Rust data. `Err(())` on a
-/// NULL name/cwd or a NULL argv slot.
-unsafe fn parse_host_inputs(
-    name: *const c_char,
-    argc: c_int,
-    argv: *const *const c_char,
-    envp: *const *const c_char,
-    cwd: *const c_char,
-) -> Result<HostInputs, ()> {
-    if name.is_null() || cwd.is_null() {
-        return Err(());
-    }
-    let name = CStr::from_ptr(name).to_string_lossy().into_owned();
-    let args = host_args(argc, argv)?;
-    let mut env = MapEnv::new();
-    if !envp.is_null() {
-        let mut i: isize = 0;
-        loop {
-            let p = *envp.offset(i);
-            if p.is_null() {
-                break;
-            }
-            let kv = CStr::from_ptr(p).to_string_lossy().into_owned();
-            if let Some(eq) = kv.find('=') {
-                env.vars.push((
-                    std::ffi::OsString::from(&kv[..eq]),
-                    std::ffi::OsString::from(&kv[eq + 1..]),
-                ));
-            }
-            i += 1;
-        }
-    }
-    let cwd = PathBuf::from(CStr::from_ptr(cwd).to_string_lossy().into_owned());
-    Ok(HostInputs {
-        name,
-        args,
-        env,
-        cwd,
-    })
-}
-
-/// Run the command with the given stdin reader, collect stdout/stderr into
-/// the host's CBuf slots. `Err(())` = unknown command.
-fn dispatch_and_collect(
-    h: &HostInputs,
-    stdin: &mut dyn Read,
-    stdout_buf: *mut CBuf,
-    stderr_buf: *mut CBuf,
-) -> Result<u32, ()> {
-    let ctx = Ctx::new(h.cwd.clone(), &h.env);
-    let mut out: Vec<u8> = Vec::new();
-    let mut err_out: Vec<u8> = Vec::new();
-    let status = {
-        let mut io = Io {
-            stdin,
-            stdout: &mut out,
-            stderr: &mut err_out,
-        };
-        match winux_cmds::dispatch(&h.name, &h.args, &mut io, &ctx) {
-            None => return Err(()),
-            Some(Ok(s)) => s,
-            Some(Err(winux_core::CmdError::Io(_))) => winux_core::ABI_FAILURE_STATUS,
-        }
-    };
-    unsafe {
-        *stdout_buf = CBuf::from_vec(out);
-        *stderr_buf = CBuf::from_vec(err_out);
-    }
-    Ok(status)
 }
 
 /// Run command `name` with explicit argv/env/cwd and an explicit whole
@@ -159,12 +216,20 @@ fn dispatch_and_collect(
 /// * `envp` is a NULL-terminated array of `name=value` C strings (may be
 ///   NULL for an empty environment).
 /// * `cwd` is the working directory the command assumes.
-/// * `stdin_buf`/`stdin_len` is the input bytes (may be NULL/0).
+/// * `stdin_buf`/`stdin_len` is the input bytes (may be NULL/0); the
+///   command reads them in place.
 /// * `stdout_buf`/`stderr_buf` receive the collected bytes; free them with
 ///   `winuxcmd_free_buf`.
 ///
 /// Returns the command's status code, or 125 on panic / handle IO error /
-/// unknown command.
+/// unknown command / invalid host input. A contained panic still hands
+/// back what the command wrote before it.
+///
+/// # Safety
+/// Every non-NULL pointer must be valid for the whole call: `name`, `cwd`
+/// and the `argc` argv slots and the envp entries are NUL-terminated
+/// strings, `stdin_buf` holds `stdin_len` readable bytes, and the output
+/// slots are writable `CBuf`s.
 #[no_mangle]
 pub unsafe extern "C" fn winuxcmd_run(
     name: *const c_char,
@@ -177,26 +242,18 @@ pub unsafe extern "C" fn winuxcmd_run(
     stdout_buf: *mut CBuf,
     stderr_buf: *mut CBuf,
 ) -> c_int {
-    let run = || -> Result<i32, ()> {
-        if stdout_buf.is_null() || stderr_buf.is_null() {
-            return Err(());
-        }
-        let h = parse_host_inputs(name, argc, argv, envp, cwd)?;
-        let input: Vec<u8> = if stdin_buf.is_null() || stdin_len == 0 {
-            Vec::new()
-        } else {
-            std::slice::from_raw_parts(stdin_buf, stdin_len).to_vec()
+    contain(FAILURE, || {
+        let Some(call) = Call::decode(name, argc, argv, envp, cwd, stdout_buf, stderr_buf) else {
+            return FAILURE;
         };
-        let mut reader = std::io::Cursor::new(input);
-        let status = dispatch_and_collect(&h, &mut reader, stdout_buf, stderr_buf)?;
-        Ok(status as i32)
-    };
-
-    match catch_unwind(AssertUnwindSafe(run)) {
-        Ok(Ok(s)) => s,
-        Ok(Err(())) => winux_core::ABI_FAILURE_STATUS as c_int,
-        Err(_) => winux_core::ABI_FAILURE_STATUS as c_int, // panic contained
-    }
+        let mut stdin: &[u8] = if stdin_buf.is_null() || stdin_len == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(stdin_buf, stdin_len)
+        };
+        call.run(&mut stdin)
+            .map_or(FAILURE, |outcome| outcome.status() as c_int)
+    })
 }
 
 /// Run command `name` with stdin arriving through a host pull callback
@@ -213,12 +270,17 @@ pub unsafe extern "C" fn winuxcmd_run(
 ///
 /// Status: the command's status code; **124 when the host returned -1**
 /// (GNU `timeout(1)` convention) even if the command swallowed the read
-/// error; 125 on panic / handle IO error / unknown command.
+/// error; 125 on panic / handle IO error / unknown command / invalid host
+/// input.
 ///
 /// Buffer ownership: the callback's `buf` is host-owned and borrowed only
 /// for the duration of one invocation; Rust never stores the pointer.
 /// Threading: the callback is invoked synchronously on the caller's thread
 /// (single-threaded model; the wrapper is `!Send + !Sync`).
+///
+/// # Safety
+/// The [`winuxcmd_run`] pointer rules, plus: `stdin_read` (when non-NULL)
+/// is callable with `stdin_user_data` for the whole call.
 #[no_mangle]
 pub unsafe extern "C" fn winuxcmd_run_stream(
     name: *const c_char,
@@ -227,102 +289,66 @@ pub unsafe extern "C" fn winuxcmd_run_stream(
     envp: *const *const c_char,
     cwd: *const c_char,
     stdin_read: Option<StreamReadFn>,
-    stdin_user_data: *mut std::ffi::c_void,
+    stdin_user_data: *mut c_void,
     stdout_buf: *mut CBuf,
     stderr_buf: *mut CBuf,
 ) -> c_int {
-    let run = || -> Result<(i32, bool), ()> {
-        if stdout_buf.is_null() || stderr_buf.is_null() {
-            return Err(());
-        }
-        let h = parse_host_inputs(name, argc, argv, envp, cwd)?;
-        let mut empty: &[u8] = &[];
-        let mut reader = stdin_read.map(|f| StreamReader::new(f, stdin_user_data));
-        let stdin: &mut dyn Read = match reader.as_mut() {
-            Some(r) => r,
-            None => &mut empty,
+    contain(FAILURE, || {
+        let Some(call) = Call::decode(name, argc, argv, envp, cwd, stdout_buf, stderr_buf) else {
+            return FAILURE;
         };
-        let status = dispatch_and_collect(&h, stdin, stdout_buf, stderr_buf)?;
-        // The flag is read AFTER dispatch: the callback fires while the
-        // command reads, so nothing can be known before the run.
-        let timed_out = reader.as_ref().map(|r| r.timed_out()).unwrap_or(false);
-        Ok((status as i32, timed_out))
-    };
-
-    match catch_unwind(AssertUnwindSafe(run)) {
-        Ok(Ok((s, timed_out))) => {
-            if timed_out {
-                winux_core::stream::STREAM_TIMEOUT_STATUS as c_int
-            } else {
-                s
+        let status = match stdin_read {
+            None => {
+                let mut empty: &[u8] = &[];
+                call.run(&mut empty).map(|outcome| outcome.status())
             }
-        }
-        Ok(Err(())) => winux_core::ABI_FAILURE_STATUS as c_int,
-        Err(_) => winux_core::ABI_FAILURE_STATUS as c_int, // panic contained
-    }
+            Some(read_fn) => {
+                let mut reader = StreamReader::new(read_fn, stdin_user_data);
+                // The timeout flag is read AFTER the run: the callback
+                // fires while the command reads.
+                call.run(&mut reader)
+                    .map(|outcome| reader.status_for(&outcome))
+            }
+        };
+        status.map_or(FAILURE, |s| s as c_int)
+    })
 }
 
-/// Free a buffer handed out by `winuxcmd_run` / `winuxcmd_run_stream`.
-#[no_mangle]
-pub unsafe extern "C" fn winuxcmd_free_buf(buf: *mut CBuf) {
-    if buf.is_null() {
-        return;
-    }
-    let b = &mut *buf;
-    if !b.ptr.is_null() && b.cap > 0 {
-        let vec = Vec::from_raw_parts(b.ptr, b.len, b.cap);
-        drop(vec);
-    }
-    b.ptr = std::ptr::null_mut();
-    b.len = 0;
-    b.cap = 0;
-}
-
-/// Convenience for hosts: check whether a command name exists in the
-/// registry.
-#[no_mangle]
-pub extern "C" fn winuxcmd_has_command(name: *const c_char) -> c_int {
-    if name.is_null() {
-        return 0;
-    }
-    let name = unsafe { CStr::from_ptr(name).to_string_lossy().into_owned() };
-    let names: Vec<&str> = winux_cmds::registry().into_iter().map(|(n, _)| n).collect();
-    if names.contains(&name.as_str()) {
-        1
-    } else {
-        0
-    }
-}
-
-/// Host argv span (`argc` NUL-terminated UTF-8 strings, argv[0] NOT
-/// included) as owned OsStrings. `Err(())` on a NULL slot — the same rule
-/// parse_host_inputs applies for the run entries.
+/// Free a buffer handed out by `winuxcmd_run` / `winuxcmd_run_stream`
+/// (safe on an empty buffer and on NULL).
 ///
 /// # Safety
-/// `argv` must point to `argc` valid NUL-terminated C strings (or be NULL
-/// when `argc` is 0); each slot is only read.
-unsafe fn host_args(
-    argc: c_int,
-    argv: *const *const c_char,
-) -> Result<Vec<std::ffi::OsString>, ()> {
-    let mut args: Vec<std::ffi::OsString> = Vec::new();
-    for i in 0..argc as isize {
-        let p = *argv.offset(i);
-        if p.is_null() {
-            return Err(());
+/// `buf` is NULL or a `CBuf` this library filled and has not freed since.
+#[no_mangle]
+pub unsafe extern "C" fn winuxcmd_free_buf(buf: *mut CBuf) {
+    contain((), || {
+        let Some(b) = buf.as_mut() else {
+            return;
+        };
+        if !b.ptr.is_null() && b.cap > 0 {
+            drop(Vec::from_raw_parts(b.ptr, b.len, b.cap));
         }
-        args.push(std::ffi::OsString::from(
-            CStr::from_ptr(p).to_string_lossy().into_owned(),
-        ));
-    }
-    Ok(args)
+        *b = CBuf::empty();
+    })
+}
+
+/// 1 when `name` is a library command (`winux_cmds::lookup`), else 0.
+///
+/// # Safety
+/// `name` is NULL or a NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn winuxcmd_has_command(name: *const c_char) -> c_int {
+    contain(0, || {
+        c_int::from(!name.is_null() && winux_cmds::lookup(&c_str(name)).is_some())
+    })
 }
 
 /// Routing query for the grep wire (WinuxCmd #1488 grep lane): 1 when this
 /// grep/egrep/fgrep argument vector selects the Perl matcher (`-P`,
 /// `--perl-regexp` or `-X perl` as OPTIONS, judged with grep's own
 /// getopt_long grammar — GNU argument permutation, `--` ends options,
-/// POSIXLY_CORRECT stops at the first operand), else 0.
+/// POSIXLY_CORRECT stops at the first operand), else 0 (also on a NULL
+/// argv slot).
 ///
 /// The C++ handler routes such invocations to its PCRE2 face
 /// (DOCS/2.0-regex-engine-decision.md §6 owner point 2: Perl matching
@@ -334,15 +360,20 @@ unsafe fn host_args(
 /// Additive export (no run-contract change): `winuxcmd_abi_version()`
 /// stays 2, mirroring how v2's addition kept it 1 until adoption changed
 /// consumer-visible behavior.
+///
+/// # Safety
+/// `argv` follows the [`winuxcmd_run`] argv rule.
 #[no_mangle]
-pub extern "C" fn winuxcmd_grep_uses_perl(
+pub unsafe extern "C" fn winuxcmd_grep_uses_perl(
     argc: c_int,
     argv: *const *const c_char,
     posixly_correct: c_int,
 ) -> c_int {
-    let args = match unsafe { host_args(argc, argv) } {
-        Ok(args) => args,
-        Err(()) => return 0,
-    };
-    winux_cmds::grep::uses_perl_with(&args, posixly_correct != 0) as c_int
+    contain(0, || match host_args(argc, argv) {
+        Some(args) => c_int::from(winux_cmds::grep::uses_perl_with(
+            &args,
+            posixly_correct != 0,
+        )),
+        None => 0,
+    })
 }

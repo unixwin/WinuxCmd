@@ -16,12 +16,12 @@
 //! decides -ef).
 //!
 //! `-t FD` is `isatty(FD)`. The library never asks the process for its
-//! stdio handles (#1487 red line): the fd classes arrive as injected
-//! [`winux_core::StdioMeta`] (the `tail::StdinMeta` precedent), composed
-//! by the driver from the process side. The registry default is the pipe
-//! class, the honest ABI shape (captured stdin/stdout/stderr buffers are
-//! not terminals), so `test -t 0/1/2` is false there exactly when the
-//! handles are not consoles.
+//! stdio handles (#1487 red line): the fd classes are the host's answer
+//! ([`winux_core::StdioMeta`] through `ctx.host`), composed by the CLI
+//! driver from its process side. The default host answers the pipe class,
+//! the honest ABI shape (captured stdin/stdout/stderr buffers are not
+//! terminals), so `test -t 0/1/2` is false there exactly when the handles
+//! are not consoles.
 
 use std::ffi::OsString;
 
@@ -155,27 +155,14 @@ mod tmsg {
     }
 }
 
+/// `test`: `-t FD` asks the host's fd classes (`ctx.host`).
 pub fn test_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    eval_args(args, false, io, ctx, &StdioMeta::pipe())
+    eval_args(args, false, io, ctx, &ctx.host.stdio())
 }
 
+/// `[`: `-t FD` asks the host's fd classes (`ctx.host`).
 pub fn bracket_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    eval_args(args, true, io, ctx, &StdioMeta::pipe())
-}
-
-/// `test` with the host's fd classes injected (`-t FD`).
-pub fn test_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) -> CmdResult {
-    eval_args(args, false, io, ctx, stdio)
-}
-
-/// `[` with the host's fd classes injected (`-t FD`).
-pub fn bracket_with_meta(
-    args: &[OsString],
-    io: &mut Io,
-    ctx: &Ctx,
-    stdio: &StdioMeta,
-) -> CmdResult {
-    eval_args(args, true, io, ctx, stdio)
+    eval_args(args, true, io, ctx, &ctx.host.stdio())
 }
 
 fn eval_args(
@@ -791,13 +778,7 @@ mod tests {
         if bracket {
             owned.push("]".into());
         }
-        let r = if bracket {
-            bracket_with_meta(&owned, &mut io.split(), &ctx, meta)
-        } else {
-            test_with_meta(&owned, &mut io.split(), &ctx, meta)
-        }
-        .unwrap();
-        r
+        eval_args(&owned, bracket, &mut io.split(), &ctx, meta).unwrap()
     }
 
     #[test]

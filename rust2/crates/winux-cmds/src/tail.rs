@@ -32,14 +32,13 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use crate::argopt::{self, OptSpec};
 use crate::fsutil::{gnu_open_reason, quotef, resolve};
 use crate::gnuhelp;
-use crate::head::{xnum, xdectoumax_count, CountVal, HeaderMode};
-use winux_core::{CmdError, CmdResult, Ctx, Io};
+use crate::head::{xdectoumax_count, xnum, CountVal, HeaderMode};
+use winux_core::{CmdError, CmdResult, Ctx, Io, StdinKind, StdinMeta};
 
 mod follow;
 mod sys;
 
 use follow::{Errnum, FollowMode, FollowOpts, Headers, Spec};
-pub use sys::StdinKind;
 
 const OPTS: &[OptSpec] = &[
     OptSpec {
@@ -711,54 +710,17 @@ named file in a way that accommodates renaming, removal and creation.
 
 "#;
 
-/// What GNU learns from `fstat(0)` and the stdin fd itself, injected.
-///
-/// The library never touches the process stdin handle (the shape
-/// contract's red line: no `GetStdHandle`, no fd 0 in the library): the
-/// HOST classifies the source and, for a redirected regular file, hands
-/// the follow target's path. The consumed offset is NOT part of the
-/// metadata — it is what the command's own injected reads consumed
-/// (`read_to_end` of `io.stdin`), mirroring GNU's fd position after the
-/// initial dump.
-///
-/// `StdinMeta::pipe_stream()` is the registry default and the honest
-/// description of an ABI-injected stdin: a finite byte stream (v1 hands
-/// one whole buffer; the v2 callback reaches the end of the host's feed),
-/// which is GNU's pipe/FIFO class — POSIX `ignore_fifo_and_pipe` drops it
-/// from a follow set, so `tail -f` on it dumps and exits exactly like
-/// `printf x | tail -f`. A host that knows more injects the real class:
-/// the gate driver composes it from the process handles (the one
-/// sanctioned process-IO tier, `tail_stdin_meta` in the driver); the ABI
-/// metadata channel for other hosts is the wiring wave's input-metadata
-/// item (#1488, handover follow-up 2).
-#[derive(Clone, Debug)]
-pub struct StdinMeta {
-    pub kind: StdinKind,
-    /// Regular-file stdin: the file the host's stdin reads from, so `-f -`
-    /// can follow it by descriptor (tail.c follows fd 0 when fstat says
-    /// S_ISREG). None = the source is not followable under injection; the
-    /// run then treats it as consumed input that cannot grow.
-    pub follow_path: Option<std::path::PathBuf>,
-}
-
-impl StdinMeta {
-    /// The hostless default: an injected finite stream (pipe class).
-    pub fn pipe_stream() -> StdinMeta {
-        StdinMeta {
-            kind: StdinKind::Pipe,
-            follow_path: None,
-        }
-    }
-}
-
+/// `tail` — the stdin class GNU reads from `fstat(0)` comes from the host
+/// that injected `io.stdin` ([`winux_core::host::HostServices::stdin_meta`];
+/// the library never asks the process). The C shell's host keeps the
+/// pipe-stream default; the CLI driver answers from its process handle.
 pub fn tail_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    tail_with_meta(args, io, ctx, &StdinMeta::pipe_stream())
+    tail_with_meta(args, io, ctx, &ctx.host.stdin_meta())
 }
 
-/// `tail_cmd` with the stdin classification injected. Unit tests and the
-/// gate driver call this to pin the stdin class GNU would read from
-/// `fstat(0)`; the library itself never asks the process.
-pub fn tail_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdin: &StdinMeta) -> CmdResult {
+/// `tail_cmd` with the stdin classification explicit (unit tests pin the
+/// class here without building a host).
+fn tail_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdin: &StdinMeta) -> CmdResult {
     // tail.c main order: parse_obsolete_option FIRST (it can consume
     // argv[1] and install count_lines/from_start/forever/n_units), then
     // getopt_long's parse_options assigns each -c/-n occurrence's
@@ -1543,9 +1505,9 @@ mod tests {
         assert!(!s.forever);
         let (s, _) = scan_follow(&os(&["--follow", "name"])).unwrap();
         assert!(s.forever && !s.by_name);
-        assert!(scan_follow(&os(&["--follow=x"])).unwrap_err().starts_with(
-            "tail: invalid argument 'x' for '--follow'\n"
-        ));
+        assert!(scan_follow(&os(&["--follow=x"]))
+            .unwrap_err()
+            .starts_with("tail: invalid argument 'x' for '--follow'\n"));
         assert!(scan_follow(&os(&["--follow="]))
             .unwrap_err()
             .starts_with("tail: ambiguous argument"));
@@ -1650,7 +1612,9 @@ mod tests {
             assert!(out.is_empty(), "{opt}");
             assert_eq!(
                 err,
-                format!("tail: unrecognized option '{opt}'\nTry 'tail --help' for more information.\n"),
+                format!(
+                    "tail: unrecognized option '{opt}'\nTry 'tail --help' for more information.\n"
+                ),
                 "{opt}"
             );
         }

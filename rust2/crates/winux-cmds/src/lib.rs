@@ -1,9 +1,15 @@
-//! winux-cmds: wave1 library-form commands for WinuxCmd 2.0 (#1488).
+//! winux-cmds: the WinuxCmd 2.0 command library (#1488).
 //!
-//! Every command is `fn run(args: &[OsString], io: &mut Io, ctx: &Ctx)
-//! -> CmdResult` — explicit IO handles, explicit env/cwd, no process
-//! globals, status code returned instead of exit(). `dispatch` is the
-//! registry both the CLI driver and the cdylib ABI use.
+//! Every command is a [`CmdFn`]: `fn(args: &[OsString], io: &mut Io, ctx:
+//! &Ctx) -> CmdResult` — explicit IO handles, explicit env/cwd, the host's
+//! stream facts through `ctx.host`, no process globals, a status code
+//! returned instead of exit().
+//!
+//! [`run`] is THE entry point (#1998): the CLI driver, a Rust host that
+//! links this crate (niu), and the thin C shell serving winuxcmd.exe's C++
+//! host (winuxcmd-ffi) all dispatch through it, so a command behaves the
+//! same on every surface. It looks the name up in [`registry`] and runs the
+//! function under the boundary contract ([`winux_core::run_contained`]).
 
 pub mod arch;
 pub mod argopt;
@@ -107,142 +113,161 @@ pub mod whoami;
 pub mod winsys;
 pub mod xargs;
 
+#[cfg(test)]
+mod run_tests;
+
 use std::ffi::OsString;
 
-use winux_core::{CmdResult, Ctx, Io};
+pub use winux_core::{CmdFn, Outcome};
+use winux_core::{Ctx, Io};
 
-type CmdFn = fn(&[OsString], &mut Io, &Ctx) -> CmdResult;
+/// The command table: one row per command name (the run_tests guard keeps
+/// it that way), in registration-wave order.
+static REGISTRY: &[(&str, CmdFn)] = &[
+    ("sync", sync::sync_cmd),
+    ("true", truefalse::true_cmd),
+    ("false", truefalse::false_cmd),
+    ("test", test_cmd::test_cmd),
+    ("[", test_cmd::bracket_cmd),
+    ("basename", basename::basename_cmd),
+    ("cat", cat::cat_cmd),
+    ("dirname", dirname::dirname_cmd),
+    ("printenv", printenv::printenv_cmd),
+    ("pwd", pwd::pwd_cmd),
+    ("mkdir", mkdir::mkdir_cmd),
+    ("rm", rm::rm_cmd),
+    ("rmdir", rmdir::rmdir_cmd),
+    ("readlink", readlink::readlink_cmd),
+    ("realpath", realpath::realpath_cmd),
+    ("chmod", chmod::chmod_cmd),
+    ("chown", chown::chown_cmd),
+    ("cp", cp::cp_cmd),
+    ("mv", mv::mv_cmd),
+    ("df", df::df_cmd),
+    ("base64", basenc::base64_cmd),
+    ("base32", basenc::base32_cmd),
+    ("whoami", whoami::whoami_cmd),
+    ("nproc", nproc::nproc_cmd),
+    // wave2 completion (#1488 help-surface wave): these four modules
+    // shipped unregistered on main — their gate tables ran 22 FAIL
+    // (driver rc 127 vs cpp rc 0) because dispatch could not find them.
+    ("getconf", getconf::getconf_cmd),
+    ("hostname", hostname::hostname_cmd),
+    ("id", id::id_cmd),
+    ("uname", uname::uname_cmd),
+    ("unlink", unlink::unlink_cmd),
+    ("sleep", sleep::sleep_cmd),
+    ("sort", sort::sort_cmd),
+    ("tac", tac::tac_cmd),
+    ("truncate", truncate::truncate_cmd),
+    ("b2sum", digestsum::b2sum_cmd),
+    ("sha224sum", digestsum::sha224sum_cmd),
+    ("sha384sum", digestsum::sha384sum_cmd),
+    // wave6 (#1488): completes the *sum digest family (md5sum/sha1sum
+    // via the new digest.rs primitives; sha256sum/sha512sum reuse the
+    // wave2 SHA-2 cores).
+    ("md5sum", digestsum::md5sum_cmd),
+    ("sha1sum", digestsum::sha1sum_cmd),
+    ("sha256sum", digestsum::sha256sum_cmd),
+    ("sha512sum", digestsum::sha512sum_cmd),
+    // wave6 (#1488): simple text/applet family
+    ("echo", echo::echo_cmd),
+    ("rev", rev::rev_cmd),
+    ("factor", factor::factor_cmd),
+    ("arch", arch::arch_cmd),
+    ("groups", groups::groups_cmd),
+    // wave3a (#1488): alphabetical insertions
+    ("fmt", fmt::fmt_cmd),
+    ("fold", fold::fold_cmd),
+    ("paste", paste::paste_cmd),
+    ("seq", seq::seq_cmd),
+    ("tee", tee::tee_cmd),
+    ("stat", stat::stat_cmd),
+    ("touch", touch::touch_cmd),
+    ("ln", ln::ln_cmd),
+    ("join", join::join_cmd),
+    ("tsort", tsort::tsort_cmd),
+    ("hostid", hostid::hostid_cmd),
+    ("users", users::users_cmd),
+    ("timeout", timeout::timeout_cmd),
+    ("expand", expand::expand_cmd),
+    ("unexpand", unexpand::unexpand_cmd),
+    ("uniq", uniq::uniq_cmd),
+    ("numfmt", numfmt::numfmt_cmd),
+    // wave4a (#1488): alphabetical insertions
+    ("head", head::head_cmd),
+    ("tail", tail::tail_cmd),
+    ("cut", cut::cut_cmd),
+    ("tr", tr::tr_cmd),
+    ("od", od::od_cmd),
+    ("sum", sum::sum_cmd),
+    ("mktemp", mktemp::mktemp_cmd),
+    ("nice", nice::nice_cmd),
+    // #1587: nohup lands with its spawn family — it shares the
+    // childproc resolver with timeout (same non-PE child surface).
+    // wave4b (#1488; factor and groups are registered with wave6 above)
+    ("pathchk", pathchk::pathchk_cmd),
+    ("csplit", csplit::csplit_cmd),
+    ("shuf", shuf::shuf_cmd),
+    ("ptx", ptx::ptx_cmd),
+    ("nohup", nohup::nohup_cmd),
+    ("who", who::who_cmd),
+    // wave5 (#1488)
+    ("tty", tty::tty_cmd),
+    ("mkfifo", mkfifo::mkfifo_cmd),
+    ("mknod", mknod::mknod_cmd),
+    ("chgrp", chgrp::chgrp_cmd),
+    ("chcon", chcon::chcon_cmd),
+    ("runcon", runcon::runcon_cmd),
+    ("cksum", cksum::cksum_cmd),
+    ("date", date::date_cmd),
+    ("du", du::du_cmd),
+    ("pinky", pinky::pinky_cmd),
+    // #1488 find lane: GNU findutils 4.9 find
+    ("find", find::find_cmd),
+    // #1504 wave-J: GNU 9.4 ls on the 1.x Windows value model
+    // (reparse SYMLINK/MOUNT_POINT/LX tags, junction identity,
+    // FSCTL_GET_REPARSE_POINT targets, synthesized permission strings,
+    // no exec bit).
+    ("ls", ls::ls_cmd),
+    // #1488: GNU findutils 4.9 xargs (shared childproc spawner family)
+    ("xargs", xargs::xargs_cmd),
+    // sed lane (#1488): GNU sed 4.9 on winux-regex
+    ("sed", sed::sed_cmd),
+    // #1488 grep wave: BRE/ERE via winux-regex; -P stays on the C++
+    // PCRE2 path (the wired dispatcher routes it before this library).
+    ("grep", grep::grep_cmd),
+    ("egrep", grep::egrep_cmd),
+    ("fgrep", grep::fgrep_cmd),
+];
 
-/// Registry: command name -> library function.
-pub fn registry() -> Vec<(&'static str, CmdFn)> {
-    vec![
-        ("sync", sync::sync_cmd),
-        ("true", truefalse::true_cmd),
-        ("false", truefalse::false_cmd),
-        ("test", test_cmd::test_cmd),
-        ("[", test_cmd::bracket_cmd),
-        ("basename", basename::basename_cmd),
-        ("cat", cat::cat_cmd),
-        ("dirname", dirname::dirname_cmd),
-        ("printenv", printenv::printenv_cmd),
-        ("pwd", pwd::pwd_cmd),
-        ("mkdir", mkdir::mkdir_cmd),
-        ("rm", rm::rm_cmd),
-        ("rmdir", rmdir::rmdir_cmd),
-        ("readlink", readlink::readlink_cmd),
-        ("realpath", realpath::realpath_cmd),
-        ("chmod", chmod::chmod_cmd),
-        ("chown", chown::chown_cmd),
-        ("cp", cp::cp_cmd),
-        ("mv", mv::mv_cmd),
-        ("df", df::df_cmd),
-        ("base64", basenc::base64_cmd),
-        ("base32", basenc::base32_cmd),
-        ("whoami", whoami::whoami_cmd),
-        ("nproc", nproc::nproc_cmd),
-        // wave2 completion (#1488 help-surface wave): these four modules
-        // shipped unregistered on main — their gate tables ran 22 FAIL
-        // (driver rc 127 vs cpp rc 0) because dispatch could not find them.
-        ("getconf", getconf::getconf_cmd),
-        ("hostname", hostname::hostname_cmd),
-        ("id", id::id_cmd),
-        ("uname", uname::uname_cmd),
-        ("unlink", unlink::unlink_cmd),
-        ("sleep", sleep::sleep_cmd),
-        ("sort", sort::sort_cmd),
-        ("tac", tac::tac_cmd),
-        ("truncate", truncate::truncate_cmd),
-        ("b2sum", digestsum::b2sum_cmd),
-        ("sha224sum", digestsum::sha224sum_cmd),
-        ("sha384sum", digestsum::sha384sum_cmd),
-        // wave6 (#1488): completes the *sum digest family (md5sum/sha1sum
-        // via the new digest.rs primitives; sha256sum/sha512sum reuse the
-        // wave2 SHA-2 cores).
-        ("md5sum", digestsum::md5sum_cmd),
-        ("sha1sum", digestsum::sha1sum_cmd),
-        ("sha256sum", digestsum::sha256sum_cmd),
-        ("sha512sum", digestsum::sha512sum_cmd),
-        // wave6 (#1488): simple text/applet family
-        ("echo", echo::echo_cmd),
-        ("rev", rev::rev_cmd),
-        ("factor", factor::factor_cmd),
-        ("arch", arch::arch_cmd),
-        ("groups", groups::groups_cmd),
-        // wave3a (#1488): alphabetical insertions
-        ("fmt", fmt::fmt_cmd),
-        ("fold", fold::fold_cmd),
-        ("paste", paste::paste_cmd),
-        ("seq", seq::seq_cmd),
-        ("tee", tee::tee_cmd),
-        ("stat", stat::stat_cmd),
-        ("touch", touch::touch_cmd),
-        ("ln", ln::ln_cmd),
-        ("join", join::join_cmd),
-        ("tsort", tsort::tsort_cmd),
-        ("hostid", hostid::hostid_cmd),
-        ("users", users::users_cmd),
-        ("timeout", timeout::timeout_cmd),
-        ("expand", expand::expand_cmd),
-        ("unexpand", unexpand::unexpand_cmd),
-        ("uniq", uniq::uniq_cmd),
-        ("numfmt", numfmt::numfmt_cmd),
-        // wave4a (#1488): alphabetical insertions
-        ("head", head::head_cmd),
-        ("tail", tail::tail_cmd),
-        ("cut", cut::cut_cmd),
-        ("tr", tr::tr_cmd),
-        ("od", od::od_cmd),
-        ("sum", sum::sum_cmd),
-        ("mktemp", mktemp::mktemp_cmd),
-        ("nice", nice::nice_cmd),
-        // #1587: nohup lands with its spawn family — it shares the
-        // childproc resolver with timeout (same non-PE child surface).
-        // wave4b (#1488)
-        ("factor", factor::factor_cmd),
-        ("pathchk", pathchk::pathchk_cmd),
-        ("csplit", csplit::csplit_cmd),
-        ("shuf", shuf::shuf_cmd),
-        ("ptx", ptx::ptx_cmd),
-        ("nohup", nohup::nohup_cmd),
-        ("groups", groups::groups_cmd),
-        ("who", who::who_cmd),
-        // wave5 (#1488)
-        ("tty", tty::tty_cmd),
-        ("mkfifo", mkfifo::mkfifo_cmd),
-        ("mknod", mknod::mknod_cmd),
-        ("chgrp", chgrp::chgrp_cmd),
-        ("chcon", chcon::chcon_cmd),
-        ("runcon", runcon::runcon_cmd),
-        ("cksum", cksum::cksum_cmd),
-        ("date", date::date_cmd),
-        ("du", du::du_cmd),
-        ("pinky", pinky::pinky_cmd),
-        // #1488 find lane: GNU findutils 4.9 find
-        ("find", find::find_cmd),
-        // #1504 wave-J: GNU 9.4 ls on the 1.x Windows value model
-        // (reparse SYMLINK/MOUNT_POINT/LX tags, junction identity,
-        // FSCTL_GET_REPARSE_POINT targets, synthesized permission strings,
-        // no exec bit).
-        ("ls", ls::ls_cmd),
-        // #1488: GNU findutils 4.9 xargs (shared childproc spawner family)
-        ("xargs", xargs::xargs_cmd),
-        // sed lane (#1488): GNU sed 4.9 on winux-regex
-        ("sed", sed::sed_cmd),
-        // #1488: GNU findutils 4.9 xargs (shared childproc spawner family)
-        ("xargs", xargs::xargs_cmd),
-        // #1488 grep wave: BRE/ERE via winux-regex; -P stays on the C++
-        // PCRE2 path (the wired dispatcher routes it before this library).
-        ("grep", grep::grep_cmd),
-        ("egrep", grep::egrep_cmd),
-        ("fgrep", grep::fgrep_cmd),
-    ]
+/// Every library command by name: one row per name, registration order.
+pub fn registry() -> &'static [(&'static str, CmdFn)] {
+    REGISTRY
 }
 
-/// Look up and run a command. Returns `None` for unknown names (the caller
-/// decides the "command not found" behavior — the library has no opinion).
-pub fn dispatch(name: &str, args: &[OsString], io: &mut Io, ctx: &Ctx) -> Option<CmdResult> {
-    registry()
-        .into_iter()
+/// The library function registered under `name`.
+pub fn lookup(name: &str) -> Option<CmdFn> {
+    REGISTRY
+        .iter()
         .find(|(n, _)| *n == name)
-        .map(|(_, f)| f(args, io, ctx))
+        .map(|&(_, cmd)| cmd)
+}
+
+/// Run library command `name` — the canonical entry every host uses
+/// (#1998).
+///
+/// The caller supplies everything the command sees: `args` (argv[0] not
+/// included), the injected [`Io`] handles, and the [`Ctx`] (cwd, env, and
+/// the host that answers for those handles — terminal classes, the stdin
+/// class, the stdout retiming face). The run is contained
+/// ([`winux_core::run_contained`]): a broken handle or a panic is
+/// [`Outcome::status`] 125, never an unwind into the caller. Flushing the
+/// writers stays with the caller.
+///
+/// `None` when `name` is not a library command: the caller decides the
+/// "command not found" behavior (the CLI driver: 127; the C shell: 125) —
+/// the library has no opinion.
+pub fn run(name: &str, args: &[OsString], io: &mut Io, ctx: &Ctx) -> Option<Outcome> {
+    lookup(name).map(|cmd| winux_core::run_contained(cmd, args, io, ctx))
 }
