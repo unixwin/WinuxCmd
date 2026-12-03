@@ -51,6 +51,7 @@ using ArgsValidationHook =
 using SpecialDispatchHook = std::optional<int> (*)(const CommandEntryErased &,
                                                    std::span<std::string_view>);
 using StandardInterceptionHook = bool (*)(std::span<std::string_view>);
+using PrefixTerminationHook = bool (*)(std::span<std::string_view>);
 
 constexpr size_t kMaxRewriteHooks = 5;
 
@@ -70,6 +71,12 @@ struct CommandBehavior {
   // --version only as the sole command-line argument (printf.c/test.c use
   // `argc == 2`); anywhere else the token is an operand or format string.
   bool help_version_only_when_sole_argument = false;
+  // A command whose own options can end the run on their own, before a
+  // later --help/--version token is reached (util-linux getopt: -T exits
+  // 4, an unknown -s value exits 2), judges the argv prefix before that
+  // token here; true means the interception stands down and the handler
+  // answers.
+  PrefixTerminationHook prefix_terminates = nullptr;
 };
 
 auto is_posixly_correct() -> bool {
@@ -868,6 +875,124 @@ auto command_owned_help_interception_disabled(std::span<std::string_view>)
   return false;
 }
 
+// [util-linux] getopt.c shell_type(): the only -s/--shell values.
+auto getopt_shell_is_known(std::string_view shell) -> bool {
+  return shell == "bash" || shell == "sh" || shell == "tcsh" || shell == "csh";
+}
+
+// [util-linux] getopt.c add_long_options(): names split on ", \t\n"; a
+// trailing "::" or ":" marks the argument kind, and a name left empty by
+// it (`-l :`) is fatal.
+auto getopt_has_empty_long_option(std::string_view spec) -> bool {
+  size_t pos = 0;
+  while (pos <= spec.size()) {
+    size_t end = spec.find_first_of(", \t\n", pos);
+    if (end == std::string_view::npos) end = spec.size();
+    std::string_view name = spec.substr(pos, end - pos);
+    if (!name.empty() && name.back() == ':') {
+      name.remove_suffix(name.ends_with("::") ? 2 : 1);
+      if (name.empty()) return true;
+    }
+    pos = end + 1;
+  }
+  return false;
+}
+
+// [util-linux] getopt.c reads its own options with getopt_long
+// ("+ao:l:n:qQs:TuhV") and acts on each one as it is returned: -T/--test
+// exits 4 on the spot, shell_type() rejects an unknown -s/--shell value
+// and add_long_options() an empty -l/--longoptions name, both with exit
+// 2. Any of them before --help/--version is the first terminating event
+// in argv order (#1956: `getopt -T --help` exits 4, `getopt -s bogus
+// --help` exits 2), so the interception stands down and the wired rust2
+// body (getopt.rs) answers. Option errors in the prefix are
+// argv_prefix_has_parse_error's to judge: a token this walk cannot place
+// just ends it.
+auto getopt_prefix_terminates(std::span<std::string_view> prefix) -> bool {
+  // getopt.c's longopts: name, the letter getopt_long returns, and
+  // whether the option takes a value.
+  struct OwnLong {
+    std::string_view name;
+    char letter;
+    bool takes_value;
+  };
+  static constexpr std::array<OwnLong, 11> kOwnLong{{
+      {"options", 'o', true},
+      {"longoptions", 'l', true},
+      {"quiet", 'q', false},
+      {"quiet-output", 'Q', false},
+      {"shell", 's', true},
+      {"test", 'T', false},
+      {"unquoted", 'u', false},
+      {"help", 'h', false},
+      {"alternative", 'a', false},
+      {"name", 'n', true},
+      {"version", 'V', false},
+  }};
+  // True when own option `letter` with `value` ends the run by itself.
+  const auto terminates = [](char letter, std::string_view value) {
+    return letter == 'T' || (letter == 's' && !getopt_shell_is_known(value)) ||
+           (letter == 'l' && getopt_has_empty_long_option(value));
+  };
+  for (size_t i = 0; i < prefix.size(); ++i) {
+    const std::string_view arg = prefix[i];
+    // "--" and the first operand end getopt's own options ('+').
+    if (arg == "--" || arg.size() < 2 || arg[0] != '-') return false;
+    if (arg.starts_with("--")) {
+      std::string_view name = arg.substr(2);
+      std::optional<std::string_view> value;
+      if (const size_t eq = name.find('='); eq != std::string_view::npos) {
+        value = name.substr(eq + 1);
+        name = name.substr(0, eq);
+      }
+      const OwnLong *match = nullptr;
+      for (const auto &option : kOwnLong) {
+        if (option.name == name) match = &option;
+      }
+      if (match == nullptr) {
+        for (const auto &option : kOwnLong) {
+          if (!option.name.starts_with(name)) continue;
+          if (match != nullptr) return false;  // ambiguous
+          match = &option;
+        }
+      }
+      if (match == nullptr) return false;  // unrecognized
+      if (!match->takes_value) {
+        // "--test=x" is an option error; --help/--version come first.
+        if (value.has_value()) return false;
+        if (terminates(match->letter, {})) return true;
+        if (match->letter == 'h' || match->letter == 'V') return false;
+        continue;
+      }
+      if (!value.has_value()) {
+        if (i + 1 >= prefix.size()) return false;  // missing value
+        value = prefix[++i];
+      }
+      if (terminates(match->letter, *value)) return true;
+      continue;
+    }
+    for (size_t j = 1; j < arg.size(); ++j) {
+      const char letter = arg[j];
+      if (letter == 'T') return true;
+      if (letter == 'a' || letter == 'q' || letter == 'Q' || letter == 'u') {
+        continue;
+      }
+      // -h/-V come first; any other letter is an option error.
+      if (letter != 'o' && letter != 'l' && letter != 'n' && letter != 's') {
+        return false;
+      }
+      std::string_view value = arg.substr(j + 1);
+      if (value.empty()) {
+        if (i + 1 >= prefix.size()) return false;  // missing value
+        value = prefix[++i];
+      }
+      if (terminates(letter, value)) return true;
+      break;
+    }
+  }
+  return false;
+}
+
 auto dispatch_wpm_help_version(const CommandEntryErased &entry,
                                std::span<std::string_view> args)
     -> std::optional<int> {
@@ -979,6 +1104,14 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
       name == "find") {
     behavior.standard_interception_enabled =
         command_owned_help_interception_disabled;
+  }
+
+  // [util-linux] getopt acts on its own options in argv order: -T, an
+  // unknown -s value or an empty -l name before --help/--version ends the
+  // run first (#1956). The metadata help still answers when nothing of
+  // that kind precedes it.
+  if (name == "getopt") {
+    behavior.prefix_terminates = getopt_prefix_terminates;
   }
 
   return behavior;
@@ -1647,6 +1780,12 @@ class RegistryImpl {
             // error: no interception, the handler reports it.
             break;
           }
+          if (behavior.prefix_terminates != nullptr &&
+              behavior.prefix_terminates(effective_args.first(i))) {
+            // An earlier option of the command's own ends the run by
+            // itself (getopt -T exits 4, #1956): the handler answers.
+            break;
+          }
           switch (event) {
             case Event::Help:
               wants_help = true;
@@ -1803,6 +1942,12 @@ class RegistryImpl {
       if (name == "--version" ||
           is_unambiguous_abbreviation(name, "--version",
                                       it->second.options)) {
+        // An own option that ends the run first keeps the command in
+        // charge (`getopt -T --version` exits 4, #1956).
+        if (behavior.prefix_terminates != nullptr &&
+            behavior.prefix_terminates(args.first(i))) {
+          return false;
+        }
         return !argv_prefix_has_parse_error(cmdName, args.first(i),
                                             it->second.options);
       }
