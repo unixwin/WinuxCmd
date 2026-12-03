@@ -82,6 +82,28 @@ auto get_group_name_for_path(const std::filesystem::path& path) -> std::string {
   return group_name;
 }
 
+// Give `to` the primary group `from` has (WRITE_OWNER on `to` suffices for
+// a file the caller owns). Lets a pin make a --reference request a true
+// no-op for an operand it must never regroup, such as a drive root.
+auto copy_group(const std::filesystem::path& from,
+                const std::filesystem::path& to) -> bool {
+  std::wstring wfrom = from.wstring();
+  std::wstring wto = to.wstring();
+  PSECURITY_DESCRIPTOR security_desc = nullptr;
+  PSID group_sid = nullptr;
+  if (GetNamedSecurityInfoW(
+          wfrom.data(), SE_FILE_OBJECT, GROUP_SECURITY_INFORMATION, nullptr,
+          &group_sid, nullptr, nullptr, &security_desc) != ERROR_SUCCESS) {
+    if (security_desc != nullptr) LocalFree(security_desc);
+    return false;
+  }
+  const DWORD status = SetNamedSecurityInfoW(
+      wto.data(), SE_FILE_OBJECT, GROUP_SECURITY_INFORMATION, nullptr,
+      group_sid, nullptr, nullptr);
+  LocalFree(security_desc);
+  return status == ERROR_SUCCESS;
+}
+
 auto get_group_id_for_path(const std::filesystem::path& path) -> std::string {
   std::wstring wpath = path.wstring();
   PSECURITY_DESCRIPTOR security_desc = nullptr;
@@ -348,8 +370,21 @@ TEST(chgrp, chgrp_preserve_root_recursive_root_failsafe) {
 
 TEST(chgrp,
      chgrp_preserve_root_without_recursive_does_not_block_reference_mode) {
+  // --preserve-root guards only a RECURSIVE walk of '/'; a plain '/'
+  // operand is processed. The 1.x applet's --reference mode was a no-op
+  // that always printed "retained" without reading or applying the
+  // reference group, which is the only reason this pin passed against a
+  // drive root nobody may regroup. The rust2 wire applies the reference
+  // group like GNU (as non-root: "changing group of '/': Operation not
+  // permitted", rc 1), so the pin first gives reference.txt the root's own
+  // group: the request is then a true no-op on every host (rc 0, nothing
+  // written), and no run ever regroups the system drive.
   TempDir tmp;
   tmp.write("reference.txt", "ref");
+  if (!copy_group(tmp.path.root_path(), tmp.path / "reference.txt")) {
+    std::cout << "  SKIPPED (cannot give reference.txt the root's group)\n";
+    return;
+  }
 
   Pipeline p;
   p.set_cwd(tmp.wpath());

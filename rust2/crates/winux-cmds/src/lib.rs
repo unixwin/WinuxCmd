@@ -200,14 +200,12 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("nice", nice::nice_cmd),
         // #1587: nohup lands with its spawn family — it shares the
         // childproc resolver with timeout (same non-PE child surface).
-        // wave4b (#1488)
-        ("factor", factor::factor_cmd),
+        // wave4b (#1488); factor and groups are registered above
         ("pathchk", pathchk::pathchk_cmd),
         ("csplit", csplit::csplit_cmd),
         ("shuf", shuf::shuf_cmd),
         ("ptx", ptx::ptx_cmd),
         ("nohup", nohup::nohup_cmd),
-        ("groups", groups::groups_cmd),
         ("who", who::who_cmd),
         // wave5 (#1488)
         ("tty", tty::tty_cmd),
@@ -246,4 +244,30 @@ pub fn dispatch(name: &str, args: &[OsString], io: &mut Io, ctx: &Ctx) -> Option
         .into_iter()
         .find(|(n, _)| *n == name)
         .map(|(_, f)| f(args, io, ctx))
+}
+
+#[cfg(test)]
+mod registry_tests {
+    /// dispatch() takes the first match, so a repeated name is dead weight
+    /// that hides which registration is live (xargs, factor and groups were
+    /// each listed twice before the #2006 wire cleaned them up).
+    #[test]
+    fn registry_names_are_unique() {
+        let mut seen = std::collections::BTreeSet::new();
+        let dups: Vec<&str> = super::registry()
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| !seen.insert(*name))
+            .collect();
+        assert!(dups.is_empty(), "duplicate registry names: {dups:?}");
+    }
+
+    /// The banned `link` applet (AGENTS.md: it shadows MSVC's link.exe on
+    /// PATH) must never come back through the rust2 registry either.
+    #[test]
+    fn registry_has_no_link_command() {
+        assert!(super::registry()
+            .into_iter()
+            .all(|(name, _)| name != "link"));
+    }
 }

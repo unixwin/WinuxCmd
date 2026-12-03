@@ -9,9 +9,9 @@ cal	425	win32-console	none	none	audited:deviates	unit+differential:10	2	c++-only
 cat	655	mixed(crt-stdio+iostream+win32-console+win32-direct)	locale/setmode,errno	none	audited:clean	unit+differential:4	3	wired	rust2-wired	rust2	#1488; #1882 (port + wire c669927c)
 chattr	203	win32-console	none	none	audited:notes	unit	2	c++-only	deferred(#1488)	c++-1.x	#1488 (wave2)
 chcon	204	win32-console	thread_local,static-mutable	none	audited:notes	unit	3	rust-ready	deferred(#1488)	rust2-ready	#1488 (wave3 gate green; wiring pending)
-chgrp	679	win32-console	none	none	audited:deviates	unit	2	rust-ready	deferred(#1488)	rust2-ready	#1488; message-face tr! prerequisite
-chmod	981	win32-console	none	none	audited:deviates	unit+differential:2	1	rust-ready	deferred(#1488)	rust2-ready	#1488; message-face tr! prerequisite
-chown	1168	win32-console	none	none	audited:notes	unit	1	rust-ready	deferred(#1488)	rust2-ready	#1488; message-face tr! prerequisite
+chgrp	679	win32-console	none	none	audited:deviates	unit	2	wired	rust2-wired	rust2	#1488; wire PR #2006 (library wave5; gate re-run with RUST_BIN = wired exe owed)
+chmod	981	win32-console	none	none	audited:deviates	unit+differential:2	1	wired	rust2-wired	rust2	#1488; wire PR #2006 (library wave1; gate re-run with RUST_BIN = wired exe owed)
+chown	1168	win32-console	none	none	audited:notes	unit	1	wired	rust2-wired	rust2	#1488; wire PR #2006 (library wave1 + owner privilege scope; gate re-run with RUST_BIN = wired exe owed)
 chroot	96	win32-console	thread_local,static-mutable	none	audited:notes	unit	3	c++-only	deferred(#1488)	c++-1.x	#1488 (wave3)
 cksum	1105	mixed(crt-stdio+iostream+win32-console)	locale/setmode	none	audited:notes	unit+differential:2	3	rust-ready	deferred(#1488)	rust2-ready	#1488 (wave3 gate green; wiring pending)
 clear	64	win32-console	none	none	audited:notes	unit	2	c++-only	deferred(#1488)	c++-1.x	#1488 (wave2)
@@ -172,6 +172,6 @@ which	501	mixed(crt-stdio+win32-console)	none	none	audited:notes	unit+differenti
 who	423	win32-console	none	none	unreviewed	unit	2	rust-ready	deferred(#1488)	rust2-ready	#1488 (wave2 gate green; wiring pending)
 whoami	98	win32-console	none	none	audited:clean	unit	2	wired	rust2-wired	rust2	#1488 (wave2a wired; GATE-REPORT.md)
 wpm	6331	mixed(iostream+win32-console+win32-direct)	none	none	no-oracle(doc-audited:deviates)	unit	4	c++-only	deferred(#1488)	c++-1.x	#1488 (wave4); no GNU oracle (DOCS/en/wpm_guide.md)
-xargs	2012	mixed(iostream+win32-console+win32-direct)	none	none	audited:deviates	unit	3	rust-ready	deferred(#1488)	rust2-ready	#1488 (wave3 gate green; wiring pending)
+xargs	2012	mixed(iostream+win32-console+win32-direct)	none	none	audited:deviates	unit	3	wired	rust2-wired	rust2	#1488; wire PR #2006 (library wave3, streaming stdin; gate re-run with RUST_BIN = wired exe owed)
 xxd	440	mixed(iostream+win32-console+win32-direct)	none	none	audited:notes	unit+differential:2	3	c++-only	deferred(#1488)	c++-1.x	#1488 (wave3)
 yes	161	mixed(crt-stdio+win32-console)	locale/setmode,errno	none	audited:notes	unit	3	c++-only	deferred(#1488)	c++-1.x	#1488 (wave3)

@@ -17,7 +17,10 @@
 //!   WRITE_OWNER, so an unprivileged owner can set the primary group.
 //! * named owner — real change via OWNER_SECURITY_INFORMATION: setting
 //!   your own SID succeeds (no-op when already owner); changing to another
-//!   account needs SeTakeOwnershipPrivilege and maps to GNU's
+//!   account needs SeTakeOwnershipPrivilege/SeRestorePrivilege, which an
+//!   elevated token holds disabled — each change enables them on a
+//!   thread-scoped token (`owner_privilege`, the 1.x chown.cpp parity) —
+//!   and without them maps to GNU's
 //!   `changing ownership of 'f': Operation not permitted`, rc 1,
 //!   continuing with the remaining operands (verified GNU behavior).
 //! * numeric uid/gid — no Windows model; validated and applied as an
@@ -294,6 +297,230 @@ mod ffi {
 #[cfg(windows)]
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Owner-change privileges for one change (1.x parity: chown.cpp enabled
+/// SeTakeOwnershipPrivilege and SeRestorePrivilege before SetSecurityInfo).
+/// An elevated token holds both but DISABLED; enabled, they let an
+/// administrator assign ownership to any account - root's CAP_CHOWN, the
+/// "Elevated host: the change really happened" leg of the chown ctests.
+/// Without them the port answered EPERM where the 1.x applet succeeded.
+///
+/// The adjustment is thread-scoped so nothing outlives the call and no
+/// other host thread sees a changed process token (rust2 contract: no
+/// process-global state). A thread with no token impersonates a copy of
+/// the process token (ImpersonateSelf) and reverts on drop; a thread that
+/// already impersonates keeps its token, adjusted and restored. Anything
+/// refused - privilege not held (ERROR_NOT_ALL_ASSIGNED), API failure -
+/// leaves the scope inert, and the change reports GNU's EPERM shape as
+/// before. chgrp keeps the 1.x unprivileged path (its applet never
+/// enabled privileges; its deny-ACE ctest relies on that).
+#[cfg(windows)]
+mod owner_privilege {
+    use core::ffi::c_void;
+
+    type Handle = *mut c_void;
+
+    const TOKEN_ADJUST_PRIVILEGES: u32 = 0x0020;
+    const TOKEN_QUERY: u32 = 0x0008;
+    const SE_PRIVILEGE_ENABLED: u32 = 0x0000_0002;
+    /// SECURITY_IMPERSONATION_LEVEL::SecurityImpersonation
+    const SECURITY_IMPERSONATION: i32 = 2;
+    const ERROR_NO_TOKEN: i32 = 1008;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Luid {
+        low_part: u32,
+        high_part: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct LuidAndAttributes {
+        luid: Luid,
+        attributes: u32,
+    }
+
+    /// TOKEN_PRIVILEGES sized for the two privileges this scope touches.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct TokenPrivileges2 {
+        count: u32,
+        privileges: [LuidAndAttributes; 2],
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn ImpersonateSelf(level: i32) -> i32;
+        fn RevertToSelf() -> i32;
+        fn OpenThreadToken(
+            thread: Handle,
+            access: u32,
+            open_as_self: i32,
+            token: *mut Handle,
+        ) -> i32;
+        fn LookupPrivilegeValueW(system: *const u16, name: *const u16, luid: *mut Luid) -> i32;
+        fn AdjustTokenPrivileges(
+            token: Handle,
+            disable_all: i32,
+            new_state: *const TokenPrivileges2,
+            buffer_length: u32,
+            previous_state: *mut TokenPrivileges2,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> Handle;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    fn privilege(name: &str) -> Option<Luid> {
+        let wname = super::wide(name);
+        let mut luid = Luid {
+            low_part: 0,
+            high_part: 0,
+        };
+        let ok = unsafe { LookupPrivilegeValueW(std::ptr::null(), wname.as_ptr(), &mut luid) };
+        (ok != 0).then_some(luid)
+    }
+
+    fn open_thread_token(token: &mut Handle) -> Result<(), i32> {
+        let access = TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY;
+        if unsafe { OpenThreadToken(GetCurrentThread(), access, 1, token) } != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0))
+        }
+    }
+
+    pub(super) struct Scope {
+        token: Handle,
+        /// This scope started the impersonation: RevertToSelf on drop (the
+        /// adjusted copy is discarded with it).
+        impersonating: bool,
+        /// The thread already impersonated: restore its privilege state.
+        previous: Option<TokenPrivileges2>,
+    }
+
+    impl Scope {
+        pub(super) fn enter() -> Scope {
+            let mut scope = Scope {
+                token: std::ptr::null_mut(),
+                impersonating: false,
+                previous: None,
+            };
+            let (Some(take), Some(restore)) = (
+                privilege("SeTakeOwnershipPrivilege"),
+                privilege("SeRestorePrivilege"),
+            ) else {
+                return scope;
+            };
+            let mut token: Handle = std::ptr::null_mut();
+            match open_thread_token(&mut token) {
+                Ok(()) => {}
+                Err(ERROR_NO_TOKEN) => {
+                    if unsafe { ImpersonateSelf(SECURITY_IMPERSONATION) } == 0 {
+                        return scope;
+                    }
+                    scope.impersonating = true;
+                    if open_thread_token(&mut token).is_err() {
+                        return scope; // drop reverts the impersonation
+                    }
+                }
+                // Any other failure on an impersonating thread: never
+                // replace a token we cannot inspect.
+                Err(_) => return scope,
+            }
+            scope.token = token;
+            let enable = LuidAndAttributes {
+                luid: take,
+                attributes: SE_PRIVILEGE_ENABLED,
+            };
+            let new_state = TokenPrivileges2 {
+                count: 2,
+                privileges: [
+                    enable,
+                    LuidAndAttributes {
+                        luid: restore,
+                        ..enable
+                    },
+                ],
+            };
+            let mut previous = TokenPrivileges2 {
+                count: 0,
+                ..new_state
+            };
+            let mut returned = 0u32;
+            let adjusted = unsafe {
+                AdjustTokenPrivileges(
+                    token,
+                    0,
+                    &new_state,
+                    std::mem::size_of::<TokenPrivileges2>() as u32,
+                    &mut previous,
+                    &mut returned,
+                )
+            };
+            // Success includes ERROR_NOT_ALL_ASSIGNED (privilege not held):
+            // `previous` then lists only what really changed.
+            if adjusted != 0 && !scope.impersonating {
+                scope.previous = Some(previous);
+            }
+            scope
+        }
+    }
+
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            unsafe {
+                if let Some(previous) = &self.previous {
+                    if previous.count > 0 {
+                        AdjustTokenPrivileges(
+                            self.token,
+                            0,
+                            previous,
+                            0,
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                        );
+                    }
+                }
+                if !self.token.is_null() {
+                    CloseHandle(self.token);
+                }
+                if self.impersonating {
+                    RevertToSelf();
+                }
+            }
+        }
+    }
+
+    /// The calling thread runs on its own (impersonation) token.
+    #[cfg(test)]
+    pub(super) fn thread_is_impersonating() -> bool {
+        let mut token: Handle = std::ptr::null_mut();
+        match open_thread_token(&mut token) {
+            Ok(()) => {
+                unsafe { CloseHandle(token) };
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod owner_privilege {
+    pub(super) struct Scope;
+
+    impl Scope {
+        pub(super) fn enter() -> Scope {
+            Scope
+        }
+    }
 }
 
 /// Resolve an account name to its SID + bare display name.
@@ -850,7 +1077,11 @@ impl ChState<'_, '_, '_, '_> {
             );
             return;
         }
-        match set_owner_group(path, new_owner.as_deref(), new_group.as_deref()) {
+        let applied = {
+            let _privileges = owner_privilege::Scope::enter();
+            set_owner_group(path, new_owner.as_deref(), new_group.as_deref())
+        };
+        match applied {
             Ok(()) => {
                 // decide "changed" from the actual SIDs, not the API call
                 let owner_changed =
@@ -1587,5 +1818,40 @@ mod tests {
             ("root".into(), Some(String::new()))
         );
         assert!(split_spec("a:b:c").is_none());
+    }
+
+    /// The owner-privilege scope runs the change on a thread token and
+    /// leaves nothing behind: before and after, the thread has no token of
+    /// its own (the process token was never adjusted). Holds on an
+    /// unelevated token too, where enabling is a no-op.
+    #[cfg(windows)]
+    #[test]
+    fn owner_privilege_scope_is_thread_scoped_and_reverted() {
+        assert!(!owner_privilege::thread_is_impersonating());
+        {
+            let _scope = owner_privilege::Scope::enter();
+            assert!(owner_privilege::thread_is_impersonating());
+        }
+        assert!(!owner_privilege::thread_is_impersonating());
+    }
+
+    /// A change to the caller's own account still succeeds through the
+    /// scope (the impersonated copy carries the same identity), and the
+    /// spec leaves the thread unimpersonated afterwards.
+    #[cfg(windows)]
+    #[test]
+    fn owner_change_to_self_through_privilege_scope() {
+        let sc = ScratchCtx::new("chown-self-scope");
+        std::fs::write(sc.path("f"), "x").unwrap();
+        let path = sc.path("f");
+        let Ok((Some(owner), _)) = get_owner_group(&path) else {
+            return; // no readable owner on this filesystem: nothing to pin
+        };
+        let Some(name) = lookup_sid_name(&owner).filter(|n| lookup_account(n).is_some()) else {
+            return; // the owner's name does not resolve back to an account
+        };
+        let (rc, _, err) = run(&[&name, "f"], &sc);
+        assert_eq!(rc, 0, "chown {name} f: {err}");
+        assert!(!owner_privilege::thread_is_impersonating());
     }
 }
