@@ -1,77 +1,391 @@
 //! `cygpath` — convert path names between Windows and Unix formats (#1488).
 //!
-//! `std`-only + `winux_core`, explicit `Io`/`Ctx`, zero globals.
+//! `std`-only + `winux_core`, explicit `Io`/`Ctx`, zero globals. The option
+//! grammar, the system-folder face and the diagnostics follow Cygwin
+//! `winsup/utils/cygpath.cc` (#1954).
 
 use std::ffi::OsString;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::argopt::{self, OptSpec};
 use crate::fsutil;
 use crate::gnuhelp;
-use winux_core::{win32_env_get, CmdResult, Ctx, Io};
+use winux_core::{CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
-    OptSpec { short: Some('u'), long: "unix", takes_value: false },
-    OptSpec { short: Some('w'), long: "windows", takes_value: false },
-    OptSpec { short: Some('m'), long: "mixed", takes_value: false },
-    OptSpec { short: Some('p'), long: "path", takes_value: false },
-    OptSpec { short: Some('t'), long: "type", takes_value: true },
-    OptSpec { short: Some('d'), long: "dos", takes_value: false },
-    OptSpec { short: Some('a'), long: "absolute", takes_value: false },
-    OptSpec { short: Some('i'), long: "ignore", takes_value: false },
-    OptSpec { short: Some('f'), long: "file", takes_value: true },
-    OptSpec { short: Some('o'), long: "option", takes_value: false },
-    OptSpec { short: Some('l'), long: "long-name", takes_value: false },
-    OptSpec { short: Some('s'), long: "short-name", takes_value: false },
-    OptSpec { short: Some('U'), long: "proc-cygdrive", takes_value: false },
-    OptSpec { short: Some('C'), long: "codepage", takes_value: true },
-    OptSpec { short: Some('M'), long: "mode", takes_value: false },
-    OptSpec { short: Some('A'), long: "allusers", takes_value: false },
-    OptSpec { short: Some('D'), long: "desktop", takes_value: false },
-    OptSpec { short: Some('H'), long: "homeroot", takes_value: false },
-    OptSpec { short: Some('O'), long: "mydocs", takes_value: false },
-    OptSpec { short: Some('P'), long: "smprograms", takes_value: false },
-    OptSpec { short: Some('S'), long: "sysdir", takes_value: false },
-    OptSpec { short: Some('W'), long: "windir", takes_value: false },
-    OptSpec { short: Some('F'), long: "folder", takes_value: true },
+    OptSpec {
+        short: Some('u'),
+        long: "unix",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('w'),
+        long: "windows",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('m'),
+        long: "mixed",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('p'),
+        long: "path",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('t'),
+        long: "type",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('d'),
+        long: "dos",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('a'),
+        long: "absolute",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('i'),
+        long: "ignore",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('f'),
+        long: "file",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('o'),
+        long: "option",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('l'),
+        long: "long-name",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('r'),
+        long: "root-local",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('s'),
+        long: "short-name",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('c'),
+        long: "close",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('U'),
+        long: "proc-cygdrive",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('C'),
+        long: "codepage",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('M'),
+        long: "mode",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('A'),
+        long: "allusers",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('D'),
+        long: "desktop",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('H'),
+        long: "homeroot",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('O'),
+        long: "mydocs",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('P'),
+        long: "smprograms",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('S'),
+        long: "sysdir",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('W'),
+        long: "windir",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('F'),
+        long: "folder",
+        takes_value: true,
+    },
 ];
 
-const CYGPATH_HELP: &str = "\
-Usage: cygpath [OPTION] NAME...
+/// `usage()`'s first block: all a usage error prints, and the head of
+/// `--help`.
+const USAGE: &str = concat!(
+    "Usage: cygpath (-d|-m|-u|-w|-t TYPE) [-f FILE] [OPTION]... NAME...\n",
+    "       cygpath [-c HANDLE] \n",
+    "       cygpath [-ADHOPSW] \n",
+    "       cygpath [-F ID] \n",
+    "\n",
+    "Convert Unix and Windows format paths, or output system path information\n",
+    "\n",
+    "Output type options:\n",
+    "\n",
+    "  -d, --dos             print DOS (short) form of NAMEs (C:\\PROGRA~1\\)\n",
+    "  -m, --mixed           like --windows, but with regular slashes (C:/WINNT)\n",
+    "  -M, --mode            report on mode of file (binmode or textmode)\n",
+    "  -u, --unix            (default) print Unix form of NAMEs (/cygdrive/c/winnt)\n",
+    "  -w, --windows         print Windows form of NAMEs (C:\\WINNT)\n",
+    "  -t, --type TYPE       print TYPE form: 'dos', 'mixed', 'unix', or 'windows'\n",
+    "\n",
+    "Path conversion options:\n",
+    "\n",
+    "  -a, --absolute        output absolute path\n",
+    "  -l, --long-name       print Windows long form of NAMEs (with -w, -m only,\n",
+    "                        don't mix with -r and -s)\n",
+    "  -r, --root-local      print Windows path with root-local path prefix (\\\\?\\,\n",
+    "                        with -w only, don't mix with -l and -s)\n",
+    "  -p, --path            NAME is a PATH list (i.e., '/bin:/usr/bin')\n",
+    "  -U, --proc-cygdrive   Emit /proc/cygdrive path instead of cygdrive prefix\n",
+    "                        when converting Windows path to UNIX path.\n",
+    "  -s, --short-name      print DOS (short) form of NAMEs (with -w, -m only,\n",
+    "                        don't mix with -l and -r)\n",
+    "  -C, --codepage CP     print DOS, Windows, or mixed pathname in Windows\n",
+    "                        codepage CP.  CP can be a numeric codepage identifier,\n",
+    "                        or one of the reserved words ANSI, OEM, or UTF8.\n",
+    "                        If this option is missing, cygpath defaults to the\n",
+    "                        character set defined by the current locale.\n",
+    "\n",
+    "System information:\n",
+    "\n",
+    "  -A, --allusers        use `All Users' instead of current user for -D, -O, -P\n",
+    "  -D, --desktop         output `Desktop' directory and exit\n",
+    "  -H, --homeroot        output `Profiles' directory (home root) and exit\n",
+    "  -O, --mydocs          output `My Documents' directory and exit\n",
+    "  -P, --smprograms      output Start Menu `Programs' directory and exit\n",
+    "  -S, --sysdir          output system directory and exit\n",
+    "  -W, --windir          output `Windows' directory and exit\n",
+    "  -F, --folder ID       output special folder with numeric ID and exit\n",
+);
 
-Convert path names between Windows and Unix formats.
-Default is to convert Windows paths to Unix paths.
+const HELP_TAIL: &str = concat!(
+    "\n",
+    "Other options:\n",
+    "\n",
+    "  -f, --file FILE       read FILE for input; use - to read from STDIN\n",
+    "  -o, --option          read options from FILE as well (for use with --file)\n",
+    "  -c, --close HANDLE    close HANDLE (for use in captured process)\n",
+    "  -i, --ignore          ignore missing argument\n",
+    "      --help            output usage information and exit\n",
+    "      --version         output version information and exit\n",
+    "\n",
+);
 
-  -a, --absolute          output absolute path
-  -d, --dos               print DOS short form of NAMEs
-  -f, --file=FILE         read input paths from FILE
-  -i, --ignore            ignore missing or empty arguments
-  -l, --long-name         print Windows long form
-  -m, --mixed             print Windows form, with regular slashes
-  -M, --mode              report file text/binary mode
-  -p, --path              NAME is a PATH list
-  -s, --short-name        print DOS short form
-  -t, --type=TYPE         print TYPE form: dos, mixed, unix, or windows
-  -u, --unix              print Unix form of NAME
-  -U, --proc-cygdrive     emit /proc/cygdrive paths
-  -w, --windows           print Windows form of NAME
-  -A, --allusers          use All Users for special folders
-  -D, --desktop           output Desktop directory
-  -H, --homeroot          output Profiles directory
-  -O, --mydocs            output My Documents directory
-  -P, --smprograms        output Start Menu Programs directory
-  -S, --sysdir            output system directory
-  -W, --windir            output Windows directory
-      --help              display this help and exit
-      --version           output version information and exit
-";
+const MAX_PATH: usize = 260;
+const CP_UTF8: u32 = 65001;
 
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum OutputMode {
-    Unix,
-    Windows,
-    Mixed,
+/// An early end of the run: the exit status, its diagnostic already written.
+struct Exit(u32);
+
+/// One `do_options` result. Option lines read through `-o` start from a
+/// fresh value.
+#[derive(Default)]
+struct Options {
+    path: bool,
+    unix: bool,
+    windows: bool,
+    mixed: bool,
+    mode: bool,
+    absolute: bool,
+    short_name: bool,
+    long_name: bool,
+    root_local: bool,
+    ignore: bool,
+    all_users: bool,
+    proc_cygdrive: bool,
+    from_file_options: bool,
+    codepage: u32,
+    /// The last of `-D -H -O -P -S -W -F`.
+    folder: Option<char>,
+    folder_id: String,
+    file: Option<String>,
+}
+
+/// `usage(stderr, 1)`; `-i` silences it and turns the status into 0.
+fn usage(io: &mut Io, ignore: bool) -> Exit {
+    if ignore {
+        return Exit(0);
+    }
+    let _ = writeln!(
+        io.stderr,
+        "{USAGE}Try `cygpath --help' for more information."
+    );
+    Exit(1)
+}
+
+/// `-C`: a reserved word or a decimal codepage identifier.
+fn parse_codepage(value: &str) -> Option<u32> {
+    if value.eq_ignore_ascii_case("ANSI") {
+        return Some(win32::ansi_codepage());
+    }
+    if value.eq_ignore_ascii_case("OEM") {
+        return Some(win32::oem_codepage());
+    }
+    if value.eq_ignore_ascii_case("UTF8") || value.eq_ignore_ascii_case("UTF-8") {
+        return Some(CP_UTF8);
+    }
+    if value.is_empty() {
+        return Some(0);
+    }
+    value.trim_start().parse::<u32>().ok()
+}
+
+/// `-F`'s `sscanf("%i")`: decimal, `0x` hex or leading-0 octal, not negative.
+fn parse_folder_id(value: &str) -> Option<i32> {
+    let body = value.trim_start();
+    let body = body.strip_prefix('+').unwrap_or(body);
+    let (radix, digits) =
+        if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+            (16, hex)
+        } else if body.len() > 1 && body.starts_with('0') {
+            (8, &body[1..])
+        } else {
+            (10, body)
+        };
+    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    i32::from_str_radix(digits, radix).ok()
+}
+
+/// `do_options`: apply the options in argv order, then the cross checks.
+/// `inherited` is the `-o` state when the options come from a file line.
+fn build_options(
+    parsed: &argopt::Parsed,
+    from_file: bool,
+    inherited: bool,
+    io: &mut Io,
+) -> Result<Options, Exit> {
+    let mut o = Options {
+        from_file_options: from_file && inherited,
+        ..Options::default()
+    };
+    for event in &parsed.events {
+        let value = event.value.as_deref().unwrap_or("");
+        match event.key.as_str() {
+            "absolute" => o.absolute = true,
+            "close" => {
+                let digits = value.trim_start();
+                let digits = digits
+                    .strip_prefix("0x")
+                    .or_else(|| digits.strip_prefix("0X"))
+                    .unwrap_or(digits);
+                let end = digits
+                    .find(|c: char| !c.is_ascii_hexdigit())
+                    .unwrap_or(digits.len());
+                win32::close_handle(usize::from_str_radix(&digits[..end], 16).unwrap_or(0));
+            }
+            "dos" => {
+                o.windows = true;
+                o.short_name = true;
+            }
+            "file" => {
+                if from_file {
+                    return Err(usage(io, o.ignore));
+                }
+                o.file = Some(value.to_string());
+            }
+            "mode" => o.mode = true,
+            "option" => {
+                if from_file {
+                    return Err(usage(io, o.ignore));
+                }
+                o.from_file_options = true;
+            }
+            "path" => o.path = true,
+            "unix" => o.unix = true,
+            "windows" => o.windows = true,
+            "mixed" => {
+                o.windows = true;
+                o.mixed = true;
+            }
+            "long-name" => o.long_name = true,
+            "short-name" => o.short_name = true,
+            "root-local" => o.root_local = true,
+            "type" => {
+                let kind = value.strip_prefix('=').unwrap_or(value);
+                match kind.to_ascii_lowercase().as_str() {
+                    "dos" => {
+                        o.windows = true;
+                        o.short_name = true;
+                    }
+                    "mixed" => {
+                        o.windows = true;
+                        o.mixed = true;
+                    }
+                    "unix" => o.unix = true,
+                    "windows" => o.windows = true,
+                    _ => return Err(usage(io, o.ignore)),
+                }
+            }
+            "allusers" => o.all_users = true,
+            "proc-cygdrive" => o.proc_cygdrive = true,
+            "codepage" => match parse_codepage(value) {
+                Some(cp) => o.codepage = cp,
+                None => return Err(usage(io, o.ignore)),
+            },
+            "desktop" => o.folder = Some('D'),
+            "homeroot" => o.folder = Some('H'),
+            "mydocs" => o.folder = Some('O'),
+            "smprograms" => o.folder = Some('P'),
+            "sysdir" => o.folder = Some('S'),
+            "windir" => o.folder = Some('W'),
+            "folder" => {
+                o.folder = Some('F');
+                o.folder_id = value.to_string();
+            }
+            "ignore" => o.ignore = true,
+            _ => {}
+        }
+    }
+
+    // `-u` is the default, except on a command line that carries `-o`.
+    if !o.unix && !o.windows && !o.mode && (from_file || !o.from_file_options) {
+        o.unix = true;
+    }
+    let kinds = u32::from(o.unix) + u32::from(o.windows) + u32::from(o.mode);
+    let allowed = 1 + u32::from(!from_file && o.from_file_options);
+    let forms = u32::from(o.long_name) + u32::from(o.short_name) + u32::from(o.root_local);
+    if kinds > allowed
+        || (!from_file && o.from_file_options && o.file.is_none())
+        || forms > 1
+        || (forms > 0 && !o.windows)
+        || (o.root_local && o.mixed)
+    {
+        return Err(usage(io, o.ignore));
+    }
+    Ok(o)
 }
 
 fn is_drive_letter(b: u8) -> bool {
@@ -109,6 +423,8 @@ fn make_absolute_windows(path: &str, ctx: &Ctx) -> String {
     joined.to_string_lossy().into_owned()
 }
 
+/// A `/`-rooted spelling is already absolute: `-a` never joins it onto the
+/// cwd, whichever way the conversion goes.
 fn make_absolute_posix(path: &str, ctx: &Ctx) -> String {
     if path.is_empty() || path.starts_with('/') {
         return path.to_string();
@@ -118,15 +434,48 @@ fn make_absolute_posix(path: &str, ctx: &Ctx) -> String {
 
 #[cfg(windows)]
 mod win32 {
-    use std::ffi::OsStr;
+    use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn GetSystemDirectoryW(lpBuffer: *mut u16, uSize: u32) -> u32;
-        fn GetWindowsDirectoryW(lpBuffer: *mut u16, uSize: u32) -> u32;
-        fn GetShortPathNameW(lpszLongPath: *const u16, lpszShortPath: *mut u16, cchBuffer: u32) -> u32;
-        fn GetLongPathNameW(lpszShortPath: *const u16, lpszLongPath: *mut u16, cchBuffer: u32) -> u32;
+        fn GetSystemDirectoryW(buf: *mut u16, size: u32) -> u32;
+        fn GetSystemWindowsDirectoryW(buf: *mut u16, size: u32) -> u32;
+        fn GetShortPathNameW(long: *const u16, short: *mut u16, size: u32) -> u32;
+        fn GetLongPathNameW(short: *const u16, long: *mut u16, size: u32) -> u32;
+        fn GetACP() -> u32;
+        fn GetOEMCP() -> u32;
+        fn WideCharToMultiByte(
+            codepage: u32,
+            flags: u32,
+            wide: *const u16,
+            wide_len: i32,
+            out: *mut u8,
+            out_len: i32,
+            default_char: *const u8,
+            used_default: *mut i32,
+        ) -> i32;
+        fn CloseHandle(h: *mut c_void) -> i32;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetSpecialFolderLocation(
+            owner: *mut c_void,
+            folder: i32,
+            id_list: *mut *mut c_void,
+        ) -> i32;
+        fn SHGetPathFromIDListW(id_list: *const c_void, path: *mut u16) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoTaskMemFree(p: *mut c_void);
+    }
+
+    #[link(name = "userenv")]
+    extern "system" {
+        fn GetProfilesDirectoryW(dir: *mut u16, size: *mut u32) -> i32;
     }
 
     fn to_wide(s: &str) -> Vec<u16> {
@@ -134,73 +483,134 @@ mod win32 {
     }
 
     fn from_wide(buf: &[u16]) -> String {
-        std::ffi::OsString::from_wide(buf)
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        std::ffi::OsString::from_wide(&buf[..end])
             .to_string_lossy()
             .into_owned()
     }
 
-    pub fn windows_directory(system: bool) -> String {
-        let mut buf = vec![0u16; 260];
-        let mut written = unsafe {
-            if system {
-                GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32)
-            } else {
-                GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32)
-            }
-        };
-        if written == 0 {
+    pub fn system_directory() -> String {
+        let mut buf = [0u16; super::MAX_PATH];
+        let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
+        from_wide(&buf[..(n as usize).min(buf.len())])
+    }
+
+    pub fn windows_directory() -> String {
+        let mut buf = [0u16; super::MAX_PATH];
+        let n = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
+        from_wide(&buf[..(n as usize).min(buf.len())])
+    }
+
+    pub fn profiles_directory() -> String {
+        let mut buf = [0u16; super::MAX_PATH];
+        let mut len = buf.len() as u32;
+        if unsafe { GetProfilesDirectoryW(buf.as_mut_ptr(), &mut len) } == 0 {
             return String::new();
         }
-        if written as usize >= buf.len() {
-            buf.resize(written as usize + 1, 0);
-            written = unsafe {
-                if system {
-                    GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32)
-                } else {
-                    GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32)
-                }
-            };
+        from_wide(&buf)
+    }
+
+    /// The folder behind a CSIDL; empty when the shell has no path for it.
+    pub fn special_folder(id: i32) -> String {
+        let mut list: *mut c_void = std::ptr::null_mut();
+        let mut buf = [0u16; super::MAX_PATH];
+        unsafe {
+            if SHGetSpecialFolderLocation(std::ptr::null_mut(), id, &mut list) != 0 {
+                return String::new();
+            }
+            let ok = SHGetPathFromIDListW(list, buf.as_mut_ptr());
+            CoTaskMemFree(list);
+            if ok == 0 {
+                return String::new();
+            }
         }
-        from_wide(&buf[..written as usize])
+        from_wide(&buf)
+    }
+
+    fn path_form(
+        path: &str,
+        call: unsafe extern "system" fn(*const u16, *mut u16, u32) -> u32,
+    ) -> String {
+        let w = to_wide(path);
+        let needed = unsafe { call(w.as_ptr(), std::ptr::null_mut(), 0) };
+        if needed == 0 {
+            return path.to_string();
+        }
+        let mut out = vec![0u16; needed as usize];
+        let written = unsafe { call(w.as_ptr(), out.as_mut_ptr(), needed) };
+        if written == 0 {
+            return path.to_string();
+        }
+        from_wide(&out[..(written as usize).min(out.len())])
     }
 
     pub fn short_path_name(path: &str) -> String {
-        let w = to_wide(path);
-        let needed = unsafe { GetShortPathNameW(w.as_ptr(), std::ptr::null_mut(), 0) };
-        if needed == 0 {
-            return path.to_string();
-        }
-        let mut out = vec![0u16; needed as usize];
-        let written = unsafe { GetShortPathNameW(w.as_ptr(), out.as_mut_ptr(), needed) };
-        if written == 0 {
-            return path.to_string();
-        }
-        from_wide(&out[..written as usize])
+        path_form(path, GetShortPathNameW)
     }
 
     pub fn long_path_name(path: &str) -> String {
-        let w = to_wide(path);
-        let needed = unsafe { GetLongPathNameW(w.as_ptr(), std::ptr::null_mut(), 0) };
-        if needed == 0 {
-            return path.to_string();
+        path_form(path, GetLongPathNameW)
+    }
+
+    pub fn ansi_codepage() -> u32 {
+        unsafe { GetACP() }
+    }
+
+    pub fn oem_codepage() -> u32 {
+        unsafe { GetOEMCP() }
+    }
+
+    /// `text` in `codepage`; empty when Windows rejects the codepage.
+    pub fn encode(text: &str, codepage: u32) -> Vec<u8> {
+        let w: Vec<u16> = text.encode_utf16().collect();
+        if w.is_empty() {
+            return Vec::new();
         }
-        let mut out = vec![0u16; needed as usize];
-        let written = unsafe { GetLongPathNameW(w.as_ptr(), out.as_mut_ptr(), needed) };
-        if written == 0 {
-            return path.to_string();
+        let call = |out: *mut u8, len: i32| unsafe {
+            WideCharToMultiByte(
+                codepage,
+                0,
+                w.as_ptr(),
+                w.len() as i32,
+                out,
+                len,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+            )
+        };
+        let needed = call(std::ptr::null_mut(), 0);
+        if needed <= 0 {
+            return Vec::new();
         }
-        from_wide(&out[..written as usize])
+        let mut out = vec![0u8; needed as usize];
+        let written = call(out.as_mut_ptr(), needed);
+        out.truncate(written.max(0) as usize);
+        out
+    }
+
+    pub fn close_handle(handle: usize) {
+        unsafe {
+            CloseHandle(handle as *mut c_void);
+        }
     }
 }
 
 #[cfg(not(windows))]
 mod win32 {
-    pub fn windows_directory(system: bool) -> String {
-        if system {
-            r"C:\Windows\System32".to_string()
-        } else {
-            r"C:\Windows".to_string()
-        }
+    pub fn system_directory() -> String {
+        r"C:\Windows\System32".to_string()
+    }
+
+    pub fn windows_directory() -> String {
+        r"C:\Windows".to_string()
+    }
+
+    pub fn profiles_directory() -> String {
+        r"C:\Users".to_string()
+    }
+
+    pub fn special_folder(_id: i32) -> String {
+        String::new()
     }
 
     pub fn short_path_name(path: &str) -> String {
@@ -210,6 +620,20 @@ mod win32 {
     pub fn long_path_name(path: &str) -> String {
         path.to_string()
     }
+
+    pub fn ansi_codepage() -> u32 {
+        1252
+    }
+
+    pub fn oem_codepage() -> u32 {
+        437
+    }
+
+    pub fn encode(text: &str, _codepage: u32) -> Vec<u8> {
+        text.as_bytes().to_vec()
+    }
+
+    pub fn close_handle(_handle: usize) {}
 }
 
 fn windows_to_unix(path: &str, proc_cygdrive: bool, ctx: &Ctx) -> String {
@@ -232,9 +656,23 @@ fn windows_to_unix(path: &str, proc_cygdrive: bool, ctx: &Ctx) -> String {
     path
 }
 
-fn unix_to_windows(path: &str, mixed: bool, ctx: &Ctx) -> String {
+/// `/proc/cygdrive/c[/...]` names the drive itself (`C:\...`).
+fn proc_cygdrive_to_windows(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/proc/cygdrive/")?;
+    let b = rest.as_bytes();
+    if b.is_empty() || !is_drive_letter(b[0]) || (b.len() > 1 && b[1] != b'/') {
+        return None;
+    }
+    let drive = (b[0] as char).to_ascii_uppercase();
+    let tail = rest.get(2..).unwrap_or("");
+    Some(format!("{drive}:\\{tail}"))
+}
+
+fn unix_to_windows(path: &str, ctx: &Ctx) -> String {
     let mut path = path.to_string();
-    if path.starts_with('/') {
+    if let Some(drive_form) = proc_cygdrive_to_windows(&path) {
+        path = drive_form;
+    } else if path.starts_with('/') {
         let folded = winux_core::path::prepare_operand(ctx.env, &path);
         if has_windows_drive(&folded) {
             path = folded;
@@ -265,133 +703,268 @@ fn unix_to_windows(path: &str, mixed: bool, ctx: &Ctx) -> String {
         path = format!("{drive}:{tail}");
     }
 
-    if mixed {
-        path.replace('\\', "/")
+    path.replace('/', "\\")
+}
+
+/// `-r`: the `\\?\` (or `\\?\UNC\`) spelling.
+fn root_local_name(path: &str) -> String {
+    if path.starts_with(r"\\?\") {
+        path.to_string()
+    } else if path.starts_with(r"\\") {
+        format!(r"\\?\UNC{}", &path[1..])
     } else {
-        path.replace('/', "\\")
+        format!(r"\\?\{path}")
     }
 }
 
-fn convert_one(
-    raw: &str,
-    mode: OutputMode,
-    absolute: bool,
-    proc_cygdrive: bool,
-    short_name: bool,
-    long_name: bool,
-    ctx: &Ctx,
-) -> String {
-    let mut path = if absolute {
-        if mode == OutputMode::Unix {
-            make_absolute_windows(raw, ctx)
-        } else {
-            make_absolute_posix(raw, ctx)
-        }
+/// Without `-r`, a `\\?\` prefix is dropped when the plain spelling still
+/// fits `MAX_PATH`.
+fn drop_needless_root_local(path: String) -> String {
+    let b = path.as_bytes();
+    if !path.starts_with(r"\\?\") {
+        return path;
+    }
+    if b.get(5) == Some(&b':') && path.len() < MAX_PATH + 4 {
+        return path[4..].to_string();
+    }
+    if b[4..].starts_with(br"UNC\") && path.len() < MAX_PATH + 6 {
+        return format!(r"\{}", &path[7..]);
+    }
+    path
+}
+
+/// The NAME as `-a` asks for it, before either conversion.
+fn source_name(raw: &str, o: &Options, ctx: &Ctx) -> String {
+    if o.absolute {
+        make_absolute_posix(raw, ctx)
     } else {
         raw.to_string()
-    };
-
-    if mode != OutputMode::Unix {
-        path = unix_to_windows(&path, false, ctx);
-        if short_name {
-            path = win32::short_path_name(&path);
-        }
-        if long_name {
-            path = win32::long_path_name(&path);
-        }
-        return if mode == OutputMode::Mixed {
-            path.replace('\\', "/")
-        } else {
-            path.replace('/', "\\")
-        };
     }
+}
 
-    if short_name {
+/// One name toward Windows form, still with backslashes.
+fn to_windows_form(raw: &str, o: &Options, ctx: &Ctx) -> String {
+    let mut path = unix_to_windows(&source_name(raw, o, ctx), ctx);
+    if o.short_name {
         path = win32::short_path_name(&path);
     }
-    if long_name {
+    if o.long_name {
         path = win32::long_path_name(&path);
     }
-    windows_to_unix(&path, proc_cygdrive, ctx)
+    path
 }
 
-fn convert_path_list(
-    value: &str,
-    mode: OutputMode,
-    absolute: bool,
-    proc_cygdrive: bool,
-    short_name: bool,
-    long_name: bool,
-    ctx: &Ctx,
-) -> String {
-    let in_sep = if mode == OutputMode::Unix { ';' } else { ':' };
-    let out_sep = if mode == OutputMode::Unix { ':' } else { ';' };
-    let parts: Vec<String> = value
-        .split(in_sep)
-        .map(|part| {
-            if part.is_empty() {
-                String::new()
-            } else {
-                convert_one(
-                    part,
-                    mode,
-                    absolute,
-                    proc_cygdrive,
-                    short_name,
-                    long_name,
-                    ctx,
-                )
+fn to_unix_form(raw: &str, o: &Options, ctx: &Ctx) -> String {
+    windows_to_unix(&source_name(raw, o, ctx), o.proc_cygdrive, ctx)
+}
+
+/// The converted text of one NAME (`do_pathconv`).
+fn convert(name: &str, o: &Options, ctx: &Ctx) -> String {
+    if o.path {
+        let in_sep = if o.unix { ';' } else { ':' };
+        let out_sep = if o.unix { ":" } else { ";" };
+        let parts: Vec<String> = name
+            .split(in_sep)
+            .map(|part| {
+                if part.is_empty() {
+                    String::new()
+                } else if o.unix {
+                    to_unix_form(part, o, ctx)
+                } else {
+                    to_windows_form(part, o, ctx)
+                }
+            })
+            .collect();
+        let joined = parts.join(out_sep);
+        return if o.mixed && !o.unix {
+            joined.replace('\\', "/")
+        } else {
+            joined
+        };
+    }
+    if o.unix {
+        return to_unix_form(name, o, ctx);
+    }
+    let mut path = to_windows_form(name, o, ctx);
+    path = if o.root_local {
+        root_local_name(&path)
+    } else {
+        drop_needless_root_local(path)
+    };
+    if o.mixed {
+        path = path.replace('\\', "/");
+    }
+    path
+}
+
+fn print_line(io: &mut Io, text: &str, codepage: u32) -> std::io::Result<()> {
+    if codepage == 0 || codepage == CP_UTF8 {
+        io.stdout.write_all(text.as_bytes())?;
+    } else {
+        io.stdout.write_all(&win32::encode(text, codepage))?;
+    }
+    io.stdout.write_all(b"\n")
+}
+
+/// System folders are not necessarily case-correct; take the on-disk case
+/// for the Unix spelling, and nothing else the filesystem may say.
+fn correct_case(path: String) -> String {
+    let Ok(real) = std::fs::canonicalize(&path) else {
+        return path;
+    };
+    let real = remove_extended_prefix(&real.to_string_lossy());
+    if real.to_lowercase() == path.to_lowercase() {
+        real
+    } else {
+        path
+    }
+}
+
+/// `do_sysfolders`.
+fn system_folder(option: char, o: &Options, io: &mut Io, ctx: &Ctx) -> Result<(), Exit> {
+    // CSIDL values, current user / All Users.
+    let pick = |user: i32, common: i32| if o.all_users { common } else { user };
+    let path = match option {
+        'D' => win32::special_folder(pick(0x10, 0x19)),
+        'P' => win32::special_folder(pick(0x02, 0x17)),
+        'O' => win32::special_folder(pick(0x05, 0x2e)),
+        'F' => match parse_folder_id(&o.folder_id) {
+            Some(id) => win32::special_folder(id),
+            None => {
+                let _ = writeln!(
+                    io.stderr,
+                    "cygpath: syntax error in special folder ID {}",
+                    o.folder_id
+                );
+                return Err(Exit(1));
             }
-        })
-        .collect();
-    parts.join(&out_sep.to_string())
-}
-
-fn env_str(ctx: &Ctx, name: &str) -> String {
-    win32_env_get(ctx.env, name)
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
-fn append_rel(base: &str, tail: &str) -> String {
-    if base.is_empty() {
-        return String::new();
+        },
+        'H' => win32::profiles_directory(),
+        'S' => win32::system_directory(),
+        _ => win32::windows_directory(),
+    };
+    if path.is_empty() {
+        let _ = writeln!(io.stderr, "cygpath: failed to retrieve special folder path");
+        return Ok(());
     }
-    Path::new(base).join(tail).to_string_lossy().into_owned()
+    let (text, codepage) = if !o.windows {
+        (
+            windows_to_unix(&correct_case(path), o.proc_cygdrive, ctx),
+            0,
+        )
+    } else {
+        let mut text = if o.short_name {
+            win32::short_path_name(&path)
+        } else {
+            path
+        };
+        if o.mixed {
+            text = text.replace('\\', "/");
+        }
+        (text, o.codepage)
+    };
+    print_line(io, &text, codepage).map_err(|_| Exit(1))
 }
 
-fn selected_special_paths(p: &argopt::Parsed, ctx: &Ctx) -> Vec<String> {
-    let all_users = p.has("allusers");
-    let userprofile = env_str(ctx, "USERPROFILE");
-    let public_dir = env_str(ctx, "PUBLIC");
-    let appdata = env_str(ctx, "APPDATA");
-    let programdata = env_str(ctx, "ProgramData");
-
-    let mut paths = Vec::new();
-    if p.has("desktop") {
-        let base = if all_users { &public_dir } else { &userprofile };
-        paths.push(append_rel(base, "Desktop"));
+/// `action`: one set of options applied to its operands.
+fn action(
+    o: &Options,
+    folder: Option<char>,
+    names: &[String],
+    io: &mut Io,
+    ctx: &Ctx,
+) -> Result<(), Exit> {
+    if let Some(option) = folder {
+        if !names.is_empty() {
+            return Err(usage(io, o.ignore));
+        }
+        return system_folder(option, o, io, ctx);
     }
-    if p.has("homeroot") && !userprofile.is_empty() {
-        if let Some(parent) = Path::new(&userprofile).parent() {
-            paths.push(parent.to_string_lossy().into_owned());
+    if names.is_empty() {
+        return Err(usage(io, o.ignore));
+    }
+    for name in names {
+        if o.mode {
+            // The mode is a property of the mount, and every mount here is
+            // binary.
+            if name.is_empty() {
+                let _ = writeln!(io.stderr, "cygpath: file '' - No such file or directory");
+            } else {
+                writeln!(io.stdout, "{name}: binary").map_err(|_| Exit(1))?;
+            }
+            continue;
+        }
+        if name.is_empty() {
+            if o.ignore {
+                continue;
+            }
+            let _ = writeln!(io.stderr, "cygpath: can't convert empty path");
+            return Err(Exit(1));
+        }
+        let codepage = if o.unix { 0 } else { o.codepage };
+        print_line(io, &convert(name, o, ctx), codepage).map_err(|_| Exit(1))?;
+    }
+    Ok(())
+}
+
+fn operands(parsed: &argopt::Parsed) -> Vec<String> {
+    parsed
+        .positionals
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn run(parsed: &argopt::Parsed, io: &mut Io, ctx: &Ctx) -> Result<(), Exit> {
+    let mut options = build_options(parsed, false, false, io)?;
+    let names = operands(parsed);
+    let Some(file) = options.file.clone() else {
+        return action(&options, options.folder, &names, io, ctx);
+    };
+    if !names.is_empty() {
+        return Err(usage(io, options.ignore));
+    }
+
+    let data = if file == "-" {
+        let mut raw = Vec::new();
+        io.stdin.read_to_end(&mut raw).map(|_| raw)
+    } else {
+        fsutil::read_operand_all(ctx, &file)
+    };
+    let data = match data {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) => {
+            let _ = writeln!(io.stderr, "cygpath: {}", fsutil::reason(&e));
+            return Err(Exit(1));
+        }
+    };
+
+    let from_file_options = options.from_file_options;
+    // Cygwin reads the list in text mode, so CRLF ends a line just as LF
+    // does; `lines` has the same rule.
+    for line in data.lines() {
+        if from_file_options && line.starts_with('-') {
+            let mut argv: Vec<OsString> = Vec::new();
+            match line.split_once(|c: char| c.is_ascii_whitespace()) {
+                Some((option, rest)) => {
+                    argv.push(option.into());
+                    let rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+                    if !rest.is_empty() {
+                        argv.push(rest.into());
+                    }
+                }
+                None => argv.push(line.into()),
+            }
+            let parsed = argopt::parse("cygpath", &argv, OPTS, io, ctx, 1).map_err(Exit)?;
+            options = build_options(&parsed, true, true, io)?;
+            let names = operands(&parsed);
+            action(&options, options.folder, &names, io, ctx)?;
+        } else {
+            // A plain line keeps the current options but is always a name.
+            action(&options, None, &[line.to_string()], io, ctx)?;
         }
     }
-    if p.has("mydocs") {
-        paths.push(append_rel(&userprofile, "Documents"));
-    }
-    if p.has("smprograms") {
-        let base = if all_users { &programdata } else { &appdata };
-        paths.push(append_rel(base, r"Microsoft\Windows\Start Menu\Programs"));
-    }
-    if p.has("sysdir") {
-        paths.push(win32::windows_directory(true));
-    }
-    if p.has("windir") {
-        paths.push(win32::windows_directory(false));
-    }
-    paths.retain(|s| !s.is_empty());
-    paths
+    Ok(())
 }
 
 pub fn cygpath_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
@@ -400,151 +973,21 @@ pub fn cygpath_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Err(rc) => return Ok(rc),
     };
     if p.has(argopt::HELP) {
-        write!(io.stdout, "{CYGPATH_HELP}")?;
+        write!(io.stdout, "{USAGE}{HELP_TAIL}")?;
         return Ok(0);
     }
     if p.has(argopt::VERSION) {
-        write!(io.stdout, "{}", gnuhelp::coreutils_version("cygpath", "WinuxCmd"))?;
+        write!(
+            io.stdout,
+            "{}",
+            gnuhelp::coreutils_version("cygpath", "WinuxCmd")
+        )?;
         return Ok(0);
     }
-
-    if p.has("option") {
-        writeln!(
-            io.stderr,
-            "cygpath: option 'option' is accepted for compatibility but not implemented yet"
-        )?;
-        return Ok(1);
+    match run(&p, io, ctx) {
+        Ok(()) => Ok(0),
+        Err(Exit(status)) => Ok(status),
     }
-    if p.has("folder") {
-        writeln!(
-            io.stderr,
-            "cygpath: option 'folder' is accepted for compatibility but not implemented yet"
-        )?;
-        return Ok(1);
-    }
-
-    let mut mode = OutputMode::Unix;
-    let mut mode_count = 0usize;
-    let mut short_name = p.has("dos") || p.has("short-name");
-    if p.has("unix") {
-        mode = OutputMode::Unix;
-        mode_count += 1;
-    }
-    if p.has("windows") {
-        mode = OutputMode::Windows;
-        mode_count += 1;
-    }
-    if p.has("mixed") {
-        mode = OutputMode::Mixed;
-        mode_count += 1;
-    }
-    if let Some(t) = p.value_of("type") {
-        let tl = t.to_ascii_lowercase();
-        match tl.as_str() {
-            "unix" => mode = OutputMode::Unix,
-            "windows" => mode = OutputMode::Windows,
-            "mixed" => mode = OutputMode::Mixed,
-            "dos" => {
-                mode = OutputMode::Windows;
-                short_name = true;
-            }
-            _ => {
-                writeln!(
-                    io.stderr,
-                    "cygpath: invalid type '{tl}'; expected dos, mixed, unix, or windows"
-                )?;
-                return Ok(1);
-            }
-        }
-        mode_count += 1;
-    }
-    if mode_count > 1 {
-        writeln!(
-            io.stderr,
-            "cygpath: only one output type may be specified (-u, -w, -m, or -t)"
-        )?;
-        return Ok(1);
-    }
-    if p.has("dos") {
-        mode = OutputMode::Windows;
-    }
-
-    let absolute = p.has("absolute");
-    let ignore = p.has("ignore");
-    let is_path = p.has("path");
-    let proc_cygdrive = p.has("proc-cygdrive");
-    let long_name = p.has("long-name");
-    let report_mode = p.has("mode");
-
-    let mut paths = selected_special_paths(&p, ctx);
-    if let Some(file) = p.value_of("file") {
-        let data = if file == "-" {
-            let mut raw = Vec::new();
-            io.stdin.read_to_end(&mut raw)?;
-            String::from_utf8_lossy(&raw).into_owned()
-        } else {
-            match fsutil::read_operand_all(ctx, file) {
-                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                Err(_) => {
-                    writeln!(io.stderr, "cygpath: cannot open '{file}' for reading")?;
-                    return Ok(1);
-                }
-            }
-        };
-        for line in data.lines() {
-            paths.push(line.to_string());
-        }
-    }
-
-    if p.positionals.is_empty() && paths.is_empty() {
-        if ignore {
-            return Ok(0);
-        }
-        writeln!(io.stderr, "cygpath: missing operand")?;
-        return Ok(1);
-    }
-
-    for pos in &p.positionals {
-        paths.push(pos.to_string_lossy().into_owned());
-    }
-
-    for path in &paths {
-        if path.is_empty() {
-            if ignore {
-                continue;
-            }
-            writeln!(io.stderr, "cygpath: can't convert empty path")?;
-            return Ok(1);
-        }
-        if report_mode {
-            writeln!(io.stdout, "binmode")?;
-            continue;
-        }
-        let out = if is_path {
-            convert_path_list(
-                path,
-                mode,
-                absolute,
-                proc_cygdrive,
-                short_name,
-                long_name,
-                ctx,
-            )
-        } else {
-            convert_one(
-                path,
-                mode,
-                absolute,
-                proc_cygdrive,
-                short_name,
-                long_name,
-                ctx,
-            )
-        };
-        writeln!(io.stdout, "{out}")?;
-    }
-
-    Ok(0)
 }
 
 #[cfg(test)]
@@ -552,26 +995,187 @@ mod tests {
     use super::*;
     use winux_core::test_support::{os, MemIo, ScratchCtx};
 
+    fn run_in(sb: &ScratchCtx, args: &[&str], stdin: &str) -> (u32, String, String) {
+        let ctx = sb.ctx();
+        let mut h = MemIo::new(stdin);
+        let rc = cygpath_cmd(&os(args), &mut h.split(), &ctx).unwrap();
+        (rc, h.out(), h.err())
+    }
+
+    fn cyg(args: &[&str]) -> (u32, String, String) {
+        run_in(&ScratchCtx::new("cygpath"), args, "")
+    }
+
+    fn ok(args: &[&str]) -> String {
+        let (rc, out, err) = cyg(args);
+        assert_eq!(rc, 0, "{args:?}: {err}");
+        out
+    }
+
+    fn assert_usage(args: &[&str]) {
+        let (rc, out, err) = cyg(args);
+        assert_eq!(rc, 1, "{args:?}");
+        assert!(out.is_empty(), "{args:?}: {out}");
+        assert!(
+            err.starts_with("Usage: cygpath (-d|-m|-u|-w|-t TYPE)"),
+            "{err}"
+        );
+        assert!(err.ends_with("Try `cygpath --help' for more information.\n"));
+    }
+
     #[test]
     fn cygpath_unix_windows_mixed() {
-        let sb = ScratchCtx::new("cygpath");
+        assert_eq!(
+            ok(&["-u", r"C:\Users\Alice\file.txt"]),
+            "/c/Users/Alice/file.txt\n"
+        );
+        assert_eq!(
+            ok(&["-w", "/c/Users/Alice/file.txt"]),
+            "C:\\Users\\Alice\\file.txt\n"
+        );
+        assert_eq!(ok(&["-m", "/cygdrive/d/work/a.txt"]), "D:/work/a.txt\n");
+        assert_eq!(ok(&["-w", "-m", "/c/x"]), "C:/x\n");
+        assert_eq!(ok(&["-t", "=Mixed", r"C:\x"]), "C:/x\n");
+    }
+
+    #[test]
+    fn exclusive_output_types_and_forms() {
+        for args in [
+            &["-u", "-w", "x"][..],
+            &["-u", "-d", "x"],
+            &["-M", "-u", "x"],
+            &["-M", "-w", "x"],
+            &["-u", "-s", "x"],
+            &["-u", "-l", "x"],
+            &["-s", "x"],
+            &["-M", "-s", "x"],
+            &["-w", "-l", "-s", "x"],
+            &["-d", "-l", "x"],
+            &["-r", "x"],
+            &["-r", "-m", "x"],
+            &["-w", "-r", "-l", "x"],
+            &["-t", "bogus", "x"],
+            &["-C", "12x", "-w", "x"],
+            &["-o", "-w", "x"],
+            &[],
+        ] {
+            assert_usage(args);
+        }
+        // -i silences the usage error and succeeds.
+        assert_eq!(cyg(&["-i"]), (0, String::new(), String::new()));
+        assert_eq!(
+            cyg(&["-i", "-u", "-w", "x"]),
+            (0, String::new(), String::new())
+        );
+    }
+
+    #[test]
+    fn mode_reports_path_and_mode() {
+        assert_eq!(ok(&["-M", r"C:\A", "b"]), "C:\\A: binary\nb: binary\n");
+        let (rc, out, err) = cyg(&["-M", ""]);
+        assert_eq!((rc, out.as_str()), (0, ""));
+        assert_eq!(err, "cygpath: file '' - No such file or directory\n");
+    }
+
+    #[test]
+    fn absolute_posix_input_is_not_rejoined() {
+        assert_eq!(ok(&["-a", "/usr/bin"]), "/usr/bin\n");
+        assert_eq!(ok(&["-a", "-u", "/opt/x"]), "/opt/x\n");
+    }
+
+    #[test]
+    fn proc_cygdrive_restores_the_drive() {
+        assert_eq!(ok(&["-w", "/proc/cygdrive/c/x"]), "C:\\x\n");
+        assert_eq!(ok(&["-w", "/proc/cygdrive/c"]), "C:\\\n");
+        assert_eq!(ok(&["-m", "/proc/cygdrive/d/a/b"]), "D:/a/b\n");
+    }
+
+    #[test]
+    fn root_local_prefix() {
+        assert_eq!(ok(&["-r", "-w", r"C:\x"]), "\\\\?\\C:\\x\n");
+        assert_eq!(
+            ok(&["--root-local", "-w", r"\\srv\share\x"]),
+            "\\\\?\\UNC\\srv\\share\\x\n"
+        );
+        assert_eq!(ok(&["-w", r"\\?\C:\x"]), "C:\\x\n");
+        assert_eq!(ok(&["-w", r"\\?\UNC\srv\s"]), "\\\\srv\\s\n");
+    }
+
+    #[test]
+    fn system_folders_take_the_last_option_and_no_operands() {
+        assert_eq!(ok(&["-W", "-S", "-w"]), ok(&["-S", "-w"]));
+        assert_eq!(ok(&["-S", "-W", "-w"]), ok(&["-W", "-w"]));
+        // 0x24 is CSIDL_WINDOWS, 36 the same number.
+        assert_eq!(
+            ok(&["-F", "0x24", "-w"]).to_lowercase(),
+            ok(&["-W", "-w"]).to_lowercase()
+        );
+        assert_eq!(ok(&["-F", "36", "-w"]), ok(&["-F", "044", "-w"]));
+        assert!(ok(&["-A", "-O", "-w"]).to_lowercase().contains("public"));
+        assert!(!ok(&["-H", "-w"]).is_empty());
+        assert!(ok(&["-d", "-W"]).contains('\\'));
+        assert_usage(&["-W", "extra"]);
+
+        let (rc, _, err) = cyg(&["-F", "zz"]);
+        assert_eq!(rc, 1);
+        assert_eq!(err, "cygpath: syntax error in special folder ID zz\n");
+        let (rc, out, err) = cyg(&["-F", "999"]);
+        assert_eq!((rc, out.as_str()), (0, ""));
+        assert_eq!(err, "cygpath: failed to retrieve special folder path\n");
+    }
+
+    #[test]
+    fn codepage_selects_the_output_encoding() {
+        let sb = ScratchCtx::new("cygpath-cp");
         let ctx = sb.ctx();
         let mut h = MemIo::new("");
-        let mut io = h.split();
-        let rc = cygpath_cmd(&os(&["-u", r"C:\Users\Alice\file.txt"]), &mut io, &ctx).unwrap();
-        assert_eq!(rc, 0);
-        assert_eq!(h.out(), "/c/Users/Alice/file.txt\n");
+        let args = os(&["-C", "1252", "-w", "/c/caf\u{e9}"]);
+        assert_eq!(cygpath_cmd(&args, &mut h.split(), &ctx).unwrap(), 0);
+        assert_eq!(h.output, b"C:\\caf\xe9\n");
+        assert_eq!(ok(&["-C", "utf8", "-w", "/c/x"]), "C:\\x\n");
+        assert_eq!(ok(&["-C", "OEM", "-w", "/c/x"]), "C:\\x\n");
+    }
 
-        let mut h2 = MemIo::new("");
-        let mut io2 = h2.split();
-        let rc2 = cygpath_cmd(&os(&["-w", "/c/Users/Alice/file.txt"]), &mut io2, &ctx).unwrap();
-        assert_eq!(rc2, 0);
-        assert_eq!(h2.out(), "C:\\Users\\Alice\\file.txt\n");
+    #[test]
+    fn file_input_rules() {
+        let sb = ScratchCtx::new("cygpath-file");
+        std::fs::write(sb.path("list"), "C:\\A\r\nD:\\B\r\n").unwrap();
+        assert_eq!(run_in(&sb, &["-f", "list"], "").1, "/c/A\n/d/B\n");
+        assert_eq!(run_in(&sb, &["-f", "-"], "C:\\A\n").1, "/c/A\n");
 
-        let mut h3 = MemIo::new("");
-        let mut io3 = h3.split();
-        let rc3 = cygpath_cmd(&os(&["-m", "/cygdrive/d/work/a.txt"]), &mut io3, &ctx).unwrap();
-        assert_eq!(rc3, 0);
-        assert_eq!(h3.out(), "D:/work/a.txt\n");
+        let (rc, _, err) = run_in(&sb, &["-f", "list", "extra"], "");
+        assert_eq!(rc, 1);
+        assert!(err.starts_with("Usage: cygpath"));
+
+        let (rc, _, err) = run_in(&sb, &["-f", "missing"], "");
+        assert_eq!(rc, 1);
+        assert_eq!(err, "cygpath: No such file or directory\n");
+    }
+
+    #[test]
+    fn option_lines_apply_until_replaced() {
+        let sb = ScratchCtx::new("cygpath-opts");
+        std::fs::write(
+            sb.path("o"),
+            "C:\\x\n-w /c/x\n-u C:\\y\nfoo\n-m /d/z\nbar\n",
+        )
+        .unwrap();
+        let (rc, out, err) = run_in(&sb, &["-o", "-f", "o"], "");
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(out, "C:\\x\nC:\\x\n/c/y\nfoo\nD:/z\nbar\n");
+
+        // Without -o the same line is a name.
+        let (_, out, _) = run_in(&sb, &["-f", "-"], "-w /c/x\n");
+        assert_eq!(out, "-w /c/x\n");
+
+        // An option line with no operand is a usage error.
+        let (rc, _, err) = run_in(&sb, &["-o", "-f", "-"], "-w\n");
+        assert_eq!(rc, 1);
+        assert!(err.starts_with("Usage: cygpath"));
+    }
+
+    #[test]
+    fn closing_a_null_handle_is_harmless() {
+        assert_eq!(ok(&["-c", "0", "x"]), "x\n");
     }
 }
