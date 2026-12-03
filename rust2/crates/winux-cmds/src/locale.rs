@@ -40,7 +40,7 @@
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io;
 
 use winux_core::{tr, CmdResult, Ctx, Io};
 
@@ -1108,6 +1108,13 @@ fn print_item(
     io: &mut Io,
 ) -> io::Result<()> {
     let val = item_value(item.name, values);
+    // The tables carry glibc's categories.def type; the value model must
+    // render the same shape.
+    debug_assert!(
+        item.kind == val.kind,
+        "{} renders as another type",
+        item.name
+    );
     if !keyword_mode {
         return writeln!(io.stdout, "{}", val.text);
     }
