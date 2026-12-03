@@ -64,26 +64,106 @@ use crate::childproc::{self, ChildResolve};
 use crate::{fs_win, fsutil, glob, gnuhelp, modemap};
 
 const OPTS: &[OptSpec] = &[
-    OptSpec { short: Some('b'), long: "", takes_value: false },
-    OptSpec { short: None, long: "backup", takes_value: true },
-    OptSpec { short: Some('c'), long: "", takes_value: false },
-    OptSpec { short: Some('C'), long: "compare", takes_value: false },
-    OptSpec { short: Some('d'), long: "directory", takes_value: false },
-    OptSpec { short: Some('D'), long: "", takes_value: false },
-    OptSpec { short: Some('g'), long: "group", takes_value: true },
-    OptSpec { short: Some('m'), long: "mode", takes_value: true },
-    OptSpec { short: Some('o'), long: "owner", takes_value: true },
-    OptSpec { short: Some('p'), long: "preserve-timestamps", takes_value: false },
-    OptSpec { short: Some('s'), long: "strip", takes_value: false },
-    OptSpec { short: None, long: "debug", takes_value: false },
-    OptSpec { short: None, long: "strip-program", takes_value: true },
-    OptSpec { short: Some('S'), long: "suffix", takes_value: true },
-    OptSpec { short: Some('t'), long: "target-directory", takes_value: true },
-    OptSpec { short: Some('T'), long: "no-target-directory", takes_value: false },
-    OptSpec { short: Some('v'), long: "verbose", takes_value: false },
-    OptSpec { short: None, long: "preserve-context", takes_value: false },
-    OptSpec { short: Some('Z'), long: "", takes_value: false },
-    OptSpec { short: None, long: "context", takes_value: true },
+    OptSpec {
+        short: Some('b'),
+        long: "",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "backup",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('c'),
+        long: "",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('C'),
+        long: "compare",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('d'),
+        long: "directory",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('D'),
+        long: "",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('g'),
+        long: "group",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('m'),
+        long: "mode",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('o'),
+        long: "owner",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('p'),
+        long: "preserve-timestamps",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('s'),
+        long: "strip",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "debug",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "strip-program",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('S'),
+        long: "suffix",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('t'),
+        long: "target-directory",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('T'),
+        long: "no-target-directory",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('v'),
+        long: "verbose",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "preserve-context",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('Z'),
+        long: "",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "context",
+        takes_value: true,
+    },
 ];
 
 const HELP: &str = "\
@@ -129,8 +209,7 @@ locations you choose.
 /// | S_IXOTH`, used for files and directories when `-m` is absent.
 const DEFAULT_MODE: u32 = 0o755;
 
-const CONTEXT_WARNING: &str =
-    "warning: ignoring --context; it requires an SELinux-enabled kernel";
+const CONTEXT_WARNING: &str = "warning: ignoring --context; it requires an SELinux-enabled kernel";
 const PRESERVE_CONTEXT_WARNING: &str =
     "WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled";
 
@@ -473,7 +552,7 @@ fn account_resolves(name: &str) -> bool {
     }
     #[cfg(windows)]
     {
-        return crate::chown::lookup_account(name).is_some();
+        crate::chown::lookup_account(name).is_some()
     }
     #[cfg(not(windows))]
     {
@@ -705,6 +784,9 @@ fn same_name(ctx: &Ctx, a: &str, b: &str) -> bool {
 /// POSIX unlink of a non-directory: the file's own read-only attribute
 /// does not protect its name (GNU `unlinkat` needs only directory write
 /// access), so a read-only destination is made writable and retried.
+// set_readonly(false) clears FILE_ATTRIBUTE_READONLY on Windows; the
+// Unix "world-writable" concern of the lint does not apply.
+#[allow(clippy::permissions_set_readonly_false)]
 fn unlink_dest(path: &Path) -> std::io::Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -780,7 +862,12 @@ fn copy_one(st: &Settings, io: &mut Io, ctx: &Ctx, from: &str, to: &str) -> bool
             // distinct hard links of the source; the same entry is not.
             let distinct_links = dm.links > 1 && !same_name(ctx, from, to);
             if same_id(sm, dm) && !dst_link.is_symlink && !distinct_links {
-                let _ = writeln!(io.stderr, "install: {} and {} are the same file", q(from), q(to));
+                let _ = writeln!(
+                    io.stderr,
+                    "install: {} and {} are the same file",
+                    q(from),
+                    q(to)
+                );
                 return false;
             }
         }
@@ -799,7 +886,12 @@ fn copy_one(st: &Settings, io: &mut Io, ctx: &Ctx, from: &str, to: &str) -> bool
                 let _ = unlink_dest(&resolved_backup);
             }
             if let Err(e) = fs::rename(&resolved_dest, &resolved_backup) {
-                let _ = writeln!(io.stderr, "install: cannot backup {}: {}", q(to), fsutil::reason(&e));
+                let _ = writeln!(
+                    io.stderr,
+                    "install: cannot backup {}: {}",
+                    q(to),
+                    fsutil::reason(&e)
+                );
                 return false;
             }
             backup_name = Some(backup_path);
@@ -812,7 +904,12 @@ fn copy_one(st: &Settings, io: &mut Io, ctx: &Ctx, from: &str, to: &str) -> bool
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => {
-                    let _ = writeln!(io.stderr, "install: cannot remove {}: {}", q(to), fsutil::reason(&e));
+                    let _ = writeln!(
+                        io.stderr,
+                        "install: cannot remove {}: {}",
+                        q(to),
+                        fsutil::reason(&e)
+                    );
                     return false;
                 }
             }
@@ -873,12 +970,22 @@ fn copy_one(st: &Settings, io: &mut Io, ctx: &Ctx, from: &str, to: &str) -> bool
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => {
-                let _ = writeln!(io.stderr, "install: error reading {}: {}", q(from), fsutil::reason(&e));
+                let _ = writeln!(
+                    io.stderr,
+                    "install: error reading {}: {}",
+                    q(from),
+                    fsutil::reason(&e)
+                );
                 return false;
             }
         };
         if let Err(e) = out.write_all(&buf[..n]) {
-            let _ = writeln!(io.stderr, "install: error writing {}: {}", q(to), fsutil::reason(&e));
+            let _ = writeln!(
+                io.stderr,
+                "install: error writing {}: {}",
+                q(to),
+                fsutil::reason(&e)
+            );
             return false;
         }
     }
@@ -952,7 +1059,11 @@ fn install_file_in_file(st: &Settings, io: &mut Io, ctx: &Ctx, from: &str, to: &
     }
     if copied && st.preserve_timestamps {
         if let Err(reason) = preserve_timestamps(ctx, from, to) {
-            let _ = writeln!(io.stderr, "install: cannot set timestamps for {}: {reason}", q(to));
+            let _ = writeln!(
+                io.stderr,
+                "install: cannot set timestamps for {}: {reason}",
+                q(to)
+            );
             return false;
         }
     }
@@ -1065,14 +1176,19 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let strip_program = parsed.value_of("strip-program").map(str::to_string);
 
     if dir_arg && strip {
-        return die(io, "the strip option may not be used when installing a directory");
+        return die(
+            io,
+            "the strip option may not be used when installing a directory",
+        );
     }
     if dir_arg && target_directory.is_some() {
-        return die(io, "target directory not allowed when installing a directory");
+        return die(
+            io,
+            "target directory not allowed when installing a directory",
+        );
     }
 
-    let make_backups =
-        parsed.has("b") || !pre.backup_values.is_empty() || parsed.has("suffix");
+    let make_backups = parsed.has("b") || !pre.backup_values.is_empty() || parsed.has("suffix");
     let backup = if make_backups {
         match xget_version(ctx, pre.backup_values.last().map(String::as_str)) {
             Ok(b) => b,
@@ -1103,7 +1219,11 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
-    let min_files = if dir_arg || target_directory.is_some() { 1 } else { 2 };
+    let min_files = if dir_arg || target_directory.is_some() {
+        1
+    } else {
+        2
+    };
     if files.len() < min_files {
         if files.is_empty() {
             return die_usage(io, "missing file operand");
@@ -1133,7 +1253,10 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             Ok(_) => return die(io, &format!("failed to access {}: Not a directory", q(t))),
             Err(e) if create_leading && e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                return die(io, &format!("failed to access {}: {}", q(t), fsutil::reason(&e)));
+                return die(
+                    io,
+                    &format!("failed to access {}: {}", q(t), fsutil::reason(&e)),
+                );
             }
         }
         target = Some(t.clone());
@@ -1180,7 +1303,10 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         );
     }
     if compare && strip {
-        return die_usage(io, "options --compare (-C) and --strip are mutually exclusive");
+        return die_usage(
+            io,
+            "options --compare (-C) and --strip are mutually exclusive",
+        );
     }
     let mut compare_effective = compare;
     if compare && mode & !0o777 != 0 {
@@ -1199,10 +1325,16 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return die(io, &format!("invalid group {}", quote(&group)));
     }
     if !group.is_empty() {
-        let _ = writeln!(io.stderr, "install: warning: --group is not supported on Windows");
+        let _ = writeln!(
+            io.stderr,
+            "install: warning: --group is not supported on Windows"
+        );
     }
     if !owner.is_empty() {
-        let _ = writeln!(io.stderr, "install: warning: --owner is not supported on Windows");
+        let _ = writeln!(
+            io.stderr,
+            "install: warning: --owner is not supported on Windows"
+        );
     }
 
     if dir_arg {
@@ -1271,7 +1403,11 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             match fs::metadata(fsutil::resolve(ctx, &target)) {
                 Ok(m) if m.is_dir() => target_ready = true,
                 Ok(_) => {
-                    let _ = writeln!(io.stderr, "install: cannot access {}: Not a directory", q(&target));
+                    let _ = writeln!(
+                        io.stderr,
+                        "install: cannot access {}: Not a directory",
+                        q(&target)
+                    );
                     failure = true;
                     continue;
                 }
@@ -1588,7 +1724,11 @@ mod tests {
         bad.env.set("VERSION_CONTROL", "bogus");
         fs::write(bad.path("s"), b"new").unwrap();
         fs::write(bad.path("d"), b"old").unwrap();
-        for args in [&["-b", "s", "d"][..], &["-S", ".bak", "s", "d"], &["--backup", "s", "d"]] {
+        for args in [
+            &["-b", "s", "d"][..],
+            &["-S", ".bak", "s", "d"],
+            &["--backup", "s", "d"],
+        ] {
             let (rc, _, err) = run_in(&bad, args, "");
             assert_eq!(rc, 1, "{args:?}");
             assert!(
@@ -1660,7 +1800,10 @@ mod tests {
         let (rc, _out, err) = run_in(&sc, &["-m", "0444", "/dev/stdin", "ro.txt"], "from stdin\n");
         assert_eq!(rc, 0, "err={err}");
         assert_eq!(fs::read(sc.path("ro.txt")).unwrap(), b"from stdin\n");
-        assert!(fs::metadata(sc.path("ro.txt")).unwrap().permissions().readonly());
+        assert!(fs::metadata(sc.path("ro.txt"))
+            .unwrap()
+            .permissions()
+            .readonly());
     }
 
     #[test]
