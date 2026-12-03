@@ -1,19 +1,46 @@
-# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+# id	mode	setup	env	stdin	args... (@EMPTY@ = empty arg)
 # Oracle: GNU cpio 2.15 (/usr/bin/cpio on WSL), LC_ALL=C. Gate table for the
-# rust2 cpio port (#1958, gap issue #1959).
+# rust2 cpio port (#1958) and its compat lane (#1959).
 #
 # The gate's stdin column carries one literal token (no newlines), and a case
 # setup snippet runs under plain sh on every side (it cannot invoke the side's
-# own exe), so the archive-producing steps themselves are what each row runs.
-# Rows whose stdout is the raw archive image are `note` (GNU's default format
-# is `bin`, this port's is `newc`; see #1959 item 1).
+# own exe), so crafted archives are printf'd in the setup. Rows whose stdout
+# is an archive of a real file are `note`: GNU stores the file's inode,
+# device and owner, the Windows port stores 0 (documented subset); archives
+# with no members (the trailer padded to the block size) are byte-identical.
+# cp26 uses -n: without it GNU prints owner names, Windows has no passwd db.
 cp01-pass-quiet	strict	printf 'hello\n' > a.txt; mkdir pdst		a.txt	-p	--quiet	pdst
 cp02-pass-d	strict	printf 'hello\n' > a.txt		a.txt	-p	--quiet	-d	pdst
-cp03-help	win					--help
-cp04-no-mode	note					
-cp05-missing-input	note					nosuch	-o	--quiet
-cp06-create-newc-stdout	note	printf 'hello\n' > a.txt		a.txt	-o	--quiet
+cp03-help	strict				--help
+cp04-no-mode	strict			
+cp05-missing-input	strict			nosuch	-o	--quiet
+cp06-create-newc-stdout	note	printf 'hello\n' > a.txt		a.txt	-o	--quiet	-H	newc
 cp07-create-crc-stdout	note	printf 'hello\n' > a.txt		a.txt	-o	-H	crc	--quiet
-cp08-pass-verbose	note	printf 'hello\n' > a.txt; mkdir pdst		a.txt	-p	-v	pdst
-cp09-list-garbage	note	printf 'garbage-not-cpio' > bad.bin			-t	bad.bin
-cp10-version	note					--version
+cp08-pass-verbose	strict	printf 'hello\n' > a.txt; mkdir pdst		a.txt	-p	-v	pdst
+cp09-list-garbage	strict	printf 'garbage-not-cpio' > bad.bin			-t	bad.bin
+cp10-version	strict				--version
+cp11-mode-twice	strict				-o	-i
+cp12-format-twice	strict				-o	-H	newc	-H	odc
+cp13-c-then-H	strict				-o	-c	-H	newc
+cp14-pass-format	strict				-p	-H	newc	pdst
+cp15-pass-no-dest	strict				-p
+cp16-out-operand	strict				-o	extra
+cp17-list-create	strict				-t	-o
+cp18-list-empty-input	strict				-t
+cp19-default-bin-trailer	strict				-o	--quiet
+cp20-newc-trailer	strict				-o	--quiet	-H	newc
+cp21-c-odc-trailer	strict				-o	--quiet	-c
+cp22-crc-trailer	strict				-o	--quiet	-H	crc
+cp23-blocksize-then-B	strict				-o	--quiet	--block-size=2	-B
+cp24-B-then-blocksize	strict				-o	--quiet	-B	--block-size=2
+cp25-io-size	strict				-o	--quiet	-C	1000
+cp26-tvn-devices	strict	printf '07070100000000000021A40000000000000000000000013880614000000000000000000000000000000001000000030000000500000000cdev\000\00007070100000000000061800000000000000000000000013880614000000000000000000000000000000008000000110000000500000000bdev\000\00007070100000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000B00000000TRAILER!!!\000\000\000\000' > dev.cpio			-tvn	--quiet	-F	dev.cpio
+cp27-pattern	strict	printf '07070100000000000081A40000000000000000000000010000000000000000000000000000000000000000000000000000000600000000a.txt\00007070100000000000081A40000000000000000000000010000000000000000000000000000000000000000000000000000000600000000b.txt\00007070100000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000B00000000TRAILER!!!\000\000\000\000' > two.cpio			-t	--quiet	-F	two.cpio	a*
+cp28-nonmatching	strict	printf '07070100000000000081A40000000000000000000000010000000000000000000000000000000000000000000000000000000600000000a.txt\00007070100000000000081A40000000000000000000000010000000000000000000000000000000000000000000000000000000600000000b.txt\00007070100000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000B00000000TRAILER!!!\000\000\000\000' > two.cpio			-t	-f	--quiet	-F	two.cpio	a*
+cp29-null-list	strict	printf '07070100000000000081A40000000000000000000000010000000000000000000000000000000000000000000000000000000600000000a.txt\00007070100000000000081A40000000000000000000000010000000000000000000000000000000000000000000000000000000600000000b.txt\00007070100000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000B00000000TRAILER!!!\000\000\000\000' > two.cpio			-t	-0	--quiet	-F	two.cpio
+cp30-to-stdout-swap	strict	printf '07070100000000000081A40000000000000000000000010000000000000008000000000000000000000000000000000000000200000000s\000abcdefgh07070100000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000B00000000TRAILER!!!\000\000\000\000' > sw.cpio			-i	--to-stdout	-b	--quiet	-F	sw.cpio
+cp31-argp-invalid	strict				-q
+cp32-usage	strict				--usage
+cp33-meaningless-reset	strict				-i	-a
+cp34-in-order-operands	strict	printf '07070100000000000081A40000000000000000000000010000000000000000000000000000000000000000000000000000000600000000a.txt\00007070100000000000081A40000000000000000000000010000000000000000000000000000000000000000000000000000000600000000b.txt\00007070100000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000B00000000TRAILER!!!\000\000\000\000' > two.cpio			-t	--quiet	-F	two.cpio	b.txt	-v
+cp35-pass-not-created	strict	printf 'hello\n' > a.txt; mkdir pdst; cp a.txt pdst/a.txt		a.txt	-p	--quiet	pdst
