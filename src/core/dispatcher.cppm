@@ -968,6 +968,14 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
       name == "false" || name == "expr") {
     behavior.help_version_only_when_sole_argument = true;
   }
+  // [vim xxd] #1950: the wired rust2 body owns xxd's whole argv (every
+  // token is an operand, command_context.cppm), so only the sole
+  // --help/--version keep the WinuxCmd-branded answer; `xxd --help FILE`
+  // and -v reach the library, which answers like xxd (usage exit 1, the
+  // version line).
+  if (name == "xxd") {
+    behavior.help_version_only_when_sole_argument = true;
+  }
 
   // These commands own structured help output and translate it themselves.
   // Let their handlers receive --help instead of the generic metadata path.

@@ -199,6 +199,7 @@ TEST(xxd, include_stdin_emits_values_without_implicit_identifier) {
   EXPECT_EQ_TEXT(r.stdout_text, "  0x68, 0x69\n");
 }
 
+// #1950: vim xxd prints -i -u values as "%s0X%02X" (upper-case prefix too).
 TEST(xxd, include_preserves_uppercase_and_custom_columns) {
   TempDir tmp;
   tmp.write_bytes("input.bin", {'\xAB', '\xCD', '\xEF'});
@@ -212,8 +213,8 @@ TEST(xxd, include_preserves_uppercase_and_custom_columns) {
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_EQ_TEXT(r.stdout_text,
                  "unsigned char input_bin[] = {\n"
-                 "  0xAB, 0xCD,\n"
-                 "  0xEF\n"
+                 "  0XAB, 0XCD,\n"
+                 "  0XEF\n"
                  "};\n"
                  "unsigned int input_bin_len = 3;\n");
 }
@@ -290,3 +291,82 @@ TEST(xxd, xxd_native_glob_expands_input_operand_issue1374) {
   EXPECT_TRUE(r.stdout_text.find("only") != std::string::npos);
 }
 
+// #1950: the wired body owns xxd's argv. Options the 1.x table never
+// declared (-b, -e, -a) and xxd's value spellings (-s -5, -c 0x8) must
+// reach it instead of dying in the generic parser.
+TEST(xxd, xxd_bits_and_little_endian_reach_the_library_issue1950) {
+  TempDir tmp;
+  tmp.write("input.txt", "abcd");
+
+  Pipeline bits;
+  bits.set_cwd(tmp.wpath());
+  bits.add(L"xxd.exe", {L"-b", L"-c", L"4", L"input.txt"});
+  auto rb = bits.run();
+  EXPECT_EQ(rb.exit_code, 0);
+  EXPECT_EQ_TEXT(rb.stdout_text,
+                 "00000000: 01100001 01100010 01100011 01100100  abcd\n");
+
+  Pipeline little;
+  little.set_cwd(tmp.wpath());
+  little.add(L"xxd.exe", {L"-e", L"input.txt"});
+  auto rl = little.run();
+  EXPECT_EQ(rl.exit_code, 0);
+  EXPECT_EQ_TEXT(rl.stdout_text,
+                 "00000000: 64636261                             abcd\n");
+}
+
+TEST(xxd, xxd_seek_forms_set_the_address_issue1950) {
+  TempDir tmp;
+  tmp.write("input.txt", "abcdefghijklmnopqrstuvwxyz0123456789");
+
+  Pipeline from_end;
+  from_end.set_cwd(tmp.wpath());
+  from_end.add(L"xxd.exe", {L"-s", L"-5", L"input.txt"});
+  auto re = from_end.run();
+  EXPECT_EQ(re.exit_code, 0);
+  EXPECT_EQ_TEXT(re.stdout_text,
+                 "0000001f: 3536 3738 39                             56789\n");
+
+  Pipeline hex;
+  hex.set_cwd(tmp.wpath());
+  hex.add(L"xxd.exe",
+          {L"-s", L"0x10", L"-c", L"0x4", L"-l", L"4", L"input.txt"});
+  auto rh = hex.run();
+  EXPECT_EQ(rh.exit_code, 0);
+  EXPECT_EQ_TEXT(rh.stdout_text, "00000010: 7172 7374  qrst\n");
+}
+
+// The bridge streams stdin whenever the library reads it: an argv made of
+// options only (no input operand) still dumps the piped bytes.
+TEST(xxd, xxd_option_only_argv_reads_stdin_issue1950) {
+  Pipeline p;
+  p.set_stdin("ab");
+  p.add(L"xxd.exe", {L"-p"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "6162\n");
+}
+
+TEST(xxd, xxd_open_failure_is_status_2_issue1950) {
+  TempDir tmp;
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"xxd.exe", {L"nope"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 2);
+  EXPECT_EQ(r.stdout_text, "");
+}
+
+// The second operand is the output file in the dump modes too.
+TEST(xxd, xxd_second_operand_is_the_output_file_issue1950) {
+  TempDir tmp;
+  tmp.write("input.txt", "ab");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"xxd.exe", {L"-p", L"input.txt", L"out.hex"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text, "");
+  EXPECT_EQ(tmp.read("out.hex"), "6162\n");
+}

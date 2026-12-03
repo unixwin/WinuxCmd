@@ -168,6 +168,17 @@ export auto option_policy_for_command(std::string_view command)
   if (command == "sed") {
     policy.all_args_are_positionals = true;
   }
+  // [vim xxd] xxd.c's option loop is not getopt either: the first two
+  // characters name an option (-ps, --autoskip, -capitalize), a value
+  // option whose attached text spells its long name takes the NEXT token
+  // (--cols=5 FILE reads FILE as the count), values are strtol(.., 0)
+  // numbers (-c 0x10, -s +5, -s -5, -o -1) and scanning stops at the first
+  // operand. The wired rust2 body (xxd.rs, #1950) owns that grammar and its
+  // usage exit, so no token is consumed or rejected here; the sole
+  // --help/--version keep the branded interception (dispatcher.cppm).
+  if (command == "xxd") {
+    policy.all_args_are_positionals = true;
+  }
   // [GNU] echo.c also never calls getopt (its hand-rolled scan consumes
   // only leading [-neE]-only tokens and treats everything else — "-0",
   // "-x", "--upper", "--repeat", a non-sole "--help" — as data). The
