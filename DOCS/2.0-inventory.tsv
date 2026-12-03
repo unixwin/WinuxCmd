@@ -6,7 +6,7 @@ base64	184	win32-console	errno	none	audited:clean	unit+differential:5	2	wired	ru
 basename	176	win32-console	none	none	audited:clean	unit+differential:4	1	wired	rust2-wired	rust2	#1488 (wave1 wired; GATE-REPORT.md)
 basenc	550	win32-console	errno	none	audited:notes	unit+differential:5	2	c++-only	deferred(#1488)	c++-1.x	#1488 (wave2)
 cal	425	win32-console	none	none	audited:deviates	unit+differential:10	2	c++-only	deferred(#1488)	c++-1.x	#1488 (wave2)
-cat	655	mixed(crt-stdio+iostream+win32-console+win32-direct)	locale/setmode,errno	none	audited:clean	unit+differential:4	3	c++-only	deferred(#1488)	c++-1.x	#1488 (wave3)
+cat	655	mixed(crt-stdio+iostream+win32-console+win32-direct)	locale/setmode,errno	none	audited:clean	unit+differential:4	3	wired	rust2-wired	rust2	#1488; #1882 (port + wire c669927c)
 chattr	203	win32-console	none	none	audited:notes	unit	2	c++-only	deferred(#1488)	c++-1.x	#1488 (wave2)
 chcon	204	win32-console	thread_local,static-mutable	none	audited:notes	unit	3	rust-ready	deferred(#1488)	rust2-ready	#1488 (wave3 gate green; wiring pending)
 chgrp	679	win32-console	none	none	audited:deviates	unit	2	rust-ready	deferred(#1488)	rust2-ready	#1488; message-face tr! prerequisite
@@ -156,7 +156,7 @@ tzset	134	win32-console	none	none	audited:deviates	unit	2	c++-only	deferred(#148
 u2d	151	mixed(iostream+win32-console)	none	none	no-oracle(doc-audited)	unit	4	c++-only	deferred(#1488)	c++-1.x	#1488 (wave4)
 uname	224	win32-console	none	none	audited:notes	unit	2	wired	rust2-wired	rust2	#1488 (wave2a wired; GATE-REPORT.md)
 unexpand	523	mixed(iostream+win32-console)	none	none	audited:notes	unit+differential:1	3	wired	rust2-wired	rust2	#1488 (wave3b wired; GATE-REPORT.md)
-uniq	596	mixed(crt-stdio+iostream)	locale/setmode	none	audited:clean	unit+differential:2	3	c++-only	deferred(#1488)	c++-1.x	#1488 (wave3)
+uniq	596	mixed(crt-stdio+iostream)	locale/setmode	none	audited:clean	unit+differential:2	3	wired	rust2-wired	rust2	#1488; #1877 (port + wire 6a6fcc26); #1878 (8f767d0f; stdin via the streaming entry)
 unix2dos	140	mixed(iostream+win32-console)	none	none	no-oracle(doc-audited)	unit	4	c++-only	deferred(#1488)	c++-1.x	#1488 (wave4)
 unlink	142	win32-console	none	none	audited:notes	unit+differential:1	2	wired	rust2-wired	rust2	#1488 (wave2a wired; GATE-REPORT.md)
 updatedb	347	mixed(win32-console+win32-direct)	none	none	audited:deviates	unit+differential:1	4	c++-only	deferred(#1488)	c++-1.x	#1488 (wave4)

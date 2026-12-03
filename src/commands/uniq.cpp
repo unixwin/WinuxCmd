@@ -57,22 +57,11 @@ REGISTER_COMMAND(
     "sort(1), grep(1)", "WinuxCmd", "Copyright © 2026 WinuxCmd", UNIQ_OPTIONS) {
   // #1488 mechanical replacement: semantics live in rust2
   // (rust2/crates/winux-cmds/src/uniq.rs, uniq_cmd).
-  // Stdin is read when no file operand is given (ignoring obsolete +NUM
-  // operands) or when the first file operand is "-".
-  bool has_input_file = false;
-  bool input_is_dash = false;
-  for (std::string_view arg : ctx.positionals) {
-    if (arg.size() > 1 && arg[0] == '+' &&
-        std::ranges::all_of(arg.substr(1),
-                            [](char c) { return c >= '0' && c <= '9'; })) {
-      continue;
-    }
-    has_input_file = true;
-    input_is_dash = (arg == "-");
-    break;
-  }
-  if (!has_input_file || input_is_dash) {
-    return winux::rust2::run_command_with_stdin("uniq", ctx.raw_args);
-  }
-  return winux::rust2::run_command("uniq", ctx.raw_args);
+  // The streaming entry pulls fd 0 only when uniq.rs itself reads INPUT
+  // "-" (no input operand, or a literal "-"), so the library's own operand
+  // grammar decides - including #1878: after "--" a +NUM operand is a
+  // file, never the obsolete skip-chars form. A C++-side predicate over
+  // ctx.positionals cannot see "--" and slurped stdin for `uniq -- +3`,
+  // blocking an interactive console on a read GNU never makes.
+  return winux::rust2::run_command_with_stdin_streaming("uniq", ctx.raw_args);
 }

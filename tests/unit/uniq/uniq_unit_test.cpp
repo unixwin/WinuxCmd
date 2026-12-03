@@ -553,3 +553,121 @@ TEST(uniq, uniq_obsolete_num_above_uint64_clamps_issue1523) {
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_EQ_TEXT(r.stdout_text, "a b\n");
 }
+
+// ---------------------------------------------------------------------------
+// Issue #1878: after "--", a leading +NUM operand is a FILE NAME.
+// GNU uniq.c recognizes the obsolete +NUM skip-chars form only while getopt
+// still returns the token as an operand-option (case 1); "--" ends that, so
+//   $ uniq -- +3 file      (GNU coreutils 9.4, LC_ALL=C)
+//   uniq: +3: No such file or directory     rc=1
+// while +NUM before "--" keeps meaning skip-chars and -NUM is unchanged.
+// The library rule landed with #2009 (rust2 uniq.rs); these pins hold it at
+// the product boundary, where the wired handler must not pre-judge stdin
+// with its own operand scan (it streams fd 0 on demand instead).
+// ---------------------------------------------------------------------------
+TEST(uniq, issue1878_plus_num_after_double_dash_is_a_filename) {
+  TempDir tmp;
+  tmp.write("file", "aXX\nbXX\nbXX\ncXX\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"uniq.exe", {L"--", L"+3", L"file"});
+  auto r = p.run();
+
+  // INPUT is "+3" and OUTPUT is "file": the missing INPUT is reported
+  // before OUTPUT is opened, so the existing file keeps its bytes.
+  EXPECT_EXIT_CODE(r, 1);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_CONTAINS(r.stderr_text, "uniq: +3: No such file or directory");
+  EXPECT_EQ_TEXT(tmp.read("file"), "aXX\nbXX\nbXX\ncXX\n");
+}
+
+TEST(uniq, issue1878_plus_num_after_double_dash_alone_is_not_stdin) {
+  // `uniq -- +0` names the file "+0"; it is never the skip-chars form, so
+  // the stdin bytes are not the input.
+  TempDir tmp;
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.set_stdin("abc\nabc\nxyz\n");
+  p.add(L"uniq.exe", {L"--", L"+0"});
+  auto r = p.run();
+
+  EXPECT_EXIT_CODE(r, 1);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_CONTAINS(r.stderr_text, "uniq: +0: No such file or directory");
+}
+
+TEST(uniq, issue1878_plus_num_after_double_dash_reads_the_file) {
+  // When a file named +3 exists, the operand is read as input.
+  TempDir tmp;
+  tmp.write("+3", "A\nA\nB\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.set_stdin("stdin\nstdin\n");
+  p.add(L"uniq.exe", {L"--", L"+3"});
+  auto r = p.run();
+
+  EXPECT_EXIT_CODE(r, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "A\nB\n");
+}
+
+TEST(uniq, issue1878_plus_num_before_double_dash_still_skips_chars) {
+  TempDir tmp;
+  tmp.write("file", "aXX\nbXX\nbXX\ncXX\n");
+
+  // `uniq +3 file`: skip 3 chars -> four empty keys collapse to one.
+  Pipeline p1;
+  p1.set_cwd(tmp.wpath());
+  p1.add(L"uniq.exe", {L"+3", L"file"});
+  auto r1 = p1.run();
+  EXPECT_EXIT_CODE(r1, 0);
+  EXPECT_EQ_TEXT(r1.stdout_text, "aXX\n");
+
+  // An option-position +NUM keeps working when "--" follows it.
+  Pipeline p2;
+  p2.set_cwd(tmp.wpath());
+  p2.add(L"uniq.exe", {L"+2", L"--", L"file"});
+  auto r2 = p2.run();
+  EXPECT_EXIT_CODE(r2, 0);
+  EXPECT_EQ_TEXT(r2.stdout_text, "aXX\n");
+
+  // No input operand at all: +NUM is skip-chars and stdin is the input.
+  Pipeline p3;
+  p3.set_cwd(tmp.wpath());
+  p3.set_stdin("aXX\nbXX\n");
+  p3.add(L"uniq.exe", {L"+1"});
+  auto r3 = p3.run();
+  EXPECT_EXIT_CODE(r3, 0);
+  EXPECT_EQ_TEXT(r3.stdout_text, "aXX\n");
+}
+
+TEST(uniq, issue1878_minus_num_still_skips_fields) {
+  TempDir tmp;
+  tmp.write("file", "aXX\nbXX\nbXX\ncXX\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"uniq.exe", {L"-3", L"file"});
+  auto r = p.run();
+
+  EXPECT_EXIT_CODE(r, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "aXX\n");
+}
+
+TEST(uniq, issue1878_double_dash_keeps_output_operand) {
+  // `uniq +2 -- in out`: the +NUM option must not shift the operands, so
+  // `out` is still the OUTPUT file and stdout stays empty.
+  TempDir tmp;
+  tmp.write("in", "aZZ\naYY\nbZZ\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"uniq.exe", {L"+2", L"--", L"in", L"out"});
+  auto r = p.run();
+
+  EXPECT_EXIT_CODE(r, 0);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_EQ_TEXT(tmp.read("out"), "aZZ\naYY\nbZZ\n");
+}
