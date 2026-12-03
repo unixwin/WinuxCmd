@@ -15,6 +15,7 @@ import std;
 import core;
 import utils;
 import container;
+import rust2_bridge;
 
 using cmd::meta::OptionMeta;
 using cmd::meta::OptionType;
@@ -68,24 +69,21 @@ auto constexpr PATCH_OPTIONS = std::array{
     // [GNU] --reject-format=FORMAT: produce output in FORMAT
     OPTION("", "--reject-format", "produce output in FORMAT", STRING_TYPE),
     // [GNU] -s, --silent, --quiet: work silently unless an error occurs
+    // (there is no -q)
     OPTION("-s", "--silent", "work silently unless an error occurs"),
-    OPTION("-q", "--quiet", "work silently unless an error occurs"),
+    OPTION("", "--quiet", "work silently unless an error occurs"),
     // [GNU] -t, --batch: same as --force, with diagnostics
     OPTION("-t", "--batch", "same as --force, with diagnostics"),
     // [GNU] -T, --set-time: set the patch's modification time
     OPTION("-T", "--set-time", "set the patch's modification time"),
-    // [GNU] --set-utc: set the patch's modification time to UTC
-    OPTION("", "--set-utc", "set the patch's modification time to UTC"),
+    // [GNU] -Z, --set-utc: set the patch's modification time to UTC
+    OPTION("-Z", "--set-utc", "set the patch's modification time to UTC"),
     // [GNU] -u, --unified: interpret the patch as unified diff
     OPTION("-u", "--unified", "interpret the patch as unified diff"),
     // [GNU] -l, --ignore-whitespace: ignore whitespace runs when matching
-    // (issue #1381; not to be confused with the unsupported --merge)
-    OPTION("-l", "--ignore-whitespace",
-           "ignore whitespace runs when matching"),
+    // (issue #1381)
+    OPTION("-l", "--ignore-whitespace", "ignore whitespace runs when matching"),
     // [GNU] -c/-n/-e, --context/--normal/--ed: force the input format.
-    // Accepted so that forcing a non-unified format on unified input is
-    // rejected as garbage, exactly like GNU (issue #1381); parsing those
-    // formats themselves is tracked separately (#1346).
     OPTION("-c", "--context", "interpret the patch as a context diff"),
     OPTION("-n", "--normal", "interpret the patch as a normal diff"),
     OPTION("-e", "--ed", "interpret the patch as an ed script"),
@@ -93,23 +91,30 @@ auto constexpr PATCH_OPTIONS = std::array{
     OPTION("-V", "--version-control", "use STYLE for backup file names",
            STRING_TYPE),
     // [GNU] --prefix / --basename-prefix: rename backups (issue #1381)
-    OPTION("", "--prefix", "prefix backup file names with PREFIX",
+    OPTION("-B", "--prefix", "prefix backup file names with PREFIX",
            STRING_TYPE),
-    OPTION("", "--basename-prefix",
+    OPTION("-Y", "--basename-prefix",
            "prefix backup file basenames with PREFIX", STRING_TYPE),
     // [GNU] --quoting-style: quote file names in diagnostics (issue #1381)
     OPTION("", "--quoting-style", "quote file names in diagnostics",
            STRING_TYPE),
-    // [GNU] --get: fetch from RCS/SCCS when positive; validated and
-    // accepted, no backend on this port (issue #1381)
-    OPTION("", "--get", "get files from RCS or SCCS if NUM is positive",
+    // [GNU] -g, --get: fetch from RCS/SCCS when positive, ask when
+    // negative
+    OPTION("-g", "--get", "get files from RCS or SCCS if NUM is positive",
            STRING_TYPE),
     // [GNU] --read-only: how to treat read-only files (issue #1381)
-    OPTION("", "--read-only", "how to handle read-only files: ignore, "
-                              "warn, or fail",
+    OPTION("", "--read-only",
+           "how to handle read-only files: ignore, "
+           "warn, or fail",
            STRING_TYPE),
-    // [GNU] -v, --verbose: print verbose output
-    OPTION("-v", "--verbose", "print verbose output"),
+    // [GNU] -v is --version; --verbose has no short form
+    OPTION("-v", "--version", "output version info"),
+    OPTION("", "--verbose", "print verbose output"),
+    // [GNU] -m, --merge[=STYLE]: conflict markers instead of rejects
+    OPTION("-m", "--merge", "merge using conflict markers", STRING_TYPE),
+    // [GNU] -x, --debug=NUM and --follow-symlinks
+    OPTION("-x", "--debug", "set debugging options", STRING_TYPE),
+    OPTION("", "--follow-symlinks", "patch the targets of symbolic links"),
     // [GNU] --binary: read and write in binary mode
     OPTION("", "--binary", "read and write in binary mode"),
     // [GNU] --posix: conform to POSIX standard
@@ -136,6 +141,9 @@ REGISTER_COMMAND(
     /* author */ "WinuxCmd",
     /* copyright */ "Copyright © 2026 WinuxCmd",
     /* options */ PATCH_OPTIONS) {
-  // #1488 mechanical replacement: engine lives in rust2/crates/winux-cmds/src/patch.rs.
+  // #1488 mechanical replacement: engine lives in
+  // rust2/crates/winux-cmds/src/patch.rs. The library owns the getopt_long
+  // grammar, --help and --version (#1968), so ctx.raw_args reaches it
+  // verbatim (option_policy_for_command "patch": all_args_are_positionals).
   return winux::rust2::run_command_with_stdin_streaming("patch", ctx.raw_args);
 }

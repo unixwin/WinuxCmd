@@ -119,6 +119,14 @@ export auto option_policy_for_command(std::string_view command)
     // '-0' (and `--help` after an operand is a variable name too).
     policy.stop_options_after_positionals = 1;
   }
+  if (command == "patch") {
+    // [GNU patch] patch.c's getopt_long table is owned by the wired rust2
+    // body (rust2/crates/winux-cmds/src/patch.rs, #1968): -v is --version,
+    // there is no -q, -b has the CVS "-b SUFFIX ORIG PATCH" form,
+    // --merge takes an optional value, and --help/--version print the GNU
+    // text. The generic parser and the dispatcher pre-passes stand down.
+    policy.all_args_are_positionals = true;
+  }
   if (command == "test" || command == "[") {
     policy.allow_long_options = false;
   }

@@ -1340,3 +1340,92 @@ TEST(patch, patch_posix_falls_back_past_dangerous_name_w6) {
   EXPECT_EQ_TEXT(tmp.read("sub/inner.txt"), "world\n");
   EXPECT_EQ_TEXT(tmp.read("file.txt"), "hello\n");
 }
+
+// [GNU] #1968: patch.c's own getopt table reaches the library through the
+// dispatcher: there is no -q, -v/--version print the GNU block, --help is
+// the upstream option list, and a third operand is refused.
+TEST(patch, issue_1968_gnu_command_line) {
+  TempDir tmp;
+  auto run = [&](const std::vector<std::wstring>& args) {
+    Pipeline p;
+    p.set_cwd(tmp.wpath());
+    p.set_stdin("");
+    p.add(L"patch.exe", args);
+    return p.run();
+  };
+
+  auto quiet = run({L"-q"});
+  EXPECT_EQ(quiet.exit_code, 2);
+  EXPECT_TRUE(quiet.stderr_text.find("invalid option -- 'q'") !=
+              std::string::npos);
+
+  for (const wchar_t* flag : {L"-v", L"--version"}) {
+    auto r = run({flag});
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_TRUE(r.stdout_text.find("GNU patch 2.7.6") != std::string::npos);
+    EXPECT_TRUE(r.stdout_text.find("Written by Larry Wall and Paul Eggert") !=
+                std::string::npos);
+  }
+
+  auto help = run({L"--help"});
+  EXPECT_EQ(help.exit_code, 0);
+  EXPECT_TRUE(help.stdout_text.find("--follow-symlinks") == std::string::npos);
+  EXPECT_TRUE(help.stdout_text.find("-Z  --set-utc") != std::string::npos);
+
+  auto extra = run({L"a", L"b", L"c"});
+  EXPECT_EQ(extra.exit_code, 2);
+  EXPECT_TRUE(extra.stderr_text.find("c: extra operand") != std::string::npos);
+
+  // -x, -g, -Z, -B and -Y are accepted short options now.
+  auto shorts = run({L"-x1", L"-g0", L"-Z", L"-Bkeep/", L"-Ypre-"});
+  EXPECT_EQ(shorts.exit_code, 0);
+  EXPECT_TRUE(shorts.stderr_text.empty());
+}
+
+// [GNU] #1968: the CVS-era "-b SUFFIX ORIGFILE PATCHFILE" form.
+TEST(patch, issue_1968_obsolete_b_suffix_form) {
+  TempDir tmp;
+  tmp.write("f.txt", "old\n");
+  tmp.write("p.diff", "--- f.txt\n+++ f.txt\n@@ -1 +1 @@\n-old\n+new\n");
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"patch.exe", {L"-b", L".bak", L"f.txt", L"p.diff"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stdout_text.find("the '-b .bak' option is obsolete") !=
+              std::string::npos);
+  EXPECT_EQ_TEXT(tmp.read("f.txt"), "new\n");
+  EXPECT_EQ_TEXT(tmp.read("f.txt.bak"), "old\n");
+}
+
+// [GNU] #1968: options that used to be rejected as unsupported.
+TEST(patch, issue_1968_merge_ifdef_and_ed) {
+  TempDir tmp;
+  tmp.write("m.txt", "1\nX\n3\n");
+  Pipeline merge;
+  merge.set_cwd(tmp.wpath());
+  merge.set_stdin("--- m.txt\n+++ m.txt\n@@ -1,3 +1,3 @@\n 1\n-2\n+two\n 3\n");
+  merge.add(L"patch.exe", {L"--merge", L"m.txt"});
+  auto rm = merge.run();
+  EXPECT_EQ(rm.exit_code, 1);
+  EXPECT_TRUE(tmp.read("m.txt").find("<<<<<<<\nX\n=======\ntwo\n>>>>>>>\n") !=
+              std::string::npos);
+
+  tmp.write("d.txt", "old\n");
+  Pipeline ifdef;
+  ifdef.set_cwd(tmp.wpath());
+  ifdef.set_stdin("--- d.txt\n+++ d.txt\n@@ -1 +1 @@\n-old\n+new\n");
+  ifdef.add(L"patch.exe", {L"-D", L"NEW", L"d.txt"});
+  EXPECT_EQ(ifdef.run().exit_code, 0);
+  EXPECT_EQ_TEXT(tmp.read("d.txt"), "#ifndef NEW\nold\n#else\nnew\n#endif\n");
+
+  tmp.write("e.txt", "one\ntwo\n");
+  Pipeline ed;
+  ed.set_cwd(tmp.wpath());
+  ed.set_stdin("2c\nTWO\n.\n");
+  ed.add(L"patch.exe", {L"-e", L"e.txt"});
+  auto re = ed.run();
+  EXPECT_EQ(re.exit_code, 0);
+  EXPECT_TRUE(re.stdout_text.empty());
+  EXPECT_EQ_TEXT(tmp.read("e.txt"), "one\nTWO\n");
+}
