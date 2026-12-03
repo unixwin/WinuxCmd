@@ -1,0 +1,28 @@
+# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+# #1956: rust2-predecessor gaps vs util-linux 2.39.3 getopt (glibc 2.39, C.UTF-8 oracle).
+# Rows compare stdout bytes and exit status (exit rows: status only, the help
+# text is WinuxCmd's); the diagnostics are pinned by the getopt.rs unit tests.
+gog01-test-before-help	strict				-T	--help
+gog02-test-long-before-help	strict				--test	--help
+gog03-test-abbrev-before-help	strict				--te	--help
+gog04-test-in-cluster	strict				-aT	--help
+gog05-test-before-version	strict				-T	--version
+gog06-test-before-error	strict				-T	-x
+gog07-bad-shell-before-help	strict				-s	bogus	--help
+gog08-bad-shell-eq-before-help	strict				--shell=bogus	--help
+gog09-empty-longopt-before-help	strict				-l	:	--help
+gog10-error-before-test	strict				-x	-T
+gog11-help-before-test	exit				--help	-T
+gog12-optstring-after-dashdash	strict				--	-T
+gog13-dashdash-after-optstring	strict				-a	ab	--	-x
+gog14-noarg-long-eq	strict				-o	@EMPTY@	-l	alpha	--	--alpha=x	y
+gog15-noarg-long-abbrev-eq	strict				-o	@EMPTY@	-l	alpha	--	--alp=x
+gog16-noarg-long-empty-eq	strict				-o	@EMPTY@	-l	alpha,beta:	--	--alpha=	--beta=1	z
+gog17-optional-long	strict				-o	@EMPTY@	-l	alpha,beta::	--	--beta	--beta=2	--alpha
+gog18-alternative-eq	strict				-a	-o	@EMPTY@	-l	alpha	--	-alpha=x	y
+gog19-alternative-no-longopts	strict				-a	-o	@EMPTY@	--	-x
+gog20-alternative-lone-letter	strict				-a	-o	f	-l	foo	--	-f
+gog21-alternative-abbrev	strict				-a	-o	b	-l	foo	--	-f
+gog22-colon-not-option	strict				-o	a:b	--	-:	-ba
+gog23-quiet-output	strict				-Q	-o	@EMPTY@	-l	alpha	--	--alpha=x	y
+gog24-unrecognized-eq	strict				-o	@EMPTY@	-l	alpha	--	--bogus=x
