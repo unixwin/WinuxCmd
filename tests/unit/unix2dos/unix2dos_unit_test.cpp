@@ -22,6 +22,7 @@ TEST(unix2dos, unix2dos_from_stdin) {
 }
 
 // [#1211] piped stdin is a byte stream: fd 0 must not drop data at 0x1A.
+// #1972: 0x1A is a binary symbol for upstream unix2dos, hence -f.
 TEST(unix2dos, unix2dos_stdin_bytes_issue1211) {
   const std::string payload(
       "a\nb\n\x1a"
@@ -33,7 +34,7 @@ TEST(unix2dos, unix2dos_stdin_bytes_issue1211) {
       10);
   Pipeline p;
   p.set_stdin(payload);
-  p.add(L"unix2dos.exe", {});
+  p.add(L"unix2dos.exe", {L"-f"});
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
