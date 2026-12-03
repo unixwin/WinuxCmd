@@ -222,6 +222,16 @@ export auto option_policy_for_command(std::string_view command)
     // reporting "invalid predicate -context: SELinux is not enabled.").
     policy.all_args_are_positionals = true;
   }
+  // [Cygwin] tzset.c parses its argv with Cygwin's BSD getopt_long ("hV"
+  // plus help/version), whose diagnostics are not the GNU ones
+  // ("unknown option -- x", "Try `tzset --help' ..."), accepts -h, and
+  // rejects every operand with the full usage on stderr (#2010). The wired
+  // rust2 body (rust2/crates/winux-cmds/src/tzset.rs) implements that loop,
+  // so the generic parser must hand it every token verbatim; the dispatcher
+  // already leaves tzset's --help to the handler.
+  if (command == "tzset") {
+    policy.all_args_are_positionals = true;
+  }
   return policy;
 }
 
