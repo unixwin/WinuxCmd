@@ -43,6 +43,9 @@ auto constexpr DIFF3_OPTIONS = std::array{
            "to three times)",
            STRING_TYPE)};
 
+// #1488 / #2000: the rust2 body owns diff3's whole argument language
+// (command_context.cppm hands every token through), including the GNU
+// --help/--version texts; this table only feeds man pages and completion.
 REGISTER_COMMAND(diff3,
                  "diff3",
                  "diff3 [OPTION]... MYFILE OLDFILE YOURFILE",
@@ -53,7 +56,7 @@ REGISTER_COMMAND(diff3,
                  "conflicts\n"
                  "  diff3 mine older yours    Default change report",
                  "diff(1), sdiff(1), patch(1)",
-                 "WinuxCmd",
+                 "Randy Smith",
                  "Copyright © 2026 WinuxCmd",
                  DIFF3_OPTIONS) {
   return winux::rust2::run_command_with_stdin_streaming("diff3", ctx.raw_args);

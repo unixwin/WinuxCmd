@@ -23,15 +23,30 @@ export auto option_policy_for_command(std::string_view command)
     // that diagnostic (differential kill/12, `kill -p 424242`).
     policy.allow_unknown_long_options_as_positionals = true;
   }
-  if (command == "uniq" || command == "diff" || command == "split") {
+  if (command == "uniq" || command == "split") {
     // #1306: GNU getopt gives these commands' optional short options no
-    // attached value inside a cluster: -D/-c/-d are flags there and the
+    // attached value inside a cluster: -D/-d are flags there and the
     // rest of the cluster keeps parsing as further short options
-    // (uniq -Dc, diff -cu, split -dl). Digits still reach the -NUM
-    // rule (diff -c5, split -d5, uniq -D5), and --opt=value is
-    // untouched. Commands that genuinely take a short attached value
-    // (sed -i.bak, paste -d,) keep the default.
+    // (uniq -Dc, split -dl). Digits still reach the -NUM rule
+    // (split -d5, uniq -D5), and --opt=value is untouched. Commands that
+    // genuinely take a short attached value (sed -i.bak, paste -d,) keep
+    // the default.
     policy.allow_optional_short_attached_values = false;
+  }
+  if (command == "diff" || command == "sdiff" || command == "diff3") {
+    // [GNU diffutils 3.10] The diffutils mains are getopt_long loops the
+    // generic parser cannot reproduce: digit options accumulate across
+    // tokens (diff -1 -2 is context 12), --context/--unified/--color take
+    // optional values, diff3 hands its subsidiary diff `---no-directory`,
+    // every option value is validated in argv order with diffutils'
+    // wording ("diff: invalid width '0'" + the "diff: Try ..." tail), and
+    // --help/--version print the diffutils texts. The wired rust2 bodies
+    // (rust2/crates/winux-cmds/src/{diff,sdiff,diff3}.rs and
+    // gnu_getopt.rs, #2004/#2001/#2000) own the whole argument language,
+    // so no token is consumed or rejected here and the dispatcher's
+    // abbreviation/help/version pre-passes stand down (the sed/find
+    // treatment).
+    policy.all_args_are_positionals = true;
   }
   if (command == "env") {
     // #1303: GNU env scans options only up to the first non-option

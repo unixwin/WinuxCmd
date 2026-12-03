@@ -49,6 +49,9 @@ auto constexpr SDIFF_OPTIONS = std::array{
            "assume large files, many scattered small changes"),
     OPTION("", "--diff-program", "use PROGRAM to compare files", STRING_TYPE)};
 
+// #1488 / #2001: the rust2 body owns sdiff's whole argument language
+// (command_context.cppm hands every token through) and runs diff -y the
+// way GNU sdiff does; this table only feeds man pages and completion.
 REGISTER_COMMAND(
     sdiff,
     "sdiff",
@@ -58,7 +61,7 @@ REGISTER_COMMAND(
     "  sdiff -o merged.txt l.txt r.txt    Write auto-merged file\n"
     "  sdiff -s l.txt r.txt               Skip common lines",
     "diff(1), diff3(1), cmp(1), patch(1)",
-    "WinuxCmd",
+    "Thomas Lord",
     "Copyright © 2026 WinuxCmd",
     SDIFF_OPTIONS) {
   return winux::rust2::run_command_with_stdin_streaming("sdiff", ctx.raw_args);

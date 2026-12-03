@@ -42,7 +42,7 @@ auto constexpr DIFF_OPTIONS = std::array{
            "show which C function each change is in"),
     OPTION("-F", "--show-function-line",
            "show the most recent line matching RE", STRING_TYPE),
-    OPTION("", "--label", "use LABEL instead of file name and timestamp",
+    OPTION("-L", "--label", "use LABEL instead of file name and timestamp",
            STRING_TYPE),
     OPTION("-t", "--expand-tabs", "expand tabs to spaces in output"),
     OPTION("-T", "--initial-tab", "make tabs line up by prepending a tab"),
@@ -54,7 +54,7 @@ auto constexpr DIFF_OPTIONS = std::array{
     OPTION("-r", "--recursive", "recursively compare any subdirectories found"),
     OPTION("", "--no-dereference", "don't follow symbolic links"),
     OPTION("-N", "--new-file", "treat absent files as empty"),
-    OPTION("", "--unidirectional-new-file",
+    OPTION("-P", "--unidirectional-new-file",
            "treat absent first files as empty"),
     OPTION("", "--ignore-file-name-case",
            "ignore case when comparing file names"),
@@ -106,29 +106,30 @@ auto constexpr DIFF_OPTIONS = std::array{
            "try hard to find a smaller set of changes"),
     OPTION("", "--horizon-lines",
            "keep NUM lines of the common prefix and suffix", INT_TYPE),
-    OPTION("", "--speed-large-files",
+    OPTION("-H", "--speed-large-files",
            "assume large files and many scattered small changes"),
     OPTION("", "--color",
            "color output; WHEN is 'never', 'always', or 'auto'",
            OPTIONAL_STRING_TYPE),
     OPTION("", "--palette",
-           "the colors to use when --color is active"),
+           "the colors to use when --color is active", STRING_TYPE),
     OPTION("", "--binary", "read and write data as binary"),
-    OPTION("", "--diff-program",
-           "use PROGRAM to compare files", STRING_TYPE),
     OPTION("", "--exclude", "alias for -x, exclude files that match PATTERN",
            STRING_TYPE),
     OPTION("", "--exclude-from",
-           "alias for -X, exclude files matching pattern in FILE", STRING_TYPE),
-    OPTION("", "--exclude-dir", "exclude directories matching PATTERN",
+           "alias for -X, exclude files matching pattern in FILE",
            STRING_TYPE)};
 
+// #1488 / #2004: the rust2 body owns diff's whole argument language
+// (command_context.cppm hands every token through), including the GNU
+// --help/--version texts; this table only feeds man pages and completion.
 REGISTER_COMMAND(
     diff, "diff", "diff [OPTION]... FILES", "Compare files line by line.\n",
     "  diff -u old.txt new.txt    Unified diff with 3 context lines\n"
     "  diff -y f1 f2              Two-column side-by-side comparison\n"
     "  diff -r dir1 dir2          Recursively compare directories",
-    "cmp(1), diff3(1), sdiff(1), patch(1)", "caomengxuan666",
+    "cmp(1), diff3(1), sdiff(1), patch(1)",
+    "Paul Eggert, Mike Haertel, David Hayes, Richard Stallman, and Len Tower",
     "Copyright © 2026 WinuxCmd", DIFF_OPTIONS) {
   return winux::rust2::run_command_with_stdin_streaming("diff", ctx.raw_args);
 }
