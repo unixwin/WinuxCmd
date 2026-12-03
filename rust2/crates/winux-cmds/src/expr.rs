@@ -8,7 +8,9 @@ use std::ffi::OsString;
 use std::io::Write;
 
 use winux_core::{tr, CmdResult, Ctx, Io};
-use winux_regex::{Regex, Syntax};
+use winux_regex::{ErrorKind, Regex, Syntax};
+
+use crate::ls::locale_quote;
 
 const BASE: u64 = 1_000_000_000;
 
@@ -377,6 +379,197 @@ fn utf8_index_any(text: &str, chars: &str) -> i64 {
     0
 }
 
+const BADBR: &str = "Invalid content of \\{\\}";
+const EBRACE: &str = "Unmatched \\{";
+const ESIZE: &str = "Regular expression too big";
+/// glibc regex.h RE_DUP_MAX.
+const RE_DUP_MAX: i64 = 0x7fff;
+
+/// glibc `re_compile_pattern` text for a winux-regex compile error, which
+/// GNU expr prints verbatim after its prefix (#1955; probed coreutils 9.4
+/// on glibc 2.39). The engine's own wording ("unmatched [ or [^") is not
+/// GNU's, and two classes depend on the pattern itself: an unterminated
+/// bracket is REG_BADPAT when the pattern ends right after its `[` or
+/// `[^`, and a malformed interval takes glibc's own verdict
+/// ([`interval_error`]).
+fn regex_error_text(e: &winux_regex::Error, pattern: &[u8]) -> &'static str {
+    match e.kind() {
+        ErrorKind::TrailingBackslash => "Trailing backslash",
+        ErrorKind::UnmatchedOpen => "Unmatched ( or \\(",
+        ErrorKind::UnmatchedClose => "Unmatched ) or \\)",
+        ErrorKind::UnmatchedBracket if bracket_is_bare(pattern) => "Invalid regular expression",
+        ErrorKind::UnmatchedBracket => "Unmatched [, [^, [:, [., or [=",
+        ErrorKind::InvalidInterval if e.message() == "invalid preceding regular expression" => {
+            "Invalid preceding regular expression"
+        }
+        ErrorKind::InvalidInterval => interval_error(pattern, BADBR),
+        ErrorKind::IntervalTooBig => interval_error(pattern, ESIZE),
+        ErrorKind::TooComplex => ESIZE,
+        ErrorKind::InvalidBackReference => "Invalid back reference",
+        ErrorKind::InvalidClassName => "Invalid character class name",
+        ErrorKind::InvalidCollation => "Invalid collation character",
+        ErrorKind::InvalidRangeEnd => "Invalid range end",
+        ErrorKind::WorkLimit => "Memory exhausted",
+    }
+}
+
+/// One past the `]` closing the bracket expression that opens at `open`,
+/// or None when the pattern ends inside it. A `]` right after `[` or `[^`
+/// is a member, and `[:` `[.` `[=` run to their own `:]` `.]` `=]`.
+fn bracket_end(p: &[u8], open: usize) -> Option<usize> {
+    let mut j = open + 1;
+    if p.get(j) == Some(&b'^') {
+        j += 1;
+    }
+    if p.get(j) == Some(&b']') {
+        j += 1;
+    }
+    while j < p.len() {
+        match (p[j], p.get(j + 1).copied()) {
+            (b']', _) => return Some(j + 1),
+            (b'[', Some(d @ (b':' | b'.' | b'='))) => {
+                let close = (j + 2..p.len() - 1).find(|&k| p[k] == d && p[k + 1] == b']')?;
+                j = close + 2;
+            }
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+/// Does the first unterminated bracket of `p` end the pattern right after
+/// its `[` or `[^`? glibc parse_bracket_exp says REG_BADPAT there and
+/// REG_EBRACK for every later end (`expr a : '['` vs `expr a : '[*'`).
+fn bracket_is_bare(p: &[u8]) -> bool {
+    let mut i = 0;
+    while i < p.len() {
+        match p[i] {
+            b'\\' => i += 2,
+            b'[' => match bracket_end(p, i) {
+                Some(end) => i = end,
+                None => {
+                    let body = i + 1 + usize::from(p.get(i + 1) == Some(&b'^'));
+                    return body >= p.len();
+                }
+            },
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// glibc's verdict on the first malformed interval of an expr pattern,
+/// walked the way glibc lexes expr's syntax (RE_SYNTAX_POSIX_BASIC minus
+/// RE_CONTEXT_INVALID_DUP): a `\{` with no atom before it — at the start,
+/// after `\(`, `\|` or an anchor — is a literal brace, not an interval.
+/// `fallback` answers a pattern glibc itself would not reject.
+fn interval_error(p: &[u8], fallback: &'static str) -> &'static str {
+    let mut i = 0;
+    let mut have_atom = false;
+    while i < p.len() {
+        match (p[i], p.get(i + 1).copied()) {
+            (b'[', _) => {
+                i = bracket_end(p, i).unwrap_or(p.len());
+                have_atom = true;
+            }
+            (b'\\', Some(b'{')) if have_atom => match glibc_interval(p, i) {
+                Ok(len) => i += len,
+                Err(text) => return text,
+            },
+            (b'\\', Some(c)) => {
+                have_atom = !matches!(c, b'(' | b'|' | b'<' | b'>' | b'b' | b'B' | b'`' | b'\'');
+                i += 2;
+            }
+            (b'^', _) if !have_atom => i += 1,
+            _ => {
+                have_atom = true;
+                i += 1;
+            }
+        }
+    }
+    fallback
+}
+
+/// glibc parse_dup_op on the BRE interval whose `\{` is at `open`: the
+/// bytes through its `\}`, or the error text. fetch_number reads up to a
+/// `\}` or `,`: no digit at all is -1, any other token makes the number
+/// -2, and running off the pattern is -2 at END, which is REG_EBRACE
+/// where every other malformed shape is REG_BADBR (`a\{1` vs `a\{x\}`).
+fn glibc_interval(p: &[u8], open: usize) -> Result<usize, &'static str> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Stop {
+        Close,
+        Comma,
+        End,
+    }
+    let fetch = |cur: &mut usize| -> (i64, Stop) {
+        let mut num: i64 = -1;
+        loop {
+            let Some(&c) = p.get(*cur) else {
+                return (-2, Stop::End);
+            };
+            *cur += 1;
+            let (tok, escaped) = match (c, p.get(*cur)) {
+                (b'\\', Some(&n)) => {
+                    *cur += 1;
+                    (n, true)
+                }
+                // a trailing backslash is one more non-digit token
+                (b'\\', None) => (c, true),
+                _ => (c, false),
+            };
+            if escaped && tok == b'}' {
+                return (num, Stop::Close);
+            }
+            if tok == b',' {
+                return (num, Stop::Comma);
+            }
+            num = match tok {
+                b'0'..=b'9' if !escaped && num != -2 => {
+                    let d = i64::from(tok - b'0');
+                    if num == -1 {
+                        d
+                    } else {
+                        (num * 10 + d).min(RE_DUP_MAX + 1)
+                    }
+                }
+                _ => -2,
+            };
+        }
+    };
+    let mut cur = open + 2;
+    let (mut start, first_stop) = fetch(&mut cur);
+    if start == -1 {
+        if first_stop != Stop::Comma {
+            return Err(BADBR); // `\{\}`
+        }
+        start = 0; // `\{,m\}` is `\{0,m\}`
+    }
+    let (end, last_stop) = if start == -2 {
+        (0, first_stop)
+    } else {
+        match first_stop {
+            Stop::Close => (start, Stop::Close),
+            Stop::Comma => fetch(&mut cur),
+            Stop::End => (-2, Stop::End),
+        }
+    };
+    if start == -2 || end == -2 {
+        return Err(match last_stop {
+            Stop::End => EBRACE,
+            _ => BADBR,
+        });
+    }
+    if (end != -1 && start > end) || last_stop != Stop::Close {
+        return Err(BADBR);
+    }
+    let top = if end == -1 { start } else { end };
+    if top > RE_DUP_MAX {
+        return Err(ESIZE);
+    }
+    Ok(cur - open)
+}
+
 struct Parser<'a> {
     args: &'a [String],
     pos: usize,
@@ -396,16 +589,24 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// [GNU] expr.c quotes the token of a syntax diagnostic with
+    /// quotearg_n_style(locale_quoting_style): ‘3’ under a UTF-8 locale,
+    /// '3' under C (#1955).
+    fn quote(&self, token: &str) -> String {
+        locale_quote(self.ctx, token)
+    }
+
     fn require_more_args(&self) -> Result<(), String> {
         if !self.at_end() {
             return Ok(());
         }
-        let prev = self.previous_token();
-        if prev.is_empty() {
-            Err("missing operand".to_owned())
-        } else {
-            Err(format!("syntax error: missing argument after {prev}"))
+        if self.pos == 0 {
+            return Err("missing operand".to_owned());
         }
+        Err(format!(
+            "syntax error: missing argument after {}",
+            self.quote(&self.previous_token())
+        ))
     }
 
     fn next_is(&mut self, tok: &str) -> bool {
@@ -434,7 +635,7 @@ impl<'a> Parser<'a> {
         let text = lhs.as_string();
         let pat = rhs.as_string();
         let re = Regex::compile(Syntax::Basic, &pat)
-            .map_err(|e| e.message().to_owned())?;
+            .map_err(|e| regex_error_text(&e, pat.as_bytes()).to_owned())?;
         let mut cache = re.new_cache();
         let has_cap = re.capture_count() > 0;
         let Some(m) = re.find_at_bytes_with(&mut cache, text.as_bytes(), 0) else {
@@ -471,7 +672,7 @@ impl<'a> Parser<'a> {
         if !self.at_end() {
             return Err(format!(
                 "syntax error: unexpected argument {}",
-                self.args[self.pos]
+                self.quote(&self.args[self.pos])
             ));
         }
         Ok(v)
@@ -683,13 +884,13 @@ impl<'a> Parser<'a> {
             if self.at_end() {
                 return Err(format!(
                     "syntax error: expecting ')' after {}",
-                    self.previous_token()
+                    self.quote(&self.previous_token())
                 ));
             }
             if !self.next_is(")") {
                 return Err(format!(
                     "syntax error: expecting ')' instead of {}",
-                    self.args[self.pos]
+                    self.quote(&self.args[self.pos])
                 ));
             }
             return Ok(val);
@@ -773,5 +974,100 @@ mod tests {
             (0, "123\n".to_owned(), String::new())
         );
         assert_eq!(run_expr(&["0"]), (1, "0\n".to_owned(), String::new()));
+    }
+
+    fn run_expr_env(env: &[(&str, &str)], args: &[&str]) -> (u32, String, String) {
+        let mut sc = ScratchCtx::new("expr-test");
+        for (k, v) in env {
+            sc.env.set(k, v);
+        }
+        let mut io = MemIo::new("");
+        let owned: Vec<OsString> = args.iter().map(Into::into).collect();
+        let rc = expr_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
+        (rc, io.out(), io.err())
+    }
+
+    // #1955 O1: the token of a syntax diagnostic is quoted the gnulib
+    // locale_quoting_style way: ‘…’ under a UTF-8 locale, '…' with C
+    // escapes under C (probed coreutils 9.4).
+    #[test]
+    fn syntax_errors_quote_their_token_per_locale() {
+        let unexpected = "unexpected argument";
+        let missing = "missing argument after";
+        for (args, what, token) in [
+            (&["1", "+", "2", "3"][..], unexpected, "3"),
+            (&["1", "+"][..], missing, "+"),
+            (&["substr", "abc"][..], missing, "abc"),
+            (&["(", "1"][..], "expecting ')' after", "1"),
+            (&["(", "1", "2"][..], "expecting ')' instead of", "2"),
+            (&["1", "tab\tx"][..], unexpected, "tab\\tx"),
+            (&["1", "it's"][..], unexpected, "it's"),
+            (&["1", "\u{e9}"][..], unexpected, "\u{e9}"),
+            (&["1", ""][..], unexpected, ""),
+        ] {
+            let want = format!("expr: syntax error: {what} \u{2018}{token}\u{2019}\n");
+            let got = run_expr_env(&[("LC_ALL", "C.UTF-8")], args);
+            assert_eq!(got, (2, String::new(), want), "{args:?}");
+        }
+        // the C locale quotes with apostrophes and escapes the rest
+        for (args, token) in [
+            (&["1", "+", "2", "3"][..], "'3'"),
+            (&["1", "it's"][..], "'it\\'s'"),
+            (&["1", "\u{e9}"][..], "'\\303\\251'"),
+            (&["1", "back\\slash"][..], "'back\\\\slash'"),
+        ] {
+            let want = format!("expr: syntax error: unexpected argument {token}\n");
+            let got = run_expr_env(&[("LC_ALL", "C")], args);
+            assert_eq!(got, (2, String::new(), want), "{args:?}");
+        }
+        // a diagnostic without a token has nothing to quote
+        let got = run_expr_env(&[("LC_ALL", "C.UTF-8")], &[")"]);
+        let want = "expr: syntax error: unexpected ')'\n".to_owned();
+        assert_eq!(got, (2, String::new(), want));
+    }
+
+    // #1955 O2: a regex compile error prints glibc's regerror text (probed
+    // coreutils 9.4 on glibc 2.39), not the engine's own wording.
+    #[test]
+    fn regex_errors_print_the_glibc_text() {
+        for (pattern, msg) in [
+            ("[*", "Unmatched [, [^, [:, [., or [="),
+            ("[a", "Unmatched [, [^, [:, [., or [="),
+            ("[]", "Unmatched [, [^, [:, [., or [="),
+            ("[[:alpha:", "Unmatched [, [^, [:, [., or [="),
+            ("[", "Invalid regular expression"),
+            ("[^", "Invalid regular expression"),
+            ("[a]b[", "Invalid regular expression"),
+            ("[[:foo:]]", "Invalid character class name"),
+            ("[[.ab.]]", "Invalid collation character"),
+            ("\\(", "Unmatched ( or \\("),
+            ("a\\)", "Unmatched ) or \\)"),
+            ("a\\{1", "Unmatched \\{"),
+            ("a\\{1,", "Unmatched \\{"),
+            ("a\\{1,2", "Unmatched \\{"),
+            ("a\\{1\\", "Unmatched \\{"),
+            ("a\\{1\\}b\\{x", "Unmatched \\{"),
+            ("a\\{x\\}", "Invalid content of \\{\\}"),
+            ("a\\{2,1\\}", "Invalid content of \\{\\}"),
+            ("a\\{1,2,3\\}", "Invalid content of \\{\\}"),
+            ("a\\{1,2,3", "Invalid content of \\{\\}"),
+            ("a\\{1\\{2\\}", "Invalid content of \\{\\}"),
+            ("\\(a[)", "Unmatched [, [^, [:, [., or [="),
+            ("a\\{99999\\}", "Regular expression too big"),
+            ("a\\", "Trailing backslash"),
+            ("\\1", "Invalid back reference"),
+            ("\\(a\\)\\2", "Invalid back reference"),
+        ] {
+            assert_eq!(
+                run_expr(&["abc", ":", pattern]),
+                (2, String::new(), format!("expr: {msg}\n")),
+                "{pattern}"
+            );
+        }
+        // a well-formed interval still matches
+        assert_eq!(
+            run_expr(&["abc", ":", "a\\{,2\\}"]),
+            (0, "1\n".to_owned(), String::new())
+        );
     }
 }

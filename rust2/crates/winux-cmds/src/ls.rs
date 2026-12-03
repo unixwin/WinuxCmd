@@ -2529,6 +2529,14 @@ fn locale_quote_display_name(name: &str, utf8: bool, clocale: bool) -> String {
     out
 }
 
+/// gnulib `quotearg_n_style (n, locale_quoting_style, arg)` under the
+/// effective locale ([`utf8_locale`]): `‘arg’` in a UTF-8 codeset, `'arg'`
+/// otherwise, non-printables escaped. expr quotes the token of its syntax
+/// diagnostics this way (#1955).
+pub(crate) fn locale_quote(ctx: &Ctx, arg: &str) -> String {
+    locale_quote_display_name(arg, utf8_locale(ctx), false)
+}
+
 fn shell_special_at(c: char, index: usize, len: usize, utf8: bool) -> bool {
     if c == '#' || c == '~' {
         return index == 0;
