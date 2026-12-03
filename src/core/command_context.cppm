@@ -101,6 +101,17 @@ export auto option_policy_for_command(std::string_view command)
     // option (#1127).
     policy.stop_options_after_positionals = 1;
   }
+  if (command == "logger") {
+    // [util-linux] logger owns its whole getopt_long run in the wired
+    // rust2 body (rust2/crates/winux-cmds/src/logger.rs, #1960): the
+    // optional-argument --id[=<id>] / --rfc5424[=<snip>] forms, -h/-V
+    // inside clusters (`logger -sh` prints the usage, rc 0), option side
+    // effects in argv order and the util-linux usage/version text. The
+    // generic parser must not consume or reject any token ahead of it,
+    // and the dispatcher's abbreviation/help/version pre-passes stand
+    // down with the same flag (the sed/find treatment).
+    policy.all_args_are_positionals = true;
+  }
   // [GNU] printf.c and test.c never call getopt: "--help"/"--version" are
   // honored only as the sole argument (handled by the dispatcher), and
   // every other token is an operand.  Long-option tokens therefore stay
