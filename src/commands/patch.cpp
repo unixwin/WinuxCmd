@@ -15,6 +15,7 @@ import std;
 import core;
 import utils;
 import container;
+import rust2_bridge;
 
 using cmd::meta::OptionMeta;
 using cmd::meta::OptionType;
