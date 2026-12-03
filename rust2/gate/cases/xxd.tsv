@@ -1,7 +1,48 @@
 # id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
-xx01-basic	win			hello	
-xx02-plain	win			abcdefgh	-p	-c	4
-xx03-reverse	win			68656c6c6f	-r	-p
-xx04-include	win			hi	-i
-xx05-help	win				--help
+# xxd gate cases (#1488 port, #1950 compatibility). The semantic oracle is
+# vim xxd 9.2.1417 ("xxd 2026-06-16"); the GNU side of this gate runs the
+# distro's /usr/bin/xxd (Ubuntu 24.04: "xxd 2023-10-25"), so strict rows are
+# limited to behavior both versions share. -e spacing (#15899), -b -i,
+# -t and the "only one of -b, -e, -u, -p, -i" check changed after 2023 and
+# are covered by the xxd.rs unit tests instead.
+# xx05 is note: the product's dispatcher answers --help with the WinuxCmd
+# help (rc 0) while the library follows xxd (usage, rc 1).
+xx01-basic	strict			hello
+xx02-plain	strict			abcdefgh	-p	-c	4
+xx03-reverse	strict			68656c6c6f	-r	-p
+xx04-include	strict			hi	-i
+xx05-help	note				--help
 xx06-version	win				--version
+xx07-bits	strict			abcdefgh	-b	-c	4
+xx08-autoskip	strict	head -c 64 /dev/zero > z			-a	z
+xx09-autoskip-tail	strict	head -c 48 /dev/zero > z			-a	z
+xx10-seek-addr	strict			abcdefghijklmnopqrstuvwxyz0123456789	-s	5
+xx11-seek-hex	strict			abcdefghijklmnopqrstuvwxyz0123456789	-s	0x10
+xx12-seek-end	strict			abcdefghijklmnopqrstuvwxyz0123456789	-s	-5
+xx13-seek-plus	strict			abcdefghijklmnopqrstuvwxyz0123456789	-s	+5	-l	4
+xx14-seek-before-start	strict			abc	-s	-100
+xx15-cols-zero	strict			abcdefghijklmnopqrstuvwxyz0123456789	-c	0
+xx16-cols-nonnum	strict			abcdefghijklmnopqrstuvwxyz0123456789	-c	abc
+xx17-cols-max	strict			abc	-c	300
+xx18-cols-neg	strict			abc	-c	-3
+xx19-group-zero	strict			abcdefghijklmnopqrstuvwxyz0123456789	-g	0
+xx20-group-one	strict			abcdefghijklmnopqrstuvwxyz0123456789	-g	1
+xx21-group-pad	strict			abcdefghijklmnopqrstuvwxyz0123456789	-g	3	-c	10
+xx22-upper-addr	strict			abcdefghijklmnopqrstuvwxyz0123456789	-u	-o	255
+xx23-decimal	strict			abcdefghijklmnopqrstuvwxyz0123456789	-d	-s	10	-l	20
+xx24-offset-wrap	strict			abcd	-o	-1
+xx25-reverse-gap	strict	printf '00000000: 4142\n00000010: 43\n' > g			-r	g
+xx26-reverse-patch	strict	printf '00000010: 4142\n00000000: 43\n' > g			-r	g
+xx27-reverse-seek	strict	printf '00000000: 4142\n' > g			-r	-s	4	g
+xx28-reverse-bits	strict	printf '00000000: 01000001 01000010  AB\n' > g			-r	-b	g
+xx29-missing	strict				nope
+xx30-dir	strict	mkdir d			d
+xx31-three-operands	strict			abc	a	b	c
+xx32-include-upper	strict	printf 'AB' > u.bin			-i	-u	u.bin
+xx33-include-name	strict	printf 'AB' > u.bin			-i	-C	-n	my.var	u.bin
+xx34-ebcdic	strict			abcdefghijklmnop	-E
+xx35-plain-one-line	strict			abcdefghijklmnopqrstuvwxyz0123456789	-p	-c	0
+xx36-long-names	strict			abcdef	--plain	--len	3
+xx37-version-short	strict				-v
+xx38-unknown	strict			abc	-x
+xx39-dash-stdin	strict			hello	-
