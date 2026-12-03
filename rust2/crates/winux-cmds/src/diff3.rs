@@ -1,41 +1,33 @@
-//! `diff3` — compare three files line by line (`#1488`).
+//! `diff3` — compare three files line by line (#1488; GNU diffutils 3.10
+//! `src/diff3.c`).
 //!
-//! Ported from `src/commands/diff3.cpp` (`std`-only, explicit `Io`/`Ctx`,
-//! zero process globals).
+//! Like GNU diff3, this builds the three-way comparison from two runs of
+//! `diff` in normal format — `[-a] [--strip-trailing-cr]
+//! --horizon-lines=100 ---no-directory -- A B`, in-process through
+//! [`crate::diff::diff_with_meta`] or through the `--diff-program` child —
+//! and parses that output (`process_diff`). Whatever the subsidiary diff
+//! says is therefore what diff3 relays: a directory or binary operand
+//! makes diff print a report line that is not an edit script, which diff3
+//! rejects as `diff3: diff failed: <that line>`; a missing file is diff's
+//! own `diff: NAME: No such file or directory` followed by
+//! `diff3: subsidiary program 'diff' failed (exit status 2)`.
 
 use std::ffi::OsString;
-use std::fs;
-use std::io::Write;
 
-use winux_core::{CmdResult, Ctx, Io};
+use winux_core::{i18n, tr, CmdResult, Ctx, Io, StdioMeta};
 
-use crate::argopt::{self, OptSpec};
-use crate::childproc::{self, ChildResolve};
-use crate::diff_engine as de;
-use crate::{fsutil, glob, gnuhelp};
+use crate::gnu_getopt::{self as getopt, Getopt, HasArg, LongOpt, Next};
+use crate::{fs_win, fsutil, glob};
 
-const OPTS: &[OptSpec] = &[
-    OptSpec { short: Some('A'), long: "show-all", takes_value: false },
-    OptSpec { short: Some('a'), long: "text", takes_value: false },
-    OptSpec { short: Some('e'), long: "ed", takes_value: false },
-    OptSpec { short: Some('E'), long: "show-overlap", takes_value: false },
-    OptSpec { short: Some('3'), long: "easy-only", takes_value: false },
-    OptSpec { short: Some('x'), long: "overlap-only", takes_value: false },
-    OptSpec { short: Some('X'), long: "", takes_value: false },
-    OptSpec { short: Some('i'), long: "", takes_value: false },
-    OptSpec { short: Some('m'), long: "merge", takes_value: false },
-    OptSpec { short: None, long: "diff-program", takes_value: true },
-    OptSpec { short: None, long: "strip-trailing-cr", takes_value: false },
-    OptSpec { short: Some('T'), long: "initial-tab", takes_value: false },
-    OptSpec { short: Some('L'), long: "label", takes_value: true },
-    OptSpec { short: Some('v'), long: "version", takes_value: false },
-];
+const PROG: &str = "diff3";
 
 const HELP: &str = "\
 Usage: diff3 [OPTION]... MYFILE OLDFILE YOURFILE
 Compare three files line by line.
 
+Mandatory arguments to long options are mandatory for short options too.
   -A, --show-all              output all changes, bracketing conflicts
+
   -e, --ed                    output ed script incorporating changes
                                 from OLDFILE to YOURFILE into MYFILE
   -E, --show-overlap          like -e, but bracket conflicts
@@ -43,670 +35,693 @@ Compare three files line by line.
   -x, --overlap-only          like -e, but incorporate only overlapping changes
   -X                          like -x, but bracket conflicts
   -i                          append 'w' and 'q' commands to ed scripts
+
   -m, --merge                 output actual merged file, according to
                                 -A if no other options are given
+
   -a, --text                  treat all files as text
       --strip-trailing-cr     strip trailing carriage return on input
   -T, --initial-tab           make tabs line up by prepending a tab
       --diff-program=PROGRAM  use PROGRAM to compare files
   -L, --label=LABEL           use LABEL instead of file name
                                 (can be repeated up to three times)
+
       --help                  display this help and exit
   -v, --version               output version information and exit
+
+The default output format is a somewhat human-readable representation of
+the changes.
+
+The -e, -E, -x, -X (and corresponding long) options cause an ed script
+to be output instead of the default.
+
+Finally, the -m (--merge) option causes diff3 to do the merge internally
+and output the actual merged file.  For unusual input, this is more
+robust than using ed.
+
+If a FILE is '-', read standard input.
+Exit status is 0 if successful, 1 if conflicts, 2 if trouble.
+
+Report bugs to: bug-diffutils@gnu.org
+GNU diffutils home page: <https://www.gnu.org/software/diffutils/>
+General help using GNU software: <https://www.gnu.org/gethelp/>
 ";
 
-#[derive(Default, Clone)]
-struct Diff2Block {
-    fo_start: isize,
-    fo_end: isize,
-    fc_start: isize,
-    fc_end: isize,
-    fo_lines: Vec<String>,
-    fc_lines: Vec<String>,
+const VERSION: &str = "\
+diff3 (GNU diffutils) 3.10
+Copyright (C) 2023 Free Software Foundation, Inc.
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Written by Randy Smith.
+";
+
+const DIFF_PROGRAM_OPTION: u32 = 0x100;
+const HELP_OPTION: u32 = 0x101;
+const STRIP_TRAILING_CR_OPTION: u32 = 0x102;
+
+const SHORTOPTS: &str = "aeimvx3AEL:TX";
+
+const fn lo(name: &'static str, has_arg: HasArg, val: u32) -> LongOpt {
+    LongOpt { name, has_arg, val }
 }
 
-fn build_diff2_blocks(
-    edits: &[de::Edit],
-    other: &[String],
-    common: &[String],
-) -> Vec<Diff2Block> {
-    let mut blocks = Vec::new();
-    let mut k = 0usize;
-    while k < edits.len() {
-        if edits[k].kind == de::EditType::Keep {
-            k += 1;
-            continue;
-        }
-        let run_start = k;
-        let mut block = Diff2Block::default();
-        let mut have_fo = false;
-        let mut have_fc = false;
-        while k < edits.len() && edits[k].kind != de::EditType::Keep {
-            if edits[k].kind == de::EditType::Del {
-                if !have_fo {
-                    block.fo_start = edits[k].line1_index as isize + 1;
-                    have_fo = true;
-                }
-                block.fo_end = edits[k].line1_index as isize + 1;
-                block.fo_lines.push(other[edits[k].line1_index].clone());
-            } else {
-                if !have_fc {
-                    block.fc_start = edits[k].line2_index as isize + 1;
-                    have_fc = true;
-                }
-                block.fc_end = edits[k].line2_index as isize + 1;
-                block.fc_lines.push(common[edits[k].line2_index].clone());
-            }
-            k += 1;
-        }
-        if !have_fo {
-            let anchor = edits[run_start].line1_index as isize;
-            block.fo_start = anchor + 1;
-            block.fo_end = anchor;
-        }
-        if !have_fc {
-            let anchor = edits[run_start].line2_index as isize;
-            block.fc_start = anchor + 1;
-            block.fc_end = anchor;
-        }
-        blocks.push(block);
-    }
-    blocks
+/// GNU diff3.c `longopts`, in table order.
+const LONGOPTS: &[LongOpt] = &[
+    lo("diff-program", HasArg::Required, DIFF_PROGRAM_OPTION),
+    lo("easy-only", HasArg::No, '3' as u32),
+    lo("ed", HasArg::No, 'e' as u32),
+    lo("help", HasArg::No, HELP_OPTION),
+    lo("initial-tab", HasArg::No, 'T' as u32),
+    lo("label", HasArg::Required, 'L' as u32),
+    lo("merge", HasArg::No, 'm' as u32),
+    lo("overlap-only", HasArg::No, 'x' as u32),
+    lo("show-all", HasArg::No, 'A' as u32),
+    lo("show-overlap", HasArg::No, 'E' as u32),
+    lo("strip-trailing-cr", HasArg::No, STRIP_TRAILING_CR_OPTION),
+    lo("text", HasArg::No, 'a' as u32),
+    lo("version", HasArg::No, 'v' as u32),
+];
+
+/// Files within a three-way diff; FILEC is the common file.
+const FILE0: usize = 0;
+const FILE1: usize = 1;
+const FILE2: usize = 2;
+const FILEC: usize = FILE2;
+/// Files within a two-way diff: FO the other file, FC the common one.
+const FO: usize = 0;
+const FC: usize = 1;
+const START: usize = 0;
+const END: usize = 1;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DiffType {
+    Add,
+    Change,
+    Delete,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Diff3Type {
+/// GNU `enum diff_type` for three-way blocks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum D3Type {
     All,
     First,
     Second,
     Third,
 }
 
-struct Diff3Block {
-    kind: Diff3Type,
-    range: [[isize; 2]; 3],
-    lines: [Vec<String>; 3],
-}
-
-const FILE0: usize = 0;
-const FILE1: usize = 1;
-const FILEC: usize = 2;
-
-fn low_line(b: &Diff2Block, slot: usize) -> isize {
-    if slot == 0 { b.fo_start } else { b.fc_start }
-}
-
-fn high_line(b: &Diff2Block, slot: usize) -> isize {
-    if slot == 0 { b.fo_end } else { b.fc_end }
-}
-
-fn using_to_diff3_block(
-    t0: &[Diff2Block],
-    t1: &[Diff2Block],
-    begin0: usize,
-    end0: usize,
-    begin1: usize,
-    end1: usize,
-    low_thread: usize,
-    high_thread: usize,
-    last_high: &[isize; 3],
-) -> Diff3Block {
-    let threads = [t0, t1];
-    let begins = [begin0, begin1];
-    let ends = [end0, end1];
-
-    let lowc = low_line(&threads[low_thread][begins[low_thread]], 1);
-    let highc = high_line(&threads[high_thread][ends[high_thread] - 1], 1);
-
-    let mut low = [0isize; 2];
-    let mut high = [0isize; 2];
-    for d in 0..2 {
-        if begins[d] < ends[d] {
-            let first = &threads[d][begins[d]];
-            let last = &threads[d][ends[d] - 1];
-            low[d] = lowc - low_line(first, 1) + low_line(first, 0);
-            high[d] = highc - high_line(last, 1) + high_line(last, 0);
-        } else {
-            low[d] = lowc - last_high[FILEC] + last_high[FILE0 + d];
-            high[d] = highc - last_high[FILEC] + last_high[FILE0 + d];
+impl D3Type {
+    fn index(self) -> usize {
+        match self {
+            D3Type::First => 0,
+            D3Type::Second => 1,
+            D3Type::Third => 2,
+            D3Type::All => 3,
         }
     }
 
-    let mut range = [[0isize; 2]; 3];
-    range[FILE0] = [low[0], high[0]];
-    range[FILE1] = [low[1], high[1]];
-    range[FILEC] = [lowc, highc];
-
-    let mut lines: [Vec<String>; 3] = [
-        vec![String::new(); (range[0][1] - range[0][0] + 1).max(0) as usize],
-        vec![String::new(); (range[1][1] - range[1][0] + 1).max(0) as usize],
-        vec![String::new(); (range[2][1] - range[2][0] + 1).max(0) as usize],
-    ];
-
-    for d in 0..2 {
-        for b in &threads[d][begins[d]..ends[d]] {
-            let mut offset = (b.fc_start - lowc) as usize;
-            for line in &b.fc_lines {
-                lines[FILEC][offset] = line.clone();
-                offset += 1;
-            }
+    fn from_index(i: usize) -> D3Type {
+        match i {
+            0 => D3Type::First,
+            1 => D3Type::Second,
+            _ => D3Type::Third,
         }
     }
+}
 
-    for d in 0..2 {
-        let lo = low[d];
-        let hi = high[d];
-        let have_slice = begins[d] < ends[d];
-        let fill_end = if have_slice {
-            low_line(&threads[d][begins[d]], 0)
-        } else {
-            hi + 1
-        };
-        let mut i = 0isize;
-        while i + lo < fill_end {
-            lines[FILE0 + d][i as usize] = lines[FILEC][i as usize].clone();
-            i += 1;
-        }
-        for idx in begins[d]..ends[d] {
-            let b = &threads[d][idx];
-            let mut offset = (b.fo_start - lo) as usize;
-            for line in &b.fo_lines {
-                lines[FILE0 + d][offset] = line.clone();
-                offset += 1;
-            }
-            let gap_end = if idx + 1 < ends[d] {
-                low_line(&threads[d][idx + 1], 0)
-            } else {
-                hi + 1
-            };
-            let mut linec = b.fc_end + 1 - lowc;
-            let mut ii = b.fo_end + 1 - lo;
-            while ii < gap_end - lo {
-                lines[FILE0 + d][ii as usize] = lines[FILEC][linec as usize].clone();
-                linec += 1;
-                ii += 1;
-            }
-        }
+/// Two-way block (GNU `struct diff_block`); ranges are inclusive.
+struct DiffBlock<'b> {
+    ranges: [[i64; 2]; 2],
+    lines: [Vec<&'b [u8]>; 2],
+}
+
+impl DiffBlock<'_> {
+    fn numlines(&self, f: usize) -> i64 {
+        self.ranges[f][END] - self.ranges[f][START] + 1
+    }
+}
+
+/// Three-way block (GNU `struct diff3_block`).
+#[derive(Clone)]
+struct Diff3Block<'b> {
+    correspond: D3Type,
+    ranges: [[i64; 2]; 3],
+    lines: [Vec<Option<&'b [u8]>>; 3],
+}
+
+impl Diff3Block<'_> {
+    fn numlines(&self, f: usize) -> i64 {
+        self.ranges[f][END] - self.ranges[f][START] + 1
     }
 
-    let kind = if begins[0] >= ends[0] {
-        Diff3Type::Second
-    } else if begins[1] >= ends[1] {
-        Diff3Type::First
-    } else if lines[FILE0] == lines[FILE1] {
-        Diff3Type::Third
-    } else {
-        Diff3Type::All
-    };
-
-    Diff3Block { kind, range, lines }
-}
-
-fn make_3way_diff(t0: &[Diff2Block], t1: &[Diff2Block]) -> Vec<Diff3Block> {
-    let mut result = Vec::new();
-    let mut current = [0usize, 0usize];
-    let mut last_high = [0isize; 3];
-    let threads = [t0, t1];
-
-    while current[0] < t0.len() || current[1] < t1.len() {
-        let mut begin = [0usize, 0usize];
-        let mut end = [0usize, 0usize];
-
-        let base_water_thread = if current[0] >= t0.len() {
-            1
-        } else if current[1] >= t1.len() {
-            0
-        } else if threads[0][current[0]].fc_start > threads[1][current[1]].fc_start {
-            1
-        } else {
-            0
-        };
-        let mut high_water_thread = base_water_thread;
-        let mut high_water_mark = threads[high_water_thread][current[high_water_thread]].fc_end;
-
-        begin[high_water_thread] = current[high_water_thread];
-        end[high_water_thread] = current[high_water_thread] + 1;
-        current[high_water_thread] += 1;
-
-        let mut other_thread = high_water_thread ^ 1;
-        while current[other_thread] < threads[other_thread].len()
-            && threads[other_thread][current[other_thread]].fc_start <= high_water_mark + 1
-        {
-            if end[other_thread] == 0 {
-                begin[other_thread] = current[other_thread];
-            }
-            end[other_thread] = current[other_thread] + 1;
-            current[other_thread] += 1;
-
-            let other_high = threads[other_thread][end[other_thread] - 1].fc_end;
-            if high_water_mark < other_high {
-                high_water_thread ^= 1;
-                high_water_mark = other_high;
-            }
-            other_thread = high_water_thread ^ 1;
-        }
-
-        let block = using_to_diff3_block(
-            t0,
-            t1,
-            begin[0],
-            end[0],
-            begin[1],
-            end[1],
-            base_water_thread,
-            high_water_thread,
-            &last_high,
-        );
-        for slot in 0..3 {
-            last_high[slot] = block.range[slot][1];
-        }
-        result.push(block);
+    fn line(&self, f: usize, i: usize) -> &[u8] {
+        self.lines[f].get(i).copied().flatten().unwrap_or(&[])
     }
-    result
 }
 
-struct Diff3Meta {
-    ends_with_newline: [bool; 3],
-    file_line_count: [usize; 3],
+/// Why the run stops: the message is already on stderr.
+struct Trouble;
+
+fn fatal(io: &mut Io, msg: &str) -> Trouble {
+    let _ = writeln!(io.stderr, "{PROG}: {msg}");
+    Trouble
 }
 
-fn emit_block_line(
-    block: &Diff3Block,
-    slot: usize,
-    index: usize,
-    meta: &Diff3Meta,
-    arg_file: usize,
-    out: &mut String,
-) {
-    out.push_str(&block.lines[slot][index]);
-    let is_file_final = block.range[slot][1] == meta.file_line_count[arg_file] as isize;
-    if !meta.ends_with_newline[arg_file]
-        && is_file_final
-        && index + 1 == block.lines[slot].len()
-    {
-        return;
-    }
-    out.push('\n');
+fn try_help(ctx: &Ctx, io: &mut Io, reason: Option<&str>) -> u32 {
+    getopt::try_help(ctx, io, PROG, reason)
 }
 
-fn output_diff3(
-    blocks: &[Diff3Block],
-    mapping: &[usize; 3],
-    rev_mapping: &[usize; 3],
+pub fn diff3_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+    Ok(run(args, io, ctx))
+}
+
+struct Settings {
+    text: bool,
+    strip_trailing_cr: bool,
+    edscript: bool,
+    flagging: bool,
     initial_tab: bool,
-    meta: &Diff3Meta,
-    out: &mut String,
-) {
-    const SKEW_INC: [usize; 3] = [2, 3, 1];
-    let line_prefix = if initial_tab { "\t" } else { "  " };
-
-    for block in blocks {
-        let (oddoneout, tag) = match block.kind {
-            Diff3Type::All => (3usize, String::new()),
-            Diff3Type::First => {
-                let o = rev_mapping[0];
-                (o, ((b'1' + o as u8) as char).to_string())
-            }
-            Diff3Type::Second => {
-                let o = rev_mapping[1];
-                (o, ((b'1' + o as u8) as char).to_string())
-            }
-            Diff3Type::Third => {
-                let o = rev_mapping[2];
-                (o, ((b'1' + o as u8) as char).to_string())
-            }
-        };
-        out.push_str("====");
-        out.push_str(&tag);
-        out.push('\n');
-
-        let dont_print_slot = if block.kind == Diff3Type::All {
-            3
-        } else if oddoneout == 0 {
-            1
-        } else {
-            0
-        };
-
-        let mut i = 0usize;
-        while i < 3 {
-            let realfile = mapping[i];
-            let lowt = block.range[realfile][0];
-            let hight = block.range[realfile][1];
-
-            out.push_str(&format!("{}:", i + 1));
-            if lowt - hight == 1 {
-                out.push_str(&format!("{}a\n", lowt - 1));
-            } else if lowt == hight {
-                out.push_str(&format!("{lowt}c\n"));
-            } else {
-                out.push_str(&format!("{lowt},{hight}c\n"));
-            }
-
-            if i != dont_print_slot && lowt <= hight {
-                let count = block.lines[realfile].len();
-                for line in 0..count {
-                    out.push_str(line_prefix);
-                    out.push_str(&block.lines[realfile][line]);
-                    let is_file_final = hight == meta.file_line_count[mapping[i]] as isize
-                        && !meta.ends_with_newline[mapping[i]];
-                    if !(is_file_final && line + 1 == count) {
-                        out.push('\n');
-                    } else {
-                        out.push_str("\n\\ No newline at end of file\n");
-                    }
-                }
-            }
-
-            i = if oddoneout == 1 { SKEW_INC[i] } else { i + 1 };
-        }
-    }
-}
-
-fn dotlines(block: &Diff3Block, slot: usize, out: &mut String) -> bool {
-    let mut leading_dot = false;
-    for line in &block.lines[slot] {
-        if line.starts_with('.') {
-            leading_dot = true;
-            out.push('.');
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    leading_dot
-}
-
-fn undotlines(leading_dot: bool, start: isize, num: isize, out: &mut String) {
-    out.push_str(".\n");
-    if leading_dot {
-        if num == 1 {
-            out.push_str(&format!("{start}s/^\\.//\n"));
-        } else {
-            out.push_str(&format!("{start},{}s/^\\.//\n", start + num - 1));
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct RenderPolicy {
-    show_2nd: bool,
     simple_only: bool,
     overlap_only: bool,
-    flagging: bool,
+    show_2nd: bool,
+    finalwrite: bool,
+    merge: bool,
+    diff_program: Option<String>,
 }
 
-fn classify_block(
-    block: &Diff3Block,
-    rev_mapping: &[usize; 3],
-    policy: RenderPolicy,
-) -> Option<(Diff3Type, bool)> {
-    let kind = match block.kind {
-        Diff3Type::All => Diff3Type::All,
-        Diff3Type::First => match rev_mapping[0] {
-            0 => Diff3Type::First,
-            1 => Diff3Type::Second,
-            _ => Diff3Type::Third,
-        },
-        Diff3Type::Second => match rev_mapping[1] {
-            0 => Diff3Type::First,
-            1 => Diff3Type::Second,
-            _ => Diff3Type::Third,
-        },
-        Diff3Type::Third => match rev_mapping[2] {
-            0 => Diff3Type::First,
-            1 => Diff3Type::Second,
-            _ => Diff3Type::Third,
-        },
+fn run(args: &[OsString], io: &mut Io, ctx: &Ctx) -> u32 {
+    const OPTION_3: u32 = 1;
+    const OPTION_A: u32 = 2;
+    const OPTION_E: u32 = 4;
+    const OPTION_X: u32 = 8;
+    const OPTION_E_LOWER: u32 = 16;
+    const OPTION_X_LOWER: u32 = 32;
+
+    let mut g = Getopt::new(args, SHORTOPTS, LONGOPTS, ctx);
+    let mut s = Settings {
+        text: false,
+        strip_trailing_cr: false,
+        edscript: false,
+        flagging: false,
+        initial_tab: false,
+        simple_only: false,
+        overlap_only: false,
+        show_2nd: false,
+        finalwrite: false,
+        merge: false,
+        diff_program: None,
     };
-    match kind {
-        Diff3Type::Second => {
-            if !policy.show_2nd {
-                None
-            } else {
-                Some((kind, true))
-            }
-        }
-        Diff3Type::Third => {
-            if policy.overlap_only {
-                None
-            } else {
-                Some((kind, false))
-            }
-        }
-        Diff3Type::All => {
-            if policy.simple_only {
-                None
-            } else {
-                Some((kind, policy.flagging))
-            }
-        }
-        Diff3Type::First => None,
-    }
-}
-
-fn output_diff3_edscript(
-    blocks: &[Diff3Block],
-    mapping: &[usize; 3],
-    rev_mapping: &[usize; 3],
-    tags: &[String; 3],
-    policy: RenderPolicy,
-    final_write: bool,
-    out: &mut String,
-) -> bool {
-    let mut conflicts_found = false;
-    for block in blocks.iter().rev() {
-        let Some((kind, conflict)) = classify_block(block, rev_mapping, policy) else {
-            continue;
+    let mut incompat = 0u32;
+    let mut tags: Vec<String> = Vec::new();
+    loop {
+        let (c, optarg) = match g.next(ctx) {
+            Next::Done => break,
+            Next::Error(msg) => return try_help(ctx, io, Some(&msg)),
+            Next::Opt(c, a) => (c, a),
         };
-        let low0 = block.range[mapping[0]][0];
-        let high0 = block.range[mapping[0]][1];
-
-        if conflict {
-            conflicts_found = true;
-            out.push_str(&format!("{high0}a\n"));
-            let mut leading_dot = false;
-            if kind == Diff3Type::All {
-                if policy.show_2nd {
-                    out.push_str(&format!("||||||| {}\n", tags[1]));
-                    leading_dot = dotlines(block, mapping[1], out);
-                }
-                out.push_str("=======\n");
-                leading_dot = dotlines(block, mapping[2], out) || leading_dot;
+        match c {
+            DIFF_PROGRAM_OPTION => s.diff_program = optarg,
+            HELP_OPTION => {
+                let _ = io
+                    .stdout
+                    .write_all(i18n::text(ctx, "command.diff3.usage", HELP).as_bytes());
+                return 0;
             }
-            out.push_str(&format!(">>>>>>> {}\n", tags[2]));
-            undotlines(
-                leading_dot,
-                high0 + 2,
-                (block.lines[mapping[1]].len() + block.lines[mapping[2]].len() + 1) as isize,
-                out,
+            STRIP_TRAILING_CR_OPTION => s.strip_trailing_cr = true,
+            c => match char::from_u32(c).unwrap_or('\0') {
+                'a' => s.text = true,
+                'A' => {
+                    s.show_2nd = true;
+                    s.flagging = true;
+                    incompat |= OPTION_A;
+                }
+                'x' => {
+                    s.overlap_only = true;
+                    incompat |= OPTION_X_LOWER;
+                }
+                '3' => {
+                    s.simple_only = true;
+                    incompat |= OPTION_3;
+                }
+                'i' => s.finalwrite = true,
+                'm' => s.merge = true,
+                'X' => {
+                    s.overlap_only = true;
+                    incompat |= OPTION_X;
+                }
+                'E' => {
+                    s.flagging = true;
+                    incompat |= OPTION_E;
+                }
+                'e' => incompat |= OPTION_E_LOWER,
+                'T' => s.initial_tab = true,
+                'v' => {
+                    let _ = io
+                        .stdout
+                        .write_all(i18n::text(ctx, "command.diff3.version", VERSION).as_bytes());
+                    return 0;
+                }
+                'L' => {
+                    if tags.len() < 3 {
+                        tags.push(optarg.unwrap_or_default());
+                    } else {
+                        let msg = tr!(
+                            ctx,
+                            "command.diff3.error.too_many_labels",
+                            "too many file label options"
+                        );
+                        return try_help(ctx, io, Some(&msg));
+                    }
+                }
+                _ => return try_help(ctx, io, None),
+            },
+        }
+    }
+
+    // -AeExX3 without -m implies an ed script; -m alone implies -A.
+    s.edscript = incompat != 0 && !s.merge;
+    s.show_2nd |= incompat == 0 && s.merge;
+    s.flagging |= incompat == 0 && s.merge;
+
+    if incompat & incompat.wrapping_sub(1) != 0
+        || (s.finalwrite && s.merge)
+        || (!tags.is_empty() && !s.flagging)
+    {
+        let msg = tr!(
+            ctx,
+            "command.diff3.error.incompatible",
+            "incompatible options"
+        );
+        return try_help(ctx, io, Some(&msg));
+    }
+
+    // Operands, with the product's direct-invocation wildcard expansion.
+    let mut files: Vec<String> = Vec::new();
+    for arg in g.operands() {
+        if glob::contains_wildcard(arg) {
+            if let Some(expanded) = glob::glob_expand_in(ctx, arg) {
+                if !expanded.is_empty() {
+                    files.extend(expanded);
+                    continue;
+                }
+            }
+        }
+        files.push(arg.clone());
+    }
+    if files.len() != 3 {
+        let msg = if files.len() < 3 {
+            tr!(
+                ctx,
+                "command.diff3.error.missing_operand_after",
+                "missing operand after '{operand}'",
+                operand = g.last_argv(PROG)
+            )
+        } else {
+            tr!(
+                ctx,
+                "command.diff3.error.extra_operand",
+                "extra operand '{operand}'",
+                operand = files[3]
+            )
+        };
+        return try_help(ctx, io, Some(&msg));
+    }
+
+    let mut tag_strings: [String; 3] = [files[0].clone(), files[1].clone(), files[2].clone()];
+    for (i, t) in tags.iter().enumerate() {
+        tag_strings[i] = t.clone();
+    }
+
+    // Diff file1 against the common file even when it is "-"; with -m or
+    // an ed script prefer file1 (OLDFILE) as the common file.
+    let mut common = 2 - usize::from(s.edscript || s.merge);
+    if files[common] == "-" {
+        common = 3 - common;
+        if files[0] == "-" || files[common] == "-" {
+            let msg = tr!(
+                ctx,
+                "command.diff3.error.stdin_twice",
+                "'-' specified for more than one input file"
             );
-
-            let tag0 = if kind == Diff3Type::All { &tags[0] } else { &tags[1] };
-            out.push_str(&format!("{}a\n<<<<<<< {tag0}\n", low0 - 1));
-            let mut ld2 = false;
-            if kind == Diff3Type::Second {
-                ld2 = dotlines(block, mapping[1], out);
-                out.push_str("=======\n");
-            }
-            undotlines(ld2, low0 + 1, block.lines[mapping[1]].len() as isize, out);
-        } else if block.lines[mapping[2]].is_empty() {
-            if low0 == high0 {
-                out.push_str(&format!("{low0}d\n"));
-            } else {
-                out.push_str(&format!("{low0},{high0}d\n"));
-            }
-        } else {
-            match high0 - low0 {
-                -1 => out.push_str(&format!("{high0}a\n")),
-                0 => out.push_str(&format!("{high0}c\n")),
-                _ => out.push_str(&format!("{low0},{high0}c\n")),
-            }
-            let ld = dotlines(block, mapping[2], out);
-            undotlines(ld, low0, block.lines[mapping[2]].len() as isize, out);
+            fatal(io, &msg);
+            return 2;
         }
     }
-    if final_write {
-        out.push_str("w\nq\n");
-    }
-    conflicts_found
-}
-
-fn output_diff3_merge(
-    blocks: &[Diff3Block],
-    mine_lines: &[String],
-    mapping: &[usize; 3],
-    rev_mapping: &[usize; 3],
-    tags: &[String; 3],
-    policy: RenderPolicy,
-    meta: &Diff3Meta,
-    out: &mut String,
-) -> bool {
-    let mut conflicts_found = false;
-    let mut lines_read = 0usize;
-
-    for block in blocks {
-        let Some((kind, conflict)) = classify_block(block, rev_mapping, policy) else {
-            continue;
-        };
-        let ahead = (block.range[0][0] - lines_read as isize - 1).max(0) as usize;
-        for i in 0..ahead {
-            let idx = lines_read + i;
-            out.push_str(&mine_lines[idx]);
-            let is_file_final = idx + 1 == mine_lines.len() && !meta.ends_with_newline[0];
-            if !is_file_final {
-                out.push('\n');
-            }
-        }
-        lines_read += ahead;
-
-        if conflict {
-            conflicts_found = true;
-            if kind == Diff3Type::All {
-                out.push_str(&format!("<<<<<<< {}\n", tags[0]));
-                for i in 0..block.lines[mapping[0]].len() {
-                    emit_block_line(block, mapping[0], i, meta, 0, out);
-                }
-            }
-            if policy.show_2nd {
-                let mark = if kind == Diff3Type::All {
-                    "||||||| "
-                } else {
-                    "<<<<<<< "
-                };
-                out.push_str(&format!("{mark}{}\n", tags[1]));
-                for i in 0..block.lines[mapping[1]].len() {
-                    emit_block_line(block, mapping[1], i, meta, rev_mapping[1], out);
-                }
-            }
-            out.push_str("=======\n");
-        }
-
-        for i in 0..block.lines[mapping[2]].len() {
-            emit_block_line(block, mapping[2], i, meta, rev_mapping[2], out);
-        }
-
-        if conflict {
-            out.push_str(&format!(">>>>>>> {}\n", tags[2]));
-        }
-
-        lines_read += block.lines[0].len();
+    let mapping = [0usize, 3 - common, common];
+    let mut rev_mapping = [0usize; 3];
+    for (i, &m) in mapping.iter().enumerate() {
+        rev_mapping[m] = i;
     }
 
-    for idx in lines_read..mine_lines.len() {
-        out.push_str(&mine_lines[idx]);
-        let is_file_final = idx + 1 == mine_lines.len() && !meta.ends_with_newline[0];
-        if !is_file_final {
-            out.push('\n');
-        }
-    }
-    conflicts_found
-}
-
-fn parse_normal_diff(text: &str) -> Result<Vec<Diff2Block>, ()> {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut blocks = Vec::new();
-    let mut i = 0usize;
-
-    let read_num = |s: &str, p: &mut usize| -> Result<isize, ()> {
-        let bytes = s.as_bytes();
-        if *p >= bytes.len() || !bytes[*p].is_ascii_digit() {
-            return Err(());
-        }
-        let mut val = 0isize;
-        while *p < bytes.len() && bytes[*p].is_ascii_digit() {
-            val = val * 10 + isize::from(bytes[*p] - b'0');
-            *p += 1;
-        }
-        Ok(val)
+    // Standard input is read once and handed to whichever diff needs it.
+    let stdin_bytes = if files.iter().any(|f| f == "-") {
+        let mut v = Vec::new();
+        let _ = io.stdin.read_to_end(&mut v);
+        Some(v)
+    } else {
+        None
     };
 
-    while i < lines.len() {
-        let header = lines[i];
-        let mut p = 0usize;
-        let a0 = read_num(header, &mut p)?;
-        let a1 = if header.as_bytes().get(p) == Some(&b',') {
-            p += 1;
-            read_num(header, &mut p)?
-        } else {
-            a0
-        };
-        let cmd = *header.as_bytes().get(p).ok_or(())?;
-        if !matches!(cmd, b'a' | b'c' | b'd') {
-            return Err(());
+    let commonname = files[rev_mapping[FILEC]].clone();
+    let out1 = match read_diff(
+        &s,
+        &files[rev_mapping[FILE1]],
+        &commonname,
+        stdin_bytes.as_deref(),
+        ctx,
+        io,
+    ) {
+        Ok(v) => v,
+        Err(Trouble) => return 2,
+    };
+    let thread1 = match process_diff(&out1, s.edscript, io) {
+        Ok(t) => t,
+        Err(Trouble) => return 2,
+    };
+    let out0 = match read_diff(
+        &s,
+        &files[rev_mapping[FILE0]],
+        &commonname,
+        stdin_bytes.as_deref(),
+        ctx,
+        io,
+    ) {
+        Ok(v) => v,
+        Err(Trouble) => return 2,
+    };
+    let thread0 = match process_diff(&out0, s.edscript, io) {
+        Ok(t) => t,
+        Err(Trouble) => return 2,
+    };
+
+    let diff3 = match make_3way_diff(&thread0, &thread1) {
+        Some(d) => d,
+        None => {
+            let msg = tr!(
+                ctx,
+                "command.diff3.error.screwup",
+                "internal error: screwup in format of diff blocks"
+            );
+            fatal(io, &msg);
+            return 2;
         }
+    };
+
+    let mut out: Vec<u8> = Vec::new();
+    let conflicts_found = if s.edscript {
+        output_diff3_edscript(&s, &mut out, &diff3, &mapping, &rev_mapping, &tag_strings)
+    } else if s.merge {
+        let input = if files[rev_mapping[FILE0]] == "-" {
+            stdin_bytes.clone().unwrap_or_default()
+        } else {
+            match std::fs::read(fs_win::api_path(ctx, &files[rev_mapping[FILE0]])) {
+                Ok(v) => v,
+                Err(e) => {
+                    fatal(
+                        io,
+                        &format!("{}: {}", files[rev_mapping[FILE0]], fsutil::reason(&e)),
+                    );
+                    return 2;
+                }
+            }
+        };
+        match output_diff3_merge(
+            &s,
+            &input,
+            &mut out,
+            &diff3,
+            &mapping,
+            &rev_mapping,
+            &tag_strings,
+        ) {
+            Ok(c) => c,
+            Err(()) => {
+                let _ = io.stdout.write_all(&out);
+                let msg = tr!(ctx, "command.diff3.error.input_shrank", "input file shrank");
+                fatal(io, &msg);
+                return 2;
+            }
+        }
+    } else {
+        output_diff3(&s, ctx, &mut out, &diff3, &mapping, &rev_mapping);
+        false
+    };
+    let _ = io.stdout.write_all(&out);
+    u32::from(conflicts_found)
+}
+
+/// GNU `read_diff`: the normal-format diff of FILEA and FILEB.
+fn read_diff(
+    s: &Settings,
+    filea: &str,
+    fileb: &str,
+    stdin_bytes: Option<&[u8]>,
+    ctx: &Ctx,
+    io: &mut Io,
+) -> Result<Vec<u8>, Trouble> {
+    let mut args: Vec<String> = Vec::new();
+    if s.text {
+        args.push("-a".into());
+    }
+    if s.strip_trailing_cr {
+        args.push("--strip-trailing-cr".into());
+    }
+    args.push("--horizon-lines=100".into());
+    args.push("---no-directory".into());
+    args.push("--".into());
+    args.push(filea.into());
+    args.push(fileb.into());
+
+    let needs_stdin = filea == "-" || fileb == "-";
+    let program = s.diff_program.clone().unwrap_or_else(|| "diff".to_string());
+    let (output, status) = match &s.diff_program {
+        None => {
+            let argv: Vec<OsString> = args.iter().map(OsString::from).collect();
+            let mut input = std::io::Cursor::new(if needs_stdin {
+                stdin_bytes.unwrap_or_default().to_vec()
+            } else {
+                Vec::new()
+            });
+            let mut buf: Vec<u8> = Vec::new();
+            let status = {
+                let mut sub = Io::new(&mut input, &mut buf, &mut *io.stderr);
+                crate::diff::diff_with_meta(&argv, &mut sub, ctx, &StdioMeta::pipe()).unwrap_or(2)
+            };
+            (buf, Some(status as i32))
+        }
+        Some(p) => {
+            let data = needs_stdin.then(|| stdin_bytes.unwrap_or_default().to_vec());
+            crate::sdiff::run_child(p, &args, data, ctx, io)
+        }
+    };
+
+    if output.last().is_some_and(|&b| b != b'\n') {
+        let msg = tr!(
+            ctx,
+            "command.diff3.error.incomplete_last_line",
+            "invalid diff format; incomplete last line"
+        );
+        return Err(fatal(io, &msg));
+    }
+    match status {
+        Some(code) if code < 2 => Ok(output),
+        other => {
+            let msg = match other {
+                Some(126) => tr!(
+                    ctx,
+                    "command.diff3.error.subsidiary_not_invoked",
+                    "subsidiary program '{program}' could not be invoked",
+                    program = program
+                ),
+                Some(127) => tr!(
+                    ctx,
+                    "command.diff3.error.subsidiary_not_found",
+                    "subsidiary program '{program}' not found",
+                    program = program
+                ),
+                Some(code) => tr!(
+                    ctx,
+                    "command.diff3.error.subsidiary_failed_status",
+                    "subsidiary program '{program}' failed (exit status {status})",
+                    program = program,
+                    status = code
+                ),
+                None => tr!(
+                    ctx,
+                    "command.diff3.error.subsidiary_failed",
+                    "subsidiary program '{program}' failed",
+                    program = program
+                ),
+            };
+            Err(fatal(io, &msg))
+        }
+    }
+}
+
+fn skipwhite(b: &[u8], mut p: usize) -> usize {
+    while p < b.len() && (b[p] == b' ' || b[p] == b'\t') {
         p += 1;
-        let b0 = read_num(header, &mut p)?;
-        let b1 = if header.as_bytes().get(p) == Some(&b',') {
-            p += 1;
-            read_num(header, &mut p)?
+    }
+    p
+}
+
+fn readnum(b: &[u8], mut p: usize) -> Option<(i64, usize)> {
+    if p >= b.len() || !b[p].is_ascii_digit() {
+        return None;
+    }
+    let mut num: i64 = 0;
+    while p < b.len() && b[p].is_ascii_digit() {
+        num = num.wrapping_mul(10).wrapping_add(i64::from(b[p] - b'0'));
+        p += 1;
+    }
+    Some((num, p))
+}
+
+/// GNU `process_diff_control`: parse `A[,B]{a,c,d}C[,D]` at `p`.
+/// Returns the type, the ranges and the position after the control.
+fn process_diff_control(b: &[u8], p: usize) -> Option<(DiffType, [[i64; 2]; 2], usize)> {
+    let mut ranges = [[0i64; 2]; 2];
+    let (n, mut s) = readnum(b, skipwhite(b, p))?;
+    ranges[0][START] = n;
+    s = skipwhite(b, s);
+    if b.get(s) == Some(&b',') {
+        let (n, ns) = readnum(b, s + 1)?;
+        ranges[0][END] = n;
+        s = ns;
+    } else {
+        ranges[0][END] = ranges[0][START];
+    }
+    s = skipwhite(b, s);
+    let dt = match b.get(s) {
+        Some(b'a') => DiffType::Add,
+        Some(b'c') => DiffType::Change,
+        Some(b'd') => DiffType::Delete,
+        _ => return None,
+    };
+    s += 1;
+    let (n, ns) = readnum(b, skipwhite(b, s))?;
+    ranges[1][START] = n;
+    s = skipwhite(b, ns);
+    if b.get(s) == Some(&b',') {
+        let (n, ns) = readnum(b, s + 1)?;
+        ranges[1][END] = n;
+        s = skipwhite(b, ns);
+    } else {
+        ranges[1][END] = ranges[1][START];
+    }
+    Some((dt, ranges, s))
+}
+
+/// GNU `scan_diff_line`: one `< ` / `> ` line, including its newline
+/// unless a `\ No newline at end of file` marker follows (outside ed-script
+/// mode); in ed-script mode the marker is copied to stderr.
+fn scan_diff_line<'b>(
+    b: &'b [u8],
+    p: usize,
+    leading: u8,
+    edscript: bool,
+    io: &mut Io,
+) -> Result<(&'b [u8], usize), Trouble> {
+    if !(b.get(p) == Some(&leading) && b.get(p + 1) == Some(&b' ')) {
+        return Err(fatal(
+            io,
+            "invalid diff format; incorrect leading line chars",
+        ));
+    }
+    let start = p + 2;
+    let mut q = start;
+    while q < b.len() && b[q] != b'\n' {
+        q += 1;
+    }
+    let mut end = (q + 1).min(b.len());
+    let mut next = end;
+    if next < b.len() && b[next] == b'\\' {
+        let mut r = next + 1;
+        while r < b.len() && b[r] != b'\n' {
+            r += 1;
+        }
+        let r_end = (r + 1).min(b.len());
+        if edscript {
+            let _ = write!(io.stderr, "{PROG}:");
+            let _ = io.stderr.write_all(&b[next + 1..r_end]);
         } else {
-            b0
-        };
-        if p != header.len() {
-            return Err(());
+            end -= 1;
         }
-        i += 1;
+        next = r_end;
+    }
+    Ok((&b[start..end], next))
+}
 
-        let mut block = match cmd {
-            b'a' => Diff2Block {
-                fo_start: a0 + 1,
-                fo_end: a0,
-                fc_start: b0,
-                fc_end: b1,
-                ..Default::default()
-            },
-            b'd' => Diff2Block {
-                fo_start: a0,
-                fo_end: a1,
-                fc_start: b0 + 1,
-                fc_end: b0,
-                ..Default::default()
-            },
-            _ => Diff2Block {
-                fo_start: a0,
-                fo_end: a1,
-                fc_start: b0,
-                fc_end: b1,
-                ..Default::default()
-            },
+/// GNU `process_diff`: parse normal-format diff output into blocks.
+fn process_diff<'b>(
+    b: &'b [u8],
+    edscript: bool,
+    io: &mut Io,
+) -> Result<Vec<DiffBlock<'b>>, Trouble> {
+    let mut blocks = Vec::new();
+    let mut p = 0usize;
+    while p < b.len() {
+        let parsed = process_diff_control(b, p);
+        let (dt, mut ranges, after) = match parsed {
+            Some((dt, ranges, after)) if b.get(after) == Some(&b'\n') => (dt, ranges, after),
+            other => {
+                // Relay the rest of the offending line.
+                let from = match other {
+                    Some((_, _, after)) => after,
+                    None => p,
+                };
+                let mut to = from;
+                while to < b.len() && b[to] != b'\n' {
+                    to += 1;
+                }
+                let _ = write!(io.stderr, "{PROG}: diff failed: ");
+                let _ = io.stderr.write_all(&b[from..(to + 1).min(b.len())]);
+                return Err(Trouble);
+            }
         };
-
-        if cmd != b'a' {
-            while i < lines.len() && lines[i].starts_with("< ") {
-                block.fo_lines.push(lines[i][2..].to_string());
-                i += 1;
+        p = after + 1;
+        match dt {
+            DiffType::Add => ranges[0][START] += 1,
+            DiffType::Delete => ranges[1][START] += 1,
+            DiffType::Change => {}
+        }
+        let mut block = DiffBlock {
+            ranges,
+            lines: [Vec::new(), Vec::new()],
+        };
+        if dt != DiffType::Add {
+            let n = block.numlines(0);
+            if n < 0 {
+                return Err(fatal(
+                    io,
+                    "invalid diff format; incorrect leading line chars",
+                ));
+            }
+            for _ in 0..n {
+                let (line, next) = scan_diff_line(b, p, b'<', edscript, io)?;
+                block.lines[0].push(line);
+                p = next;
             }
         }
-        if cmd == b'c' {
-            if i >= lines.len() || lines[i] != "---" {
-                return Err(());
+        if dt == DiffType::Change {
+            if !b[p.min(b.len())..].starts_with(b"---\n") {
+                return Err(fatal(io, "invalid diff format; invalid change separator"));
             }
-            i += 1;
+            p += 4;
         }
-        if cmd != b'd' {
-            while i < lines.len() && lines[i].starts_with("> ") {
-                block.fc_lines.push(lines[i][2..].to_string());
-                i += 1;
+        if dt != DiffType::Delete {
+            let n = block.numlines(1);
+            if n < 0 {
+                return Err(fatal(
+                    io,
+                    "invalid diff format; incorrect leading line chars",
+                ));
+            }
+            for _ in 0..n {
+                let (line, next) = scan_diff_line(b, p, b'>', edscript, io)?;
+                block.lines[1].push(line);
+                p = next;
             }
         }
         blocks.push(block);
@@ -714,352 +729,471 @@ fn parse_normal_diff(text: &str) -> Result<Vec<Diff2Block>, ()> {
     Ok(blocks)
 }
 
-fn read_diff_via_program(
-    program: &str,
-    text_mode: bool,
-    strip_cr: bool,
-    filea: &str,
-    fileb: &str,
-    ctx: &Ctx,
-    io: &mut Io,
-) -> Option<Vec<Diff2Block>> {
-    let mut args = Vec::new();
-    if text_mode {
-        args.push("-a".to_string());
-    }
-    if strip_cr {
-        args.push("--strip-trailing-cr".to_string());
-    }
-    args.push("--horizon-lines=100".to_string());
-    args.push("---no-directory".to_string());
-    args.push("--".to_string());
-    args.push(filea.to_string());
-    args.push(fileb.to_string());
-
-    let output = match childproc::resolve_child(program, ctx) {
-        ChildResolve::Found(launch) => {
-            let mut cmd = childproc::build_child_command(&launch, &args, ctx);
-            match cmd.output() {
-                Ok(out) => out,
-                Err(_) => {
-                    let _ = writeln!(io.stderr, "diff3: subsidiary program '{program}' not found");
-                    return None;
+/// GNU `copy_stringlist`: fill unset slots; a set slot must match.
+fn copy_stringlist<'b>(from: &[&'b [u8]], to: &mut [Option<&'b [u8]>], offset: i64) -> bool {
+    for (k, line) in from.iter().enumerate() {
+        let idx = offset + k as i64;
+        if idx < 0 || idx as usize >= to.len() {
+            return false;
+        }
+        let slot = &mut to[idx as usize];
+        match slot {
+            Some(existing) => {
+                if existing != line {
+                    return false;
                 }
             }
+            None => *slot = Some(line),
         }
-        _ => {
-            let _ = writeln!(io.stderr, "diff3: subsidiary program '{program}' not found");
-            return None;
+    }
+    true
+}
+
+/// GNU `using_to_diff3_block`.
+fn using_to_diff3_block<'b>(
+    using: [&[DiffBlock<'b>]; 2],
+    low_thread: usize,
+    high_thread: usize,
+    last: &[[i64; 2]; 3],
+) -> Option<Diff3Block<'b>> {
+    let lowc = using[low_thread].first()?.ranges[FC][START];
+    let highc = using[high_thread].last()?.ranges[FC][END];
+
+    let mut low = [0i64; 2];
+    let mut high = [0i64; 2];
+    for d in 0..2 {
+        match (using[d].first(), using[d].last()) {
+            (Some(first), Some(lastb)) => {
+                low[d] = lowc - first.ranges[FC][START] + first.ranges[FO][START];
+                high[d] = highc - lastb.ranges[FC][END] + lastb.ranges[FO][END];
+            }
+            _ => {
+                low[d] = lowc - last[FILEC][END] + last[FILE0 + d][END];
+                high[d] = highc - last[FILEC][END] + last[FILE0 + d][END];
+            }
+        }
+    }
+
+    let ranges = [[low[0], high[0]], [low[1], high[1]], [lowc, highc]];
+    let size = |f: usize| (ranges[f][END] - ranges[f][START] + 1).max(0) as usize;
+    let mut lines: [Vec<Option<&'b [u8]>>; 3] = [
+        vec![None; size(0)],
+        vec![None; size(1)],
+        vec![None; size(2)],
+    ];
+
+    // The common file.
+    for blocks in using {
+        for ptr in blocks {
+            if !copy_stringlist(
+                &ptr.lines[FC],
+                &mut lines[FILEC],
+                ptr.ranges[FC][START] - lowc,
+            ) {
+                return None;
+            }
+        }
+    }
+
+    // The other files: identical to the common file between blocks.
+    for d in 0..2 {
+        let u = using[d];
+        let (lo, hi) = (low[d], high[d]);
+        let first_lo = u.first().map(|b| b.ranges[FO][START]).unwrap_or(hi + 1);
+        let mut i: i64 = 0;
+        while i + lo < first_lo {
+            let v = *lines[FILEC].get(i as usize)?;
+            *lines[FILE0 + d].get_mut(i as usize)? = v;
+            i += 1;
+        }
+        for (k, ptr) in u.iter().enumerate() {
+            if !copy_stringlist(
+                &ptr.lines[FO],
+                &mut lines[FILE0 + d],
+                ptr.ranges[FO][START] - lo,
+            ) {
+                return None;
+            }
+            let mut linec = ptr.ranges[FC][END] + 1 - lowc;
+            let next_lo = u.get(k + 1).map(|n| n.ranges[FO][START]).unwrap_or(hi + 1);
+            let mut i = ptr.ranges[FO][END] + 1 - lo;
+            while i < next_lo - lo {
+                let v = *lines[FILEC].get(usize::try_from(linec).ok()?)?;
+                *lines[FILE0 + d].get_mut(usize::try_from(i).ok()?)? = v;
+                linec += 1;
+                i += 1;
+            }
+        }
+    }
+
+    let correspond = if using[0].is_empty() {
+        D3Type::Second
+    } else if using[1].is_empty() {
+        D3Type::First
+    } else {
+        let same = lines[FILE0].len() == lines[FILE1].len()
+            && lines[FILE0]
+                .iter()
+                .zip(lines[FILE1].iter())
+                .all(|(a, b)| a.is_some() && b.is_some() && a == b);
+        if same {
+            D3Type::Third
+        } else {
+            D3Type::All
         }
     };
+    Some(Diff3Block {
+        correspond,
+        ranges,
+        lines,
+    })
+}
 
-    let code = output.status.code().unwrap_or(2);
-    if code > 1 {
-        let _ = writeln!(
-            io.stderr,
-            "diff3: subsidiary program '{program}' failed (exit status {code})"
-        );
-        return None;
+/// GNU `make_3way_diff`: combine the two-way diffs against the common file.
+fn make_3way_diff<'b>(
+    thread0: &[DiffBlock<'b>],
+    thread1: &[DiffBlock<'b>],
+) -> Option<Vec<Diff3Block<'b>>> {
+    let threads = [thread0, thread1];
+    let mut current = [0usize, 0usize];
+    let mut last = [[0i64; 2]; 3];
+    let mut result = Vec::new();
+    while current[0] < threads[0].len() || current[1] < threads[1].len() {
+        let mut using: [(usize, usize); 2] = [(0, 0), (0, 0)];
+        let base_water_thread = if current[0] >= threads[0].len() {
+            1
+        } else if current[1] >= threads[1].len() {
+            0
+        } else {
+            usize::from(
+                threads[0][current[0]].ranges[FC][START] > threads[1][current[1]].ranges[FC][START],
+            )
+        };
+        let mut high_water_thread = base_water_thread;
+        let mut high_water_mark =
+            threads[high_water_thread][current[high_water_thread]].ranges[FC][END];
+        using[high_water_thread] = (current[high_water_thread], current[high_water_thread] + 1);
+        current[high_water_thread] += 1;
+
+        let mut other_thread = high_water_thread ^ 1;
+        while current[other_thread] < threads[other_thread].len()
+            && threads[other_thread][current[other_thread]].ranges[FC][START] <= high_water_mark + 1
+        {
+            let idx = current[other_thread];
+            if using[other_thread].0 == using[other_thread].1 {
+                using[other_thread] = (idx, idx + 1);
+            } else {
+                using[other_thread].1 = idx + 1;
+            }
+            current[other_thread] += 1;
+            let other_high = threads[other_thread][idx].ranges[FC][END];
+            if high_water_mark < other_high {
+                high_water_thread ^= 1;
+                high_water_mark = other_high;
+            }
+            other_thread = high_water_thread ^ 1;
+        }
+
+        let slices = [
+            &threads[0][using[0].0..using[0].1],
+            &threads[1][using[1].0..using[1].1],
+        ];
+        let block = using_to_diff3_block(slices, base_water_thread, high_water_thread, &last)?;
+        last = block.ranges;
+        result.push(block);
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    match parse_normal_diff(&text) {
-        Ok(b) => Some(b),
-        Err(()) => {
-            let _ = writeln!(io.stderr, "diff3: diff failed: invalid diff output");
-            None
+    Some(result)
+}
+
+/// GNU `output_diff3`: the default report.
+fn output_diff3(
+    s: &Settings,
+    ctx: &Ctx,
+    out: &mut Vec<u8>,
+    diff: &[Diff3Block<'_>],
+    mapping: &[usize; 3],
+    rev_mapping: &[usize; 3],
+) {
+    const SKEW_INCREMENT: [usize; 3] = [2, 3, 1];
+    let line_prefix: &[u8] = if s.initial_tab { b"\t" } else { b"  " };
+    for ptr in diff {
+        let (tag, dontprint, oddoneout) = match ptr.correspond {
+            D3Type::All => (String::new(), 3usize, 3usize),
+            c => {
+                let odd = rev_mapping[c.index()];
+                (
+                    ((b'1' + odd as u8) as char).to_string(),
+                    usize::from(odd == 0),
+                    odd,
+                )
+            }
+        };
+        out.extend_from_slice(format!("===={tag}\n").as_bytes());
+        let mut i = 0usize;
+        while i < 3 {
+            let realfile = mapping[i];
+            let lowt = ptr.ranges[realfile][START];
+            let hight = ptr.ranges[realfile][END];
+            let header = match lowt - hight {
+                1 => format!("{}:{}a\n", i + 1, lowt - 1),
+                0 => format!("{}:{}c\n", i + 1, lowt),
+                _ => format!("{}:{},{}c\n", i + 1, lowt, hight),
+            };
+            out.extend_from_slice(header.as_bytes());
+            if i != dontprint && lowt <= hight {
+                let count = (hight - lowt + 1) as usize;
+                let mut last: &[u8] = &[];
+                for line in 0..count {
+                    out.extend_from_slice(line_prefix);
+                    last = ptr.line(realfile, line);
+                    out.extend_from_slice(last);
+                }
+                if last.last() != Some(&b'\n') {
+                    let msg = tr!(ctx, "command.diff.no_newline", "No newline at end of file");
+                    out.extend_from_slice(format!("\n\\ {msg}\n").as_bytes());
+                }
+            }
+            i = if oddoneout == 1 {
+                SKEW_INCREMENT[i]
+            } else {
+                i + 1
+            };
         }
     }
 }
 
-fn try_help(io: &mut Io, msg: &str) -> u32 {
-    let _ = writeln!(io.stderr, "diff3: {msg}");
-    let _ = writeln!(io.stderr, "diff3: Try 'diff3 --help' for more information.");
-    2
+/// GNU `dotlines`: lines of file FILENUM, doubling initial dots.
+fn dotlines(out: &mut Vec<u8>, b: &Diff3Block<'_>, filenum: usize) -> bool {
+    let mut leading_dot = false;
+    for i in 0..b.numlines(filenum).max(0) as usize {
+        let line = b.line(filenum, i);
+        if line.first() == Some(&b'.') {
+            leading_dot = true;
+            out.push(b'.');
+        }
+        out.extend_from_slice(line);
+    }
+    leading_dot
 }
 
-pub fn diff3_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    let parsed = match argopt::parse("diff3", args, OPTS, io, ctx, 2) {
-        Ok(p) => p,
-        Err(rc) => return Ok(rc),
-    };
+/// GNU `undotlines`.
+fn undotlines(out: &mut Vec<u8>, leading_dot: bool, start: i64, num: i64) {
+    out.extend_from_slice(b".\n");
+    if leading_dot {
+        if num == 1 {
+            out.extend_from_slice(format!("{start}s/^\\.//\n").as_bytes());
+        } else {
+            out.extend_from_slice(format!("{start},{}s/^\\.//\n", start + num - 1).as_bytes());
+        }
+    }
+}
 
-    if parsed.has("help") {
-        let _ = write!(io.stdout, "{HELP}");
-        return Ok(0);
+/// The block type as numbered by the argument list.
+fn mapped_type(b: &Diff3Block<'_>, rev_mapping: &[usize; 3]) -> D3Type {
+    match b.correspond {
+        D3Type::All => D3Type::All,
+        c => D3Type::from_index(rev_mapping[c.index()]),
     }
-    if parsed.has("version") {
-        let _ = write!(
-            io.stdout,
-            "{}",
-            gnuhelp::coreutils_version("diff3", "WinuxCmd")
-        );
-        return Ok(0);
-    }
+}
 
-    let mut incompat = 0u32;
-    let mut show_2nd = false;
-    let mut flagging = false;
-    let mut simple_only = false;
-    let mut overlap_only = false;
-
-    if parsed.has("show-all") {
-        show_2nd = true;
-        flagging = true;
-        incompat |= 1;
-    }
-    if parsed.has("overlap-only") {
-        overlap_only = true;
-        incompat |= 2;
-    }
-    if parsed.has("easy-only") {
-        simple_only = true;
-        incompat |= 4;
-    }
-    if parsed.has("X") {
-        overlap_only = true;
-        incompat |= 8;
-    }
-    if parsed.has("show-overlap") {
-        flagging = true;
-        incompat |= 16;
-    }
-    if parsed.has("ed") {
-        incompat |= 32;
-    }
-
-    let final_write = parsed.has("i");
-    let merge = parsed.has("merge");
-    let text_mode = parsed.has("text");
-    let strip_trailing_cr = parsed.has("strip-trailing-cr");
-    let initial_tab = parsed.has("initial-tab");
-    let diff_program = parsed.value_of("diff-program").unwrap_or("").to_string();
-
-    let labels: Vec<String> = parsed
-        .events
-        .iter()
-        .filter(|e| e.key == "label")
-        .filter_map(|e| e.value.clone())
-        .collect();
-    if labels.len() > 3 {
-        return Ok(try_help(io, "too many file label options"));
-    }
-
-    let edscript = incompat != 0 && !merge;
-    if incompat == 0 && merge {
-        show_2nd = true;
-        flagging = true;
-    }
-
-    if incompat != 0 && !incompat.is_power_of_two() {
-        return Ok(try_help(io, "incompatible options"));
-    }
-    if final_write && merge {
-        return Ok(try_help(io, "incompatible options"));
-    }
-    if !labels.is_empty() && !flagging {
-        return Ok(try_help(io, "incompatible options"));
-    }
-
-    let mut files = Vec::new();
-    for pos in &parsed.positionals {
-        let arg = pos.to_string_lossy().into_owned();
-        if glob::contains_wildcard(&arg) {
-            if let Some(expanded) = glob::glob_expand_in(ctx, &arg) {
-                if !expanded.is_empty() {
-                    files.extend(expanded);
+/// GNU `output_diff3_edscript`.
+fn output_diff3_edscript(
+    s: &Settings,
+    out: &mut Vec<u8>,
+    diff: &[Diff3Block<'_>],
+    mapping: &[usize; 3],
+    rev_mapping: &[usize; 3],
+    names: &[String; 3],
+) -> bool {
+    let mut conflicts_found = false;
+    for b in diff.iter().rev() {
+        let kind = mapped_type(b, rev_mapping);
+        let conflict = match kind {
+            D3Type::Second => {
+                if !s.show_2nd {
                     continue;
                 }
+                true
             }
-        }
-        files.push(arg);
-    }
-
-    if files.len() < 3 {
-        let last = args
-            .last()
-            .map(|a| a.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "diff3".to_string());
-        return Ok(try_help(io, &format!("missing operand after '{last}'")));
-    }
-    if files.len() > 3 {
-        return Ok(try_help(io, &format!("extra operand '{}'", files[3])));
-    }
-
-    let mut common = 2usize - usize::from(edscript || merge);
-    if files[common] == "-" {
-        common = 3 - common;
-        if files[0] == "-" || files[common] == "-" {
-            return Ok(try_help(io, "'-' specified for more than one input file"));
-        }
-    }
-    let mapping = [0usize, 3 - common, common];
-    let mut rev_mapping = [0usize; 3];
-    for i in 0..3 {
-        rev_mapping[mapping[i]] = i;
-    }
-
-    let tags: [String; 3] = [
-        labels.first().cloned().unwrap_or_else(|| files[0].clone()),
-        labels.get(1).cloned().unwrap_or_else(|| files[1].clone()),
-        labels.get(2).cloned().unwrap_or_else(|| files[2].clone()),
-    ];
-
-    let check_pair = |filea: usize, fileb: usize, io: &mut Io| -> bool {
-        let mut missing = false;
-        for arg in [filea, fileb] {
-            if de::operand_is_stdin(&files[arg]) {
-                continue;
+            D3Type::Third => {
+                if s.overlap_only {
+                    continue;
+                }
+                false
             }
-            let resolved = fsutil::resolve(ctx, &files[arg]);
-            if fs::metadata(&resolved).is_err() {
-                let _ = writeln!(io.stderr, "diff: {}: No such file or directory", files[arg]);
-                missing = true;
+            D3Type::All => {
+                if s.simple_only {
+                    continue;
+                }
+                s.flagging
             }
-        }
-        if missing {
-            let _ = writeln!(
-                io.stderr,
-                "diff3: subsidiary program 'diff' failed (exit status 2)"
+            D3Type::First => continue,
+        };
+        let low0 = b.ranges[mapping[FILE0]][START];
+        let high0 = b.ranges[mapping[FILE0]][END];
+        if conflict {
+            conflicts_found = true;
+            // Mark the end of the conflict.
+            out.extend_from_slice(format!("{high0}a\n").as_bytes());
+            let mut leading_dot = false;
+            if kind == D3Type::All {
+                if s.show_2nd {
+                    out.extend_from_slice(format!("||||||| {}\n", names[1]).as_bytes());
+                    leading_dot = dotlines(out, b, mapping[FILE1]);
+                }
+                out.extend_from_slice(b"=======\n");
+                leading_dot |= dotlines(out, b, mapping[FILE2]);
+            }
+            out.extend_from_slice(format!(">>>>>>> {}\n", names[2]).as_bytes());
+            undotlines(
+                out,
+                leading_dot,
+                high0 + 2,
+                b.numlines(mapping[FILE1]) + b.numlines(mapping[FILE2]) + 1,
             );
-            return false;
-        }
-        let dir_a = !de::operand_is_stdin(&files[filea])
-            && fs::metadata(fsutil::resolve(ctx, &files[filea]))
-                .map(|m| m.is_dir())
-                .unwrap_or(false);
-        let dir_b = !de::operand_is_stdin(&files[fileb])
-            && fs::metadata(fsutil::resolve(ctx, &files[fileb]))
-                .map(|m| m.is_dir())
-                .unwrap_or(false);
-        if dir_a != dir_b {
-            let dir_arg = if dir_a { filea } else { fileb };
-            let other_arg = if dir_a { fileb } else { filea };
-            let suffix = if dir_b {
-                "is a directory"
+            // Mark the start of the conflict.
+            let first = if kind == D3Type::All {
+                &names[0]
             } else {
-                "is a regular file"
+                &names[1]
             };
-            let _ = writeln!(
-                io.stderr,
-                "diff3: diff failed: File {} is a directory while file {} {suffix}",
-                files[dir_arg], files[other_arg]
-            );
-            return false;
+            out.extend_from_slice(format!("{}a\n<<<<<<< {first}\n", low0 - 1).as_bytes());
+            let mut leading_dot = false;
+            if kind == D3Type::Second {
+                leading_dot = dotlines(out, b, mapping[FILE1]);
+                out.extend_from_slice(b"=======\n");
+            }
+            undotlines(out, leading_dot, low0 + 1, b.numlines(mapping[FILE1]));
+        } else if b.numlines(mapping[FILE2]) == 0 {
+            if low0 == high0 {
+                out.extend_from_slice(format!("{low0}d\n").as_bytes());
+            } else {
+                out.extend_from_slice(format!("{low0},{high0}d\n").as_bytes());
+            }
+        } else {
+            match high0 - low0 {
+                -1 => out.extend_from_slice(format!("{high0}a\n").as_bytes()),
+                0 => out.extend_from_slice(format!("{high0}c\n").as_bytes()),
+                _ => out.extend_from_slice(format!("{low0},{high0}c\n").as_bytes()),
+            }
+            let leading_dot = dotlines(out, b, mapping[FILE2]);
+            undotlines(out, leading_dot, low0, b.numlines(mapping[FILE2]));
         }
-        true
-    };
-
-    if !check_pair(mapping[1], mapping[2], io) || !check_pair(mapping[0], mapping[2], io) {
-        return Ok(2);
     }
+    if s.finalwrite {
+        out.extend_from_slice(b"w\nq\n");
+    }
+    conflicts_found
+}
 
-    let mut inputs = Vec::with_capacity(3);
-    for f in &files {
-        match de::read_file_lines_result(ctx, io, f) {
-            Ok(fl) => inputs.push(fl),
-            Err(e) => {
-                let _ = writeln!(io.stderr, "diff: {e}");
-                let _ = writeln!(
-                    io.stderr,
-                    "diff3: subsidiary program 'diff' failed (exit status 2)"
-                );
-                return Ok(2);
+/// GNU `output_diff3_merge`: the merged file, copying unchanged regions
+/// from FILE0's bytes. `Err` is "input file shrank".
+fn output_diff3_merge(
+    s: &Settings,
+    input: &[u8],
+    out: &mut Vec<u8>,
+    diff: &[Diff3Block<'_>],
+    mapping: &[usize; 3],
+    rev_mapping: &[usize; 3],
+    names: &[String; 3],
+) -> Result<bool, ()> {
+    let mut conflicts_found = false;
+    let mut pos = 0usize;
+    let mut linesread: i64 = 0;
+    for (bi, b) in diff.iter().enumerate() {
+        let kind = mapped_type(b, rev_mapping);
+        let mut format_2nd = "<<<<<<< ";
+        let conflict = match kind {
+            D3Type::Second => {
+                if !s.show_2nd {
+                    continue;
+                }
+                true
+            }
+            D3Type::Third => {
+                if s.overlap_only {
+                    continue;
+                }
+                false
+            }
+            D3Type::All => {
+                if s.simple_only {
+                    continue;
+                }
+                format_2nd = "||||||| ";
+                s.flagging
+            }
+            D3Type::First => continue,
+        };
+
+        // Copy the lines of file 0 before this block.
+        let mut i = b.ranges[FILE0][START] - linesread - 1;
+        linesread += i;
+        while i > 0 {
+            i -= 1;
+            loop {
+                let Some(&c) = input.get(pos) else {
+                    return Err(());
+                };
+                pos += 1;
+                out.push(c);
+                if c == b'\n' {
+                    break;
+                }
+            }
+        }
+
+        if conflict {
+            conflicts_found = true;
+            if kind == D3Type::All {
+                out.extend_from_slice(format!("<<<<<<< {}\n", names[0]).as_bytes());
+                for i in 0..b.numlines(mapping[FILE0]).max(0) as usize {
+                    out.extend_from_slice(b.line(mapping[FILE0], i));
+                }
+            }
+            if s.show_2nd {
+                out.extend_from_slice(format!("{format_2nd}{}\n", names[1]).as_bytes());
+                for i in 0..b.numlines(mapping[FILE1]).max(0) as usize {
+                    out.extend_from_slice(b.line(mapping[FILE1], i));
+                }
+            }
+            out.extend_from_slice(b"=======\n");
+        }
+
+        for i in 0..b.numlines(mapping[FILE2]).max(0) as usize {
+            out.extend_from_slice(b.line(mapping[FILE2], i));
+        }
+
+        if conflict {
+            out.extend_from_slice(format!(">>>>>>> {}\n", names[2]).as_bytes());
+        }
+
+        // Skip the lines of file 0 the block replaced.
+        let mut i = b.numlines(FILE0);
+        linesread += i;
+        while i > 0 {
+            i -= 1;
+            loop {
+                match input.get(pos) {
+                    None => {
+                        if i != 0 || bi + 1 < diff.len() {
+                            return Err(());
+                        }
+                        return Ok(conflicts_found);
+                    }
+                    Some(&c) => {
+                        pos += 1;
+                        if c == b'\n' {
+                            break;
+                        }
+                    }
+                }
             }
         }
     }
-
-    let file_texts: [Vec<String>; 3] = [
-        if strip_trailing_cr {
-            de::strip_trailing_cr_lines(&inputs[0].lines)
-        } else {
-            inputs[0].lines.clone()
-        },
-        if strip_trailing_cr {
-            de::strip_trailing_cr_lines(&inputs[1].lines)
-        } else {
-            inputs[1].lines.clone()
-        },
-        if strip_trailing_cr {
-            de::strip_trailing_cr_lines(&inputs[2].lines)
-        } else {
-            inputs[2].lines.clone()
-        },
-    ];
-
-    let make_thread = |fa: usize, fb: usize, io: &mut Io| -> Option<Vec<Diff2Block>> {
-        if !diff_program.is_empty() {
-            return read_diff_via_program(
-                &diff_program,
-                text_mode,
-                strip_trailing_cr,
-                &files[fa],
-                &files[fb],
-                ctx,
-                io,
-            );
-        }
-        let mut mo = file_texts[fa].clone();
-        let mut ms = file_texts[fb].clone();
-        de::mark_incomplete_last_line(&mut mo, inputs[fa].ends_with_newline, false);
-        de::mark_incomplete_last_line(&mut ms, inputs[fb].ends_with_newline, false);
-        let edits = de::compute_diff(&mo, &ms);
-        Some(build_diff2_blocks(&edits, &file_texts[fa], &file_texts[fb]))
-    };
-
-    let Some(thread1) = make_thread(mapping[1], mapping[2], io) else {
-        return Ok(2);
-    };
-    let Some(thread0) = make_thread(mapping[0], mapping[2], io) else {
-        return Ok(2);
-    };
-
-    let blocks = make_3way_diff(&thread0, &thread1);
-    let meta = Diff3Meta {
-        ends_with_newline: [
-            inputs[0].ends_with_newline,
-            inputs[1].ends_with_newline,
-            inputs[2].ends_with_newline,
-        ],
-        file_line_count: [file_texts[0].len(), file_texts[1].len(), file_texts[2].len()],
-    };
-    let policy = RenderPolicy {
-        show_2nd,
-        simple_only,
-        overlap_only,
-        flagging,
-    };
-
-    let mut out = String::new();
-    let rc = if edscript {
-        let conflicts = output_diff3_edscript(
-            &blocks,
-            &mapping,
-            &rev_mapping,
-            &tags,
-            policy,
-            final_write,
-            &mut out,
-        );
-        u32::from(conflicts)
-    } else if merge {
-        let conflicts = output_diff3_merge(
-            &blocks,
-            &inputs[0].lines,
-            &mapping,
-            &rev_mapping,
-            &tags,
-            policy,
-            &meta,
-            &mut out,
-        );
-        u32::from(conflicts)
-    } else {
-        output_diff3(&blocks, &mapping, &rev_mapping, initial_tab, &meta, &mut out);
-        0
-    };
-
-    let _ = write!(io.stdout, "{out}");
-    Ok(rc)
+    // The rest of the common file.
+    out.extend_from_slice(&input[pos.min(input.len())..]);
+    Ok(conflicts_found)
 }
 
 #[cfg(test)]
@@ -1085,8 +1219,10 @@ mod tests {
 
         let (rc, out, err) = run(&sc, &["mine", "old", "yours"]);
         assert_eq!(rc, 0, "err={err}");
-        assert!(out.contains("====1"), "out={out}");
-        assert!(out.contains("====3"), "out={out}");
+        assert_eq!(
+            out,
+            "====1\n1:2c\n  b_mine\n2:2c\n3:2c\n  b\n====3\n1:4c\n2:4c\n  c\n3:4c\n  c_yours\n"
+        );
 
         let (rc_m, out_m, err_m) = run(&sc, &["-m", "mine", "old", "yours"]);
         assert_eq!(rc_m, 0, "err={err_m}");
@@ -1099,13 +1235,17 @@ mod tests {
         fs::write(sc.path("mine"), b"x\nmine\nz\n").unwrap();
         fs::write(sc.path("old"), b"x\nbase\nz\n").unwrap();
         fs::write(sc.path("yours"), b"x\nyours\nz\n").unwrap();
-
         let (rc, out, err) = run(
             &sc,
-            &["-m", "-L", "M", "-L", "O", "-L", "Y", "mine", "old", "yours"],
+            &[
+                "-m", "-L", "M", "-L", "O", "-L", "Y", "mine", "old", "yours",
+            ],
         );
         assert_eq!(rc, 1, "err={err}");
-        assert!(out.contains("<<<<<<< M\nmine\n||||||| O\nbase\n=======\nyours\n>>>>>>> Y\n"));
+        assert_eq!(
+            out,
+            "x\n<<<<<<< M\nmine\n||||||| O\nbase\n=======\nyours\n>>>>>>> Y\nz\n"
+        );
     }
 
     #[test]
@@ -1113,6 +1253,116 @@ mod tests {
         let sc = ScratchCtx::new("diff3_incompat");
         let (rc, _, err) = run(&sc, &["-e", "-A", "a", "b", "c"]);
         assert_eq!(rc, 2);
-        assert!(err.contains("incompatible options"));
+        assert_eq!(
+            err,
+            "diff3: incompatible options\ndiff3: Try 'diff3 --help' for more information.\n"
+        );
+    }
+
+    /// #2000.1: a directory operand is reported through the subsidiary
+    /// diff's own line, in file order, like GNU 3.10.
+    #[test]
+    fn directory_operand_reports_subsidiary_diff_line() {
+        let sc = ScratchCtx::new("diff3_dir");
+        fs::create_dir(sc.path("d1")).unwrap();
+        fs::write(sc.path("f1"), b"a\nb\nc\n").unwrap();
+        fs::write(sc.path("f2"), b"a\nB\nc\n").unwrap();
+        fs::write(sc.path("f3"), b"a\nb\nC\n").unwrap();
+        let (rc, out, err) = run(&sc, &["d1", "f2", "f3"]);
+        assert_eq!(rc, 2);
+        assert!(out.is_empty());
+        assert_eq!(
+            err,
+            "diff3: diff failed: File d1 is a directory while file f3 is a regular file\n"
+        );
+        let (rc, _, err) = run(&sc, &["f1", "f2", "d1"]);
+        assert_eq!(rc, 2);
+        assert_eq!(
+            err,
+            "diff3: diff failed: File f2 is a regular file while file d1 is a directory\n"
+        );
+        let (rc, _, err) = run(&sc, &["-m", "d1", "f2", "f3"]);
+        assert_eq!(rc, 2);
+        assert_eq!(
+            err,
+            "diff3: diff failed: File d1 is a directory while file f2 is a regular file\n"
+        );
+    }
+
+    #[test]
+    fn missing_file_is_subsidiary_failure() {
+        let sc = ScratchCtx::new("diff3_missing");
+        fs::write(sc.path("f1"), b"a\n").unwrap();
+        fs::write(sc.path("f2"), b"a\n").unwrap();
+        let (rc, _, err) = run(&sc, &["f1", "f2", "nonexist"]);
+        assert_eq!(rc, 2);
+        assert_eq!(
+            err,
+            "diff: nonexist: No such file or directory\ndiff3: subsidiary program 'diff' failed (exit status 2)\n"
+        );
+    }
+
+    #[test]
+    fn binary_operand_and_text_flag() {
+        let sc = ScratchCtx::new("diff3_bin");
+        fs::write(sc.path("bin1"), b"x\0y\n").unwrap();
+        fs::write(sc.path("bin2"), b"x\0z\n").unwrap();
+        fs::write(sc.path("f1"), b"a\nb\nc\n").unwrap();
+        let (rc, _, err) = run(&sc, &["bin1", "bin2", "f1"]);
+        assert_eq!(rc, 2);
+        assert_eq!(err, "diff3: diff failed: Binary files bin2 and f1 differ\n");
+        let (rc, out, _) = run(&sc, &["-a", "bin1", "bin2", "f1"]);
+        assert_eq!(rc, 0);
+        assert_eq!(
+            out.as_bytes(),
+            b"====\n1:1c\n  x\0y\n2:1c\n  x\0z\n3:1,3c\n  a\n  b\n  c\n"
+        );
+    }
+
+    #[test]
+    fn missing_newline_markers() {
+        let sc = ScratchCtx::new("diff3_nl");
+        fs::write(sc.path("nn1"), b"a\nb").unwrap();
+        fs::write(sc.path("f3"), b"a\nb\nc\n").unwrap();
+        fs::write(sc.path("nn2"), b"a\nc").unwrap();
+        let (rc, out, _) = run(&sc, &["nn1", "f3", "nn2"]);
+        assert_eq!(rc, 0);
+        assert_eq!(
+            out,
+            "====\n1:2c\n  b\n\\ No newline at end of file\n2:2,3c\n  b\n  c\n3:2c\n  c\n\\ No newline at end of file\n"
+        );
+        let (rc, out, _) = run(&sc, &["-m", "nn1", "f3", "nn2"]);
+        assert_eq!(rc, 1);
+        assert_eq!(
+            out,
+            "a\n<<<<<<< nn1\nb||||||| f3\nb\nc\n=======\nc>>>>>>> nn2\n"
+        );
+        let (rc, out, err) = run(&sc, &["-e", "nn1", "f3", "nn2"]);
+        assert_eq!(rc, 0);
+        assert_eq!(out, "2c\nc\n.\n");
+        assert_eq!(
+            err,
+            "diff3: No newline at end of file\ndiff3: No newline at end of file\n"
+        );
+    }
+
+    #[test]
+    fn version_names_diffutils_and_author() {
+        let sc = ScratchCtx::new("diff3_ver");
+        let (rc, out, _) = run(&sc, &["--version"]);
+        assert_eq!(rc, 0);
+        assert!(out.starts_with("diff3 (GNU diffutils) 3.10\n"));
+        assert!(out.ends_with("Written by Randy Smith.\n"));
+    }
+
+    #[test]
+    fn operand_errors_use_last_argv() {
+        let sc = ScratchCtx::new("diff3_ops");
+        let (rc, _, err) = run(&sc, &["a", "b"]);
+        assert_eq!(rc, 2);
+        assert_eq!(
+            err,
+            "diff3: missing operand after 'b'\ndiff3: Try 'diff3 --help' for more information.\n"
+        );
     }
 }

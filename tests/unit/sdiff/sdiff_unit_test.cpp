@@ -502,8 +502,8 @@ TEST(sdiff, sdiff_ignore_matching_lines_invalid_regex_issue1449) {
   p.add(L"sdiff.exe", {L"-I", L"[", L"f1.txt", L"f2.txt"});
   auto r = p.run();
 
-  // [GNU #1449] An invalid -I RE is trouble (exit 2), diagnosed with
-  // diff's wording before the operands are compared.
+  // [GNU #1449] An invalid -I RE is trouble (exit 2), diagnosed by the
+  // subsidiary diff ("PATTERN: regerror", diff.c add_regexp; #2001).
   EXPECT_EQ(r.exit_code, 2);
-  EXPECT_EQ_TEXT(r.stderr_text, "diff: invalid regular expression '['\n");
+  EXPECT_EQ_TEXT(r.stderr_text, "diff: [: Invalid regular expression\n");
 }

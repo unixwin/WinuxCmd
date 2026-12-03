@@ -1,88 +1,55 @@
-//! `diff` — compare files line by line (`#1488`).
+//! `diff` — compare files line by line (#1488; GNU diffutils 3.10).
 //!
-//! Ported from `src/commands/diff.cpp` (`std`-only, explicit `Io`/`Ctx`,
-//! zero process globals).
+//! Structure mirrors GNU `src/diff.c`:
+//!
+//! * [`diff_with_meta`] is `main`: a getopt loop ([`crate::gnu_getopt`])
+//!   that validates every option value at its argv position with GNU's
+//!   wording, then the post-processing of `main` (default style, context
+//!   arithmetic, side-by-side columns, `switch_string`, ...).
+//! * `Session::compare_files` is `compare_files`: stat/lstat, `-N`/`-P`,
+//!   `DIR FILE` -> `DIR/basename(FILE)`, directory recursion
+//!   (`dirs.rs`, GNU `dir.c`), symlinks under `--no-dereference`, the
+//!   `-q` size shortcut, then `diff_2_files`.
+//! * `Session::diff_2_files` is `analyze.c:diff_2_files`: the binary
+//!   check (a NUL in the first 4096 bytes, unless `-a`), the comparison
+//!   core ([`crate::diff_engine`]), and the output styles (`output.rs`:
+//!   GNU `normal.c`, `context.c`, `ed.c`, `ifdef.c`, `side.c`, `util.c`).
+//!
+//! `sdiff` and `diff3` call [`diff_with_meta`] in-process with the argv
+//! GNU's sdiff/diff3 hand to their subsidiary `diff`, so every diagnostic
+//! they relay is this program's (`diff: ...`), exactly like GNU.
+
+mod dirs;
+mod output;
+#[cfg(test)]
+mod tests;
 
 use std::ffi::OsString;
-use std::fs;
-use std::io::Write;
-use std::path::Path;
 
-use winux_core::{CmdResult, Ctx, Io, StdioMeta};
+use winux_core::{i18n, tr, CmdResult, Ctx, Io, StdioMeta};
+use winux_regex::{CompileOptions, Regex, Syntax};
 
-use crate::argopt::{self, OptSpec};
-use crate::bre::Regex;
-use crate::childproc::{self, ChildResolve};
-use crate::diff_engine as de;
-use crate::{fsutil, glob, gnuhelp};
+use crate::diff_engine::{self as de, Change, Comparison, Equivalence, FileText, WhiteSpace};
+use crate::gnu_getopt::{self as getopt, Getopt, HasArg, LongOpt, Next};
+use crate::{fs_win, glob};
 
-const OPTS: &[OptSpec] = &[
-    OptSpec { short: None, long: "normal", takes_value: false },
-    OptSpec { short: Some('q'), long: "brief", takes_value: false },
-    OptSpec { short: Some('s'), long: "report-identical-files", takes_value: false },
-    OptSpec { short: Some('c'), long: "context", takes_value: true },
-    OptSpec { short: Some('C'), long: "", takes_value: true },
-    OptSpec { short: Some('u'), long: "unified", takes_value: true },
-    OptSpec { short: Some('U'), long: "", takes_value: true },
-    OptSpec { short: Some('e'), long: "ed", takes_value: false },
-    OptSpec { short: Some('f'), long: "forward-ed", takes_value: false },
-    OptSpec { short: Some('n'), long: "rcs", takes_value: false },
-    OptSpec { short: Some('y'), long: "side-by-side", takes_value: false },
-    OptSpec { short: Some('W'), long: "width", takes_value: true },
-    OptSpec { short: None, long: "left-column", takes_value: false },
-    OptSpec { short: None, long: "suppress-common-lines", takes_value: false },
-    OptSpec { short: Some('p'), long: "show-c-function", takes_value: false },
-    OptSpec { short: Some('F'), long: "show-function-line", takes_value: true },
-    OptSpec { short: None, long: "label", takes_value: true },
-    OptSpec { short: Some('t'), long: "expand-tabs", takes_value: false },
-    OptSpec { short: Some('T'), long: "initial-tab", takes_value: false },
-    OptSpec { short: None, long: "tabsize", takes_value: true },
-    OptSpec { short: None, long: "suppress-blank-empty", takes_value: false },
-    OptSpec { short: Some('l'), long: "paginate", takes_value: false },
-    OptSpec { short: Some('r'), long: "recursive", takes_value: false },
-    OptSpec { short: None, long: "no-dereference", takes_value: false },
-    OptSpec { short: Some('N'), long: "new-file", takes_value: false },
-    OptSpec { short: None, long: "unidirectional-new-file", takes_value: false },
-    OptSpec { short: None, long: "ignore-file-name-case", takes_value: false },
-    OptSpec { short: None, long: "no-ignore-file-name-case", takes_value: false },
-    OptSpec { short: Some('x'), long: "exclude", takes_value: true },
-    OptSpec { short: Some('X'), long: "exclude-from", takes_value: true },
-    OptSpec { short: Some('S'), long: "starting-file", takes_value: true },
-    OptSpec { short: None, long: "from-file", takes_value: true },
-    OptSpec { short: None, long: "to-file", takes_value: true },
-    OptSpec { short: Some('i'), long: "ignore-case", takes_value: false },
-    OptSpec { short: Some('E'), long: "ignore-tab-expansion", takes_value: false },
-    OptSpec { short: Some('Z'), long: "ignore-trailing-space", takes_value: false },
-    OptSpec { short: Some('b'), long: "ignore-space-change", takes_value: false },
-    OptSpec { short: Some('w'), long: "ignore-all-space", takes_value: false },
-    OptSpec { short: Some('B'), long: "ignore-blank-lines", takes_value: false },
-    OptSpec { short: Some('I'), long: "ignore-matching-lines", takes_value: true },
-    OptSpec { short: Some('a'), long: "text", takes_value: false },
-    OptSpec { short: None, long: "strip-trailing-cr", takes_value: false },
-    OptSpec { short: Some('D'), long: "ifdef", takes_value: true },
-    OptSpec { short: None, long: "old-group-format", takes_value: true },
-    OptSpec { short: None, long: "new-group-format", takes_value: true },
-    OptSpec { short: None, long: "changed-group-format", takes_value: true },
-    OptSpec { short: None, long: "unchanged-group-format", takes_value: true },
-    OptSpec { short: None, long: "line-format", takes_value: true },
-    OptSpec { short: None, long: "old-line-format", takes_value: true },
-    OptSpec { short: None, long: "new-line-format", takes_value: true },
-    OptSpec { short: None, long: "unchanged-line-format", takes_value: true },
-    OptSpec { short: Some('d'), long: "minimal", takes_value: false },
-    OptSpec { short: None, long: "horizon-lines", takes_value: true },
-    OptSpec { short: None, long: "speed-large-files", takes_value: false },
-    OptSpec { short: None, long: "color", takes_value: true },
-    OptSpec { short: None, long: "palette", takes_value: true },
-    OptSpec { short: None, long: "binary", takes_value: false },
-    OptSpec { short: None, long: "diff-program", takes_value: true },
-    OptSpec { short: None, long: "exclude-dir", takes_value: true },
-    OptSpec { short: Some('v'), long: "version", takes_value: false },
-];
+pub(crate) const PROG: &str = "diff";
+
+/// Bytes GNU `sip` inspects for a NUL before deciding a file is binary
+/// (one `st_blksize` buffer; 4096 on the oracle's file systems).
+const BINARY_SNIFF_BYTES: usize = 4096;
+
+/// GNU `CONTEXT_MAX`: `(LIN_MAX - 1) / 2`, so `2 * context + 1` never
+/// overflows.
+const CONTEXT_MAX: i64 = (i64::MAX - 1) / 2;
+
+const GUTTER_WIDTH_MINIMUM: usize = 3;
 
 const HELP: &str = "\
 Usage: diff [OPTION]... FILES
 Compare FILES line by line.
 
+Mandatory arguments to long options are mandatory for short options too.
       --normal                  output a normal diff (the default)
   -q, --brief                   report only when files differ
   -s, --report-identical-files  report when two files are the same
@@ -94,1684 +61,1696 @@ Compare FILES line by line.
   -W, --width=NUM               output at most NUM (default 130) print columns
       --left-column             output only the left column of common lines
       --suppress-common-lines   do not output common lines
+
   -p, --show-c-function         show which C function each change is in
   -F, --show-function-line=RE   show the most recent line matching RE
       --label LABEL             use LABEL instead of file name and timestamp
+                                  (can be repeated)
+
   -t, --expand-tabs             expand tabs to spaces in output
   -T, --initial-tab             make tabs line up by prepending a tab
       --tabsize=NUM             tab stops every NUM (default 8) print columns
+      --suppress-blank-empty    suppress space or tab before empty output lines
   -l, --paginate                pass output through 'pr' to paginate it
-  -r, --recursive               recursively compare any subdirectories found
-  -N, --new-file                treat absent files as empty
-      --unidirectional-new-file treat absent first files as empty
-  -x, --exclude=PAT             exclude files that match PAT
-  -X, --exclude-from=FILE       exclude files that match any pattern in FILE
-      --exclude-dir=PAT         exclude directories that match PAT
-  -S, --starting-file=FILE      start with FILE when comparing directories
-      --from-file=FILE1         compare FILE1 to all operands
-      --to-file=FILE2           compare all operands to FILE2
-  -i, --ignore-case             ignore case differences in file contents
-  -E, --ignore-tab-expansion    ignore changes due to tab expansion
-  -Z, --ignore-trailing-space   ignore white space at line end
-  -b, --ignore-space-change     ignore changes in the amount of white space
-  -w, --ignore-all-space        ignore all white space
-  -B, --ignore-blank-lines      ignore changes where lines are all blank
+
+  -r, --recursive                 recursively compare any subdirectories found
+      --no-dereference            don't follow symbolic links
+  -N, --new-file                  treat absent files as empty
+      --unidirectional-new-file   treat absent first files as empty
+      --ignore-file-name-case     ignore case when comparing file names
+      --no-ignore-file-name-case  consider case when comparing file names
+  -x, --exclude=PAT               exclude files that match PAT
+  -X, --exclude-from=FILE         exclude files that match any pattern in FILE
+  -S, --starting-file=FILE        start with FILE when comparing directories
+      --from-file=FILE1           compare FILE1 to all operands;
+                                    FILE1 can be a directory
+      --to-file=FILE2             compare all operands to FILE2;
+                                    FILE2 can be a directory
+
+  -i, --ignore-case               ignore case differences in file contents
+  -E, --ignore-tab-expansion      ignore changes due to tab expansion
+  -Z, --ignore-trailing-space     ignore white space at line end
+  -b, --ignore-space-change       ignore changes in the amount of white space
+  -w, --ignore-all-space          ignore all white space
+  -B, --ignore-blank-lines        ignore changes where lines are all blank
   -I, --ignore-matching-lines=RE  ignore changes where all lines match RE
-  -a, --text                    treat all files as text
-      --strip-trailing-cr       strip trailing carriage return on input
-  -D, --ifdef=NAME              output merged file with '#ifdef NAME' diffs
-      --help                    display this help and exit
-  -v, --version                 output version information and exit
+
+  -a, --text                      treat all files as text
+      --strip-trailing-cr         strip trailing carriage return on input
+
+  -D, --ifdef=NAME                output merged file with '#ifdef NAME' diffs
+      --GTYPE-group-format=GFMT   format GTYPE input groups with GFMT
+      --line-format=LFMT          format all input lines with LFMT
+      --LTYPE-line-format=LFMT    format LTYPE input lines with LFMT
+    These format options provide fine-grained control over the output
+      of diff, generalizing -D/--ifdef.
+    LTYPE is 'old', 'new', or 'unchanged'.  GTYPE is LTYPE or 'changed'.
+    GFMT (only) may contain:
+      %<  lines from FILE1
+      %>  lines from FILE2
+      %=  lines common to FILE1 and FILE2
+      %[-][WIDTH][.[PREC]]{doxX}LETTER  printf-style spec for LETTER
+        LETTERs are as follows for new group, lower case for old group:
+          F  first line number
+          L  last line number
+          N  number of lines = L-F+1
+          E  F-1
+          M  L+1
+      %(A=B?T:E)  if A equals B then T else E
+    LFMT (only) may contain:
+      %L  contents of line
+      %l  contents of line, excluding any trailing newline
+      %[-][WIDTH][.[PREC]]{doxX}n  printf-style spec for input line number
+    Both GFMT and LFMT may contain:
+      %%  %
+      %c'C'  the single character C
+      %c'\\OOO'  the character with octal code OOO
+      C    the character C (other characters represent themselves)
+
+  -d, --minimal            try hard to find a smaller set of changes
+      --horizon-lines=NUM  keep NUM lines of the common prefix and suffix
+      --speed-large-files  assume large files and many scattered small changes
+      --color[=WHEN]       color output; WHEN is 'never', 'always', or 'auto';
+                             plain --color means --color='auto'
+      --palette=PALETTE    the colors to use when --color is active; PALETTE is
+                             a colon-separated list of terminfo capabilities
+
+      --help               display this help and exit
+  -v, --version            output version information and exit
+
+FILES are 'FILE1 FILE2' or 'DIR1 DIR2' or 'DIR FILE' or 'FILE DIR'.
+If --from-file or --to-file is given, there are no restrictions on FILE(s).
+If a FILE is '-', read standard input.
+Exit status is 0 if inputs are the same, 1 if different, 2 if trouble.
+
+Report bugs to: bug-diffutils@gnu.org
+GNU diffutils home page: <https://www.gnu.org/software/diffutils/>
+General help using GNU software: <https://www.gnu.org/gethelp/>
 ";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OutputMode {
+const VERSION: &str = "\
+diff (GNU diffutils) 3.10
+Copyright (C) 2023 Free Software Foundation, Inc.
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Written by Paul Eggert, Mike Haertel, David Hayes,
+Richard Stallman, and Len Tower.
+";
+
+// Values for long options without a short equivalent (GNU diff.c enum).
+const BINARY_OPTION: u32 = 0x100;
+const FROM_FILE_OPTION: u32 = 0x101;
+const HELP_OPTION: u32 = 0x102;
+const HORIZON_LINES_OPTION: u32 = 0x103;
+const IGNORE_FILE_NAME_CASE_OPTION: u32 = 0x104;
+const INHIBIT_HUNK_MERGE_OPTION: u32 = 0x105;
+const LEFT_COLUMN_OPTION: u32 = 0x106;
+const LINE_FORMAT_OPTION: u32 = 0x107;
+const NO_DEREFERENCE_OPTION: u32 = 0x108;
+const NO_IGNORE_FILE_NAME_CASE_OPTION: u32 = 0x109;
+const NORMAL_OPTION: u32 = 0x10a;
+const SDIFF_MERGE_ASSIST_OPTION: u32 = 0x10b;
+const STRIP_TRAILING_CR_OPTION: u32 = 0x10c;
+const SUPPRESS_BLANK_EMPTY_OPTION: u32 = 0x10d;
+const SUPPRESS_COMMON_LINES_OPTION: u32 = 0x10e;
+const TABSIZE_OPTION: u32 = 0x10f;
+const TO_FILE_OPTION: u32 = 0x110;
+/// `--unchanged-line-format`; OLD and NEW follow in sequence.
+const UNCHANGED_LINE_FORMAT_OPTION: u32 = 0x111;
+/// `--unchanged-group-format`; OLD, NEW and CHANGED follow in sequence.
+const UNCHANGED_GROUP_FORMAT_OPTION: u32 = 0x114;
+const COLOR_OPTION: u32 = 0x118;
+const COLOR_PALETTE_OPTION: u32 = 0x119;
+const NO_DIRECTORY_OPTION: u32 = 0x11a;
+const PRESUME_OUTPUT_TTY_OPTION: u32 = 0x11b;
+
+const SHORTOPTS: &str = "0123456789abBcC:dD:eEfF:hHiI:lL:nNpPqrsS:tTuU:vwW:x:X:yZ";
+
+const fn lo(name: &'static str, has_arg: HasArg, val: u32) -> LongOpt {
+    LongOpt { name, has_arg, val }
+}
+
+const fn ch(c: char) -> u32 {
+    c as u32
+}
+
+/// GNU diff.c `longopts`, in table order (the ambiguity diagnostic lists
+/// candidates in this order).
+const LONGOPTS: &[LongOpt] = &[
+    lo("binary", HasArg::No, BINARY_OPTION),
+    lo("brief", HasArg::No, ch('q')),
+    lo(
+        "changed-group-format",
+        HasArg::Required,
+        UNCHANGED_GROUP_FORMAT_OPTION + 3,
+    ),
+    lo("color", HasArg::Optional, COLOR_OPTION),
+    lo("context", HasArg::Optional, ch('C')),
+    lo("ed", HasArg::No, ch('e')),
+    lo("exclude", HasArg::Required, ch('x')),
+    lo("exclude-from", HasArg::Required, ch('X')),
+    lo("expand-tabs", HasArg::No, ch('t')),
+    lo("forward-ed", HasArg::No, ch('f')),
+    lo("from-file", HasArg::Required, FROM_FILE_OPTION),
+    lo("help", HasArg::No, HELP_OPTION),
+    lo("horizon-lines", HasArg::Required, HORIZON_LINES_OPTION),
+    lo("ifdef", HasArg::Required, ch('D')),
+    lo("ignore-all-space", HasArg::No, ch('w')),
+    lo("ignore-blank-lines", HasArg::No, ch('B')),
+    lo("ignore-case", HasArg::No, ch('i')),
+    lo(
+        "ignore-file-name-case",
+        HasArg::No,
+        IGNORE_FILE_NAME_CASE_OPTION,
+    ),
+    lo("ignore-matching-lines", HasArg::Required, ch('I')),
+    lo("ignore-space-change", HasArg::No, ch('b')),
+    lo("ignore-tab-expansion", HasArg::No, ch('E')),
+    lo("ignore-trailing-space", HasArg::No, ch('Z')),
+    lo("inhibit-hunk-merge", HasArg::No, INHIBIT_HUNK_MERGE_OPTION),
+    lo("initial-tab", HasArg::No, ch('T')),
+    lo("label", HasArg::Required, ch('L')),
+    lo("left-column", HasArg::No, LEFT_COLUMN_OPTION),
+    lo("line-format", HasArg::Required, LINE_FORMAT_OPTION),
+    lo("minimal", HasArg::No, ch('d')),
+    lo("new-file", HasArg::No, ch('N')),
+    lo(
+        "new-group-format",
+        HasArg::Required,
+        UNCHANGED_GROUP_FORMAT_OPTION + 2,
+    ),
+    lo(
+        "new-line-format",
+        HasArg::Required,
+        UNCHANGED_LINE_FORMAT_OPTION + 2,
+    ),
+    lo("no-dereference", HasArg::No, NO_DEREFERENCE_OPTION),
+    lo(
+        "no-ignore-file-name-case",
+        HasArg::No,
+        NO_IGNORE_FILE_NAME_CASE_OPTION,
+    ),
+    lo("normal", HasArg::No, NORMAL_OPTION),
+    lo(
+        "old-group-format",
+        HasArg::Required,
+        UNCHANGED_GROUP_FORMAT_OPTION + 1,
+    ),
+    lo(
+        "old-line-format",
+        HasArg::Required,
+        UNCHANGED_LINE_FORMAT_OPTION + 1,
+    ),
+    lo("paginate", HasArg::No, ch('l')),
+    lo("palette", HasArg::Required, COLOR_PALETTE_OPTION),
+    lo("rcs", HasArg::No, ch('n')),
+    lo("recursive", HasArg::No, ch('r')),
+    lo("report-identical-files", HasArg::No, ch('s')),
+    lo("sdiff-merge-assist", HasArg::No, SDIFF_MERGE_ASSIST_OPTION),
+    lo("show-c-function", HasArg::No, ch('p')),
+    lo("show-function-line", HasArg::Required, ch('F')),
+    lo("side-by-side", HasArg::No, ch('y')),
+    lo("speed-large-files", HasArg::No, ch('H')),
+    lo("starting-file", HasArg::Required, ch('S')),
+    lo("strip-trailing-cr", HasArg::No, STRIP_TRAILING_CR_OPTION),
+    lo(
+        "suppress-blank-empty",
+        HasArg::No,
+        SUPPRESS_BLANK_EMPTY_OPTION,
+    ),
+    lo(
+        "suppress-common-lines",
+        HasArg::No,
+        SUPPRESS_COMMON_LINES_OPTION,
+    ),
+    lo("tabsize", HasArg::Required, TABSIZE_OPTION),
+    lo("text", HasArg::No, ch('a')),
+    lo("to-file", HasArg::Required, TO_FILE_OPTION),
+    lo(
+        "unchanged-group-format",
+        HasArg::Required,
+        UNCHANGED_GROUP_FORMAT_OPTION,
+    ),
+    lo(
+        "unchanged-line-format",
+        HasArg::Required,
+        UNCHANGED_LINE_FORMAT_OPTION,
+    ),
+    lo("unidirectional-new-file", HasArg::No, ch('P')),
+    lo("unified", HasArg::Optional, ch('U')),
+    lo("version", HasArg::No, ch('v')),
+    lo("width", HasArg::Required, ch('W')),
+    // Solely for diff3 (undocumented, like GNU).
+    lo("-no-directory", HasArg::No, NO_DIRECTORY_OPTION),
+    // Solely for testing (undocumented, like GNU).
+    lo("-presume-output-tty", HasArg::No, PRESUME_OUTPUT_TTY_OPTION),
+];
+
+const GROUP_FORMAT_OPTION_NAMES: [&str; 4] = [
+    "--unchanged-group-format",
+    "--old-group-format",
+    "--new-group-format",
+    "--changed-group-format",
+];
+const LINE_FORMAT_OPTION_NAMES: [&str; 3] = [
+    "--unchanged-line-format",
+    "--old-line-format",
+    "--new-line-format",
+];
+
+/// GNU `enum output_style`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Style {
+    Unspecified,
     Normal,
-    Unified,
     Context,
-    SideBySide,
+    Unified,
     Ed,
     ForwardEd,
     Rcs,
-    Format,
+    Ifdef,
+    Sdiff,
 }
 
-#[derive(Default, Clone)]
-struct FormatDirectives {
-    changed_group: String,
-    old_group: String,
-    new_group: String,
-    unchanged_group: String,
-    line: String,
-    old_line: String,
-    new_line: String,
-    unchanged_line: String,
-}
-
-impl FormatDirectives {
-    fn has_any(&self) -> bool {
-        !self.changed_group.is_empty()
-            || !self.old_group.is_empty()
-            || !self.new_group.is_empty()
-            || !self.unchanged_group.is_empty()
-            || !self.line.is_empty()
-            || !self.old_line.is_empty()
-            || !self.new_line.is_empty()
-            || !self.unchanged_line.is_empty()
+impl Style {
+    /// GNU `robust_output_style`.
+    fn robust(self) -> bool {
+        !matches!(self, Style::Ed | Style::ForwardEd)
     }
 }
 
-struct DiffColors {
-    on: bool,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ColorsStyle {
+    Never,
+    Auto,
+    Always,
 }
 
-impl DiffColors {
-    fn bold(&self, s: &str) -> String {
-        if self.on { format!("\x1b[1m{s}\x1b[0m") } else { s.to_string() }
-    }
-    fn cyan(&self, s: &str) -> String {
-        if self.on { format!("\x1b[36m{s}\x1b[0m") } else { s.to_string() }
-    }
-    fn red(&self, s: &str) -> String {
-        if self.on { format!("\x1b[31m{s}\x1b[0m") } else { s.to_string() }
-    }
-    fn green(&self, s: &str) -> String {
-        if self.on { format!("\x1b[32m{s}\x1b[0m") } else { s.to_string() }
-    }
+/// Everything `main` decides before comparing (GNU's option globals).
+pub(crate) struct Opts {
+    pub style: Style,
+    pub context: i64,
+    pub initial_tab: bool,
+    pub expand_tabs: bool,
+    pub tabsize: usize,
+    pub suppress_blank_empty: bool,
+    pub sdiff_half_width: usize,
+    pub sdiff_column2_offset: usize,
+    pub left_column: bool,
+    pub suppress_common_lines: bool,
+    pub sdiff_merge_assist: bool,
+    pub file_label: [Option<String>; 2],
+    /// UNCHANGED, OLD, NEW, CHANGED (GNU `enum changes` order).
+    pub group_format: [Vec<u8>; 4],
+    /// UNCHANGED, OLD, NEW.
+    pub line_format: [Vec<u8>; 3],
+    pub function_regexps: Vec<Regex>,
+    pub ignore_regexps: Vec<Regex>,
+    pub equivalence: Equivalence,
+    pub ignore_blank_lines: bool,
+    pub strip_trailing_cr: bool,
+    pub text: bool,
+    pub brief: bool,
+    pub minimal: bool,
+    pub speed_large_files: bool,
+    pub horizon_lines: i64,
+    pub new_file: bool,
+    pub unidirectional_new_file: bool,
+    pub report_identical_files: bool,
+    pub recursive: bool,
+    pub no_dereference_symlinks: bool,
+    pub no_directory: bool,
+    pub ignore_file_name_case: bool,
+    /// `-x`/`-X` patterns with the case folding in effect when each was
+    /// given (GNU `exclude_options()` is evaluated per option).
+    pub excluded: Vec<(Vec<u8>, bool)>,
+    pub starting_file: Option<String>,
+    pub colors_style: ColorsStyle,
+    pub color_palette: Option<String>,
+    pub presume_output_tty: bool,
+    pub no_diff_means_no_output: bool,
+    pub files_can_be_treated_as_binary: bool,
+    pub switch_string: String,
+    /// `-c` in a C/POSIX LC_TIME prints the POSIX `%a %b %e %T %Y` stamp.
+    pub posix_time_format: bool,
+    /// Multibyte (UTF-8) side-by-side column arithmetic.
+    pub utf8: bool,
 }
 
-struct PairConfig {
-    brief: bool,
-    ignore_all_space: bool,
-    ignore_blank_lines: bool,
-    ignore_space_change: bool,
-    ignore_case: bool,
-    ignore_trailing_space: bool,
-    ignore_tab_expansion: bool,
-    strip_trailing_cr: bool,
-    report_identical: bool,
-    new_file: bool,
-    unidirectional_new_file: bool,
-    tabsize: i32,
-    expand_tabs: bool,
-    ignore_matching: de::IgnoreMatchingPatterns,
-    output_mode: OutputMode,
-    context: usize,
-    side_width: i32,
-    suppress_common: bool,
-    left_column: bool,
-    colors: DiffColors,
-    func_re: Option<Regex>,
-    func_show_c: bool,
-    formats: FormatDirectives,
-    diff_program: String,
+/// Why the run stops early: a GNU `fatal`/`pfatal` already reported.
+pub(crate) struct Fatal;
+
+/// GNU `try_help` with diff's program name.
+fn try_help(ctx: &Ctx, io: &mut Io, reason: Option<&str>) -> u32 {
+    getopt::try_help(ctx, io, PROG, reason)
 }
 
-#[derive(Clone)]
-struct DiffLabel {
-    text: String,
-    custom: bool,
+fn fatal(io: &mut Io, msg: &str) -> u32 {
+    let _ = writeln!(io.stderr, "{PROG}: {msg}");
+    2
 }
 
-struct DiffHunk {
-    edit_start: usize,
-    edit_end: usize,
-    file1_start: usize,
-    file1_end: usize,
-    file2_start: usize,
-    file2_end: usize,
-}
-
-fn build_diff_hunks(
-    edits: &[de::Edit],
-    line1_count: usize,
-    line2_count: usize,
-    context: usize,
-) -> Vec<DiffHunk> {
-    if edits.is_empty() {
-        return Vec::new();
-    }
-    let mut groups: Vec<(usize, usize)> = Vec::new();
-    if context == 0 {
-        let mut in_run = false;
-        let mut run_start = 0usize;
-        for (i, e) in edits.iter().enumerate() {
-            if e.kind == de::EditType::Keep {
-                if in_run {
-                    groups.push((run_start, i));
-                    in_run = false;
-                }
-            } else if !in_run {
-                run_start = i;
-                in_run = true;
-            }
-        }
-        if in_run {
-            groups.push((run_start, edits.len()));
-        }
-    } else {
-        let mut hunk_start = 0usize;
-        let mut have_prev = false;
-        let mut prev1 = 0usize;
-        let mut prev2 = 0usize;
-        for (i, e) in edits.iter().enumerate() {
-            if e.kind == de::EditType::Keep {
-                continue;
-            }
-            if have_prev {
-                let gap1 = e.line1_index.saturating_sub(prev1 + 1);
-                let gap2 = e.line2_index.saturating_sub(prev2 + 1);
-                if gap1.max(gap2) > context.saturating_mul(2) {
-                    groups.push((hunk_start, i));
-                    hunk_start = i;
-                }
-            }
-            have_prev = true;
-            prev1 = e.line1_index;
-            prev2 = e.line2_index;
-        }
-        groups.push((hunk_start, edits.len()));
-    }
-
-    let mut hunks = Vec::with_capacity(groups.len());
-    for (gs, ge) in groups {
-        let mut f1s = line1_count;
-        let mut f1e = 0usize;
-        let mut f2s = line2_count;
-        let mut f2e = 0usize;
-        for e in &edits[gs..ge] {
-            if e.kind == de::EditType::Del {
-                f1s = f1s.min(e.line1_index);
-                f1e = f1e.max(e.line1_index + 1);
-            } else if e.kind == de::EditType::Ins {
-                f2s = f2s.min(e.line2_index);
-                f2e = f2e.max(e.line2_index + 1);
-            }
-        }
-        if f1s == line1_count {
-            f1s = edits[gs].line1_index;
-            f1e = f1s;
-        }
-        if f2s == line2_count {
-            f2s = edits[gs].line2_index;
-            f2e = f2s;
-        }
-        hunks.push(DiffHunk {
-            edit_start: gs,
-            edit_end: ge,
-            file1_start: f1s.saturating_sub(context),
-            file1_end: (f1e + context).min(line1_count),
-            file2_start: f2s.saturating_sub(context),
-            file2_end: (f2e + context).min(line2_count),
-        });
-    }
-    hunks
-}
-
-fn find_function_line(
-    lines: &[String],
-    bound: usize,
-    func_re: Option<&Regex>,
-    func_show_c: bool,
-) -> String {
-    let mut i = bound.min(lines.len());
-    while i > 0 {
-        i -= 1;
-        let line = &lines[i];
-        let matched = if let Some(re) = func_re {
-            re.matches_anywhere(line.as_bytes())
-        } else if func_show_c && !line.is_empty() {
-            let b = line.as_bytes()[0];
-            b.is_ascii_alphabetic() || b == b'_' || b == b'$'
-        } else {
-            false
-        };
-        if matched {
-            let mut text = line.clone();
-            if text.len() > 40 {
-                text.truncate(40);
-            }
-            while text.ends_with([' ', '\r']) {
-                text.pop();
-            }
-            return text;
-        }
-    }
-    String::new()
-}
-
-fn format_unified_range(start: usize, count: usize) -> String {
-    if count == 1 {
-        start.to_string()
-    } else {
-        format!("{start},{count}")
-    }
-}
-
-fn format_context_range(start: usize, count: usize) -> String {
-    if count == 1 {
-        start.to_string()
-    } else if count == 0 {
-        format!("{start},0")
-    } else {
-        format!("{start},{}", start + count - 1)
-    }
-}
-
-fn drop_ignored_hunks(
-    edits: &[de::Edit],
-    lines1: &[String],
-    lines2: &[String],
-    ignore_blank: bool,
-    ignore_matching: &de::IgnoreMatchingPatterns,
-) -> Vec<de::Edit> {
-    if !ignore_blank && ignore_matching.empty() {
-        return edits.to_vec();
-    }
-    let mut result = Vec::with_capacity(edits.len());
-    let mut pending_l: Vec<usize> = Vec::new();
-    let mut pending_r: Vec<usize> = Vec::new();
-    let mut k = 0usize;
-    while k < edits.len() {
-        if edits[k].kind == de::EditType::Keep {
-            let start = k;
-            while k < edits.len() && edits[k].kind == de::EditType::Keep {
-                k += 1;
-            }
-            let mut left = std::mem::take(&mut pending_l);
-            let mut right = std::mem::take(&mut pending_r);
-            for e in &edits[start..k] {
-                left.push(e.line1_index);
-                right.push(e.line2_index);
-            }
-            let paired = left.len().min(right.len());
-            for i in 0..paired {
-                result.push(de::Edit {
-                    kind: de::EditType::Keep,
-                    line1_index: left[i],
-                    line2_index: right[i],
-                });
-            }
-            pending_l.extend_from_slice(&left[paired..]);
-            pending_r.extend_from_slice(&right[paired..]);
-            continue;
-        }
-        let start = k;
-        while k < edits.len() && edits[k].kind != de::EditType::Keep {
-            k += 1;
-        }
-        let all_ignored = edits[start..k].iter().all(|e| {
-            let line = if e.kind == de::EditType::Del {
-                &lines1[e.line1_index]
-            } else {
-                &lines2[e.line2_index]
-            };
-            (ignore_blank && de::line_is_blank(line)) || ignore_matching.matches_line(line)
-        });
-        if all_ignored {
-            for e in &edits[start..k] {
-                if e.kind == de::EditType::Del {
-                    pending_l.push(e.line1_index);
-                } else {
-                    pending_r.push(e.line2_index);
-                }
-            }
-            continue;
-        }
-        result.extend_from_slice(&edits[start..k]);
-    }
-    result
-}
-
-fn output_unified_diff(
-    lines1: &[String],
-    lines2: &[String],
-    edits: &[de::Edit],
-    context: usize,
-    label1: &DiffLabel,
-    label2: &DiffLabel,
-    cfg: &PairConfig,
-    out: &mut String,
-) {
-    let hunks = build_diff_hunks(edits, lines1.len(), lines2.len(), context);
-    if hunks.is_empty() {
-        return;
-    }
-    out.push_str(&cfg.colors.bold(&format!("--- {}", label1.text)));
-    out.push('\n');
-    out.push_str(&cfg.colors.bold(&format!("+++ {}", label2.text)));
-    out.push('\n');
-
-    for hunk in &hunks {
-        let mut header = format!(
-            "@@ -{} +{} @@",
-            format_unified_range(hunk.file1_start + 1, hunk.file1_end - hunk.file1_start),
-            format_unified_range(hunk.file2_start + 1, hunk.file2_end - hunk.file2_start),
-        );
-        if cfg.func_re.is_some() || cfg.func_show_c {
-            let func = find_function_line(lines1, hunk.file1_start, cfg.func_re.as_ref(), cfg.func_show_c);
-            if !func.is_empty() {
-                header.push(' ');
-                header.push_str(&func);
-            }
-        }
-        out.push_str(&cfg.colors.cyan(&header));
-        out.push('\n');
-
-        let mut i1 = hunk.file1_start;
-        let mut i2 = hunk.file2_start;
-        for edit in &edits[hunk.edit_start..hunk.edit_end] {
-            match edit.kind {
-                de::EditType::Keep => {
-                    if edit.line1_index < hunk.file1_start
-                        || edit.line1_index >= hunk.file1_end
-                        || edit.line2_index < hunk.file2_start
-                        || edit.line2_index >= hunk.file2_end
-                    {
-                        continue;
-                    }
-                    while i1 < edit.line1_index && i1 < hunk.file1_end {
-                        out.push(' ');
-                        out.push_str(&lines1[i1]);
-                        out.push('\n');
-                        i1 += 1;
-                        i2 += 1;
-                    }
-                    out.push(' ');
-                    out.push_str(&lines1[edit.line1_index]);
-                    out.push('\n');
-                    i1 += 1;
-                    i2 += 1;
-                }
-                de::EditType::Del => {
-                    if edit.line1_index < hunk.file1_start || edit.line1_index >= hunk.file1_end {
-                        continue;
-                    }
-                    while i1 < edit.line1_index && i1 < hunk.file1_end {
-                        out.push(' ');
-                        out.push_str(&lines1[i1]);
-                        out.push('\n');
-                        i1 += 1;
-                        i2 += 1;
-                    }
-                    out.push_str(&cfg.colors.red(&format!("-{}", lines1[edit.line1_index])));
-                    out.push('\n');
-                    i1 += 1;
-                }
-                de::EditType::Ins => {
-                    if edit.line2_index < hunk.file2_start || edit.line2_index >= hunk.file2_end {
-                        continue;
-                    }
-                    while i2 < edit.line2_index && i2 < hunk.file2_end {
-                        out.push(' ');
-                        out.push_str(&lines2[i2]);
-                        out.push('\n');
-                        i1 += 1;
-                        i2 += 1;
-                    }
-                    out.push_str(&cfg.colors.green(&format!("+{}", lines2[edit.line2_index])));
-                    out.push('\n');
-                    i2 += 1;
-                }
-            }
-        }
-        while i1 < hunk.file1_end && i2 < hunk.file2_end {
-            out.push(' ');
-            out.push_str(&lines1[i1]);
-            out.push('\n');
-            i1 += 1;
-            i2 += 1;
-        }
-    }
-}
-
-fn output_context_diff(
-    lines1: &[String],
-    lines2: &[String],
-    edits: &[de::Edit],
-    context: usize,
-    label1: &DiffLabel,
-    label2: &DiffLabel,
-    cfg: &PairConfig,
-    out: &mut String,
-) {
-    let hunks = build_diff_hunks(edits, lines1.len(), lines2.len(), context);
-    if hunks.is_empty() {
-        return;
-    }
-    out.push_str(&cfg.colors.bold(&format!("*** {}", label1.text)));
-    out.push('\n');
-    out.push_str(&cfg.colors.bold(&format!("--- {}", label2.text)));
-    out.push('\n');
-
-    for hunk in &hunks {
-        let has_del = edits[hunk.edit_start..hunk.edit_end]
-            .iter()
-            .any(|e| e.kind == de::EditType::Del);
-        let has_ins = edits[hunk.edit_start..hunk.edit_end]
-            .iter()
-            .any(|e| e.kind == de::EditType::Ins);
-        let mixed = has_del && has_ins;
-
-        out.push_str(&cfg.colors.bold("***************"));
-        out.push('\n');
-        let mut old_hdr = format!(
-            "*** {} ****",
-            format_context_range(hunk.file1_start + 1, hunk.file1_end - hunk.file1_start)
-        );
-        if cfg.func_re.is_some() || cfg.func_show_c {
-            let func = find_function_line(lines1, hunk.file1_start, cfg.func_re.as_ref(), cfg.func_show_c);
-            if !func.is_empty() {
-                old_hdr.push(' ');
-                old_hdr.push_str(&func);
-            }
-        }
-        out.push_str(&cfg.colors.cyan(&old_hdr));
-        out.push('\n');
-
-        let mut i1 = hunk.file1_start;
-        for edit in &edits[hunk.edit_start..hunk.edit_end] {
-            if edit.kind == de::EditType::Ins {
-                continue;
-            }
-            if edit.line1_index < hunk.file1_start || edit.line1_index >= hunk.file1_end {
-                continue;
-            }
-            while i1 < edit.line1_index && i1 < hunk.file1_end {
-                out.push_str("  ");
-                out.push_str(&lines1[i1]);
-                out.push('\n');
-                i1 += 1;
-            }
-            if edit.kind == de::EditType::Keep {
-                out.push_str("  ");
-            } else {
-                out.push_str(if mixed { "! " } else { "- " });
-            }
-            out.push_str(&lines1[edit.line1_index]);
-            out.push('\n');
-            i1 += 1;
-        }
-        while i1 < hunk.file1_end {
-            out.push_str("  ");
-            out.push_str(&lines1[i1]);
-            out.push('\n');
-            i1 += 1;
-        }
-
-        let new_hdr = format!(
-            "--- {} ----",
-            format_context_range(hunk.file2_start + 1, hunk.file2_end - hunk.file2_start)
-        );
-        out.push_str(&cfg.colors.cyan(&new_hdr));
-        out.push('\n');
-
-        let mut i2 = hunk.file2_start;
-        for edit in &edits[hunk.edit_start..hunk.edit_end] {
-            if edit.kind == de::EditType::Del {
-                continue;
-            }
-            if edit.line2_index < hunk.file2_start || edit.line2_index >= hunk.file2_end {
-                continue;
-            }
-            while i2 < edit.line2_index && i2 < hunk.file2_end {
-                out.push_str("  ");
-                out.push_str(&lines2[i2]);
-                out.push('\n');
-                i2 += 1;
-            }
-            if edit.kind == de::EditType::Keep {
-                out.push_str("  ");
-            } else {
-                out.push_str(if mixed { "! " } else { "+ " });
-            }
-            out.push_str(&lines2[edit.line2_index]);
-            out.push('\n');
-            i2 += 1;
-        }
-        while i2 < hunk.file2_end {
-            out.push_str("  ");
-            out.push_str(&lines2[i2]);
-            out.push('\n');
-            i2 += 1;
-        }
-    }
-}
-
-fn output_ed_script(edits: &[de::Edit], lines2: &[String], forward: bool, out: &mut String) {
-    let hunks = de::build_script_hunks(edits);
-    let fmt_ed = |s: usize, c: usize| {
-        if c > 1 { format!("{s},{}", s + c - 1) } else { s.to_string() }
-    };
-    let fmt_fwd = |s: usize, c: usize| {
-        if c > 1 { format!("{s} {}", s + c - 1) } else { s.to_string() }
-    };
-    if forward {
-        for h in &hunks {
-            if h.old_count > 0 && h.new_count > 0 {
-                out.push_str(&format!("c{}\n", fmt_fwd(h.old_start, h.old_count)));
-                for &idx in &h.ins_idx {
-                    out.push_str(&lines2[idx]);
-                    out.push('\n');
-                }
-                out.push_str(".\n");
-            } else if h.new_count > 0 {
-                out.push_str(&format!("a{}\n", fmt_fwd(h.ins_anchor, 1)));
-                for &idx in &h.ins_idx {
-                    out.push_str(&lines2[idx]);
-                    out.push('\n');
-                }
-                out.push_str(".\n");
-            } else {
-                out.push_str(&format!("d{}\n", fmt_fwd(h.old_start, h.old_count)));
-            }
-        }
-    } else {
-        for h in hunks.iter().rev() {
-            if h.old_count > 0 && h.new_count > 0 {
-                out.push_str(&format!("{}c\n", fmt_ed(h.old_start, h.old_count)));
-                for &idx in &h.ins_idx {
-                    out.push_str(&lines2[idx]);
-                    out.push('\n');
-                }
-                out.push_str(".\n");
-            } else if h.new_count > 0 {
-                out.push_str(&format!("{}a\n", h.ins_anchor));
-                for &idx in &h.ins_idx {
-                    out.push_str(&lines2[idx]);
-                    out.push('\n');
-                }
-                out.push_str(".\n");
-            } else {
-                out.push_str(&format!("{}d\n", fmt_ed(h.old_start, h.old_count)));
-            }
-        }
-    }
-}
-
-fn output_rcs_diff(edits: &[de::Edit], lines2: &[String], out: &mut String) {
-    let hunks = de::build_script_hunks(edits);
-    for h in &hunks {
-        if h.old_count > 0 {
-            out.push_str(&format!("d{} {}\n", h.old_start, h.old_count));
-        }
-        if h.new_count > 0 {
-            let anchor = if h.old_count > 0 {
-                h.old_start + h.old_count - 1
-            } else {
-                h.old_start.saturating_sub(1)
-            };
-            out.push_str(&format!("a{anchor} {}\n", h.new_count));
-            for &idx in &h.ins_idx {
-                out.push_str(&lines2[idx]);
-                out.push('\n');
-            }
-        }
-    }
-}
-
-#[derive(Default, Clone, Copy)]
-struct GroupInfo {
-    old_start: usize,
-    old_count: usize,
-    new_start: usize,
-    new_count: usize,
-}
-
-fn expand_format(
-    fmt: &str,
-    lines1: &[String],
-    lines2: &[String],
-    group: GroupInfo,
-    single_line: Option<(&str, usize, bool)>,
-) -> String {
-    let mut out = String::new();
-    let bytes = fmt.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] != b'%' {
-            out.push(bytes[i] as char);
-            i += 1;
-            continue;
-        }
-        i += 1;
-        if i >= bytes.len() {
-            out.push('%');
-            break;
-        }
-        match bytes[i] {
-            b'%' => {
-                out.push('%');
-                i += 1;
-            }
-            b'<' => {
-                if let Some((sl, _, from_old)) = single_line {
-                    if from_old {
-                        out.push_str(sl);
-                    }
-                } else {
-                    for k in 0..group.old_count {
-                        out.push_str(&lines1[group.old_start - 1 + k]);
-                        out.push('\n');
-                    }
-                }
-                i += 1;
-            }
-            b'>' => {
-                if let Some((sl, _, from_old)) = single_line {
-                    if !from_old {
-                        out.push_str(sl);
-                    }
-                } else {
-                    for k in 0..group.new_count {
-                        out.push_str(&lines2[group.new_start - 1 + k]);
-                        out.push('\n');
-                    }
-                }
-                i += 1;
-            }
-            b'=' => {
-                if let Some((sl, _, _)) = single_line {
-                    out.push_str(sl);
-                } else {
-                    for k in 0..group.old_count {
-                        out.push_str(&lines1[group.old_start - 1 + k]);
-                        out.push('\n');
-                    }
-                }
-                i += 1;
-            }
-            b'L' => {
-                if let Some((sl, _, _)) = single_line {
-                    out.push_str(sl);
-                }
-                i += 1;
-            }
-            b'l' => {
-                if let Some((sl, _, _)) = single_line {
-                    out.push_str(sl.strip_suffix('\n').unwrap_or(sl));
-                }
-                i += 1;
-            }
-            other => {
-                out.push('%');
-                out.push(other as char);
-                i += 1;
-            }
-        }
-    }
-    out
-}
-
-fn output_format_diff(
-    edits: &[de::Edit],
-    lines1: &[String],
-    lines2: &[String],
-    formats: &FormatDirectives,
-    out: &mut String,
-) {
-    let mut i = 0usize;
-    while i < edits.len() {
-        if edits[i].kind == de::EditType::Keep {
-            let mut j = i;
-            while j < edits.len() && edits[j].kind == de::EditType::Keep {
-                j += 1;
-            }
-            let group = GroupInfo {
-                old_start: edits[i].line1_index + 1,
-                old_count: j - i,
-                new_start: edits[i].line2_index + 1,
-                new_count: j - i,
-            };
-            if !formats.unchanged_group.is_empty() {
-                out.push_str(&expand_format(
-                    &formats.unchanged_group,
-                    lines1,
-                    lines2,
-                    group,
-                    None,
-                ));
-            } else {
-                let lf = if !formats.unchanged_line.is_empty() {
-                    &formats.unchanged_line
-                } else {
-                    &formats.line
-                };
-                for e in &edits[i..j] {
-                    let mut line = lines1[e.line1_index].clone();
-                    if !line.ends_with('\n') {
-                        line.push('\n');
-                    }
-                    if lf.is_empty() {
-                        out.push_str(&line);
-                    } else {
-                        let one = GroupInfo {
-                            old_start: e.line1_index + 1,
-                            new_start: e.line1_index + 1,
-                            ..Default::default()
-                        };
-                        out.push_str(&expand_format(
-                            lf,
-                            lines1,
-                            lines2,
-                            one,
-                            Some((&line, e.line1_index + 1, true)),
-                        ));
-                    }
-                }
-            }
-            i = j;
-            continue;
-        }
-        let mut j = i;
-        let mut group = GroupInfo::default();
-        while j < edits.len() && edits[j].kind != de::EditType::Keep {
-            if edits[j].kind == de::EditType::Del {
-                if group.old_count == 0 {
-                    group.old_start = edits[j].line1_index + 1;
-                }
-                group.old_count += 1;
-            } else {
-                if group.new_count == 0 {
-                    group.new_start = edits[j].line2_index + 1;
-                }
-                group.new_count += 1;
-            }
-            j += 1;
-        }
-        let chosen = if group.old_count > 0 && group.new_count > 0 {
-            &formats.changed_group
-        } else if group.old_count > 0 {
-            &formats.old_group
-        } else {
-            &formats.new_group
-        };
-        if !chosen.is_empty() {
-            out.push_str(&expand_format(chosen, lines1, lines2, group, None));
-        } else {
-            let old_lf = if !formats.old_line.is_empty() {
-                &formats.old_line
-            } else {
-                &formats.line
-            };
-            let new_lf = if !formats.new_line.is_empty() {
-                &formats.new_line
-            } else {
-                &formats.line
-            };
-            for e in &edits[i..j] {
-                let from_old = e.kind == de::EditType::Del;
-                let mut line = if from_old {
-                    lines1[e.line1_index].clone()
-                } else {
-                    lines2[e.line2_index].clone()
-                };
-                if !line.ends_with('\n') {
-                    line.push('\n');
-                }
-                let lf = if from_old { old_lf } else { new_lf };
-                if lf.is_empty() {
-                    out.push_str(&line);
-                } else {
-                    let ln = if from_old { e.line1_index + 1 } else { e.line2_index + 1 };
-                    out.push_str(&expand_format(
-                        lf,
-                        lines1,
-                        lines2,
-                        GroupInfo {
-                            old_start: e.line1_index + 1,
-                            new_start: e.line2_index + 1,
-                            ..Default::default()
-                        },
-                        Some((&line, ln, from_old)),
-                    ));
-                }
-            }
-        }
-        i = j;
-    }
-}
-
-fn output_normal_diff(
-    lines1: &[String],
-    lines2: &[String],
-    edits: &[de::Edit],
-    out: &mut String,
-) {
-    let mut hunks = build_diff_hunks(edits, lines1.len(), lines2.len(), 0);
-    if hunks.is_empty() {
-        return;
-    }
-    hunks.sort_by_key(|h| (h.file1_start, h.file2_start));
-    let fmt_range = |start: usize, count: usize| {
-        if count > 1 {
-            format!("{start},{}", start + count - 1)
-        } else {
-            start.to_string()
-        }
-    };
-    for hunk in &hunks {
-        let mut dels = Vec::new();
-        let mut inss = Vec::new();
-        for e in &edits[hunk.edit_start..hunk.edit_end] {
-            if e.kind == de::EditType::Del {
-                dels.push(e.line1_index);
-            } else if e.kind == de::EditType::Ins {
-                inss.push(e.line2_index);
-            }
-        }
-        dels.sort_unstable();
-        inss.sort_unstable();
-        if dels.is_empty() && inss.is_empty() {
-            continue;
-        }
-        let n_del = hunk.file1_end - hunk.file1_start;
-        let n_ins = hunk.file2_end - hunk.file2_start;
-        if n_del == 0 {
-            out.push_str(&format!(
-                "{}a{}\n",
-                hunk.file1_start,
-                fmt_range(hunk.file2_start + 1, n_ins)
-            ));
-        } else if n_ins == 0 {
-            out.push_str(&format!(
-                "{}d{}\n",
-                fmt_range(hunk.file1_start + 1, n_del),
-                hunk.file2_start
-            ));
-        } else {
-            out.push_str(&format!(
-                "{}c{}\n",
-                fmt_range(hunk.file1_start + 1, n_del),
-                fmt_range(hunk.file2_start + 1, n_ins)
-            ));
-        }
-        for idx in &dels {
-            out.push_str("< ");
-            out.push_str(&lines1[*idx]);
-            out.push('\n');
-        }
-        if !dels.is_empty() && !inss.is_empty() {
-            out.push_str("---\n");
-        }
-        for idx in &inss {
-            out.push_str("> ");
-            out.push_str(&lines2[*idx]);
-            out.push('\n');
-        }
-    }
-}
-
-fn compare_file_pair(
-    file1: &str,
-    file2: &str,
-    label1: &DiffLabel,
-    label2: &DiffLabel,
-    cfg: &PairConfig,
+/// GNU `specify_value`: a second, different value is a usage error.
+fn specify_value(
     ctx: &Ctx,
     io: &mut Io,
-    out: &mut String,
-) -> u32 {
-    if !cfg.diff_program.is_empty() && !de::operand_is_stdin(file1) && !de::operand_is_stdin(file2)
-    {
-        if let ChildResolve::Found(launch) = childproc::resolve_child(&cfg.diff_program, ctx) {
-            let mut cmd = childproc::build_child_command(
-                &launch,
-                &[file1.to_string(), file2.to_string()],
+    var: &mut Option<Vec<u8>>,
+    value: &str,
+    option: &str,
+) -> Result<(), u32> {
+    if let Some(old) = var {
+        if old.as_slice() != value.as_bytes() {
+            let _ = writeln!(
+                io.stderr,
+                "{PROG}: {}",
+                tr!(
+                    ctx,
+                    "command.diff.error.conflicting_value",
+                    "conflicting {option} option value '{value}'",
+                    option = option,
+                    value = value
+                )
+            );
+            return Err(try_help(ctx, io, None));
+        }
+    }
+    *var = Some(value.as_bytes().to_vec());
+    Ok(())
+}
+
+/// GNU `specify_style`: a second, different output style is a usage error.
+fn specify_style(ctx: &Ctx, io: &mut Io, style: &mut Style, value: Style) -> Result<(), u32> {
+    if *style != value {
+        if *style != Style::Unspecified {
+            let msg = tr!(
                 ctx,
+                "command.diff.error.conflicting_styles",
+                "conflicting output style options"
             );
-            if let Ok(output) = cmd.output() {
-                out.push_str(&String::from_utf8_lossy(&output.stdout));
-                let _ = io.stderr.write_all(&output.stderr);
-                let code = output.status.code().unwrap_or(2);
-                return if code > 1 { 2 } else { code as u32 };
-            }
+            return Err(try_help(ctx, io, Some(&msg)));
         }
-        let _ = writeln!(io.stderr, "diff: cannot execute {}", cfg.diff_program);
-        return 2;
+        *style = value;
     }
-
-    let in1 = match de::read_file_lines_result(ctx, io, file1) {
-        Ok(v) => v,
-        Err(e) => {
-            if cfg.new_file || cfg.unidirectional_new_file {
-                de::FileLines::default()
-            } else {
-                let _ = writeln!(io.stderr, "diff: {e}");
-                return 2;
-            }
-        }
-    };
-    let in2 = match de::read_file_lines_result(ctx, io, file2) {
-        Ok(v) => v,
-        Err(e) => {
-            if cfg.new_file {
-                de::FileLines::default()
-            } else {
-                let _ = writeln!(io.stderr, "diff: {e}");
-                return 2;
-            }
-        }
-    };
-
-    let normalize = |lines: &[String]| -> Vec<String> {
-        let mut c = lines.to_vec();
-        if cfg.strip_trailing_cr {
-            c = de::strip_trailing_cr_lines(&c);
-        }
-        if cfg.ignore_trailing_space {
-            c = de::strip_trailing_space_lines(&c);
-        }
-        if cfg.ignore_tab_expansion {
-            c = de::normalize_tab_expansion_lines(&c, cfg.tabsize.max(1) as usize);
-        }
-        c = de::normalize_lines_for_compare(&c, cfg.ignore_all_space);
-        if cfg.ignore_space_change {
-            c = de::normalize_lines_space_change(&c);
-        }
-        if cfg.ignore_case {
-            c = de::normalize_lines_case(&c);
-        }
-        c
-    };
-
-    let mut cmp1 = normalize(&in1.lines);
-    let mut cmp2 = normalize(&in2.lines);
-    let nl_insens = cfg.ignore_trailing_space || cfg.ignore_space_change || cfg.ignore_all_space;
-    de::mark_incomplete_last_line(&mut cmp1, in1.ends_with_newline, nl_insens);
-    de::mark_incomplete_last_line(&mut cmp2, in2.ends_with_newline, nl_insens);
-
-    if cfg.brief {
-        if cmp1 != cmp2 {
-            out.push_str(&format!("Files {file1} and {file2} differ\n"));
-            return 1;
-        }
-        if cfg.report_identical {
-            out.push_str(&format!("Files {file1} and {file2} are identical\n"));
-        }
-        return 0;
-    }
-
-    let ignore_hunks = cfg.ignore_blank_lines || !cfg.ignore_matching.empty();
-    let raw_edits = de::compute_diff(&cmp1, &cmp2);
-    let final_edits = if ignore_hunks {
-        drop_ignored_hunks(
-            &raw_edits,
-            &in1.lines,
-            &in2.lines,
-            cfg.ignore_blank_lines,
-            &cfg.ignore_matching,
-        )
-    } else {
-        raw_edits.clone()
-    };
-
-    let has_real_changes = final_edits.iter().any(|e| e.kind != de::EditType::Keep);
-    let no_real_changes = cmp1 == cmp2 || (ignore_hunks && !has_real_changes);
-    if no_real_changes {
-        if cfg.report_identical {
-            out.push_str(&format!("Files {file1} and {file2} are identical\n"));
-            return 0;
-        }
-        if cfg.output_mode != OutputMode::SideBySide || cfg.suppress_common {
-            return 0;
-        }
-    }
-
-    match cfg.output_mode {
-        OutputMode::Unified => output_unified_diff(
-            &in1.lines,
-            &in2.lines,
-            &final_edits,
-            cfg.context,
-            label1,
-            label2,
-            cfg,
-            out,
-        ),
-        OutputMode::Context => output_context_diff(
-            &in1.lines,
-            &in2.lines,
-            &final_edits,
-            cfg.context,
-            label1,
-            label2,
-            cfg,
-            out,
-        ),
-        OutputMode::SideBySide => {
-            let script = de::build_sdiff_script(
-                &raw_edits,
-                &in1.lines,
-                &in2.lines,
-                cfg.ignore_blank_lines,
-                &cfg.ignore_matching,
-            );
-            let style = de::SdiffStyle {
-                tabsize: cfg.tabsize.max(1) as usize,
-                expand_tabs: cfg.expand_tabs,
-            };
-            let cols = de::sdiff_columns(cfg.side_width, cfg.tabsize, cfg.expand_tabs);
-            for sec in &script.sections {
-                if !sec.is_hunk && cfg.suppress_common {
-                    continue;
-                }
-                de::append_sdiff_section_rows(
-                    sec,
-                    &in1.lines,
-                    &in2.lines,
-                    in1.ends_with_newline,
-                    in2.ends_with_newline,
-                    cols,
-                    style,
-                    cfg.left_column,
-                    out,
-                );
-            }
-        }
-        OutputMode::Ed => output_ed_script(&final_edits, &in2.lines, false, out),
-        OutputMode::ForwardEd => output_ed_script(&final_edits, &in2.lines, true, out),
-        OutputMode::Rcs => output_rcs_diff(&final_edits, &in2.lines, out),
-        OutputMode::Format => {
-            output_format_diff(&final_edits, &in1.lines, &in2.lines, &cfg.formats, out)
-        }
-        OutputMode::Normal => output_normal_diff(&in1.lines, &in2.lines, &final_edits, out),
-    }
-
-    u32::from(!no_real_changes)
+    Ok(())
 }
 
-fn glob_match_pattern(name: &str, pattern: &str) -> bool {
-    let nb = name.as_bytes();
-    let pb = pattern.as_bytes();
-    let (mut n, mut p) = (0usize, 0usize);
-    let (mut star_p, mut star_n) = (None, 0usize);
-    while n < nb.len() {
-        if p < pb.len() && (pb[p] == b'?' || pb[p] == nb[n]) {
-            n += 1;
-            p += 1;
-        } else if p < pb.len() && pb[p] == b'*' {
-            star_p = Some(p);
-            p += 1;
-            star_n = n;
-        } else if let Some(sp) = star_p {
-            p = sp + 1;
-            star_n += 1;
-            n = star_n;
+/// The effective locale category value (LC_ALL > category > LANG).
+fn locale_value(ctx: &Ctx, category: &str) -> Option<String> {
+    ["LC_ALL", category, "LANG"].iter().find_map(|k| {
+        ctx.env
+            .get(k)
+            .map(|v| v.to_string_lossy().into_owned())
+            .filter(|v| !v.is_empty())
+    })
+}
+
+/// Multibyte (UTF-8) unless the effective LC_CTYPE names another codeset;
+/// an unset locale is UTF-8 on Windows (the product's narrow plane), as
+/// in `ls`/`sed`.
+fn utf8_locale(ctx: &Ctx) -> bool {
+    match locale_value(ctx, "LC_CTYPE") {
+        Some(v) => {
+            let v = v.to_ascii_lowercase();
+            v.contains("utf-8") || v.contains("utf8")
+        }
+        None => cfg!(windows),
+    }
+}
+
+/// GNU `hard_locale (LC_TIME)`: anything but C/POSIX.
+fn hard_time_locale(ctx: &Ctx) -> bool {
+    match locale_value(ctx, "LC_TIME") {
+        Some(v) => v != "C" && v != "POSIX",
+        None => false,
+    }
+}
+
+/// gnulib `shell_quote` for `switch_string`: words made only of safe
+/// characters stay bare, others are single-quoted.
+fn shell_quote(arg: &str) -> String {
+    let safe = !arg.is_empty()
+        && arg.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'%' | b'+' | b',' | b'-' | b'.' | b'/' | b':' | b'=' | b'@' | b'_' | b'^'
+                )
+        });
+    if safe {
+        return arg.to_string();
+    }
+    let mut out = String::from("'");
+    for c in arg.chars() {
+        if c == '\'' {
+            out.push_str("'\\''");
         } else {
-            return false;
+            out.push(c);
         }
     }
-    while p < pb.len() && pb[p] == b'*' {
-        p += 1;
-    }
-    p == pb.len()
+    out.push('\'');
+    out
 }
 
-fn compare_directory_pair(
-    dir1: &str,
-    dir2: &str,
-    cfg: &PairConfig,
-    recursive: bool,
-    exclude_pats: &[String],
-    exclude_dir_pats: &[String],
-    header_prefix: &str,
+/// glibc regerror text for a `-I`/`-F` pattern (`diff: PAT: MSG`).
+fn compile_regexp(ctx: &Ctx, io: &mut Io, pattern: &str) -> Result<Regex, u32> {
+    match Regex::compile_with(Syntax::Basic, pattern.as_bytes(), CompileOptions::default()) {
+        Ok(r) => Ok(r),
+        Err(e) => {
+            let msg = crate::grep::gnu_regex_message(ctx, &e, pattern.as_bytes());
+            let _ = writeln!(io.stderr, "{PROG}: {pattern}: {msg}");
+            Err(2)
+        }
+    }
+}
+
+/// GNU `add_exclude_file`: one pattern per line, trailing white space
+/// trimmed, blank lines skipped.
+fn read_exclude_file(
     ctx: &Ctx,
     io: &mut Io,
-    out: &mut String,
-) -> u32 {
-    let list_dir = |dir: &str| -> Option<Vec<String>> {
-        let resolved = fsutil::resolve(ctx, dir);
-        let rd = fs::read_dir(resolved).ok()?;
-        let mut names: Vec<String> = rd
-            .flatten()
-            .filter_map(|e| {
-                let s = e.file_name().to_string_lossy().into_owned();
-                if s == "." || s == ".." { None } else { Some(s) }
-            })
-            .collect();
-        names.sort();
-        Some(names)
-    };
-    let Some(e1) = list_dir(dir1) else {
-        let _ = writeln!(io.stderr, "diff: cannot read directory '{dir1}'");
-        return 2;
-    };
-    let Some(e2) = list_dir(dir2) else {
-        let _ = writeln!(io.stderr, "diff: cannot read directory '{dir2}'");
-        return 2;
-    };
-    let join = |d: &str, m: &str| {
-        if d.ends_with('/') || d.ends_with('\\') {
-            format!("{d}{m}")
-        } else {
-            format!("{d}/{m}")
+    name: &str,
+    casefold: bool,
+    out: &mut Vec<(Vec<u8>, bool)>,
+) -> Result<(), u32> {
+    let bytes = if name == "-" {
+        let mut v = Vec::new();
+        if let Err(e) = io.stdin.read_to_end(&mut v) {
+            let _ = writeln!(io.stderr, "{PROG}: {name}: {}", crate::fsutil::reason(&e));
+            return Err(2);
+        }
+        v
+    } else {
+        match std::fs::read(fs_win::api_path(ctx, name)) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = writeln!(io.stderr, "{PROG}: {name}: {}", crate::fsutil::reason(&e));
+                return Err(2);
+            }
         }
     };
-    let is_dir = |p: &str| {
-        fs::metadata(fsutil::resolve(ctx, p))
-            .map(|m| m.is_dir())
-            .unwrap_or(false)
-    };
-
-    let mut worst = 0u32;
-    for dir_pass in [false, true] {
-        let (mut i1, mut i2) = (0usize, 0usize);
-        while i1 < e1.len() || i2 < e2.len() {
-            let take1 = i1 < e1.len() && (i2 >= e2.len() || e1[i1] <= e2[i2]);
-            let take2 = i2 < e2.len() && (i1 >= e1.len() || e2[i2] <= e1[i1]);
-            let name1 = if take1 { &e1[i1] } else { &e2[i2] };
-            let name2 = if take2 { &e2[i2] } else { name1 };
-            let full1 = join(dir1, name1);
-            let full2 = join(dir2, name2);
-            let d1 = take1 && is_dir(&full1);
-            let d2 = take2 && is_dir(&full2);
-            let excl = exclude_pats.iter().any(|p| glob_match_pattern(name1, p))
-                || ((d1 || d2) && exclude_dir_pats.iter().any(|p| glob_match_pattern(name1, p)));
-            if excl {
-                if take1 { i1 += 1; }
-                if take2 { i2 += 1; }
-                continue;
-            }
-            let both_dirs = d1 && d2;
-            if dir_pass != both_dirs {
-                if take1 { i1 += 1; }
-                if take2 { i2 += 1; }
-                continue;
-            }
-            if take1 && take2 && name1 == name2 {
-                if both_dirs {
-                    if recursive {
-                        let st = compare_directory_pair(
-                            &full1,
-                            &full2,
-                            cfg,
-                            recursive,
-                            exclude_pats,
-                            exclude_dir_pats,
-                            header_prefix,
-                            ctx,
-                            io,
-                            out,
-                        );
-                        if st == 2 {
-                            return 2;
-                        }
-                        worst = worst.max(st);
-                    } else {
-                        out.push_str(&format!("Common subdirectories: {full1} and {full2}\n"));
-                        worst = worst.max(1);
-                    }
-                } else {
-                    let mut body = String::new();
-                    let l1 = DiffLabel { text: full1.clone(), custom: false };
-                    let l2 = DiffLabel { text: full2.clone(), custom: false };
-                    let st = compare_file_pair(&full1, &full2, &l1, &l2, cfg, ctx, io, &mut body);
-                    let ident = format!("Files {full1} and {full2} are identical\n");
-                    if !cfg.brief && !body.is_empty() && body != ident {
-                        out.push_str(&format!("{header_prefix} {full1} {full2}\n"));
-                    }
-                    out.push_str(&body);
-                    if st == 2 {
-                        return 2;
-                    }
-                    worst = worst.max(st);
-                }
-            } else {
-                let only_dir = if take1 { dir1 } else { dir2 };
-                let only_name = if take1 { name1 } else { name2 };
-                out.push_str(&format!("Only in {only_dir}: {only_name}\n"));
-                worst = worst.max(1);
-            }
-            if take1 { i1 += 1; }
-            if take2 { i2 += 1; }
+    for line in bytes.split(|&b| b == b'\n') {
+        let mut end = line.len();
+        while end > 0 && de::c_isspace(line[end - 1]) {
+            end -= 1;
+        }
+        if end > 0 {
+            out.push((line[..end].to_vec(), casefold));
         }
     }
-    worst
-}
-
-fn normalize_diff_args(args: &[OsString]) -> Vec<OsString> {
-    let mut out = Vec::with_capacity(args.len() * 2);
-    let mut after_dd = false;
-    for arg in args {
-        let s = arg.to_string_lossy();
-        if after_dd {
-            out.push(arg.clone());
-            continue;
-        }
-        if s == "--" {
-            after_dd = true;
-            out.push(arg.clone());
-            continue;
-        }
-        if s == "-c" || s == "--context" {
-            out.push(OsString::from("--context=3"));
-            continue;
-        }
-        if s == "-u" || s == "--unified" {
-            out.push(OsString::from("--unified=3"));
-            continue;
-        }
-        if s == "--color" {
-            out.push(OsString::from("--color=auto"));
-            continue;
-        }
-        if let Some(rest) = s.strip_prefix("-c") {
-            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-                out.push(OsString::from("-C"));
-                out.push(OsString::from(rest));
-                continue;
-            }
-        }
-        if let Some(rest) = s.strip_prefix("-u") {
-            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-                out.push(OsString::from("-U"));
-                out.push(OsString::from(rest));
-                continue;
-            }
-        }
-        out.push(arg.clone());
-    }
-    out
+    Ok(())
 }
 
 pub fn diff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     diff_with_meta(args, io, ctx, &StdioMeta::pipe())
 }
 
-pub fn diff_with_meta(
-    args: &[OsString],
-    io: &mut Io,
-    ctx: &Ctx,
-    stdio: &StdioMeta,
-) -> CmdResult {
-    let norm = normalize_diff_args(args);
-    let parsed = match argopt::parse("diff", &norm, OPTS, io, ctx, 2) {
-        Ok(p) => p,
-        Err(rc) => return Ok(rc),
-    };
+pub fn diff_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) -> CmdResult {
+    Ok(run(args, io, ctx, stdio))
+}
 
-    if parsed.has("help") {
-        let _ = write!(io.stdout, "{HELP}");
-        return Ok(0);
-    }
-    if parsed.has("version") {
-        let _ = write!(
-            io.stdout,
-            "{}",
-            gnuhelp::coreutils_version("diff", "WinuxCmd")
-        );
-        return Ok(0);
-    }
+fn run(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) -> u32 {
+    let mut g = Getopt::new(args, SHORTOPTS, LONGOPTS, ctx);
 
-    let mut mode = OutputMode::Normal;
-    let mut style_seen = false;
-    let mut context = 3usize;
+    let mut style = Style::Unspecified;
+    let mut ocontext: i64 = -1;
+    let mut context: i64 = 0;
+    let mut explicit_context = false;
+    let mut width: i64 = 0;
+    let mut tabsize: i64 = 0;
+    let mut horizon_lines: i64 = 0;
+    let mut show_c_function = false;
+    let mut from_file: Option<Vec<u8>> = None;
+    let mut to_file: Option<Vec<u8>> = None;
+    let mut starting_file: Option<Vec<u8>> = None;
+    let mut group_format: [Option<Vec<u8>>; 4] = [None, None, None, None];
+    let mut line_format: [Option<Vec<u8>>; 3] = [None, None, None];
+    let mut file_label: [Option<String>; 2] = [None, None];
+    let mut function_regexps = Vec::new();
+    let mut ignore_regexps = Vec::new();
+    let mut excluded: Vec<(Vec<u8>, bool)> = Vec::new();
+    let mut white_space = WhiteSpace::None;
+    let mut colors_style = ColorsStyle::Never;
+    let mut color_palette: Option<String> = None;
+    let mut flags = Flags::default();
+    let mut prev: u32 = u32::MAX;
 
-    for ev in &parsed.events {
-        let next = match ev.key.as_str() {
-            "normal" => Some(OutputMode::Normal),
-            "unified" | "U" => {
-                if let Some(v) = ev.value.as_deref() {
-                    let n = if v.is_empty() { 0 } else {
-                        match v.parse::<i64>() {
-                            Ok(x) if x >= 0 => x as usize,
-                            _ => {
-                                let _ = writeln!(io.stderr, "diff: invalid context length '{v}'\ndiff: Try 'diff --help' for more information.");
-                                return Ok(2);
-                            }
-                        }
-                    };
-                    context = n;
-                }
-                Some(OutputMode::Unified)
+    // Keeps the option arms short; the I18N message lives in
+    // `specify_style` (the catalog extractor does not read macro bodies).
+    macro_rules! style {
+        ($s:expr) => {
+            if let Err(rc) = specify_style(ctx, io, &mut style, $s) {
+                return rc;
             }
-            "context" | "C" => {
-                if let Some(v) = ev.value.as_deref() {
-                    let n = if v.is_empty() { 0 } else {
-                        match v.parse::<i64>() {
-                            Ok(x) if x >= 0 => x as usize,
-                            _ => {
-                                let _ = writeln!(io.stderr, "diff: invalid context length '{v}'\ndiff: Try 'diff --help' for more information.");
-                                return Ok(2);
-                            }
-                        }
-                    };
-                    context = n;
-                }
-                Some(OutputMode::Context)
-            }
-            "side-by-side" => Some(OutputMode::SideBySide),
-            "ed" => Some(OutputMode::Ed),
-            "forward-ed" => Some(OutputMode::ForwardEd),
-            "rcs" => Some(OutputMode::Rcs),
-            _ => None,
         };
-        if let Some(m) = next {
-            if style_seen && mode != m {
-                let _ = writeln!(
-                    io.stderr,
-                    "diff: conflicting output style options\nTry 'diff --help' for more information."
-                );
-                return Ok(2);
-            }
-            style_seen = true;
-            mode = m;
-        }
     }
 
-    let ifdef_name = parsed.value_of("ifdef").unwrap_or("").to_string();
-    if !ifdef_name.is_empty() && style_seen {
-        let _ = writeln!(
-            io.stderr,
-            "diff: conflicting output style options\nTry 'diff --help' for more information."
-        );
-        return Ok(2);
-    }
-
-    let mut formats = FormatDirectives {
-        changed_group: parsed.value_of("changed-group-format").unwrap_or("").to_string(),
-        old_group: parsed.value_of("old-group-format").unwrap_or("").to_string(),
-        new_group: parsed.value_of("new-group-format").unwrap_or("").to_string(),
-        unchanged_group: parsed.value_of("unchanged-group-format").unwrap_or("").to_string(),
-        line: parsed.value_of("line-format").unwrap_or("").to_string(),
-        old_line: parsed.value_of("old-line-format").unwrap_or("").to_string(),
-        new_line: parsed.value_of("new-line-format").unwrap_or("").to_string(),
-        unchanged_line: parsed.value_of("unchanged-line-format").unwrap_or("").to_string(),
-    };
-    if !ifdef_name.is_empty() {
-        formats = FormatDirectives {
-            changed_group: format!("#ifndef {ifdef_name}\n%<#else /* {ifdef_name} */\n%>#endif /* {ifdef_name} */\n"),
-            old_group: format!("#ifndef {ifdef_name}\n%<#endif /* ! {ifdef_name} */\n"),
-            new_group: format!("#ifdef {ifdef_name}\n%>#endif /* {ifdef_name} */\n"),
-            unchanged_group: "%=".to_string(),
-            unchanged_line: "%L".to_string(),
-            old_line: "%L".to_string(),
-            new_line: "%L".to_string(),
-            line: formats.line,
+    loop {
+        let (c, optarg) = match g.next(ctx) {
+            Next::Done => break,
+            Next::Error(msg) => return try_help(ctx, io, Some(&msg)),
+            Next::Opt(c, a) => (c, a),
         };
-        mode = OutputMode::Format;
-    } else if formats.has_any() {
-        mode = OutputMode::Format;
+        let arg = optarg.clone().unwrap_or_default();
+        match c {
+            d if (ch('0')..=ch('9')).contains(&d) => {
+                let digit = i64::from(d - ch('0'));
+                let prev_digit = (ch('0')..=ch('9')).contains(&prev);
+                ocontext = if !prev_digit {
+                    digit
+                } else if ocontext - i64::from(digit <= CONTEXT_MAX % 10) < CONTEXT_MAX / 10 {
+                    10 * ocontext + digit
+                } else {
+                    CONTEXT_MAX
+                };
+            }
+            x if x == ch('a') => flags.text = true,
+            x if x == ch('b') => white_space = white_space.with_space_change(),
+            x if x == ch('Z') => white_space = white_space.with_trailing_space(),
+            x if x == ch('B') => flags.ignore_blank_lines = true,
+            x if x == ch('C') || x == ch('U') => {
+                let numval = match &optarg {
+                    Some(v) => {
+                        let (n, whole) = getopt::strtoimax(v);
+                        if !whole || n < 0 {
+                            let msg = tr!(
+                                ctx,
+                                "command.diff.error.invalid_context",
+                                "invalid context length '{value}'",
+                                value = v
+                            );
+                            return try_help(ctx, io, Some(&msg));
+                        }
+                        n.min(CONTEXT_MAX)
+                    }
+                    None => 3,
+                };
+                style!(if x == ch('U') {
+                    Style::Unified
+                } else {
+                    Style::Context
+                });
+                context = context.max(numval);
+                explicit_context = true;
+            }
+            x if x == ch('c') => {
+                style!(Style::Context);
+                context = context.max(3);
+            }
+            x if x == ch('d') => flags.minimal = true,
+            x if x == ch('D') => {
+                style!(Style::Ifdef);
+                let formats = [
+                    "%=".to_string(),
+                    format!("#ifndef {arg}\n%<#endif /* ! {arg} */\n"),
+                    format!("#ifdef {arg}\n%>#endif /* {arg} */\n"),
+                    format!("#ifndef {arg}\n%<#else /* {arg} */\n%>#endif /* {arg} */\n"),
+                ];
+                for (slot, value) in group_format.iter_mut().zip(formats.iter()) {
+                    if let Err(rc) = specify_value(ctx, io, slot, value, "-D") {
+                        return rc;
+                    }
+                }
+            }
+            x if x == ch('e') => style!(Style::Ed),
+            x if x == ch('E') => white_space = white_space.with_tab_expansion(),
+            x if x == ch('f') => style!(Style::ForwardEd),
+            x if x == ch('F') => match compile_regexp(ctx, io, &arg) {
+                Ok(r) => function_regexps.push(r),
+                Err(rc) => return rc,
+            },
+            x if x == ch('h') => {}
+            x if x == ch('H') => flags.speed_large_files = true,
+            x if x == ch('i') => flags.ignore_case = true,
+            x if x == ch('I') => match compile_regexp(ctx, io, &arg) {
+                Ok(r) => ignore_regexps.push(r),
+                Err(rc) => return rc,
+            },
+            // -l is accepted; the output is not piped through pr(1).
+            x if x == ch('l') => {}
+            x if x == ch('L') => {
+                if file_label[0].is_none() {
+                    file_label[0] = Some(arg);
+                } else if file_label[1].is_none() {
+                    file_label[1] = Some(arg);
+                } else {
+                    let msg = tr!(
+                        ctx,
+                        "command.diff.error.too_many_labels",
+                        "too many file label options"
+                    );
+                    return fatal(io, &msg);
+                }
+            }
+            x if x == ch('n') => style!(Style::Rcs),
+            x if x == ch('N') => flags.new_file = true,
+            x if x == ch('p') => {
+                show_c_function = true;
+                match compile_regexp(ctx, io, "^[[:alpha:]$_]") {
+                    Ok(r) => function_regexps.push(r),
+                    Err(rc) => return rc,
+                }
+            }
+            x if x == ch('P') => flags.unidirectional_new_file = true,
+            x if x == ch('q') => flags.brief = true,
+            x if x == ch('r') => flags.recursive = true,
+            x if x == ch('s') => flags.report_identical_files = true,
+            x if x == ch('S') => {
+                if let Err(rc) = specify_value(ctx, io, &mut starting_file, &arg, "-S") {
+                    return rc;
+                }
+            }
+            x if x == ch('t') => flags.expand_tabs = true,
+            x if x == ch('T') => flags.initial_tab = true,
+            x if x == ch('u') => {
+                style!(Style::Unified);
+                context = context.max(3);
+            }
+            x if x == ch('v') => {
+                let _ = io
+                    .stdout
+                    .write_all(i18n::text(ctx, "command.diff.version", VERSION).as_bytes());
+                return 0;
+            }
+            x if x == ch('w') => white_space = WhiteSpace::AllSpace,
+            x if x == ch('x') => excluded.push((arg.into_bytes(), flags.ignore_file_name_case)),
+            x if x == ch('X') => {
+                let casefold = flags.ignore_file_name_case;
+                if let Err(rc) = read_exclude_file(ctx, io, &arg, casefold, &mut excluded) {
+                    return rc;
+                }
+            }
+            x if x == ch('y') => style!(Style::Sdiff),
+            x if x == ch('W') => {
+                let (n, whole) = getopt::strtoimax(&arg);
+                if n <= 0 || !whole {
+                    let msg = tr!(
+                        ctx,
+                        "command.diff.error.invalid_width",
+                        "invalid width '{value}'",
+                        value = arg
+                    );
+                    return try_help(ctx, io, Some(&msg));
+                }
+                if width != n {
+                    if width != 0 {
+                        let msg = tr!(
+                            ctx,
+                            "command.diff.error.conflicting_width",
+                            "conflicting width options"
+                        );
+                        return fatal(io, &msg);
+                    }
+                    width = n;
+                }
+            }
+            BINARY_OPTION => {}
+            FROM_FILE_OPTION => {
+                if let Err(rc) = specify_value(ctx, io, &mut from_file, &arg, "--from-file") {
+                    return rc;
+                }
+            }
+            HELP_OPTION => {
+                let _ = io
+                    .stdout
+                    .write_all(i18n::text(ctx, "command.diff.usage", HELP).as_bytes());
+                return 0;
+            }
+            HORIZON_LINES_OPTION => {
+                let (n, whole) = getopt::strtoimax(&arg);
+                if !whole || n < 0 {
+                    let msg = tr!(
+                        ctx,
+                        "command.diff.error.invalid_horizon",
+                        "invalid horizon length '{value}'",
+                        value = arg
+                    );
+                    return try_help(ctx, io, Some(&msg));
+                }
+                horizon_lines = horizon_lines.max(n);
+            }
+            IGNORE_FILE_NAME_CASE_OPTION => flags.ignore_file_name_case = true,
+            INHIBIT_HUNK_MERGE_OPTION => {}
+            LEFT_COLUMN_OPTION => flags.left_column = true,
+            LINE_FORMAT_OPTION => {
+                style!(Style::Ifdef);
+                for slot in line_format.iter_mut() {
+                    if let Err(rc) = specify_value(ctx, io, slot, &arg, "--line-format") {
+                        return rc;
+                    }
+                }
+            }
+            NO_DEREFERENCE_OPTION => flags.no_dereference = true,
+            NO_IGNORE_FILE_NAME_CASE_OPTION => flags.ignore_file_name_case = false,
+            NORMAL_OPTION => style!(Style::Normal),
+            SDIFF_MERGE_ASSIST_OPTION => {
+                style!(Style::Sdiff);
+                flags.sdiff_merge_assist = true;
+            }
+            STRIP_TRAILING_CR_OPTION => flags.strip_trailing_cr = true,
+            SUPPRESS_BLANK_EMPTY_OPTION => flags.suppress_blank_empty = true,
+            SUPPRESS_COMMON_LINES_OPTION => flags.suppress_common_lines = true,
+            TABSIZE_OPTION => {
+                let (n, whole) = getopt::strtoimax(&arg);
+                if n <= 0 || !whole {
+                    let msg = tr!(
+                        ctx,
+                        "command.diff.error.invalid_tabsize",
+                        "invalid tabsize '{value}'",
+                        value = arg
+                    );
+                    return try_help(ctx, io, Some(&msg));
+                }
+                if tabsize != n {
+                    if tabsize != 0 {
+                        let msg = tr!(
+                            ctx,
+                            "command.diff.error.conflicting_tabsize",
+                            "conflicting tabsize options"
+                        );
+                        return fatal(io, &msg);
+                    }
+                    tabsize = n;
+                }
+            }
+            TO_FILE_OPTION => {
+                if let Err(rc) = specify_value(ctx, io, &mut to_file, &arg, "--to-file") {
+                    return rc;
+                }
+            }
+            x if (UNCHANGED_LINE_FORMAT_OPTION..UNCHANGED_LINE_FORMAT_OPTION + 3).contains(&x) => {
+                style!(Style::Ifdef);
+                let i = (x - UNCHANGED_LINE_FORMAT_OPTION) as usize;
+                if let Err(rc) = specify_value(
+                    ctx,
+                    io,
+                    &mut line_format[i],
+                    &arg,
+                    LINE_FORMAT_OPTION_NAMES[i],
+                ) {
+                    return rc;
+                }
+            }
+            x if (UNCHANGED_GROUP_FORMAT_OPTION..UNCHANGED_GROUP_FORMAT_OPTION + 4)
+                .contains(&x) =>
+            {
+                style!(Style::Ifdef);
+                let i = (x - UNCHANGED_GROUP_FORMAT_OPTION) as usize;
+                if let Err(rc) = specify_value(
+                    ctx,
+                    io,
+                    &mut group_format[i],
+                    &arg,
+                    GROUP_FORMAT_OPTION_NAMES[i],
+                ) {
+                    return rc;
+                }
+            }
+            COLOR_OPTION => {
+                colors_style = match optarg.as_deref() {
+                    None | Some("auto") => ColorsStyle::Auto,
+                    Some("always") => ColorsStyle::Always,
+                    Some("never") => ColorsStyle::Never,
+                    Some(other) => {
+                        let msg = tr!(
+                            ctx,
+                            "command.diff.error.invalid_color",
+                            "invalid color '{value}'",
+                            value = other
+                        );
+                        return try_help(ctx, io, Some(&msg));
+                    }
+                };
+            }
+            COLOR_PALETTE_OPTION => color_palette = Some(arg),
+            NO_DIRECTORY_OPTION => flags.no_directory = true,
+            PRESUME_OUTPUT_TTY_OPTION => flags.presume_output_tty = true,
+            _ => return try_help(ctx, io, None),
+        }
+        prev = c;
     }
 
-    let ignore_texts: Vec<String> = parsed
-        .events
-        .iter()
-        .filter(|e| e.key == "ignore-matching-lines")
-        .filter_map(|e| e.value.clone())
-        .collect();
-    let ignore_matching = match de::compile_ignore_matching_patterns(&ignore_texts) {
-        Ok(p) => p,
-        Err(bad) => {
-            let _ = writeln!(io.stderr, "diff: invalid regular expression '{bad}'");
-            return Ok(2);
-        }
-    };
+    if colors_style == ColorsStyle::Auto
+        && ctx
+            .env
+            .get("TERM")
+            .is_some_and(|t| t.to_string_lossy() == "dumb")
+    {
+        colors_style = ColorsStyle::Never;
+    }
 
-    let func_re = if let Some(ft) = parsed.value_of("show-function-line") {
-        match Regex::compile(ft) {
-            Ok(r) => Some(r),
-            Err(_) => {
-                let _ = writeln!(io.stderr, "diff: invalid regular expression '{ft}'");
-                return Ok(2);
+    if style == Style::Unspecified {
+        if show_c_function {
+            style = Style::Context;
+            if ocontext < 0 {
+                context = 3;
             }
+        } else {
+            style = Style::Normal;
         }
+    }
+
+    let posix_time_format = style == Style::Context && !hard_time_locale(ctx);
+
+    if 0 <= ocontext
+        && (style == Style::Context || style == Style::Unified)
+        && (context < ocontext || (ocontext < context && !explicit_context))
+    {
+        context = ocontext;
+    }
+
+    let tabsize = if tabsize == 0 {
+        8usize
     } else {
-        None
+        tabsize as usize
+    };
+    let width = if width == 0 { 130usize } else { width as usize };
+
+    // Maximize first the half line width, and then the gutter width.
+    let (sdiff_half_width, sdiff_column2_offset) = {
+        let t = if flags.expand_tabs { 1 } else { tabsize };
+        let w = width;
+        let t_plus_g = t + GUTTER_WIDTH_MINIMUM;
+        let unaligned_off = (w >> 1) + (t_plus_g >> 1) + (w & t_plus_g & 1);
+        let off = unaligned_off - unaligned_off % t;
+        let half = if off <= GUTTER_WIDTH_MINIMUM || w <= off {
+            0
+        } else {
+            (off - GUTTER_WIDTH_MINIMUM).min(w - off)
+        };
+        (half, if half != 0 { off } else { w })
     };
 
-    let color_on = match parsed.value_of("color") {
-        Some("always") => true,
-        Some("never") | None => false,
-        Some("auto") => stdio.is_tty(1),
-        Some(other) => {
-            let _ = writeln!(
-                io.stderr,
-                "diff: invalid color '{other}'\nTry 'diff --help' for more information."
-            );
-            return Ok(2);
+    // Make the horizon at least as large as the context.
+    if horizon_lines < context {
+        horizon_lines = context;
+    }
+
+    let mut final_group: [Vec<u8>; 4] = Default::default();
+    let mut final_line: [Vec<u8>; 3] = Default::default();
+    if style == Style::Ifdef {
+        for (i, f) in line_format.iter().enumerate() {
+            final_line[i] = f.clone().unwrap_or_else(|| b"%l\n".to_vec());
         }
-    };
-
-    let mut exclude_pats: Vec<String> = parsed
-        .events
-        .iter()
-        .filter(|e| e.key == "exclude")
-        .filter_map(|e| e.value.clone())
-        .collect();
-    for ev in parsed.events.iter().filter(|e| e.key == "exclude-from") {
-        if let Some(ref path) = ev.value {
-            match de::read_file_lines_result(ctx, io, path) {
-                Ok(fl) => exclude_pats.extend(fl.lines.into_iter().filter(|l| !l.is_empty())),
-                Err(e) => {
-                    let _ = writeln!(io.stderr, "diff: {e}");
-                    return Ok(2);
-                }
+        let changed = group_format[3].clone();
+        final_group[1] = group_format[1]
+            .clone()
+            .or_else(|| changed.clone())
+            .unwrap_or_else(|| b"%<".to_vec());
+        final_group[2] = group_format[2]
+            .clone()
+            .or_else(|| changed.clone())
+            .unwrap_or_else(|| b"%>".to_vec());
+        final_group[0] = group_format[0].clone().unwrap_or_else(|| b"%=".to_vec());
+        final_group[3] = match changed {
+            Some(c) => c,
+            None => {
+                let mut v = final_group[1].clone();
+                v.extend_from_slice(&final_group[2]);
+                v
             }
-        }
+        };
     }
-    let exclude_dir_pats: Vec<String> = parsed
-        .events
-        .iter()
-        .filter(|e| e.key == "exclude-dir")
-        .filter_map(|e| e.value.clone())
-        .collect();
 
-    let cfg = PairConfig {
-        brief: parsed.has("brief"),
-        ignore_all_space: parsed.has("ignore-all-space"),
-        ignore_blank_lines: parsed.has("ignore-blank-lines"),
-        ignore_space_change: parsed.has("ignore-space-change"),
-        ignore_case: parsed.has("ignore-case"),
-        ignore_trailing_space: parsed.has("ignore-trailing-space"),
-        ignore_tab_expansion: parsed.has("ignore-tab-expansion"),
-        strip_trailing_cr: parsed.has("strip-trailing-cr"),
-        report_identical: parsed.has("report-identical-files"),
-        new_file: parsed.has("new-file"),
-        unidirectional_new_file: parsed.has("unidirectional-new-file"),
-        tabsize: parsed.value_of("tabsize").and_then(|s| s.parse().ok()).unwrap_or(8),
-        expand_tabs: parsed.has("expand-tabs"),
-        ignore_matching,
-        output_mode: mode,
-        context,
-        side_width: parsed.value_of("width").and_then(|s| s.parse().ok()).unwrap_or(130),
-        suppress_common: parsed.has("suppress-common-lines"),
-        left_column: parsed.has("left-column"),
-        colors: DiffColors { on: color_on },
-        func_re,
-        func_show_c: parsed.has("show-c-function"),
-        formats,
-        diff_program: parsed.value_of("diff-program").unwrap_or("").to_string(),
+    let no_diff_means_no_output = if style == Style::Ifdef {
+        final_group[0].is_empty() || (final_group[0] == b"%=" && final_line[0].is_empty())
+    } else {
+        style != Style::Sdiff || flags.suppress_common_lines
     };
 
-    let labels: Vec<String> = parsed
-        .events
-        .iter()
-        .filter(|e| e.key == "label")
-        .filter_map(|e| e.value.clone())
-        .collect();
+    let files_can_be_treated_as_binary = flags.brief
+        && !(flags.ignore_blank_lines
+            || flags.ignore_case
+            || flags.strip_trailing_cr
+            || !ignore_regexps.is_empty()
+            || white_space != WhiteSpace::None);
 
-    let from_file = parsed.value_of("from-file").unwrap_or("");
-    let to_file = parsed.value_of("to-file").unwrap_or("");
-    if !from_file.is_empty() && !to_file.is_empty() {
-        let _ = writeln!(io.stderr, "diff: --from-file and --to-file are mutually exclusive");
-        return Ok(2);
+    let mut switch_string = String::new();
+    for tok in g.option_tokens() {
+        switch_string.push(' ');
+        switch_string.push_str(&shell_quote(tok));
     }
 
-    let mut files = Vec::new();
-    for pos in &parsed.positionals {
-        let arg = pos.to_string_lossy().into_owned();
-        if glob::contains_wildcard(&arg) {
-            if let Some(expanded) = glob::glob_expand_in(ctx, &arg) {
+    let opts = Opts {
+        style,
+        context,
+        initial_tab: flags.initial_tab,
+        expand_tabs: flags.expand_tabs,
+        tabsize,
+        suppress_blank_empty: flags.suppress_blank_empty,
+        sdiff_half_width,
+        sdiff_column2_offset,
+        left_column: flags.left_column,
+        suppress_common_lines: flags.suppress_common_lines,
+        sdiff_merge_assist: flags.sdiff_merge_assist,
+        file_label,
+        group_format: final_group,
+        line_format: final_line,
+        function_regexps,
+        ignore_regexps,
+        equivalence: Equivalence {
+            ignore_case: flags.ignore_case,
+            white_space,
+            tabsize,
+        },
+        ignore_blank_lines: flags.ignore_blank_lines,
+        strip_trailing_cr: flags.strip_trailing_cr,
+        text: flags.text,
+        brief: flags.brief,
+        minimal: flags.minimal,
+        speed_large_files: flags.speed_large_files,
+        horizon_lines,
+        new_file: flags.new_file,
+        unidirectional_new_file: flags.unidirectional_new_file,
+        report_identical_files: flags.report_identical_files,
+        recursive: flags.recursive,
+        no_dereference_symlinks: flags.no_dereference,
+        no_directory: flags.no_directory,
+        ignore_file_name_case: flags.ignore_file_name_case,
+        excluded,
+        starting_file: starting_file.map(|s| String::from_utf8_lossy(&s).into_owned()),
+        colors_style,
+        color_palette,
+        presume_output_tty: flags.presume_output_tty,
+        no_diff_means_no_output,
+        files_can_be_treated_as_binary,
+        switch_string,
+        posix_time_format,
+        utf8: utf8_locale(ctx),
+    };
+
+    // Operands, with the product's direct-invocation wildcard expansion.
+    let mut operands: Vec<String> = Vec::new();
+    for arg in g.operands() {
+        if glob::contains_wildcard(arg) {
+            if let Some(expanded) = glob::glob_expand_in(ctx, arg) {
                 if !expanded.is_empty() {
-                    files.extend(expanded);
+                    operands.extend(expanded);
                     continue;
                 }
             }
         }
-        files.push(arg);
+        operands.push(arg.clone());
     }
 
-    let mut out = String::new();
-    if !from_file.is_empty() || !to_file.is_empty() {
-        if files.is_empty() {
-            let _ = writeln!(io.stderr, "diff: missing operand\nTry 'diff --help' for more information.");
-            return Ok(2);
-        }
-        let mut worst = 0u32;
-        for op in &files {
-            let a = if from_file.is_empty() { op.as_str() } else { from_file };
-            let b = if to_file.is_empty() { op.as_str() } else { to_file };
-            let l1 = DiffLabel {
-                text: labels.first().cloned().unwrap_or_else(|| a.to_string()),
-                custom: !labels.is_empty(),
-            };
-            let l2 = DiffLabel {
-                text: labels.get(1).cloned().unwrap_or_else(|| b.to_string()),
-                custom: labels.len() > 1,
-            };
-            let st = compare_file_pair(a, b, &l1, &l2, &cfg, ctx, io, &mut out);
-            if st == 2 {
-                let _ = write!(io.stdout, "{out}");
-                return Ok(2);
-            }
-            worst = worst.max(st);
-        }
-        let _ = write!(io.stdout, "{out}");
-        return Ok(worst);
+    let from_file = from_file.map(|v| String::from_utf8_lossy(&v).into_owned());
+    let to_file = to_file.map(|v| String::from_utf8_lossy(&v).into_owned());
+    if from_file.is_none() && to_file.is_none() && operands.len() != 2 {
+        let msg = if operands.len() < 2 {
+            tr!(
+                ctx,
+                "command.diff.error.missing_operand_after",
+                "missing operand after '{operand}'",
+                operand = g.last_argv(PROG)
+            )
+        } else {
+            tr!(
+                ctx,
+                "command.diff.error.extra_operand",
+                "extra operand '{operand}'",
+                operand = operands[2]
+            )
+        };
+        return try_help(ctx, io, Some(&msg));
     }
 
-    if files.is_empty() {
-        let _ = writeln!(io.stderr, "diff: missing operand\nTry 'diff --help' for more information.");
-        return Ok(2);
-    }
-    if files.len() < 2 {
-        let _ = writeln!(
-            io.stderr,
-            "diff: missing operand after '{}'\nTry 'diff --help' for more information.",
-            files[0]
-        );
-        return Ok(2);
-    }
-    if files.len() > 2 {
-        let _ = writeln!(
-            io.stderr,
-            "diff: extra operand '{}'\nTry 'diff --help' for more information.",
-            files[2]
-        );
-        return Ok(2);
-    }
-
-    let mut file1 = files[0].clone();
-    let mut file2 = files[1].clone();
-    if de::operand_is_stdin(&file1) && de::operand_is_stdin(&file2) {
-        if cfg.report_identical {
-            let _ = writeln!(io.stdout, "Files {file1} and {file2} are identical");
-        }
-        return Ok(0);
-    }
-
-    let is_dir = |p: &str| {
-        !de::operand_is_stdin(p)
-            && fs::metadata(fsutil::resolve(ctx, p))
-                .map(|m| m.is_dir())
-                .unwrap_or(false)
-    };
-    let d1 = is_dir(&file1);
-    let d2 = is_dir(&file2);
-
-    if d1 && d2 {
-        let st = compare_directory_pair(
-            &file1,
-            &file2,
-            &cfg,
-            parsed.has("recursive"),
-            &exclude_pats,
-            &exclude_dir_pats,
-            "diff",
-            ctx,
-            io,
-            &mut out,
-        );
-        let _ = write!(io.stdout, "{out}");
-        return Ok(st);
-    }
-
-    if d1 && !d2 {
-        let base = Path::new(&file2).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        file1 = format!("{}/{base}", file1.trim_end_matches(['/', '\\']));
-    } else if d2 && !d1 {
-        let base = Path::new(&file1).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        file2 = format!("{}/{base}", file2.trim_end_matches(['/', '\\']));
-    }
-
-    let l1 = DiffLabel {
-        text: labels.first().cloned().unwrap_or_else(|| file1.clone()),
-        custom: !labels.is_empty(),
-    };
-    let l2 = DiffLabel {
-        text: labels.get(1).cloned().unwrap_or_else(|| file2.clone()),
-        custom: labels.len() > 1,
-    };
-    let st = compare_file_pair(&file1, &file2, &l1, &l2, &cfg, ctx, io, &mut out);
-    let _ = write!(io.stdout, "{out}");
-    Ok(st)
+    // A GNU fatal() has already been reported when compare_operands fails.
+    let mut session = Session::new(&opts, io, ctx, stdio);
+    session
+        .compare_operands(&operands, from_file.as_deref(), to_file.as_deref())
+        .unwrap_or(2)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::diff_cmd;
-    use std::ffi::OsString;
-    use std::fs;
-    use winux_core::test_support::{MemIo, ScratchCtx};
+#[derive(Default)]
+struct Flags {
+    text: bool,
+    ignore_blank_lines: bool,
+    minimal: bool,
+    speed_large_files: bool,
+    ignore_case: bool,
+    new_file: bool,
+    unidirectional_new_file: bool,
+    brief: bool,
+    recursive: bool,
+    report_identical_files: bool,
+    expand_tabs: bool,
+    initial_tab: bool,
+    ignore_file_name_case: bool,
+    left_column: bool,
+    no_dereference: bool,
+    sdiff_merge_assist: bool,
+    strip_trailing_cr: bool,
+    suppress_blank_empty: bool,
+    suppress_common_lines: bool,
+    no_directory: bool,
+    presume_output_tty: bool,
+}
 
-    fn run(sc: &ScratchCtx, args: &[&str]) -> (u32, String, String) {
-        let owned: Vec<OsString> = args.iter().map(OsString::from).collect();
-        let mut io = MemIo::new("");
-        let rc = diff_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
-        (rc, io.out(), io.err())
+// ---------------------------------------------------------------------------
+// compare_files (GNU diff.c)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
+    Regular,
+    Directory,
+    Symlink,
+    Fifo,
+    CharDevice,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Stat {
+    pub kind: Kind,
+    pub size: u64,
+    /// Seconds since the epoch and nanoseconds.
+    pub mtime: (i64, u32),
+    /// (volume serial, file index): GNU's (st_dev, st_ino).
+    pub id: Option<(u32, u64)>,
+}
+
+impl Stat {
+    fn empty(kind: Kind) -> Stat {
+        Stat {
+            kind,
+            size: 0,
+            mtime: (0, 0),
+            id: None,
+        }
     }
 
-    #[test]
-    fn normal_unified_and_context_diff() {
-        let sc = ScratchCtx::new("diff_formats");
-        fs::write(sc.path("a.txt"), b"one\ntwo\nthree\n").unwrap();
-        fs::write(sc.path("b.txt"), b"one\nTWO\nthree\n").unwrap();
+    /// gnulib `file_type`.
+    fn file_type(&self, ctx: &Ctx) -> String {
+        match self.kind {
+            Kind::Regular if self.size == 0 => {
+                tr!(ctx, "command.diff.type.regular_empty", "regular empty file")
+            }
+            Kind::Regular => tr!(ctx, "command.diff.type.regular", "regular file"),
+            Kind::Directory => tr!(ctx, "command.diff.type.directory", "directory"),
+            Kind::Symlink => tr!(ctx, "command.diff.type.symlink", "symbolic link"),
+            Kind::Fifo => tr!(ctx, "command.diff.type.fifo", "fifo"),
+            Kind::CharDevice => tr!(ctx, "command.diff.type.chardev", "character special file"),
+        }
+    }
+}
 
-        let (rc, out, err) = run(&sc, &["a.txt", "b.txt"]);
-        assert_eq!(rc, 1, "err={err}");
-        assert_eq!(out, "2c2\n< two\n---\n> TWO\n");
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Desc {
+    Unopened,
+    Nonexistent,
+    Stdin,
+    /// A failed stat: the reason text, and whether it was ENOENT.
+    Error(String, bool),
+}
 
-        let (rc_u, out_u, err_u) = run(&sc, &["-u", "--label", "A", "--label", "B", "a.txt", "b.txt"]);
-        assert_eq!(rc_u, 1, "err={err_u}");
-        assert!(out_u.contains("--- A\n+++ B\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n"));
+#[derive(Clone, Debug)]
+pub(crate) struct FileSlot {
+    pub name: String,
+    pub desc: Desc,
+    pub stat: Stat,
+}
 
-        let (rc_c, out_c, err_c) = run(&sc, &["-c", "a.txt", "b.txt"]);
-        assert_eq!(rc_c, 1, "err={err_c}");
-        assert!(out_c.contains("! two") && out_c.contains("! TWO"));
+/// GNU `struct comparison`.
+pub(crate) struct Cmp<'p> {
+    pub parent: Option<&'p Cmp<'p>>,
+    pub file: [FileSlot; 2],
+}
+
+impl Cmp<'_> {
+    fn dir_p(&self, f: usize) -> bool {
+        self.file[f].stat.kind == Kind::Directory
+    }
+}
+
+fn now_epoch() -> (i64, u32) {
+    let d = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    (d.as_secs() as i64, d.subsec_nanos())
+}
+
+/// `stat`/`lstat` through the product's path layer.
+pub(crate) fn stat_path(ctx: &Ctx, name: &str, lstat: bool) -> Result<Stat, (String, bool)> {
+    match fs_win::file_meta(ctx, name, lstat) {
+        Ok(m) => {
+            let (secs, ticks) = m.mtime.to_epoch();
+            let kind = if m.is_symlink && lstat {
+                Kind::Symlink
+            } else if m.is_dir {
+                Kind::Directory
+            } else if m.character_device {
+                Kind::CharDevice
+            } else {
+                Kind::Regular
+            };
+            let id = (m.index != 0).then_some((m.volume_serial, m.index));
+            Ok(Stat {
+                kind,
+                size: m.size,
+                mtime: (secs, (ticks * 100) as u32),
+                id,
+            })
+        }
+        Err(code) => {
+            let reason = fs_win::win32_reason(code);
+            Err((reason.to_string(), matches!(code, 2 | 3)))
+        }
+    }
+}
+
+/// gnulib `file_name_concat` with the Windows separators.
+pub(crate) fn file_name_concat(dir: &str, base: &str) -> String {
+    if dir.is_empty() || dir.ends_with('/') || dir.ends_with('\\') {
+        format!("{dir}{base}")
+    } else {
+        format!("{dir}/{base}")
+    }
+}
+
+/// gnulib `last_component` (drive prefix and both separators on Windows).
+pub(crate) fn last_component(name: &str) -> &str {
+    let bytes = name.as_bytes();
+    let mut start = 0usize;
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        start = 2;
+    }
+    let mut base = start;
+    let mut saw_slash = false;
+    for (i, &b) in bytes.iter().enumerate().skip(start) {
+        if b == b'/' || b == b'\\' {
+            saw_slash = true;
+        } else if saw_slash {
+            base = i;
+            saw_slash = false;
+        }
+    }
+    &name[base..]
+}
+
+/// Per-run state shared by every compared pair (GNU's file-scope globals).
+pub(crate) struct Session<'s, 'io, 'c> {
+    pub opts: &'s Opts,
+    pub io: &'s mut Io<'io>,
+    pub ctx: &'s Ctx<'c>,
+    pub stdio: &'s StdioMeta,
+    pub colors: output::ColorState,
+}
+
+impl<'s, 'io, 'c> Session<'s, 'io, 'c> {
+    fn new(opts: &'s Opts, io: &'s mut Io<'io>, ctx: &'s Ctx<'c>, stdio: &'s StdioMeta) -> Self {
+        Session {
+            opts,
+            io,
+            ctx,
+            stdio,
+            colors: output::ColorState::new(opts.color_palette.as_deref()),
+        }
     }
 
-    #[test]
-    fn brief_identical_and_ignore_flags() {
-        let sc = ScratchCtx::new("diff_flags");
-        fs::write(sc.path("a.txt"), b"hello   world\n").unwrap();
-        fs::write(sc.path("b.txt"), b"HELLO world\n").unwrap();
-
-        let (rc, out, err) = run(&sc, &["-i", "-w", "-s", "a.txt", "b.txt"]);
-        assert_eq!(rc, 0, "err={err}");
-        assert!(out.contains("are identical"));
-
-        let (rc2, out2, _) = run(&sc, &["-q", "a.txt", "b.txt"]);
-        assert_eq!(rc2, 1);
-        assert!(out2.contains("differ"));
+    /// The tail of GNU `main`: `--from-file`/`--to-file` fan-out or the
+    /// one FILE1 FILE2 comparison; the worst status wins.
+    fn compare_operands(
+        &mut self,
+        operands: &[String],
+        from_file: Option<&str>,
+        to_file: Option<&str>,
+    ) -> Result<u32, Fatal> {
+        let ctx = self.ctx;
+        let mut exit_status = 0u32;
+        if let Some(from) = from_file {
+            if to_file.is_some() {
+                let msg = tr!(
+                    ctx,
+                    "command.diff.error.from_and_to_file",
+                    "--from-file and --to-file both specified"
+                );
+                fatal(self.io, &msg);
+                return Err(Fatal);
+            }
+            for op in operands {
+                exit_status = exit_status.max(self.compare_files(None, Some(from), Some(op))?);
+            }
+        } else if let Some(to) = to_file {
+            for op in operands {
+                exit_status = exit_status.max(self.compare_files(None, Some(op), Some(to))?);
+            }
+        } else {
+            exit_status = self.compare_files(None, Some(&operands[0]), Some(&operands[1]))?;
+        }
+        Ok(exit_status)
     }
 
-    #[test]
-    fn conflicting_styles_return_two() {
-        let sc = ScratchCtx::new("diff_conflict");
-        let (rc, _, err) = run(&sc, &["-u", "-c", "a.txt", "b.txt"]);
-        assert_eq!(rc, 2);
-        assert!(err.contains("conflicting output style options"));
+    /// GNU `message`: stdout text (a leading space under
+    /// `--sdiff-merge-assist`).
+    pub(crate) fn message(&mut self, text: &str) {
+        if self.opts.sdiff_merge_assist {
+            let _ = self.io.stdout.write_all(b" ");
+        }
+        let _ = self.io.stdout.write_all(text.as_bytes());
+    }
+
+    fn perror(&mut self, name: &str, reason: &str) {
+        let _ = writeln!(self.io.stderr, "{PROG}: {name}: {reason}");
+    }
+
+    fn label_or_name<'a>(&'a self, cmp: &'a Cmp<'_>, f: usize) -> &'a str {
+        self.opts.file_label[f]
+            .as_deref()
+            .unwrap_or(&cmp.file[f].name)
+    }
+
+    pub(crate) fn compare_files(
+        &mut self,
+        parent: Option<&Cmp<'_>>,
+        name0: Option<&str>,
+        name1: Option<&str>,
+    ) -> Result<u32, Fatal> {
+        let ctx = self.ctx;
+        let opts = self.opts;
+
+        if !((name0.is_some() && name1.is_some())
+            || (opts.unidirectional_new_file && name1.is_some())
+            || opts.new_file)
+        {
+            let name = name0.or(name1).unwrap_or_default();
+            let dir = parent
+                .map(|p| p.file[usize::from(name0.is_none())].name.clone())
+                .unwrap_or_default();
+            let msg = tr!(
+                ctx,
+                "command.diff.only_in",
+                "Only in {dir}: {name}",
+                dir = dir,
+                name = name
+            );
+            self.message(&format!("{msg}\n"));
+            return Ok(1);
+        }
+
+        let desc0 = if name0.is_some() {
+            Desc::Unopened
+        } else {
+            Desc::Nonexistent
+        };
+        let desc1 = if name1.is_some() {
+            Desc::Unopened
+        } else {
+            Desc::Nonexistent
+        };
+        let n0 = name0.or(name1).unwrap_or_default().to_string();
+        let n1 = name1.or(name0).unwrap_or_default().to_string();
+        let (full0, full1) = match parent {
+            None => (n0.clone(), n1.clone()),
+            Some(p) => (
+                file_name_concat(&p.file[0].name, &n0),
+                file_name_concat(&p.file[1].name, &n1),
+            ),
+        };
+
+        let mut cmp = Cmp {
+            parent,
+            file: [
+                FileSlot {
+                    name: full0,
+                    desc: desc0,
+                    stat: Stat::empty(Kind::Regular),
+                },
+                FileSlot {
+                    name: full1,
+                    desc: desc1,
+                    stat: Stat::empty(Kind::Regular),
+                },
+            ],
+        };
+
+        // Stat the files.
+        for f in 0..2 {
+            if cmp.file[f].desc == Desc::Nonexistent {
+                continue;
+            }
+            if f == 1 && cmp.file[1].name == cmp.file[0].name {
+                cmp.file[1].desc = cmp.file[0].desc.clone();
+                cmp.file[1].stat = cmp.file[0].stat.clone();
+            } else if cmp.file[f].name == "-" {
+                cmp.file[f].desc = Desc::Stdin;
+                cmp.file[f].stat = Stat {
+                    kind: Kind::Fifo,
+                    size: 0,
+                    mtime: now_epoch(),
+                    id: None,
+                };
+            } else {
+                match stat_path(ctx, &cmp.file[f].name, opts.no_dereference_symlinks) {
+                    Ok(st) => cmp.file[f].stat = st,
+                    Err((reason, enoent)) => cmp.file[f].desc = Desc::Error(reason, enoent),
+                }
+            }
+        }
+
+        // -N / -P: a top-level operand that does not exist while its
+        // counterpart does is treated as empty.
+        for f in 0..2 {
+            if opts.new_file || (f == 0 && opts.unidirectional_new_file) {
+                let other = &cmp.file[1 - f].desc;
+                if let Desc::Error(_, true) = cmp.file[f].desc {
+                    if parent.is_none() && matches!(other, Desc::Unopened | Desc::Stdin) {
+                        cmp.file[f].desc = Desc::Nonexistent;
+                    }
+                }
+            }
+        }
+        for f in 0..2 {
+            if cmp.file[f].desc == Desc::Nonexistent {
+                let kind = cmp.file[1 - f].stat.kind;
+                cmp.file[f].stat = Stat::empty(kind);
+            }
+        }
+
+        let mut status = 0u32;
+        for f in 0..2 {
+            if let Desc::Error(reason, _) = &cmp.file[f].desc {
+                let (name, reason) = (cmp.file[f].name.clone(), reason.clone());
+                self.perror(&name, &reason);
+                status = 2;
+            }
+        }
+
+        if status == 0 && parent.is_none() && !opts.no_directory && cmp.dir_p(0) != cmp.dir_p(1) {
+            // DIR FILE: compare DIR/basename(FILE) with FILE.
+            let fnm_arg = usize::from(cmp.dir_p(0));
+            let dir_arg = 1 - fnm_arg;
+            let fnm = cmp.file[fnm_arg].name.clone();
+            let dir = cmp.file[dir_arg].name.clone();
+            let filename = dirs::find_dir_file_pathname(self, &dir, last_component(&fnm));
+            cmp.file[dir_arg].name = filename.clone();
+            if fnm == "-" {
+                let msg = tr!(
+                    ctx,
+                    "command.diff.error.dash_to_directory",
+                    "cannot compare '-' to a directory"
+                );
+                fatal(self.io, &msg);
+                return Err(Fatal);
+            }
+            match stat_path(ctx, &filename, opts.no_dereference_symlinks) {
+                Ok(st) => cmp.file[dir_arg].stat = st,
+                Err((reason, _)) => {
+                    self.perror(&filename, &reason);
+                    status = 2;
+                }
+            }
+        }
+
+        let same_files = cmp.file[0].desc != Desc::Nonexistent
+            && cmp.file[1].desc != Desc::Nonexistent
+            && (cmp.file[0].name == cmp.file[1].name
+                || (cmp.file[0].stat.id.is_some() && cmp.file[0].stat.id == cmp.file[1].stat.id));
+
+        if status != 0 {
+            // One of the files should exist but does not.
+        } else if cmp.file[0].desc == Desc::Nonexistent && cmp.file[1].desc == Desc::Nonexistent {
+            // Neither file "exists", so there's nothing to compare.
+        } else if same_files && opts.no_diff_means_no_output {
+            // The same physical file: identical without reading.
+        } else if cmp.dir_p(0) && cmp.dir_p(1) {
+            if opts.style == Style::Ifdef {
+                let msg = tr!(
+                    ctx,
+                    "command.diff.error.ifdef_directories",
+                    "-D option not supported with directories"
+                );
+                fatal(self.io, &msg);
+                return Err(Fatal);
+            }
+            if parent.is_some() && !opts.recursive {
+                let msg = tr!(
+                    ctx,
+                    "command.diff.common_subdirectories",
+                    "Common subdirectories: {dir0} and {dir1}",
+                    dir0 = cmp.file[0].name,
+                    dir1 = cmp.file[1].name
+                );
+                self.message(&format!("{msg}\n"));
+            } else {
+                status = dirs::diff_dirs(self, &cmp)?;
+            }
+        } else if cmp.dir_p(0)
+            || cmp.dir_p(1)
+            || (parent.is_some()
+                && !(matches!(cmp.file[0].stat.kind, Kind::Regular | Kind::Symlink)
+                    && matches!(cmp.file[1].stat.kind, Kind::Regular | Kind::Symlink)))
+        {
+            if cmp.file[0].desc == Desc::Nonexistent || cmp.file[1].desc == Desc::Nonexistent {
+                if (cmp.dir_p(0) || cmp.dir_p(1))
+                    && opts.recursive
+                    && (opts.new_file
+                        || (opts.unidirectional_new_file && cmp.file[0].desc == Desc::Nonexistent))
+                {
+                    status = dirs::diff_dirs(self, &cmp)?;
+                } else {
+                    let dir = parent
+                        .map(|p| {
+                            p.file[usize::from(cmp.file[0].desc == Desc::Nonexistent)]
+                                .name
+                                .clone()
+                        })
+                        .unwrap_or_default();
+                    let msg = tr!(
+                        ctx,
+                        "command.diff.only_in",
+                        "Only in {dir}: {name}",
+                        dir = dir,
+                        name = n0
+                    );
+                    self.message(&format!("{msg}\n"));
+                    status = 1;
+                }
+            } else {
+                self.different_types(&cmp);
+                status = 1;
+            }
+        } else if cmp.file[0].stat.kind == Kind::Symlink || cmp.file[1].stat.kind == Kind::Symlink {
+            // Only reachable under --no-dereference.
+            if cmp.file[0].stat.kind == Kind::Symlink && cmp.file[1].stat.kind == Kind::Symlink {
+                let mut values = [String::new(), String::new()];
+                for (value, slot) in values.iter_mut().zip(cmp.file.iter()) {
+                    match fs_win::read_symlink_target(&fs_win::api_path(ctx, &slot.name)) {
+                        Some(v) => *value = v,
+                        None => {
+                            self.perror(&slot.name, "Invalid argument");
+                            status = 2;
+                            break;
+                        }
+                    }
+                }
+                if status == 0 && values[0] != values[1] {
+                    let msg = tr!(
+                        ctx,
+                        "command.diff.symlinks_differ",
+                        "Symbolic links {name0} and {name1} differ",
+                        name0 = cmp.file[0].name,
+                        name1 = cmp.file[1].name
+                    );
+                    self.message(&format!("{msg}\n"));
+                    status = 1;
+                }
+            } else {
+                self.different_types(&cmp);
+                status = 1;
+            }
+        } else if opts.files_can_be_treated_as_binary
+            && cmp.file[0].stat.kind == Kind::Regular
+            && cmp.file[1].stat.kind == Kind::Regular
+            && cmp.file[0].stat.size != cmp.file[1].stat.size
+            && 0 < cmp.file[0].stat.size
+            && 0 < cmp.file[1].stat.size
+        {
+            let msg = tr!(
+                ctx,
+                "command.diff.files_differ",
+                "Files {name0} and {name1} differ",
+                name0 = self.label_or_name(&cmp, 0),
+                name1 = self.label_or_name(&cmp, 1)
+            );
+            self.message(&format!("{msg}\n"));
+            status = 1;
+        } else {
+            status = self.diff_2_files(&cmp, same_files)?;
+        }
+
+        if status == 0 {
+            if opts.report_identical_files && !cmp.dir_p(0) {
+                let msg = tr!(
+                    ctx,
+                    "command.diff.files_identical",
+                    "Files {name0} and {name1} are identical",
+                    name0 = self.label_or_name(&cmp, 0),
+                    name1 = self.label_or_name(&cmp, 1)
+                );
+                self.message(&format!("{msg}\n"));
+            }
+        } else {
+            let _ = self.io.stdout.flush();
+        }
+        Ok(status)
+    }
+
+    fn different_types(&mut self, cmp: &Cmp<'_>) {
+        let ctx = self.ctx;
+        let msg = tr!(
+            ctx,
+            "command.diff.different_types",
+            "File {name0} is a {type0} while file {name1} is a {type1}",
+            name0 = self.label_or_name(cmp, 0),
+            type0 = cmp.file[0].stat.file_type(ctx),
+            name1 = self.label_or_name(cmp, 1),
+            type1 = cmp.file[1].stat.file_type(ctx)
+        );
+        self.message(&format!("{msg}\n"));
+    }
+
+    /// Read one operand; `Err` is the GNU perror reason.
+    fn read_operand(&mut self, slot: &FileSlot) -> Result<Vec<u8>, String> {
+        match slot.desc {
+            Desc::Nonexistent => Ok(Vec::new()),
+            Desc::Stdin => {
+                let mut v = Vec::new();
+                self.io
+                    .stdin
+                    .read_to_end(&mut v)
+                    .map_err(|e| crate::fsutil::reason(&e).to_string())?;
+                Ok(v)
+            }
+            _ => std::fs::read(fs_win::api_path(self.ctx, &slot.name))
+                .map_err(|e| crate::fsutil::reason(&e).to_string()),
+        }
+    }
+
+    /// GNU `briefly_report`.
+    fn briefly_report(&mut self, changes: bool, cmp: &Cmp<'_>) {
+        if !changes {
+            return;
+        }
+        let ctx = self.ctx;
+        let (name0, name1) = (
+            self.label_or_name(cmp, 0).to_string(),
+            self.label_or_name(cmp, 1).to_string(),
+        );
+        let msg = if self.opts.brief {
+            tr!(
+                ctx,
+                "command.diff.files_differ",
+                "Files {name0} and {name1} differ",
+                name0 = name0,
+                name1 = name1
+            )
+        } else {
+            tr!(
+                ctx,
+                "command.diff.binary_files_differ",
+                "Binary files {name0} and {name1} differ",
+                name0 = name0,
+                name1 = name1
+            )
+        };
+        self.message(&format!("{msg}\n"));
+    }
+
+    /// GNU `analyze.c:diff_2_files`.
+    fn diff_2_files(&mut self, cmp: &Cmp<'_>, same_files: bool) -> Result<u32, Fatal> {
+        let opts = self.opts;
+        let shared =
+            same_files || (cmp.file[0].desc == Desc::Stdin && cmp.file[1].desc == Desc::Stdin);
+
+        let raw0 = match self.read_operand(&cmp.file[0]) {
+            Ok(v) => v,
+            Err(reason) => {
+                let name = cmp.file[0].name.clone();
+                self.perror(&name, &reason);
+                return Ok(2);
+            }
+        };
+        let raw1 = if shared {
+            None
+        } else {
+            match self.read_operand(&cmp.file[1]) {
+                Ok(v) => Some(v),
+                Err(reason) => {
+                    let name = cmp.file[1].name.clone();
+                    self.perror(&name, &reason);
+                    return Ok(2);
+                }
+            }
+        };
+
+        let sniff = |b: &[u8]| b[..b.len().min(BINARY_SNIFF_BYTES)].contains(&0);
+        let appears_binary = opts.files_can_be_treated_as_binary
+            || (!opts.text && (sniff(&raw0) || raw1.as_deref().is_some_and(sniff)));
+
+        if appears_binary {
+            let changes = match &raw1 {
+                None => false,
+                Some(r1) => *r1 != raw0,
+            };
+            self.briefly_report(changes, cmp);
+            return Ok(u32::from(changes));
+        }
+
+        let t0 = FileText::new(raw0, opts.strip_trailing_cr);
+        let t1_owned = raw1.map(|r| FileText::new(r, opts.strip_trailing_cr));
+        let t1: &FileText = t1_owned.as_ref().unwrap_or(&t0);
+
+        let build = de::BuildOptions {
+            equivalence: opts.equivalence,
+            robust: opts.style.robust(),
+            horizon_lines: usize::try_from(opts.horizon_lines).unwrap_or(usize::MAX),
+        };
+        let mut comparison = Comparison::new(&t0, t1, &build);
+        let script: Vec<Change> = comparison.analyze(
+            opts.minimal,
+            opts.speed_large_files,
+            opts.style == Style::Ed,
+        );
+
+        let changes = if opts.ignore_blank_lines || !opts.ignore_regexps.is_empty() {
+            script.iter().any(|c| {
+                output::analyze_hunk(opts, &comparison, std::slice::from_ref(c)).changes != 0
+            })
+        } else {
+            !script.is_empty()
+        };
+
+        let mut status = u32::from(changes);
+        if opts.brief {
+            self.briefly_report(changes, cmp);
+        } else if changes || !opts.no_diff_means_no_output {
+            let names = [
+                self.label_or_name(cmp, 0).to_string(),
+                self.label_or_name(cmp, 1).to_string(),
+            ];
+            let mtimes = [cmp.file[0].stat.mtime, cmp.file[1].stat.mtime];
+            let mut printer =
+                output::Printer::new(self, &comparison, names, mtimes, cmp.parent.is_some());
+            printer.print_script(script);
+        }
+
+        if !opts.style.robust() {
+            for f in 0..2 {
+                let missing = if f == 0 {
+                    t0.missing_newline
+                } else {
+                    t1.missing_newline
+                };
+                if missing {
+                    let name = self.label_or_name(cmp, f).to_string();
+                    let ctx = self.ctx;
+                    let msg = tr!(ctx, "command.diff.no_newline", "No newline at end of file");
+                    let _ = writeln!(self.io.stderr, "{PROG}: {name}: {msg}\n");
+                    status = 2;
+                }
+            }
+        }
+        Ok(status)
     }
 }

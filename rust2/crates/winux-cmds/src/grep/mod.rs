@@ -70,6 +70,9 @@ use std::io::Read;
 use winux_core::{tr, CmdResult, Ctx, EnvSource, Io};
 
 use opts::{Event, Key};
+/// glibc regerror text for a winux-regex compile error, shared with the
+/// diffutils `-I`/`-F` patterns (`diff: PAT: MSG`).
+pub(crate) use pattern::gnu_regex_message;
 use pattern::{MatchFlags, RawPattern};
 use scan::Stop;
 use text::Ui;

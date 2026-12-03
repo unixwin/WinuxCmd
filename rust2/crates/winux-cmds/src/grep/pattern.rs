@@ -544,7 +544,7 @@ fn wordchars_size(line: &[u8], pos: usize, utf8: bool) -> usize {
 /// grep prints come from re_compile_pattern, probed per class). Each arm
 /// is its own stable key: the texts are the error() bodies GNU emits
 /// verbatim, so the English fallbacks are the pinned gate bytes.
-fn gnu_regex_message(ctx: &Ctx, e: &winux_regex::Error, pattern: &[u8]) -> String {
+pub(crate) fn gnu_regex_message(ctx: &Ctx, e: &winux_regex::Error, pattern: &[u8]) -> String {
     match e.kind() {
         ErrorKind::TrailingBackslash => {
             tr!(

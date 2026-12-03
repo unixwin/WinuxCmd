@@ -215,11 +215,13 @@ TEST(diff, diff_rejects_extra_operand_with_help_hint) {
   TEST_LOG_EXIT_CODE(r);
   TEST_LOG("diff extra operand stderr", r.stderr_text);
 
+  // [GNU diffutils 3.10] try_help() is die(): the hint carries the
+  // "diff: " prefix too (#2004).
   EXPECT_EQ(r.exit_code, 2);
   EXPECT_TRUE(r.stdout_text.empty());
   EXPECT_EQ_TEXT(r.stderr_text,
                  "diff: extra operand 'c'\n"
-                 "Try 'diff --help' for more information.\n");
+                 "diff: Try 'diff --help' for more information.\n");
 }
 
 TEST(diff, diff_missing_all_operands_reports_help_hint) {
@@ -231,11 +233,13 @@ TEST(diff, diff_missing_all_operands_reports_help_hint) {
   TEST_LOG_EXIT_CODE(r);
   TEST_LOG("diff missing all operands stderr", r.stderr_text);
 
+  // [GNU diffutils 3.10] diff.c names argv[argc - 1], which is the
+  // program itself when no argument was given (#2004).
   EXPECT_EQ(r.exit_code, 2);
   EXPECT_TRUE(r.stdout_text.empty());
   EXPECT_EQ_TEXT(r.stderr_text,
-                 "diff: missing operand\n"
-                 "Try 'diff --help' for more information.\n");
+                 "diff: missing operand after 'diff'\n"
+                 "diff: Try 'diff --help' for more information.\n");
 }
 
 TEST(diff, diff_single_operand_reports_help_hint) {
@@ -251,7 +255,7 @@ TEST(diff, diff_single_operand_reports_help_hint) {
   EXPECT_TRUE(r.stdout_text.empty());
   EXPECT_EQ_TEXT(r.stderr_text,
                  "diff: missing operand after 'a'\n"
-                 "Try 'diff --help' for more information.\n");
+                 "diff: Try 'diff --help' for more information.\n");
 }
 
 TEST(diff, diff_missing_input_reports_no_such_file) {
@@ -645,9 +649,10 @@ TEST(diff, diff_ignore_matching_lines_invalid_regex_issue1449) {
   auto r = p.run();
 
   // [GNU #1449] An invalid -I RE is trouble (exit 2), diagnosed at
-  // startup before the operands are compared.
+  // startup before the operands are compared, as "PATTERN: regerror"
+  // (diff.c add_regexp; #2004).
   EXPECT_EQ(r.exit_code, 2);
-  EXPECT_EQ_TEXT(r.stderr_text, "diff: invalid regular expression '['\n");
+  EXPECT_EQ_TEXT(r.stderr_text, "diff: [: Invalid regular expression\n");
 }
 
 // [GNU] diff -y with -I renders positionally over sections built
