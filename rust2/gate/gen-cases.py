@@ -94,6 +94,11 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    "stty": [
+        "# stty gate cases (#1985 on the #1981 rust2 port) — TAB-separated",
+        "# stdin is a file on every side: rows gate the option scan, the",
+        "# pre-device validation, quotef'd device errors and GNU --help/--version.",
+    ],
 }
 
 
@@ -6303,6 +6308,61 @@ mv_rows = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# stty (#1985, stacked on the #1981 rust2 port). The harness feeds stdin from
+# a file, so every side is off-terminal: these rows gate GNU 9.4's option
+# scan, the settings validation that runs before the device is touched, the
+# quotef'd device diagnostics and the GNU-owned --help/--version texts.
+# Expected values probed with oracle/probe-stty.sh (WSL coreutils 9.4).
+# ---------------------------------------------------------------------------
+STTY_G = ("500:5:bf:8a3b:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16"
+          + ":0" * 16)
+stty_rows = [
+    ("st01-noargs", "strict", "", "", "", []),
+    ("st02-all", "strict", "", "", "", ["-a"]),
+    ("st03-save", "strict", "", "", "", ["-g"]),
+    ("st04-size", "strict", "", "", "", ["size"]),
+    ("st05-speed", "strict", "", "", "", ["speed"]),
+    ("st06-echo", "strict", "", "", "", ["echo"]),
+    ("st07-neg-echo", "strict", "", "", "", ["-echo"]),
+    ("st08-invalid", "strict", "", "", "", ["foo"]),
+    ("st09-neg-invalid", "strict", "", "", "", ["-foo"]),
+    ("st10-neg-cs8", "strict", "", "", "", ["-cs8"]),
+    ("st11-rows-missing", "strict", "", "", "", ["rows"]),
+    ("st12-rows-deferred", "strict", "", "", "", ["rows", "abc"]),
+    ("st13-neg-rows", "strict", "", "", "", ["-rows", "5"]),
+    ("st14-min-range", "strict", "", "", "", ["min", "300"]),
+    ("st15-intr-missing", "strict", "", "", "", ["intr"]),
+    ("st16-intr-abc", "strict", "", "", "", ["intr", "abc"]),
+    ("st17-ispeed-bad", "strict", "", "", "", ["ispeed", "x"]),
+    ("st18-asymmetric", "strict", "", "", "", ["ospeed", "9600", "ispeed", "38400"]),
+    ("st19-speed-number", "strict", "", "", "", ["9600"]),
+    ("st20-bad-speed", "strict", "", "", "", ["12345"]),
+    ("st21-a-g", "strict", "", "", "", ["-a", "-g"]),
+    ("st22-ag-cluster", "strict", "", "", "", ["-ag"]),
+    ("st23-a-setting", "strict", "", "", "", ["-a", "echo"]),
+    ("st24-g-size", "strict", "", "", "", ["-g", "size"]),
+    ("st25-bogus-long", "strict", "", "", "", ["--bogus"]),
+    ("st26-abbrev-all", "strict", "", "", "", ["--al"]),
+    ("st27-F-missing-arg", "strict", "", "", "", ["-F"]),
+    ("st28-F-dir", "strict", "mkdir d", "", "", ["-F", "d"]),
+    ("st29-F-nonexistent", "strict", "", "", "", ["-F", "nofile"]),
+    ("st30-F-twice", "strict", "mkdir d", "", "", ["-F", "d", "-F", "d"]),
+    ("st31-file-eq", "strict", "mkdir d", "", "", ["--file=d", "-g"]),
+    ("st32-dashdash", "strict", "", "", "", ["--", "echo"]),
+    ("st33-drain", "strict", "", "", "", ["drain"]),
+    ("st34-recover-short", "strict", "", "", "", ["0:0:0"]),
+    ("st35-recover-full", "strict", "", "", "", [STTY_G]),
+    ("st36-recover-cc-range", "strict", "", "", "", [STTY_G[:-1] + "100"]),
+    ("st37-line-abc", "strict", "", "", "", ["line", "abc"]),
+    ("st38-help", "strict", "", "", "", ["--help"]),
+    ("st39-version", "strict", "", "", "", ["--version"]),
+    ("st40-help-first", "strict", "", "", "", ["--help", "echo"]),
+    ("st41-short-h", "strict", "", "", "", ["-h"]),
+    ("st42-dashdash-after-setting", "strict", "", "", "", ["echo", "--", "x"]),
+]
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6363,6 +6423,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # stty (#1985 predecessor gaps on the #1981 port)
+        ("stty", stty_rows),
     ]
 
 
