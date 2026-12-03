@@ -580,7 +580,7 @@ jobs:
             commands: "expand unexpand fold fmt tac rev seq csplit ptx"
           - runner: windows-2025
             shard: sort-num
-            commands: "sort join tsort shuf factor numfmt"
+            commands: "sort join tsort shuf factor numfmt expr"
           - runner: windows-2025
             shard: digest
             commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum"

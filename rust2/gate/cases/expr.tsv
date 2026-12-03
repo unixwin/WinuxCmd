@@ -1,0 +1,23 @@
+# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+# #1955: rust2-predecessor gaps vs GNU coreutils 9.4 expr (glibc 2.39 regex, C.UTF-8 oracle).
+# Rows compare stdout bytes and exit status; the quoted tokens and the glibc regerror
+# texts on stderr are pinned by the expr.rs unit tests.
+exg01-unexpected-arg	strict				1	+	2	3
+exg02-missing-after	strict				1	+
+exg03-expect-close-after	strict				(	1
+exg04-expect-close-instead	strict				(	1	2
+exg05-unexpected-close	strict				)
+exg06-re-unmatched-bracket	strict				abc	:	[*
+exg07-re-bare-bracket	strict				abc	:	[
+exg08-re-later-bare-bracket	strict				abc	:	[a]b[
+exg09-re-class-name	strict				abc	:	[[:foo:]]
+exg10-re-unmatched-brace	strict				abc	:	a\{1
+exg11-re-brace-content	strict				abc	:	a\{x\}
+exg12-re-brace-open-content	strict				abc	:	a\{1,2,3
+exg13-re-too-big	strict				abc	:	a\{99999\}
+exg14-re-back-reference	strict				abc	:	\(a\)\2
+exg15-re-unmatched-close	strict				abc	:	a\)
+exg16-re-trailing-backslash	strict				abc	:	a\
+exg17-re-interval-zero-min	strict				abc	:	a\{,2\}
+exg18-re-group-interval	strict				abcabc	:	\(abc\)\{2\}
+exg19-re-unevaluated-branch	strict				1	|	a	:	[
