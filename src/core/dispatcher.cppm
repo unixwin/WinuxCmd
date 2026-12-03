@@ -981,6 +981,14 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
         command_owned_help_interception_disabled;
   }
 
+  // [file 5.45] #1984: the wired rust2 body owns file's whole argv (every
+  // token is an operand, command_context.cppm), so only the sole
+  // --help/--version keep the WinuxCmd-branded answer; `file -b --help`
+  // and -v reach the library, which answers like file 5.45.
+  if (name == "file") {
+    behavior.help_version_only_when_sole_argument = true;
+  }
+
   return behavior;
 }
 

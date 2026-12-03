@@ -15,7 +15,7 @@ import std;
 import core;
 import utils;
 import container;
-import container;
+import rust2_bridge;
 
 using cmd::meta::OptionMeta;
 using cmd::meta::OptionType;
@@ -24,58 +24,86 @@ using namespace std::string_view_literals;
 /**
  * @brief FILE command options definition
  *
- * This array defines all the options supported by the file command.
- * Each option is described with its short form, long form, and description.
- * The implementation status is also indicated for each option.
- *
- * @par Options:
- * - @a -b, @a --brief: do not append filename [IMPLEMENTED]
- * - @a -h, @a --no-dereference: don't follow symlinks [IMPLEMENTED]
- * - @a -i, @a --mime: output MIME type strings [IMPLEMENTED]
- * - @a -L, @a --dereference: follow symlinks [IMPLEMENTED]
+ * The option table of file 5.45 (src/file_opts.h). The wired rust2 body
+ * (rust2/crates/winux-cmds/src/file.rs, #1984) parses argv itself with
+ * file's getopt_long loop; this table drives the branded help only.
  */
 auto constexpr FILE_OPTIONS = std::array{
     // [GNU]
+    OPTION("-v", "--version", "output version information and exit"),
+    // [DIFFERS] the magic database is built in; -m only checks that the
+    // named files exist
+    OPTION("-m", "--magic-file",
+           "use LIST as a colon-separated list of magic number files",
+           STRING_TYPE),
+    // [GNU] gzip and zip members are inflated; other compressors are
+    // described, not unpacked
+    OPTION("-z", "--uncompress", "try to look inside compressed files"),
+    // [GNU]
+    OPTION("-Z", "--uncompress-noreport",
+           "only print the contents of compressed files"),
+    // [GNU]
     OPTION("-b", "--brief", "do not prepend filenames to output lines"),
-    // [DIFFERS] checking format not meaningful on Windows; prints stub
-    OPTION("-c", "--checking-printout", "print the checking format"),
+    // [DIFFERS] reports on the built-in database
+    OPTION("-c", "--checking-printout",
+           "print the parsed form of the magic file, use in conjunction with "
+           "-m to debug a new magic file before installing it"),
     // [GNU]
-    OPTION("-f", "--files-from", "read the filenames from FILE", STRING_TYPE),
+    OPTION("-e", "--exclude",
+           "exclude TEST from the list of test to be performed for file",
+           STRING_TYPE),
     // [GNU]
-    OPTION("-k", "--keep-going", "don't stop at first match"),
-    // [DIFFERS] magic file not supported on Windows; prints stub
-    OPTION("-m", "--magic-file", "use FILE as magic file", STRING_TYPE),
+    OPTION("", "--exclude-quiet", "like exclude, but ignore unknown tests",
+           STRING_TYPE),
     // [GNU]
-    OPTION("-h", "--no-dereference", "don't follow symlinks"),
+    OPTION("-f", "--files-from", "read the filenames to be examined from FILE",
+           STRING_TYPE),
     // [GNU]
-    OPTION("-i", "--mime", "output MIME type strings"),
+    OPTION("-F", "--separator", "use string as separator instead of `:'",
+           STRING_TYPE),
     // [GNU]
-    OPTION("-L", "--dereference", "follow symlinks"),
+    OPTION("-i", "--mime",
+           "output MIME type strings (--mime-type and --mime-encoding)"),
+    // [GNU]
+    OPTION("", "--apple", "output the Apple CREATOR/TYPE"),
+    // [GNU]
+    OPTION("", "--extension", "output a slash-separated list of extensions"),
+    // [GNU]
+    OPTION("", "--mime-type", "output the MIME type"),
+    // [GNU]
+    OPTION("", "--mime-encoding", "output the MIME encoding"),
+    // [GNU]
+    OPTION("-k", "--keep-going", "don't stop at the first match"),
+    // [DIFFERS] lists the built-in database
+    OPTION("-l", "--list", "list magic strength"),
+    // [GNU]
+    OPTION("-L", "--dereference",
+           "follow symlinks (default if POSIXLY_CORRECT is set)"),
+    // [GNU]
+    OPTION("-h", "--no-dereference",
+           "don't follow symlinks (default if POSIXLY_CORRECT is not set)"),
     // [GNU]
     OPTION("-n", "--no-buffer", "do not buffer output"),
     // [GNU]
     OPTION("-N", "--no-pad", "do not pad output"),
     // [GNU]
-    OPTION("-z", "--uncompress", "try to decompress compressed files"),
-    // [GNU] -e, --exclude TEST: exclude a test stage (may be repeated)
-    OPTION("-e", "--exclude", "exclude the named test from classification",
+    OPTION("-0", "--print0", "terminate filenames with ASCII NUL"),
+    // [GNU]
+    OPTION("-p", "--preserve-date", "preserve access times on files"),
+    // [GNU]
+    OPTION("-P", "--parameter", "set file engine parameter limits",
            STRING_TYPE),
-    // [GNU] --exclude-quiet TEST: like --exclude, ignoring unknown tests
-    OPTION("", "--exclude-quiet", "exclude a test, ignoring unknown tests",
-           STRING_TYPE),
-    // [GNU] --mime-encoding: output only the character encoding
-    OPTION("", "--mime-encoding", "output the MIME encoding"),
-    // [DIFFERS] --extension: extensions come from the built-in signature
-    // table, not from a full magic database
-    OPTION("", "--extension", "output a slash-separated list of extensions"),
-    // [DIFFERS] --apple: CREATOR/TYPE pairs follow the built-in table
-    OPTION("", "--apple", "output the Apple CREATOR/TYPE"),
-    // [GNU] -l, --list: list the built-in magic table
-    OPTION("-l", "--list", "list the built-in magic table"),
-    // [DIFFERS] -C, --compile: the magic database is built in
-    OPTION("-C", "--compile",
-           "compile a magic file [DIFFERS: not available on Windows]"),
-    // [GNU] -d, --debug: print debugging messages
+    // [GNU]
+    OPTION("-r", "--raw", "don't translate unprintable chars to \\ooo"),
+    // [GNU]
+    OPTION("-s", "--special-files",
+           "treat special (block/char devices) files as ordinary ones"),
+    // [GNU] accepted; there is no system call sandbox to disable
+    OPTION("-S", "--no-sandbox", "disable system call sandboxing"),
+    // [DIFFERS] writes the empty compiled database for sources without
+    // rules
+    OPTION("-C", "--compile", "compile file specified by -m"),
+    // [DIFFERS] traces the builtin tests only
     OPTION("-d", "--debug", "print debugging messages")};
 
 // ======================================================
@@ -92,17 +120,13 @@ REGISTER_COMMAND(
     /* description */
     "The file command tests each argument in an attempt to classify it.\n"
     "There are three sets of tests, performed in this order:\n"
-    "filesystem tests, magic number tests, and language tests.\n\n"
+    "filesystem tests, magic tests, and language tests.\n\n"
     "The first test that succeeds causes the file type to be printed.\n"
-    "On Windows, file type detection is likewise based on the file's\n"
-    "contents and attributes (directory, symlink, regular file) — the\n"
-    "file name extension is never used to guess the type.\n\n"
-    "--mime-encoding prints only the character encoding, --extension\n"
-    "and --apple print values derived from the built-in signature\n"
-    "table, and -e/--exclude TEST removes a test stage (soft, ascmagic,\n"
-    "encoding or text) from the pipeline.  -l/--list prints the\n"
-    "built-in magic table; -C/--compile is not available because the\n"
-    "magic database is built in.",
+    "Classification follows file 5.45 and uses the file's contents and\n"
+    "attributes (directory, symlink, device, regular file); the file name\n"
+    "extension is never used to guess the type.\n\n"
+    "The magic tests use a built-in subset of the file 5.45 magic\n"
+    "database, so -m only checks that the named magic files exist.",
 
     /* examples */
     "  file document.txt\n"
@@ -120,5 +144,5 @@ REGISTER_COMMAND(
 
     /* options */
     FILE_OPTIONS) {
-  return winux::rust2::run_command("file", ctx.raw_args);
+  return winux::rust2::run_command_with_stdin_streaming("file", ctx.raw_args);
 }

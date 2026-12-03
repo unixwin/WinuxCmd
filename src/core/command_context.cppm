@@ -196,6 +196,16 @@ export auto option_policy_for_command(std::string_view command)
     policy.allow_long_options = false;
     policy.allow_unknown_short_options_as_positionals = true;
   }
+  // [file 5.45] file.c runs getopt_long itself and applies each option
+  // the moment it is met: -f lists are classified mid-scan with the flags
+  // seen so far, -v and --help exit on the spot, a bad -P exits 1, and
+  // every option error ends in file's six-line usage (rc 1), not the
+  // generic "Try --help" line. The wired rust2 body (file.rs, #1984) owns
+  // that loop, so no token is consumed or rejected here; the sole
+  // --help/--version keep the branded interception (dispatcher.cppm).
+  if (command == "file") {
+    policy.all_args_are_positionals = true;
+  }
   // [GNU] find owns its whole argument language: every token after the
   // starting points is a predicate judged by find's own parser, and an
   // unknown one must be answered with find's "unknown predicate"

@@ -67,10 +67,12 @@ TEST(file, file_mime) {
   TEST_LOG("file.exe --mime output", r.stdout_text);
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("notes.txt: text/plain; charset=us-ascii") !=
+  // [file 5.45] names pad to the widest operand, and the charset comes
+  // from the encoding test over the bytes: an all-ASCII PDF is us-ascii.
+  EXPECT_TRUE(r.stdout_text.find("notes.txt:   text/plain; charset=us-ascii") !=
               std::string::npos);
   EXPECT_TRUE(
-      r.stdout_text.find("payload.bin: application/pdf; charset=binary") !=
+      r.stdout_text.find("payload.bin: application/pdf; charset=us-ascii") !=
       std::string::npos);
 }
 
@@ -108,10 +110,11 @@ TEST(file, file_nonexistent) {
   TEST_LOG("file.exe nonexistent output", r.stdout_text);
 
   // [GNU] Issue #1383: a missing operand is a stdout "cannot open" line
-  // and the exit status stays 0.
+  // and the exit status stays 0; #1984: file 5.45 quotes it `name'.
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("cannot open 'nonexistent.txt'") !=
-              std::string::npos);
+  EXPECT_EQ(r.stdout_text,
+            "nonexistent.txt: cannot open `nonexistent.txt' (No such file or "
+            "directory)\n");
 }
 
 TEST(file, file_content_beats_extension) {
@@ -171,8 +174,7 @@ TEST(file, mime_encoding_reports_charset) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("ascii.txt: us-ascii") != std::string::npos);
-  EXPECT_TRUE(r.stdout_text.find("utf8.txt: utf-8") != std::string::npos);
+  EXPECT_EQ(r.stdout_text, "ascii.txt: us-ascii\nutf8.txt:  utf-8\n");
 }
 
 // [refs #1127] --extension and --apple derive from the signature table.
@@ -199,8 +201,9 @@ TEST(file, extension_and_apple_from_signatures) {
 }
 
 // [refs #1127] -e soft removes the magic tests, so a PDF falls through
-// to the text analysis; an unknown test errors for --exclude but is
-// ignored by --exclude-quiet.
+// to the text analysis; an unknown test is a usage error for --exclude
+// (#1984: file 5.45 prints only its usage) but is ignored by
+// --exclude-quiet.
 TEST(file, exclude_soft_and_unknown_test_handling) {
   TempDir tmp;
   tmp.write("doc.pdf", "%PDF-1.7 binary-ish\n");
@@ -217,7 +220,8 @@ TEST(file, exclude_soft_and_unknown_test_handling) {
   bogus.add(L"file.exe", {L"--exclude", L"nosuchtest", L"doc.pdf"});
   auto r_bogus = bogus.run();
   EXPECT_EQ(r_bogus.exit_code, 1);
-  EXPECT_TRUE(r_bogus.stderr_text.find("is not a valid test") !=
+  EXPECT_TRUE(r_bogus.stdout_text.empty());
+  EXPECT_TRUE(r_bogus.stderr_text.find("Usage: file [-bcCdEhikLlNnprsSvzZ0]") !=
               std::string::npos);
 
   Pipeline quiet;
@@ -229,18 +233,124 @@ TEST(file, exclude_soft_and_unknown_test_handling) {
 }
 
 // [refs #1127] --list dumps the built-in table without operands, and
-// --compile reports the platform difference.
+// #1984: --compile writes libmagic's empty compiled database (magic.mgc
+// in the cwd, as file 5.45 does for a source without rules).
 TEST(file, list_and_compile_modes) {
   Pipeline list;
   list.add(L"file.exe", {L"--list"});
   auto r_list = list.run();
   EXPECT_EQ(r_list.exit_code, 0);
+  EXPECT_TRUE(r_list.stdout_text.find("Set 0:\nBinary patterns:\n") !=
+              std::string::npos);
   EXPECT_TRUE(r_list.stdout_text.find("PDF document") != std::string::npos);
 
+  TempDir tmp;
   Pipeline compile;
+  compile.set_cwd(tmp.wpath());
   compile.add(L"file.exe", {L"--compile"});
   auto r_compile = compile.run();
-  EXPECT_EQ(r_compile.exit_code, 1);
-  EXPECT_TRUE(r_compile.stderr_text.find("--compile is not available") !=
+  EXPECT_EQ(r_compile.exit_code, 0);
+  EXPECT_TRUE(r_compile.stderr_text.empty());
+  std::error_code ec;
+  EXPECT_EQ(std::filesystem::file_size(tmp.path / "magic.mgc", ec), 376u);
+}
+
+// #1984: names pad to the widest operand; -N, -F and -0 shape the
+// separator exactly like file 5.45.
+TEST(file, names_pad_and_separators_issue1984) {
+  TempDir tmp;
+  tmp.write("t.txt", "hello\n");
+  tmp.write("empty.txt", "");
+
+  Pipeline pad;
+  pad.set_cwd(tmp.wpath());
+  pad.add(L"file.exe", {L"t.txt", L"empty.txt"});
+  auto r_pad = pad.run();
+  EXPECT_EQ(r_pad.exit_code, 0);
+  EXPECT_EQ(r_pad.stdout_text, "t.txt:     ASCII text\nempty.txt: empty\n");
+
+  Pipeline sep;
+  sep.set_cwd(tmp.wpath());
+  sep.add(L"file.exe", {L"-F", L"|", L"-N", L"t.txt", L"empty.txt"});
+  auto r_sep = sep.run();
+  EXPECT_EQ(r_sep.exit_code, 0);
+  EXPECT_EQ(r_sep.stdout_text, "t.txt| ASCII text\nempty.txt| empty\n");
+
+  Pipeline nul;
+  nul.set_cwd(tmp.wpath());
+  nul.add(L"file.exe", {L"-0", L"t.txt"});
+  auto r_nul = nul.run();
+  EXPECT_EQ(r_nul.exit_code, 0);
+  EXPECT_EQ(r_nul.stdout_text, std::string("t.txt\0: ASCII text\n", 19));
+}
+
+// #1984: "-" reads standard input as /dev/stdin, and -z/-Z look inside a
+// gzip member.
+TEST(file, stdin_and_uncompress_issue1984) {
+  TempDir tmp;
+  // printf 'hello\n' | gzip -n
+  const char gz[] =
+      "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\xcb\x48\xcd"
+      "\xc9\xc9\xe7\x02\x00\x20\x30\x3a\x36\x06\x00\x00\x00";
+  tmp.write_bytes("h.gz", std::vector<char>(gz, gz + sizeof(gz) - 1));
+
+  Pipeline in;
+  in.set_cwd(tmp.wpath());
+  in.set_stdin("hello\n");
+  in.add(L"file.exe", {L"-"});
+  auto r_in = in.run();
+  EXPECT_EQ(r_in.exit_code, 0);
+  EXPECT_EQ(r_in.stdout_text, "/dev/stdin: ASCII text\n");
+
+  Pipeline z;
+  z.set_cwd(tmp.wpath());
+  z.add(L"file.exe", {L"-z", L"h.gz"});
+  auto r_z = z.run();
+  EXPECT_EQ(r_z.exit_code, 0);
+  EXPECT_EQ(r_z.stdout_text,
+            "h.gz: ASCII text (gzip compressed data, from Unix)\n");
+
+  Pipeline big_z;
+  big_z.set_cwd(tmp.wpath());
+  big_z.add(L"file.exe", {L"-Z", L"h.gz"});
+  auto r_big_z = big_z.run();
+  EXPECT_EQ(r_big_z.exit_code, 0);
+  EXPECT_EQ(r_big_z.stdout_text, "h.gz: ASCII text\n");
+}
+
+// #1984: -e takes one exact test name (a comma list is a usage error),
+// unknown -P parameters exit 1, and -v prints file's version.
+TEST(file, option_contract_issue1984) {
+  TempDir tmp;
+  tmp.write("t.txt", "hello\n");
+
+  Pipeline comma;
+  comma.set_cwd(tmp.wpath());
+  comma.add(L"file.exe", {L"-e", L"soft,text", L"t.txt"});
+  auto r_comma = comma.run();
+  EXPECT_EQ(r_comma.exit_code, 1);
+  EXPECT_TRUE(r_comma.stdout_text.empty());
+  EXPECT_TRUE(r_comma.stderr_text.find("       file -C [-m <magicfiles>]\n") !=
               std::string::npos);
+
+  Pipeline param;
+  param.set_cwd(tmp.wpath());
+  param.add(L"file.exe", {L"-P", L"bogus=1", L"t.txt"});
+  auto r_param = param.run();
+  EXPECT_EQ(r_param.exit_code, 1);
+  EXPECT_EQ(r_param.stderr_text, "file: Unknown param bogus=1\n");
+
+  Pipeline version;
+  version.add(L"file.exe", {L"-v"});
+  auto r_version = version.run();
+  EXPECT_EQ(r_version.exit_code, 0);
+  EXPECT_EQ(r_version.stdout_text,
+            "file-5.45\nmagic file from /etc/magic:/usr/share/misc/magic\n");
+
+  Pipeline pdf;
+  pdf.set_cwd(tmp.wpath());
+  tmp.write("v.pdf", "%PDF-1.4\n");
+  pdf.add(L"file.exe", {L"-b", L"v.pdf"});
+  auto r_pdf = pdf.run();
+  EXPECT_EQ(r_pdf.stdout_text, "PDF document, version 1.4\n");
 }

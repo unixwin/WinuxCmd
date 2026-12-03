@@ -16,6 +16,16 @@
         "command.file.error.no_magic_files",
         "command.file.error.unknown_param",
         "command.file.help",
+        "command.file.option.mime-type",
+        "command.file.option.no-sandbox",
+        "command.file.option.parameter",
+        "command.file.option.preserve-date",
+        "command.file.option.print0",
+        "command.file.option.raw",
+        "command.file.option.separator",
+        "command.file.option.special-files",
+        "command.file.option.uncompress-noreport",
+        "command.file.option.version",
         "command.file.usage",
         "command.od.error.invalid_width_fallback",
         "legacy.222df790951f4e9c",
@@ -208,6 +218,9 @@
         "legacy.fbeae5d11f3b5615",
         "legacy.ff27302691463f1c",
         "legacy.ff8321636bcc3e32"
+      ],
+      "placeholder_mismatch": [
+        "command.file.option.magic-file"
       ]
     }
   }
