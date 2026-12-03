@@ -50,9 +50,11 @@ auto constexpr PTX_OPTIONS = std::array{
     // [GNU]
     OPTION("-f", "--ignore-case", "fold lower case to upper case for sorting",
            BOOL_TYPE),
-    // [GNU]
+    // [GNU] -g/-w values are validated by the rust2 body (ptx.c's
+    // xstrtoimax base 0: `0x14`, `010`, leading blanks), so the generic
+    // parser must pass them through as strings (#1906).
     OPTION("-g", "--gap-size", "gap size in columns between output fields",
-           INT_TYPE),
+           STRING_TYPE),
     // [GNU]
     OPTION("-i", "--ignore-file", "ignore words from file", STRING_TYPE),
     // [GNU]
@@ -63,7 +65,7 @@ auto constexpr PTX_OPTIONS = std::array{
     OPTION("-t", "--typeset-mode", "output for troff or nroff", BOOL_TYPE),
     // [GNU]
     OPTION("-w", "--width", "output width in columns, reference excluded",
-           INT_TYPE)};
+           STRING_TYPE)};
 
 REGISTER_COMMAND(ptx, "ptx", "ptx [OPTION]... [FILE]...",
                  "Produce a permuted index of file contents.",

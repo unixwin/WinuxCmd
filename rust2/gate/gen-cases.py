@@ -3664,12 +3664,15 @@ ptx_rows = [
     ("px12-missing-file", "strict", "", "", "", ["nofile.txt"]),
     ("px13-dir-operand", "strict", "", "", "", ["."]),
     ("px14-stdin", "strict", "", "", "x y\\n", []),
-    ("px15-auto-ref", "win", PTX_SETUP_HW, "", "", ["-A", "o.txt"]),
-    ("px16-right-refs", "win", PTX_SETUP_HW, "", "", ["-R", "-A", "hw.txt"]),
-    ("px17-traditional-format", "win", PTX_SETUP_HW, "", "", ["-G", "hw.txt"]),
-    ("px18-multiline-wrap", "win",
+    # #1906: the layout is ptx.c's own (sentence contexts, width/2+gap
+    # keyword column, whole keywords at small widths, tail/head wrap), so
+    # the reference, traditional, multi-line and narrow rows are strict.
+    ("px15-auto-ref", "strict", PTX_SETUP_HW, "", "", ["-A", "o.txt"]),
+    ("px16-right-refs", "strict", PTX_SETUP_HW, "", "", ["-R", "-A", "hw.txt"]),
+    ("px17-traditional-format", "strict", PTX_SETUP_HW, "", "", ["-G", "hw.txt"]),
+    ("px18-multiline-wrap", "strict",
      "printf 'The quick brown fox\\njumps over the lazy dog\\n' > t1.txt", "", "", ["t1.txt"]),
-    ("px19-narrow-grid", "win",
+    ("px19-narrow-grid", "strict",
      "printf 'aaa bbb ccc ddd\\n' > ab.txt", "", "", ["-w", "40", "ab.txt"]),
     ("px20-ignore-case-plain", "strict", PTX_SETUP_HW, "", "", ["-f", "hw.txt"]),
     # WinuxCmd -C extension: GNU rejects, C++ prints banner rc 0 -> win
@@ -3680,12 +3683,23 @@ ptx_rows = [
      PTX_SETUP_HW + "; printf 'hello' > ig.txt", "", "", ["-i", "ig.txt", "hw.txt"]),
     ("px25-only-file", "strict",
      PTX_SETUP_HW + "; printf 'hello' > on.txt", "", "", ["-o", "on.txt", "hw.txt"]),
-    ("px26-trunc-flag-narrow", "win",
+    ("px26-trunc-flag-narrow", "strict",
      "printf 'aaa bbb ccc ddd\\n' > ab.txt", "", "", ["-F", "...", "-w", "20", "ab.txt"]),
-    ("px27-gap-one-narrow", "win",
+    ("px27-gap-one-narrow", "strict",
      "printf 'aaa bbb ccc ddd\\n' > ab.txt", "", "", ["-g", "1", "-w", "40", "ab.txt"]),
-    ("px28-two-files", "win", PTX_SETUP_HW, "", "", ["o.txt", "hw.txt"]),
+    ("px28-two-files", "strict", PTX_SETUP_HW, "", "", ["o.txt", "hw.txt"]),
     ("px29-short-h-rejected", "strict", "", "", "", ["-h"]),
+    # #1906 regression rows: L2 small width keeps the keyword whole, L3
+    # sentence contexts and tail/head wrap (dumb and roff), xstrtoimax -g.
+    ("px30-small-width-keyword", "strict", PTX_SETUP_HW, "", "", ["-w", "10", "hw.txt"]),
+    ("px31-sentence-contexts", "strict",
+     "printf 'First one. Second two!\\nThird three?  Fourth four.\\n' > st.txt", "", "",
+     ["st.txt"]),
+    ("px32-tail-head-wrap", "strict",
+     "printf 'one two three four five six\\n' > s.txt", "", "", ["-w", "30", "s.txt"]),
+    ("px33-roff-wrap", "strict",
+     "printf 'one two three four five six\\n' > s.txt", "", "", ["-O", "-w", "30", "s.txt"]),
+    ("px34-gap-hex", "strict", PTX_SETUP_HW, "", "", ["-g", "0x2", "hw.txt"]),
 ]
 
 shuf_rows = [
@@ -3868,12 +3882,15 @@ ptx_rows = [
     ("px12-missing-file", "strict", "", "", "", ["nofile.txt"]),
     ("px13-dir-operand", "strict", "", "", "", ["."]),
     ("px14-stdin", "strict", "", "", "x y\\n", []),
-    ("px15-auto-ref", "win", PTX_SETUP_HW, "", "", ["-A", "o.txt"]),
-    ("px16-right-refs", "win", PTX_SETUP_HW, "", "", ["-R", "-A", "hw.txt"]),
-    ("px17-traditional-format", "win", PTX_SETUP_HW, "", "", ["-G", "hw.txt"]),
-    ("px18-multiline-wrap", "win",
+    # #1906: the layout is ptx.c's own (sentence contexts, width/2+gap
+    # keyword column, whole keywords at small widths, tail/head wrap), so
+    # the reference, traditional, multi-line and narrow rows are strict.
+    ("px15-auto-ref", "strict", PTX_SETUP_HW, "", "", ["-A", "o.txt"]),
+    ("px16-right-refs", "strict", PTX_SETUP_HW, "", "", ["-R", "-A", "hw.txt"]),
+    ("px17-traditional-format", "strict", PTX_SETUP_HW, "", "", ["-G", "hw.txt"]),
+    ("px18-multiline-wrap", "strict",
      "printf 'The quick brown fox\\njumps over the lazy dog\\n' > t1.txt", "", "", ["t1.txt"]),
-    ("px19-narrow-grid", "win",
+    ("px19-narrow-grid", "strict",
      "printf 'aaa bbb ccc ddd\\n' > ab.txt", "", "", ["-w", "40", "ab.txt"]),
     ("px20-ignore-case-plain", "strict", PTX_SETUP_HW, "", "", ["-f", "hw.txt"]),
     # WinuxCmd -C extension: GNU rejects, C++ prints banner rc 0 -> win
@@ -3884,12 +3901,23 @@ ptx_rows = [
      PTX_SETUP_HW + "; printf 'hello' > ig.txt", "", "", ["-i", "ig.txt", "hw.txt"]),
     ("px25-only-file", "strict",
      PTX_SETUP_HW + "; printf 'hello' > on.txt", "", "", ["-o", "on.txt", "hw.txt"]),
-    ("px26-trunc-flag-narrow", "win",
+    ("px26-trunc-flag-narrow", "strict",
      "printf 'aaa bbb ccc ddd\\n' > ab.txt", "", "", ["-F", "...", "-w", "20", "ab.txt"]),
-    ("px27-gap-one-narrow", "win",
+    ("px27-gap-one-narrow", "strict",
      "printf 'aaa bbb ccc ddd\\n' > ab.txt", "", "", ["-g", "1", "-w", "40", "ab.txt"]),
-    ("px28-two-files", "win", PTX_SETUP_HW, "", "", ["o.txt", "hw.txt"]),
+    ("px28-two-files", "strict", PTX_SETUP_HW, "", "", ["o.txt", "hw.txt"]),
     ("px29-short-h-rejected", "strict", "", "", "", ["-h"]),
+    # #1906 regression rows: L2 small width keeps the keyword whole, L3
+    # sentence contexts and tail/head wrap (dumb and roff), xstrtoimax -g.
+    ("px30-small-width-keyword", "strict", PTX_SETUP_HW, "", "", ["-w", "10", "hw.txt"]),
+    ("px31-sentence-contexts", "strict",
+     "printf 'First one. Second two!\\nThird three?  Fourth four.\\n' > st.txt", "", "",
+     ["st.txt"]),
+    ("px32-tail-head-wrap", "strict",
+     "printf 'one two three four five six\\n' > s.txt", "", "", ["-w", "30", "s.txt"]),
+    ("px33-roff-wrap", "strict",
+     "printf 'one two three four five six\\n' > s.txt", "", "", ["-O", "-w", "30", "s.txt"]),
+    ("px34-gap-hex", "strict", PTX_SETUP_HW, "", "", ["-g", "0x2", "hw.txt"]),
 ]
 
 shuf_rows = [

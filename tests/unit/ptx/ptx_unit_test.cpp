@@ -49,7 +49,10 @@ TEST(ptx, ptx_file_input) {
   EXPECT_EQ(r.exit_code, 0);
 }
 
-TEST(ptx, ptx_context_does_not_cross_line_boundaries) {
+// #1906 L3: GNU ptx's context is the sentence, not the line - without
+// sentence punctuation both lines form one context - while `-S '\n'` makes
+// every line its own context (GNU coreutils 9.4 bytes).
+TEST(ptx, ptx_context_follows_sentences_like_gnu) {
   TempDir tmp;
   tmp.write("a.txt", "alpha one\nbeta two\n");
 
@@ -59,8 +62,22 @@ TEST(ptx, ptx_context_does_not_cross_line_boundaries) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("alpha one beta") == std::string::npos);
-  EXPECT_TRUE(r.stdout_text.find("beta two alpha") == std::string::npos);
+  EXPECT_EQ_TEXT(r.stdout_text,
+                 std::string(43, ' ') + "alpha one beta two\n" +
+                     std::string(31, ' ') + "alpha one   beta two\n" +
+                     std::string(35, ' ') + "alpha   one beta two\n" +
+                     std::string(26, ' ') + "alpha one beta   two\n");
+
+  Pipeline lines;
+  lines.set_cwd(tmp.wpath());
+  lines.add(L"ptx.exe", {L"-w", L"80", L"-S", L"\\n", L"a.txt"});
+  auto l = lines.run();
+
+  EXPECT_EQ(l.exit_code, 0);
+  EXPECT_EQ_TEXT(l.stdout_text, std::string(43, ' ') + "alpha one\n" +
+                                    std::string(43, ' ') + "beta two\n" +
+                                    std::string(35, ' ') + "alpha   one\n" +
+                                    std::string(36, ' ') + "beta   two\n");
 }
 
 TEST(ptx, ptx_auto_reference) {
