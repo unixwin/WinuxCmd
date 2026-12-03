@@ -1,0 +1,101 @@
+# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+# file gate cases (#1488 port, #1984 compatibility). The oracle is file 5.45
+# (Ubuntu 24.04 /usr/bin/file with its compiled magic database). Fixtures are
+# written with octal printf escapes so dash (GNU side) and Git Bash agree;
+# formats outside WinuxCmd's built-in magic subset are covered by the
+# file.rs unit tests instead of strict rows.
+# fi76 is exit: -l lists the built-in table, not the system database.
+# fi82 is note: the product's dispatcher answers a sole --help with the
+# WinuxCmd help while the library prints file's own --help.
+fi01-text	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			t.txt
+fi02-pad	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			t.txt	a_much_longer_file_name_for_padding.txt	empty.txt
+fi03-no-pad	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-N	t.txt	a_much_longer_file_name_for_padding.txt
+fi04-separator	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-F	|	t.txt	empty.txt
+fi05-separator-long	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			--separator=XX	t.txt
+fi06-print0	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-0	t.txt	empty.txt
+fi07-print00	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-00	t.txt	empty.txt
+fi08-brief	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-b	t.txt	empty.txt
+fi09-bb-one	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-bb	t.txt
+fi10-bb-two	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-bb	t.txt	empty.txt
+fi11-missing	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			nonexist
+fi12-missing-E	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-E	nonexist	t.txt
+fi13-empty-name	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			@EMPTY@	t.txt
+fi14-dir	strict	mkdir dir			dir
+fi15-dir-mime	strict	mkdir dir			-i	dir
+fi16-dir-extension	strict	mkdir dir; printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			--extension	dir	t.txt	empty.txt
+fi17-dir-apple	strict	mkdir dir; printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			--apple	dir	t.txt
+fi18-stdin	strict			hello	-
+fi19-stdin-mixed	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt		hello	t.txt	-
+fi20-stdin-brief	strict			hello	-b	-
+fi21-gzip	strict	printf '\037\213\010\000\000\000\000\000\000\003\313\110\315\311\311\347\002\000\040\060\072\066\006\000\000\000' > h.gz			h.gz
+fi22-gzip-z	strict	printf '\037\213\010\000\000\000\000\000\000\003\313\110\315\311\311\347\002\000\040\060\072\066\006\000\000\000' > h.gz			-z	h.gz
+fi23-gzip-Z	strict	printf '\037\213\010\000\000\000\000\000\000\003\313\110\315\311\311\347\002\000\040\060\072\066\006\000\000\000' > h.gz			-Z	h.gz
+fi24-gzip-z-mime	strict	printf '\037\213\010\000\000\000\000\000\000\003\313\110\315\311\311\347\002\000\040\060\072\066\006\000\000\000' > h.gz			-i	-z	h.gz
+fi25-gzip-named	strict	printf '\037\213\010\010\000\020\136\137\000\003named\000\313\110\315\311\311\347\002\000\040\060\072\066\006\000\000\000' > named.gz			named.gz
+fi26-gzip-named-z	strict	printf '\037\213\010\010\000\020\136\137\000\003named\000\313\110\315\311\311\347\002\000\040\060\072\066\006\000\000\000' > named.gz			-z	named.gz
+fi27-gzip-mime	strict	printf '\037\213\010\000\000\000\000\000\000\003\313\110\315\311\311\347\002\000\040\060\072\066\006\000\000\000' > h.gz			-i	h.gz
+fi28-zip	strict	printf 'PK\003\004\024\000\000\000\010\000\000\000\000\000\040\060\072\066\010\000\000\000\006\000\000\000\011\000\000\000hello.txt\313\110\315\311\311\347\002\000' > d.zip			d.zip
+fi29-zip-z	strict	printf 'PK\003\004\024\000\000\000\010\000\000\000\000\000\040\060\072\066\010\000\000\000\006\000\000\000\011\000\000\000hello.txt\313\110\315\311\311\347\002\000' > d.zip			-z	d.zip
+fi30-z-plain	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-z	t.txt	empty.txt
+fi31-images	strict	printf '\211PNG\015\012\032\012\000\000\000\015IHDR\000\000\000\001\000\000\000\001\010\006\000\000\000\037\025\304\211' > p.png; printf 'GIF89a\001\000\001\000\200\000\000' > g.gif; printf '\377\330\377\340\000\020JFIF\000\001\002\001\000\110\000\110\000\000\377\300\000\021\010\000\036\000\050\003\001\042\000\002\021\001\003\021\001\377\331' > j.jpg; { printf 'BM\116\000\000\000\000\000\000\000\066\000\000\000\050\000\000\000\002\000\000\000\003\000\000\000\001\000\030\000\000\000\000\000\030\000\000\000\023\013\000\000\023\013\000\000'; head -c 32 /dev/zero; } > w3.bmp; { printf '\000\000\001\000\001\000\020\020\000\000\001\000\040\000\050\000\000\000\026\000\000\000'; head -c 40 /dev/zero; } > a.ico; printf 'BM' > tiny.bmp			p.png	g.gif	j.jpg	w3.bmp	a.ico	tiny.bmp
+fi32-images-mime	strict	printf '\211PNG\015\012\032\012\000\000\000\015IHDR\000\000\000\001\000\000\000\001\010\006\000\000\000\037\025\304\211' > p.png; printf 'GIF89a\001\000\001\000\200\000\000' > g.gif; printf '\377\330\377\340\000\020JFIF\000\001\002\001\000\110\000\110\000\000\377\300\000\021\010\000\036\000\050\003\001\042\000\002\021\001\003\021\001\377\331' > j.jpg; { printf 'BM\116\000\000\000\000\000\000\000\066\000\000\000\050\000\000\000\002\000\000\000\003\000\000\000\001\000\030\000\000\000\000\000\030\000\000\000\023\013\000\000\023\013\000\000'; head -c 32 /dev/zero; } > w3.bmp; { printf '\000\000\001\000\001\000\020\020\000\000\001\000\040\000\050\000\000\000\026\000\000\000'; head -c 40 /dev/zero; } > a.ico; printf 'BM' > tiny.bmp			-i	p.png	g.gif	j.jpg	w3.bmp	a.ico
+fi33-images-ext	strict	printf '\211PNG\015\012\032\012\000\000\000\015IHDR\000\000\000\001\000\000\000\001\010\006\000\000\000\037\025\304\211' > p.png; printf 'GIF89a\001\000\001\000\200\000\000' > g.gif; printf '\377\330\377\340\000\020JFIF\000\001\002\001\000\110\000\110\000\000\377\300\000\021\010\000\036\000\050\003\001\042\000\002\021\001\003\021\001\377\331' > j.jpg; { printf 'BM\116\000\000\000\000\000\000\000\066\000\000\000\050\000\000\000\002\000\000\000\003\000\000\000\001\000\030\000\000\000\000\000\030\000\000\000\023\013\000\000\023\013\000\000'; head -c 32 /dev/zero; } > w3.bmp; { printf '\000\000\001\000\001\000\020\020\000\000\001\000\040\000\050\000\000\000\026\000\000\000'; head -c 40 /dev/zero; } > a.ico; printf 'BM' > tiny.bmp			--extension	p.png	g.gif	j.jpg	w3.bmp	a.ico
+fi34-images-apple	strict	printf '\211PNG\015\012\032\012\000\000\000\015IHDR\000\000\000\001\000\000\000\001\010\006\000\000\000\037\025\304\211' > p.png; printf 'GIF89a\001\000\001\000\200\000\000' > g.gif; printf '\377\330\377\340\000\020JFIF\000\001\002\001\000\110\000\110\000\000\377\300\000\021\010\000\036\000\050\003\001\042\000\002\021\001\003\021\001\377\331' > j.jpg; { printf 'BM\116\000\000\000\000\000\000\000\066\000\000\000\050\000\000\000\002\000\000\000\003\000\000\000\001\000\030\000\000\000\000\000\030\000\000\000\023\013\000\000\023\013\000\000'; head -c 32 /dev/zero; } > w3.bmp; { printf '\000\000\001\000\001\000\020\020\000\000\001\000\040\000\050\000\000\000\026\000\000\000'; head -c 40 /dev/zero; } > a.ico; printf 'BM' > tiny.bmp			--apple	p.png	g.gif	j.jpg	w3.bmp
+fi35-exe	strict	{ printf 'MZ'; head -c 58 /dev/zero; printf '\200\000\000\000'; head -c 64 /dev/zero; printf 'PE\000\000\144\206\003\000'; head -c 12 /dev/zero; printf '\360\000\042\000\013\002'; head -c 66 /dev/zero; printf '\003\000'; head -c 354 /dev/zero; } > c64.exe; { printf '\177ELF\002\001\001\000'; head -c 8 /dev/zero; printf '\002\000\076\000\001\000\000\000'; head -c 40 /dev/zero; } > e64; printf 'MZ\220\000' > m.exe			c64.exe	e64	m.exe
+fi36-exe-mime	strict	{ printf 'MZ'; head -c 58 /dev/zero; printf '\200\000\000\000'; head -c 64 /dev/zero; printf 'PE\000\000\144\206\003\000'; head -c 12 /dev/zero; printf '\360\000\042\000\013\002'; head -c 66 /dev/zero; printf '\003\000'; head -c 354 /dev/zero; } > c64.exe; { printf '\177ELF\002\001\001\000'; head -c 8 /dev/zero; printf '\002\000\076\000\001\000\000\000'; head -c 40 /dev/zero; } > e64; printf 'MZ\220\000' > m.exe			-i	c64.exe	e64	m.exe
+fi37-exe-ext	strict	{ printf 'MZ'; head -c 58 /dev/zero; printf '\200\000\000\000'; head -c 64 /dev/zero; printf 'PE\000\000\144\206\003\000'; head -c 12 /dev/zero; printf '\360\000\042\000\013\002'; head -c 66 /dev/zero; printf '\003\000'; head -c 354 /dev/zero; } > c64.exe; { printf '\177ELF\002\001\001\000'; head -c 8 /dev/zero; printf '\002\000\076\000\001\000\000\000'; head -c 40 /dev/zero; } > e64; printf 'MZ\220\000' > m.exe			--extension	c64.exe	e64
+fi38-scripts	strict	printf '#!/bin/sh\necho hi\n' > s.sh; printf '#!/bin/bash\necho hi\n' > b.sh; printf '#!/usr/bin/env python3\nprint(1)\n' > py; printf '#!/usr/bin/perl\nprint 1;\n' > pl; printf '#!/usr/bin/env node\nconsole.log(1)\n' > js; printf '#!/bin/dash\necho hi\n' > dash; printf '#!/usr/bin/env -S python3 -u\nprint(1)\n' > envS; printf '#!/bin/sh\r\necho hi\r\n' > crlf.sh			s.sh	b.sh	py	pl	js	dash	envS	crlf.sh
+fi39-scripts-mime	strict	printf '#!/bin/sh\necho hi\n' > s.sh; printf '#!/bin/bash\necho hi\n' > b.sh; printf '#!/usr/bin/env python3\nprint(1)\n' > py; printf '#!/usr/bin/perl\nprint 1;\n' > pl; printf '#!/usr/bin/env node\nconsole.log(1)\n' > js; printf '#!/bin/dash\necho hi\n' > dash; printf '#!/usr/bin/env -S python3 -u\nprint(1)\n' > envS; printf '#!/bin/sh\r\necho hi\r\n' > crlf.sh			-i	s.sh	b.sh	py	pl	js	dash	envS
+fi40-scripts-k	strict	printf '#!/bin/sh\necho hi\n' > s.sh; printf '#!/bin/bash\necho hi\n' > b.sh; printf '#!/usr/bin/env python3\nprint(1)\n' > py; printf '#!/usr/bin/perl\nprint 1;\n' > pl; printf '#!/usr/bin/env node\nconsole.log(1)\n' > js; printf '#!/bin/dash\necho hi\n' > dash; printf '#!/usr/bin/env -S python3 -u\nprint(1)\n' > envS; printf '#!/bin/sh\r\necho hi\r\n' > crlf.sh			-k	s.sh
+fi41-text-kinds	strict	printf 'hello' > nonl; printf 'a\rb\r' > cr; printf 'esc\033[1m\n' > esc; printf 'a\010b\n' > bs; head -c 400 /dev/zero | tr '\000' x > long; echo >> long; printf '\357\273\277bom\n' > bom; printf '\377\376h\000i\000\n\000' > u16; printf 'caf\200\n' > ext; printf 'caf\351\n' > l1; printf 'caf\303\251\n' > u8; printf 'a\r\nb\r\n' > crlf; printf 'h\000e\000l\000' > nulmix; printf 'a\r\nb\nc\rd\n' > mixed; printf 'x' > one			nonl	cr	esc	bs	long	bom	u16	ext	l1	u8	crlf	nulmix	mixed	one
+fi42-text-mime	strict	printf 'hello' > nonl; printf 'a\rb\r' > cr; printf 'esc\033[1m\n' > esc; printf 'a\010b\n' > bs; head -c 400 /dev/zero | tr '\000' x > long; echo >> long; printf '\357\273\277bom\n' > bom; printf '\377\376h\000i\000\n\000' > u16; printf 'caf\200\n' > ext; printf 'caf\351\n' > l1; printf 'caf\303\251\n' > u8; printf 'a\r\nb\r\n' > crlf; printf 'h\000e\000l\000' > nulmix; printf 'a\r\nb\nc\rd\n' > mixed; printf 'x' > one			-i	nonl	bom	u16	ext	l1	u8	nulmix	one
+fi43-mime-encoding	strict	printf 'hello' > nonl; printf 'a\rb\r' > cr; printf 'esc\033[1m\n' > esc; printf 'a\010b\n' > bs; head -c 400 /dev/zero | tr '\000' x > long; echo >> long; printf '\357\273\277bom\n' > bom; printf '\377\376h\000i\000\n\000' > u16; printf 'caf\200\n' > ext; printf 'caf\351\n' > l1; printf 'caf\303\251\n' > u8; printf 'a\r\nb\r\n' > crlf; printf 'h\000e\000l\000' > nulmix; printf 'a\r\nb\nc\rd\n' > mixed; printf 'x' > one			--mime-encoding	nonl	u8	l1	nulmix
+fi44-mime-type	strict	printf 'hello' > nonl; printf 'a\rb\r' > cr; printf 'esc\033[1m\n' > esc; printf 'a\010b\n' > bs; head -c 400 /dev/zero | tr '\000' x > long; echo >> long; printf '\357\273\277bom\n' > bom; printf '\377\376h\000i\000\n\000' > u16; printf 'caf\200\n' > ext; printf 'caf\351\n' > l1; printf 'caf\303\251\n' > u8; printf 'a\r\nb\r\n' > crlf; printf 'h\000e\000l\000' > nulmix; printf 'a\r\nb\nc\rd\n' > mixed; printf 'x' > one			--mime-type	nonl	u8	nulmix
+fi45-json-csv	strict	printf '{"k": 1}\n' > j.json; printf '{"a":1}\n{"b":2}\n' > nd.json; printf '[1, 2, 3]\n' > arr.json; printf 'a,b,c\n1,2,3\n4,5,6\n' > c.csv; printf 'a,b\n' > one.csv; printf 'a;b\n1;2\n' > semi.csv			j.json	nd.json	arr.json	c.csv	one.csv	semi.csv
+fi46-json-csv-mime	strict	printf '{"k": 1}\n' > j.json; printf '{"a":1}\n{"b":2}\n' > nd.json; printf '[1, 2, 3]\n' > arr.json; printf 'a,b,c\n1,2,3\n4,5,6\n' > c.csv; printf 'a,b\n' > one.csv; printf 'a;b\n1;2\n' > semi.csv			-i	j.json	nd.json	c.csv
+fi47-markup	strict	printf '<!DOCTYPE html>\n<html><body>hi</body></html>\n' > a.html; printf '<?xml version="1.0"?>\n<root/>\n' > a.xml; printf '<svg xmlns="http://www.w3.org/2000/svg"/>\n' > a.svg; printf '@echo off\r\necho hi\r\n' > a.bat; printf 'Windows Registry Editor Version 5.00\r\n\r\n[HKEY]\r\n' > a.reg; printf '#include <stdio.h>\nint main(void) { return 0; }\n' > a.c; printf 'CFLAGS=-O2\nall:\n' > mk			a.html	a.xml	a.svg	a.bat	a.reg	a.c	mk
+fi48-markup-mime	strict	printf '<!DOCTYPE html>\n<html><body>hi</body></html>\n' > a.html; printf '<?xml version="1.0"?>\n<root/>\n' > a.xml; printf '<svg xmlns="http://www.w3.org/2000/svg"/>\n' > a.svg; printf '@echo off\r\necho hi\r\n' > a.bat; printf 'Windows Registry Editor Version 5.00\r\n\r\n[HKEY]\r\n' > a.reg; printf '#include <stdio.h>\nint main(void) { return 0; }\n' > a.c; printf 'CFLAGS=-O2\nall:\n' > mk			-i	a.html	a.xml	a.svg	a.bat	a.reg	a.c	mk
+fi49-pdf	strict	printf '%%PDF-1.7\n' > v.pdf; printf '%%PDF-' > v0.pdf; printf '%%PDF-1.4\n%%\342\343\317\323\n1 0 obj\n' > doc.pdf			v.pdf	v0.pdf	doc.pdf
+fi50-pdf-mime	strict	printf '%%PDF-1.7\n' > v.pdf; printf '%%PDF-' > v0.pdf; printf '%%PDF-1.4\n%%\342\343\317\323\n1 0 obj\n' > doc.pdf			-i	v.pdf	doc.pdf
+fi51-exclude-soft	strict	printf '#!/bin/sh\necho hi\n' > s.sh; printf '#!/bin/bash\necho hi\n' > b.sh; printf '#!/usr/bin/env python3\nprint(1)\n' > py; printf '#!/usr/bin/perl\nprint 1;\n' > pl; printf '#!/usr/bin/env node\nconsole.log(1)\n' > js; printf '#!/bin/dash\necho hi\n' > dash; printf '#!/usr/bin/env -S python3 -u\nprint(1)\n' > envS; printf '#!/bin/sh\r\necho hi\r\n' > crlf.sh; printf '%%PDF-1.7\n' > v.pdf; printf '%%PDF-' > v0.pdf; printf '%%PDF-1.4\n%%\342\343\317\323\n1 0 obj\n' > doc.pdf			-e	soft	s.sh	v.pdf
+fi52-exclude-ascii	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-e	ascii	t.txt
+fi53-exclude-json	strict	printf '{"k": 1}\n' > j.json; printf '{"a":1}\n{"b":2}\n' > nd.json; printf '[1, 2, 3]\n' > arr.json; printf 'a,b,c\n1,2,3\n4,5,6\n' > c.csv; printf 'a,b\n' > one.csv; printf 'a;b\n1;2\n' > semi.csv			-e	json	j.json
+fi54-exclude-comma	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-e	soft,text	t.txt
+fi55-exclude-bogus	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-e	bogus	t.txt
+fi56-exclude-quiet-bogus	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			--exclude-quiet	bogus	t.txt
+fi57-exclude-quiet-noarg	strict				--exclude-quiet
+fi58-no-operands	strict			
+fi59-invalid	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-x	t.txt
+fi60-unrecognized	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			--bogus	t.txt
+fi61-ambiguous	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			--ex	soft	t.txt
+fi62-no-argument	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			--brief=1	t.txt
+fi63-version	strict				-v
+fi64-version-first	strict				-v	-x
+fi65-param-bytes	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-P	bytes=3	t.txt
+fi66-param-prefix	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-P	b=1	t.txt
+fi67-param-bogus	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-P	bogus=1	t.txt
+fi68-files-from	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt; printf 't.txt\nempty.txt\n\nnonexist\n' > list			-f	list
+fi69-files-from-first	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt; printf 't.txt\n' > list			-f	list	-b
+fi70-files-from-missing	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-f	nolist	t.txt
+fi71-files-from-stdin	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt		t.txt	-f	-
+fi72-dashdash	strict				--	-dashfile
+fi73-quiet-flags	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-n	-p	-r	-s	-S	t.txt
+fi74-check	strict				-c
+fi75-compile	strict				-C
+fi76-list	exit				-l
+fi77-magic-missing	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-m	nonexistent.magic	t.txt
+fi78-debug	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt			-d	t.txt
+fi79-posixly-operand	strict	printf 'hello\n' > t.txt; : > empty.txt; printf 'hello\n' > a_much_longer_file_name_for_padding.txt	POSIXLY_CORRECT=1		t.txt	-b
+fi80-help-mixed	strict				-b	--help
+fi81-help-posixly	strict		POSIXLY_CORRECT=1		-b	--help
+fi82-help-sole	note				--help
+fi83-symlink	strict	printf 'hello\n' > t.txt; if [ "$(uname -s)" = Linux ]; then ln -s t.txt link; ln -s nowhere broken; ln -s . dlink; else wsl.exe ln -s t.txt link; wsl.exe ln -s nowhere broken; wsl.exe ln -s . dlink; fi			link	broken	dlink
+fi84-symlink-h	strict	printf 'hello\n' > t.txt; if [ "$(uname -s)" = Linux ]; then ln -s t.txt link; ln -s nowhere broken; ln -s . dlink; else wsl.exe ln -s t.txt link; wsl.exe ln -s nowhere broken; wsl.exe ln -s . dlink; fi			-h	link	broken
+fi85-symlink-L	strict	printf 'hello\n' > t.txt; if [ "$(uname -s)" = Linux ]; then ln -s t.txt link; ln -s nowhere broken; ln -s . dlink; else wsl.exe ln -s t.txt link; wsl.exe ln -s nowhere broken; wsl.exe ln -s . dlink; fi			-L	link	broken	dlink
+fi86-symlink-posixly	strict	printf 'hello\n' > t.txt; if [ "$(uname -s)" = Linux ]; then ln -s t.txt link; ln -s nowhere broken; ln -s . dlink; else wsl.exe ln -s t.txt link; wsl.exe ln -s nowhere broken; wsl.exe ln -s . dlink; fi	POSIXLY_CORRECT=1		link
+fi87-symlink-posixly-h	strict	printf 'hello\n' > t.txt; if [ "$(uname -s)" = Linux ]; then ln -s t.txt link; ln -s nowhere broken; ln -s . dlink; else wsl.exe ln -s t.txt link; wsl.exe ln -s nowhere broken; wsl.exe ln -s . dlink; fi	POSIXLY_CORRECT=1		-h	link
+fi88-symlink-mime	strict	printf 'hello\n' > t.txt; if [ "$(uname -s)" = Linux ]; then ln -s t.txt link; ln -s nowhere broken; ln -s . dlink; else wsl.exe ln -s t.txt link; wsl.exe ln -s nowhere broken; wsl.exe ln -s . dlink; fi			-i	link	broken
+fi89-symlink-extension	strict	printf 'hello\n' > t.txt; if [ "$(uname -s)" = Linux ]; then ln -s t.txt link; ln -s nowhere broken; ln -s . dlink; else wsl.exe ln -s t.txt link; wsl.exe ln -s nowhere broken; wsl.exe ln -s . dlink; fi			--extension	link	broken
+fi90-dev-null	strict				/dev/null
+fi91-dev-null-s	strict				-s	/dev/null
+fi92-tar	strict	printf 'hello\n' > t.txt; tar --format=ustar -cf a.tar t.txt			a.tar
