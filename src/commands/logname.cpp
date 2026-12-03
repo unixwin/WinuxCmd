@@ -31,12 +31,9 @@ REGISTER_COMMAND(
 
     /* synopsis */
     "logname",
-    "Print the name of the current user.
-"
-    "
-"
-    "Print the login name of the user that is currently logged in.
-"
+    "Print the name of the current user.\n"
+    "\n"
+    "Print the login name of the user that is currently logged in.\n"
     "On Windows, this returns the current Windows username.",
     "  logname",
 
