@@ -78,17 +78,21 @@ TEST(cygpath, conflicting_output_modes_are_rejected) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 1);
-  EXPECT_CONTAINS(r.stderr_text, "only one output type");
+  EXPECT_CONTAINS(r.stderr_text, "Usage: cygpath (-d|-m|-u|-w|-t TYPE)");
 }
 
-TEST(cygpath, unsupported_upstream_options_are_accepted_with_diagnostic) {
+TEST(cygpath, option_lines_in_file_apply_issue1954) {
+  TempDir tmp;
+  tmp.write("opts.txt", "-w /c/A\n-u C:\\B\nfoo\n");
+
   Pipeline p;
-  p.add(L"cygpath.exe", {L"--option", L"opts.txt", L"-w", L"/c/A"});
+  p.set_cwd(tmp.wpath());
+  p.add(L"cygpath.exe", {L"--option", L"-f", L"opts.txt"});
 
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 1);
-  EXPECT_CONTAINS(r.stderr_text, "accepted for compatibility");
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "C:\\A\n/c/B\nfoo\n");
 }
 
 TEST(cygpath, ignore_allows_missing_operands) {
@@ -132,7 +136,7 @@ TEST(cygpath, mode_reports_native_binmode) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_EQ_TEXT(r.stdout_text, "binmode\n");
+  EXPECT_EQ_TEXT(r.stdout_text, "C:\\A: binary\n");
 }
 
 TEST(cygpath, special_folder_options_emit_paths) {
@@ -194,4 +198,89 @@ TEST(cygpath, shell_root_native_path_converts_to_shell_spelling_issue1385) {
   auto outside_result = outside.run();
   EXPECT_EQ(outside_result.exit_code, 0);
   EXPECT_EQ_TEXT(outside_result.stdout_text, "/c/Program Files/Tools\n");
+}
+
+TEST(cygpath, form_options_require_windows_output_issue1954) {
+  const std::vector<std::vector<std::wstring>> rejected = {
+      {L"-u", L"-d", L"x"}, {L"-u", L"-s", L"x"}, {L"-w", L"-l", L"-s", L"x"},
+      {L"-M", L"-w", L"x"}, {L"-r", L"-m", L"x"}, {L"-t", L"bogus", L"x"},
+  };
+  for (const auto &args : rejected) {
+    Pipeline p;
+    p.add(L"cygpath.exe", args);
+    auto r = p.run();
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_CONTAINS(r.stderr_text, "Usage: cygpath");
+  }
+
+  Pipeline no_arguments;
+  no_arguments.add(L"cygpath.exe", {});
+  auto r = no_arguments.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_CONTAINS(r.stderr_text, "Usage: cygpath");
+}
+
+TEST(cygpath, root_local_and_close_options_issue1954) {
+  Pipeline root_local;
+  root_local.add(L"cygpath.exe", {L"-r", L"-w", L"/c/A"});
+  auto r = root_local.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "\\\\?\\C:\\A\n");
+
+  Pipeline close_handle;
+  close_handle.add(L"cygpath.exe",
+                   {L"-c", L"0", L"-C", L"UTF8", L"-w", L"/c/A"});
+  auto closed = close_handle.run();
+  EXPECT_EQ(closed.exit_code, 0);
+  EXPECT_EQ_TEXT(closed.stdout_text, "C:\\A\n");
+}
+
+TEST(cygpath, system_folders_take_last_option_and_no_names_issue1954) {
+  Pipeline windir;
+  windir.add(L"cygpath.exe", {L"-w", L"-W"});
+  auto expected = windir.run();
+
+  // 0x24 is CSIDL_WINDOWS; -F comes last, so -S is ignored.
+  Pipeline by_id;
+  by_id.add(L"cygpath.exe", {L"-w", L"-S", L"-F", L"0x24"});
+  auto actual = by_id.run();
+  EXPECT_EQ(actual.exit_code, 0);
+  EXPECT_EQ(actual.stdout_text.size(), expected.stdout_text.size());
+
+  Pipeline with_name;
+  with_name.add(L"cygpath.exe", {L"-W", L"extra"});
+  auto rejected = with_name.run();
+  EXPECT_EQ(rejected.exit_code, 1);
+  EXPECT_CONTAINS(rejected.stderr_text, "Usage: cygpath");
+}
+
+TEST(cygpath, posix_and_proc_cygdrive_inputs_issue1954) {
+  Pipeline absolute;
+  absolute.add(L"cygpath.exe", {L"-a", L"/usr/bin"});
+  auto kept = absolute.run();
+  EXPECT_EQ_TEXT(kept.stdout_text, "/usr/bin\n");
+
+  Pipeline proc;
+  proc.add(L"cygpath.exe", {L"-w", L"/proc/cygdrive/c/x"});
+  auto restored = proc.run();
+  EXPECT_EQ_TEXT(restored.stdout_text, "C:\\x\n");
+}
+
+TEST(cygpath, file_open_failure_and_extra_operand_issue1954) {
+  TempDir tmp;
+  tmp.write("paths.txt", "C:\\A\n");
+
+  Pipeline missing;
+  missing.set_cwd(tmp.wpath());
+  missing.add(L"cygpath.exe", {L"-f", L"absent.txt"});
+  auto r = missing.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_CONTAINS(r.stderr_text, "cygpath: No such file or directory");
+
+  Pipeline extra;
+  extra.set_cwd(tmp.wpath());
+  extra.add(L"cygpath.exe", {L"-f", L"paths.txt", L"more"});
+  auto rejected = extra.run();
+  EXPECT_EQ(rejected.exit_code, 1);
+  EXPECT_CONTAINS(rejected.stderr_text, "Usage: cygpath");
 }
