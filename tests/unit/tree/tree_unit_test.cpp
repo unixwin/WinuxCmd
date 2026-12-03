@@ -276,7 +276,9 @@ TEST(tree, tree_output_file_is_lf_only_and_keeps_summary_issue1214) {
   EXPECT_EXIT_CODE(rc, 0);
   TEST_LOG("tree stdout", rc.stdout_text);
   EXPECT_TRUE(rc.stdout_text.find('\r') == std::string::npos);
-  EXPECT_TRUE(rc.stdout_text.find("directories, ") != std::string::npos);
+  // tree 2.1.1 singular/plural report (#1952)
+  EXPECT_TRUE(rc.stdout_text.find("\n1 directory, 1 file\n") !=
+              std::string::npos);
 
   Pipeline file;
   file.set_cwd(tmp.wpath());
@@ -288,7 +290,7 @@ TEST(tree, tree_output_file_is_lf_only_and_keeps_summary_issue1214) {
   TEST_LOG("tree -o bytes", out);
   EXPECT_TRUE(out.find('\r') == std::string::npos);
   EXPECT_TRUE(out.find('\n') != std::string::npos);
-  EXPECT_TRUE(out.find("directories, ") != std::string::npos);
+  EXPECT_TRUE(out.find("\n1 directory, 1 file\n") != std::string::npos);
 }
 
 // ===== #1236 regression: POSIX drive-dialect root operands =====
@@ -438,15 +440,15 @@ TEST(tree, tree_bare_drive_root_operand_lists_drive_root) {
   TEST_LOG_EXIT_CODE(r);
   TEST_LOG("tree bare drive root stdout", r.stdout_text);
 
-  // "/x" names the root of the drive, not <cwd>:\x: the header is the drive
-  // root itself and nothing is rejected.
+  // "/x" names the root of the drive, not <cwd>:\x: the header echoes the
+  // operand as typed (tree 2.1.1, #1952) and the listing is the drive
+  // root's, so the TempDir's own top-level directory shows at depth 1.
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_CONTAINS(r.stdout_text,
-                  std::string(1, static_cast<char>(
-                                     std::toupper(static_cast<unsigned char>(
-                                         static_cast<char>(drive))))) +
-                      ":\\");
-  EXPECT_NOT_CONTAINS(r.stdout_text, "cannot access");
+  EXPECT_TRUE(
+      r.stdout_text.rfind(tree_dialect_detail::utf8(operand) + "\n", 0) == 0);
+  const std::wstring top = tmp.path.relative_path().begin()->wstring();
+  EXPECT_CONTAINS(r.stdout_text, " " + tree_dialect_detail::utf8(top) + "\n");
+  EXPECT_NOT_CONTAINS(r.stdout_text, "error opening dir");
 }
 
 TEST(tree, tree_drive_dialect_from_foreign_cwd_lists_operand_drive) {
@@ -491,11 +493,12 @@ TEST(tree, tree_missing_dir_error_quotes_operand_spelling) {
   TEST_LOG_EXIT_CODE(r);
   TEST_LOG("tree missing-dir stdout", r.stdout_text);
 
-  // [GNU] the message quotes what the user typed, never the folded native
-  // form (MSYS prints the operand spelling, #1234 nit precedent).
-  EXPECT_EQ(r.exit_code, 1);
-  EXPECT_CONTAINS(r.stdout_text,
-                  "cannot access '" + tree_dialect_detail::utf8(operand) + "'");
+  // [tree 2.1.1] the listing line echoes what the user typed, never the
+  // folded native form (#1234 precedent), and a missing operand is rc 2
+  // (#1952).
+  EXPECT_EQ(r.exit_code, 2);
+  EXPECT_CONTAINS(r.stdout_text, tree_dialect_detail::utf8(operand) +
+                                     "  [error opening dir]\n");
 }
 
 // ===== #1254 regression: the -o output operand folds like the read side =====
@@ -532,8 +535,8 @@ TEST(tree, tree_output_operand_dialect_lands_on_operand_drive) {
     Pipeline p;
     p.set_cwd(std::wstring(1, other) + L":\\");
     tree_dialect_detail::clear_shell_root_env(p);
-    p.add(L"tree.exe", {L"-o", operand,
-                        tree_dialect_detail::slash_drive_form(tmp.path)});
+    p.add(L"tree.exe",
+          {L"-o", operand, tree_dialect_detail::slash_drive_form(tmp.path)});
     auto r = p.run();
 
     TEST_LOG_CMD_LIST("tree.exe", L"-o", operand,
@@ -546,7 +549,8 @@ TEST(tree, tree_output_operand_dialect_lands_on_operand_drive) {
     EXPECT_EQ(r.exit_code, 0);
     const std::string bytes = tmp.read("wb-out.txt");
     TEST_LOG("tree -o dialect file bytes", bytes);
-    EXPECT_TRUE(bytes.find("directories, ") != std::string::npos);
+    // the listing holds the output file itself: one directory, one file
+    EXPECT_TRUE(bytes.find("\n1 directory, 1 file\n") != std::string::npos);
 
     // Shadow negative: the pre-#1254 resolution of the operand against the
     // cwd drive must not have been written.
@@ -573,11 +577,11 @@ TEST(tree, tree_output_operand_open_failure_quotes_operand_spelling) {
   TEST_LOG_EXIT_CODE(r);
   TEST_LOG("tree -o open failure stderr", r.stderr_text);
 
-  // [GNU] the message quotes the operand spelling as typed (#1234 split).
+  // [tree 2.1.1] setoutput() quotes the operand spelling as typed (#1234
+  // split, #1952 wording).
   EXPECT_NE(r.exit_code, 0);
-  EXPECT_CONTAINS(r.stderr_text,
-                  "cannot open output file: " +
-                      tree_dialect_detail::utf8(operand));
+  EXPECT_CONTAINS(r.stderr_text, "tree: invalid filename '" +
+                                     tree_dialect_detail::utf8(operand) + "'");
 }
 // #1374: tree expands its directory operands in
 // WINUX_SHELL_GLOB=native mode.
@@ -596,3 +600,90 @@ TEST(tree, tree_native_glob_expands_operands_issue1374) {
   EXPECT_TRUE(r.stdout_text.find("t.txt") != std::string::npos);
 }
 
+// ===== #1952: the tree 2.1.1 surface through the dispatcher =====
+//
+// tree parses its own argv (all_args_are_positionals): options the generic
+// OPTION table never declared reach the rust2 body, and the diagnostics,
+// usage and version text are tree's own.
+
+TEST(tree, tree_upstream_options_reach_library_issue1952) {
+  TempDir tmp;
+  tmp.write("d/b.txt", "bb");
+  tmp.write("d/a.txt", "a");
+  std::filesystem::create_directories(tmp.path / "d" / "z");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.set_env(L"LC_ALL", L"C");
+  p.add(L"tree.exe", {L"--dirsfirst", L"--noreport", L"d", L"nosuch"});
+  auto r = p.run();
+
+  TEST_LOG("tree --dirsfirst stdout", r.stdout_text);
+  // operands echoed as typed, directories first, a missing operand is a
+  // listing line and rc 2
+  EXPECT_EQ(r.exit_code, 2);
+  EXPECT_EQ(r.stdout_text,
+            "d\n|-- z\n|-- a.txt\n`-- b.txt\nnosuch  [error opening dir]\n");
+}
+
+TEST(tree, tree_json_and_size_sort_issue1952) {
+  TempDir tmp;
+  tmp.write("d/small", "1");
+  tmp.write("d/large", "333");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"tree.exe", {L"-J", L"-i", L"--sort=size", L"d"});
+  auto r = p.run();
+
+  TEST_LOG("tree -J stdout", r.stdout_text);
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text,
+            "[{\"type\":\"directory\",\"name\":\"d\",\"contents\":["
+            "{\"type\":\"file\",\"name\":\"large\"},"
+            "{\"type\":\"file\",\"name\":\"small\"}]},"
+            "{\"type\":\"report\",\"directories\":1,\"files\":2}]\n");
+}
+
+TEST(tree, tree_own_diagnostics_help_and_version_issue1952) {
+  TempDir tmp;
+  {
+    Pipeline p;
+    p.set_cwd(tmp.wpath());
+    p.add(L"tree.exe", {L"-z"});
+    auto r = p.run();
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.stdout_text, "");
+    EXPECT_CONTAINS(r.stderr_text,
+                    "tree: Invalid argument -`z'.\n"
+                    "usage: tree [-acdfghilnpqrstuvxACDFJQNSUX]");
+  }
+  {
+    // -L takes the NEXT argument: `-L2 .` reads "." as the level
+    Pipeline p;
+    p.set_cwd(tmp.wpath());
+    p.add(L"tree.exe", {L"-L2", L"."});
+    auto r = p.run();
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_CONTAINS(r.stderr_text,
+                    "tree: Invalid level, must be greater than 0.");
+  }
+  {
+    Pipeline p;
+    p.set_cwd(tmp.wpath());
+    p.add(L"tree.exe", {L"--version"});
+    auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_CONTAINS(r.stdout_text, "tree v2.1.1 ");
+  }
+  {
+    Pipeline p;
+    p.set_cwd(tmp.wpath());
+    p.add(L"tree.exe", {L"--help"});
+    auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_CONTAINS(
+        r.stdout_text,
+        "  --dirsfirst   List directories before files (-U disables).\n");
+  }
+}

@@ -222,6 +222,18 @@ export auto option_policy_for_command(std::string_view command)
     // reporting "invalid predicate -context: SELinux is not enabled.").
     policy.all_args_are_positionals = true;
   }
+  // [tree 2.1.1] tree.c never calls getopt: its hand-rolled loop takes the
+  // value of -L/-P/-I/-o/-T/-H from the NEXT argument (even inside a
+  // cluster, so `-L2 d` reads "d" as the level), matches long options
+  // exactly or, for the valued ones, as a prefix (--sort=size, --charset X)
+  // and answers anything else with its own "Invalid argument" diagnostic
+  // plus the usage block. The wired rust2 body
+  // (rust2/crates/winux-cmds/src/tree.rs, #1952) owns that loop off
+  // ctx.raw_args, so the generic parser and the help/version/abbreviation
+  // pre-passes stand down (the sed/find treatment).
+  if (command == "tree") {
+    policy.all_args_are_positionals = true;
+  }
   return policy;
 }
 
