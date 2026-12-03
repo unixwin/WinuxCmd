@@ -3522,6 +3522,64 @@ csplit_rows = [
     ("cs33-short-h-rejected", "strict", "", "", "", ["-h"]),
 ]
 
+# `split` — GNU coreutils 9.4 split.c (#1977). The outputs are files, so
+# rows observe them through stdout: --verbose lists every file created (the
+# unit grammar shows up as the file count), -n K/N and r/K/N print the
+# chunk, and a filter's status is the exit code. Filters stay within
+# `exit N`, which sh -c and cmd /c both run without a helper program.
+SPLIT_X3000 = "head -c 3000 /dev/zero | tr '\\0' 'x' > big"
+SPLIT_IN5 = "printf 'l1\\nl2\\nl3\\nl4\\nl5\\n' > in5"
+split_rows = [
+    ("sp01-help", "strict", "", "", "", ["--help"]),
+    ("sp02-version", "strict", "", "", "", ["--version"]),
+    ("sp03-bytes-kB", "strict", SPLIT_X3000, "", "",
+     ["--verbose", "-b", "1kB", "big"]),
+    ("sp04-bytes-mB", "strict", SPLIT_X3000, "", "",
+     ["--verbose", "-b", "1mB", "big"]),
+    ("sp05-bytes-bare-K", "strict", SPLIT_X3000, "", "",
+     ["--verbose", "-b", "K", "big"]),
+    ("sp06-bytes-kiB", "strict", SPLIT_X3000, "", "",
+     ["--verbose", "-b", "1kiB", "big"]),
+    ("sp07-bytes-kD", "strict", SPLIT_X3000, "", "",
+     ["--verbose", "-b", "1kD", "big"]),
+    ("sp08-bytes-512b", "strict", SPLIT_X3000, "", "",
+     ["--verbose", "-b", "2b", "big"]),
+    ("sp09-bytes-gB-invalid", "strict", SPLIT_X3000, "", "",
+     ["-b", "1gB", "big"]),
+    ("sp10-bytes-B-invalid", "strict", SPLIT_X3000, "", "",
+     ["-b", "1B", "big"]),
+    ("sp11-bytes-saturate", "strict", SPLIT_X3000, "", "",
+     ["--verbose", "-b", "1Q", "big"]),
+    ("sp12-line-bytes-kB", "strict", SPLIT_X3000, "", "",
+     ["--verbose", "-C", "1kB", "big"]),
+    ("sp13-lines-unit-invalid", "strict", SPLIT_IN5, "", "",
+     ["-l", "1k", "in5"]),
+    ("sp14-filter-exit-status", "strict", SPLIT_IN5, "", "",
+     ["-l", "2", "--filter=exit 3", "in5"]),
+    ("sp15-filter-verbose", "strict", SPLIT_IN5, "", "",
+     ["-l", "2", "--verbose", "--filter=exit 0", "in5"]),
+    ("sp16-filter-rr-status", "strict", SPLIT_IN5, "", "",
+     ["-n", "r/2", "--filter=exit 4", "in5"]),
+    ("sp17-verbose-plain", "strict", SPLIT_IN5, "", "",
+     ["-l", "2", "--verbose", "in5"]),
+    ("sp18-verbose-quote", "strict", SPLIT_IN5, "", "",
+     ["-l", "2", "--verbose", "in5", "a'b"]),
+    ("sp19-verbose-space", "strict", SPLIT_IN5, "", "",
+     ["-l", "2", "--verbose", "in5", "a b"]),
+    ("sp20-multichar-separator", "strict", SPLIT_IN5, "", "",
+     ["-t", "a'b", "in5"]),
+    ("sp21-unbuffered-rr-k", "strict", SPLIT_IN5, "", "",
+     ["-u", "-n", "r/2/2", "in5"]),
+    ("sp22-rr-k", "strict", SPLIT_IN5, "", "", ["-n", "r/2/2", "in5"]),
+    ("sp23-unbuffered-rr-verbose", "strict", SPLIT_IN5, "", "",
+     ["-u", "--verbose", "-n", "r/3", "in5"]),
+    ("sp24-rr-more-chunks", "strict", SPLIT_IN5, "", "",
+     ["--verbose", "-n", "r/8", "in5"]),
+    ("sp25-rr-elide", "strict", SPLIT_IN5, "", "",
+     ["-e", "--verbose", "-n", "r/8", "in5"]),
+    ("sp26-extra-operand", "strict", SPLIT_IN5, "", "", ["in5", "p", "q"]),
+]
+
 
 groups_rows = [
     ("gr01-self", "win", "", "", "", []),
@@ -6334,6 +6392,8 @@ def collect():
         # wave4b (#1488)
         ("factor", factor_rows), ("pathchk", pathchk_rows), ("ptx", ptx_rows),
         ("shuf", shuf_rows), ("csplit", csplit_rows), ("nohup", nohup_rows),
+        # #1977: GNU split
+        ("split", split_rows),
         ("groups", groups_rows), ("who", who_rows),
         # wave6 (#1488) — factor/groups rows ride the wave4b entries above
         # (one table definition per name; duplicate emit entries would
