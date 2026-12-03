@@ -29,7 +29,6 @@
 //!   `GetDynamicTimeZoneInformation` is a silent rc 1.
 
 use std::ffi::OsString;
-use std::io::Write;
 
 use winux_core::{tr, CmdResult, Ctx, Io};
 
