@@ -16,25 +16,48 @@ import rust2_bridge;
 using cmd::meta::OptionMeta;
 using cmd::meta::OptionType;
 
+// procps-ng 4.0.4 options (WinuxCmd#1965). BSD options ("aux", "f", a
+// bare PID list) have no '-' and are described by the procps help the
+// rust2 body prints; the dispatcher hands every token to that body
+// (option_policy_for_command), so this table only feeds man pages and
+// completion.
 auto constexpr PS_OPTIONS = std::array{
-    OPTION("-e", "", "select all processes (same as -A)"),
-    OPTION("-A", "", "select all processes"),
-    OPTION("-a", "",
-           "select all processes except session leaders and not associated "
-           "with a terminal"),
-    OPTION("-f", "", "do full-format listing"),
+    OPTION("-A", "", "all processes"),
+    OPTION("-e", "", "all processes"),
+    OPTION("-a", "", "all with tty, except session leaders"),
+    OPTION("-d", "", "all except session leaders"),
+    OPTION("-N", "--deselect", "negate selection"),
+    OPTION("-T", "", "all processes on this terminal"),
+    OPTION("-r", "", "only running processes"),
+    OPTION("-C", "", "command name", STRING_TYPE),
+    OPTION("-G", "--Group", "real group id or name", STRING_TYPE),
+    OPTION("-g", "--group", "session or effective group name", STRING_TYPE),
+    OPTION("-p", "--pid", "process id", STRING_TYPE),
+    OPTION("", "--ppid", "parent process id", STRING_TYPE),
+    OPTION("-q", "--quick-pid", "process id (quick mode)", STRING_TYPE),
+    OPTION("-s", "--sid", "session id", STRING_TYPE),
+    OPTION("-t", "--tty", "terminal", STRING_TYPE),
+    OPTION("-u", "--user", "effective user id or name", STRING_TYPE),
+    OPTION("-U", "--User", "real user id or name", STRING_TYPE),
+    OPTION("-F", "", "extra full"),
+    OPTION("-f", "", "full-format, including command lines"),
+    OPTION("-j", "", "jobs format"),
     OPTION("-l", "", "long format"),
-    OPTION("-u", "", "display user-oriented format"),
-    OPTION("-p", "--pid", "select processes by process ID", STRING_TYPE),
-    OPTION("-o", "--format", "select output fields", STRING_TYPE),
-    OPTION("", "--user", "filter processes by user name", STRING_TYPE),
-    OPTION("-x", "", "lift the BSD-style \"must have a tty\" restriction"),
-    OPTION("-w", "", "wide output (do not truncate command lines)"),
-    OPTION("", "--no-headers", "print no header line"),
+    OPTION("-o", "--format", "user-defined format", STRING_TYPE),
+    OPTION("-O", "", "preloaded user-defined format", STRING_TYPE),
+    OPTION("-y", "", "do not show flags, show rss vs. addr (used with -l)"),
+    OPTION("-H", "", "show process hierarchy"),
+    OPTION("", "--forest", "ASCII art process tree"),
+    OPTION("", "--sort", "specify sort order", STRING_TYPE),
+    OPTION("-L", "", "show threads, possibly with LWP and NLWP columns"),
+    OPTION("-m", "", "show threads after processes"),
+    OPTION("-w", "", "unlimited output width"),
+    OPTION("", "--headers", "repeat header lines, one per page"),
+    OPTION("", "--no-headers", "do not print header at all"),
     OPTION("-W", "--windows",
-           "show Windows processes, including those outside the shell session"),
-    OPTION("", "--sort", "sort by column (e.g., +pid, -rss)", STRING_TYPE),
-    OPTION("-V", "--version", "output version information and exit")};
+           "the Windows face (PID PPID PGID WINPID TTY UID STIME COMMAND) "
+           "of every process"),
+    OPTION("-V", "--version", "display version information and exit")};
 
 REGISTER_COMMAND(ps, "ps", "ps [options]",
                  "Report a snapshot of the current processes.\n"

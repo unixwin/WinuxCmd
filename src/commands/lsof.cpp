@@ -16,31 +16,75 @@ import rust2_bridge;
 using cmd::meta::OptionMeta;
 using cmd::meta::OptionType;
 
+// lsof 4.99.7 options (WinuxCmd#1966). The '+' forms (+c, +d, +D, +e, +f,
+// +L, +r, +w) are described with their '-' twins; the dispatcher hands
+// every token to the rust2 body (option_policy_for_command), so this
+// table only feeds man pages and completion.
 auto constexpr LSOF_OPTIONS = std::array{
-    OPTION("-p", "--pid", "list files opened by process id", INT_TYPE),
-    OPTION("-a", "--all", "include non-file handles and unnamed entries"),
-    OPTION("-d", "--descriptor", "filter by file descriptor number", INT_TYPE),
-    OPTION("-i", "--internet",
-           "show internet connections; optional spec ':PORT', 'PROTO', "
-           "'PROTO:PORT'",
+    OPTION("-a", "", "AND the selections (default: OR)"),
+    OPTION("-b", "", "avoid kernel functions that might block"),
+    OPTION("-c", "",
+           "select commands by name prefix, ^name or /regex/[bix]; "
+           "+c w sets the COMMAND width",
+           STRING_TYPE),
+    OPTION("-d", "",
+           "select by file descriptor set; +d DIR and +D DIR select the "
+           "files of a directory or a tree",
+           STRING_TYPE),
+    OPTION("-e", "", "exempt a file system from blocking queries", STRING_TYPE),
+    OPTION("-f", "", "treat names as files (+f: as file systems)"),
+    OPTION("-F", "", "field output; -F? lists the fields",
            OPTIONAL_STRING_TYPE),
-    OPTION("-F", "--field", "machine-readable field output"),
-    OPTION("-n", "--numeric", "do not convert native paths to DOS paths"),
+    OPTION("-g", "", "exclude or select process group IDs and print them",
+           OPTIONAL_STRING_TYPE),
+    OPTION("-h", "", "list help"),
+    OPTION("-H", "", "human readable sizes"),
+    OPTION("-i", "",
+           "select Internet files: "
+           "[46][proto][@host|addr][:svc_list|port_list]",
+           OPTIONAL_STRING_TYPE),
+    OPTION("-J", "", "JSON output"),
+    OPTION("-j", "", "JSON Lines output"),
+    OPTION("-l", "", "list UID numbers"),
+    OPTION("-L", "", "suppress link counts (+L [l]: list them)",
+           OPTIONAL_STRING_TYPE),
+    OPTION("-n", "", "no host names"),
+    OPTION("-N", "", "select files on network shares"),
+    OPTION("-o", "", "list file offsets; -o N sets the 0t offset digits",
+           OPTIONAL_STRING_TYPE),
+    OPTION("-O", "", "no overhead"),
+    OPTION("-p", "", "exclude or select process IDs", STRING_TYPE),
+    OPTION("-P", "", "no port names"),
+    OPTION("-Q", "", "allow failed search"),
+    OPTION("-r", "", "repeat every t seconds (+r: until no files)",
+           OPTIONAL_STRING_TYPE),
+    OPTION("-R", "", "list parent PIDs"),
+    OPTION("-s", "", "list file sizes; -s TCP:states selects TCP states",
+           OPTIONAL_STRING_TYPE),
+    OPTION("-S", "", "stat timeout in seconds", OPTIONAL_STRING_TYPE),
+    OPTION("-t", "", "terse listing: process IDs only"),
+    OPTION("-T", "", "disable TCP state info", OPTIONAL_STRING_TYPE),
+    OPTION("-u", "", "exclude or select logins or UIDs", STRING_TYPE),
+    OPTION("-U", "", "select Unix sockets"),
+    OPTION("-v", "", "list version info"),
+    OPTION("-V", "", "verbose search"),
+    OPTION("-w", "", "suppress warnings (+w: enable them)"),
+    OPTION("-x", "", "cross over +d/+D file systems or symbolic links",
+           OPTIONAL_STRING_TYPE),
     OPTION("", "--no-headers", "print no header line"),
-    OPTION("-P", "--no-port-translation", "do not translate port numbers"),
-    OPTION("-t", "--timeout-ms", "NtQueryObject timeout in milliseconds",
-           INT_TYPE),
-    OPTION("-u", "--user", "filter by user (UID or name)", STRING_TYPE)};
+    OPTION("", "--timeout-ms", "per-handle query timeout in milliseconds",
+           INT_TYPE)};
 
-REGISTER_COMMAND(lsof, "lsof", "lsof [options]",
-                 "List open files for running processes on Windows.\n"
-                 "This command enumerates kernel handles and prints entries "
-                 "that map to files.",
+REGISTER_COMMAND(lsof, "lsof", "lsof [OPTION]... [NAME]...",
+                 "List open files.\n"
+                 "lsof 4.99.7 semantics over Windows handles, mapped files "
+                 "and the TCP/UDP tables.",
                  "  lsof\n"
                  "  lsof -p 1234\n"
                  "  lsof -i :8080\n"
-                 "  lsof -i -F",
-                 "ps(1), handle.exe", "WinuxCmd", "Copyright (c) 2026 WinuxCmd",
+                 "  lsof -t -c node\n"
+                 "  lsof -F pcn",
+                 "ps(1), netstat(8)", "WinuxCmd", "Copyright (c) 2026 WinuxCmd",
                  LSOF_OPTIONS) {
   // #1488 mechanical replacement: semantics live in rust2
   // (rust2/crates/winux-cmds/src/lsof.rs, lsof_cmd).

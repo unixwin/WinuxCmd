@@ -1,0 +1,1702 @@
+//! The Windows system behind lsof (WinuxCmd #1966): the process table,
+//! each process's file handles and mapped files, and the TCP/UDP tables.
+//!
+//! Handle queries run on a worker thread with a deadline: a name or
+//! metadata query on a synchronous file object waits for the object's
+//! lock, so a pipe with a pending read would hang the caller forever. A
+//! worker that misses its deadline is terminated and replaced; it only
+//! ever writes preallocated memory, which is leaked with it.
+
+use std::cell::{RefCell, UnsafeCell};
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::ptr::null_mut;
+
+use super::{path_key, Collector, Fd, Gather, Inet, LFile, LProc, PathInfo, ENOENT, UNKNOWN_UID};
+use crate::fs_win::ByHandleFileInformation;
+use crate::winproc::{sys, NameCache};
+use winux_core::Ctx;
+
+type Handle = sys::Handle;
+
+const INFINITE: u32 = 0xffff_ffff;
+const WAIT_OBJECT_0: u32 = 0;
+const STACK_SIZE_PARAM_IS_A_RESERVATION: u32 = 0x0001_0000;
+const DUPLICATE_SAME_ACCESS: u32 = 0x2;
+const FILE_TYPE_DISK: u32 = 1;
+const FILE_TYPE_CHAR: u32 = 2;
+const FILE_TYPE_PIPE: u32 = 3;
+const FILE_READ_ATTRIBUTES: u32 = 0x80;
+const FILE_SHARE_ALL: u32 = 7;
+const OPEN_EXISTING: u32 = 3;
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+const INVALID_FILE_ATTRIBUTES: u32 = 0xffff_ffff;
+const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
+const STATUS_BUFFER_OVERFLOW: i32 = 0x8000_0005u32 as i32;
+const AF_UNIX: u16 = 1;
+const AF_INET: u16 = 2;
+const AF_INET6: u16 = 23;
+const SOL_SOCKET: i32 = 0xffff;
+const SO_TYPE: i32 = 0x1008;
+const NI_NAMEREQD: i32 = 0x04;
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+
+const JOB_HANDLE: u32 = 1;
+const JOB_STAT: u32 = 2;
+const JOB_QUIT: u32 = 3;
+/// JOB_HANDLE: only pipe-type handles can be sockets; skip the rest.
+const JOB_SOCKETS_ONLY: u32 = 1;
+/// JOB_HANDLE: file metadata (size, links, index, volume, position).
+const JOB_META: u32 = 2;
+
+/// OBJECT_NAME_INFORMATION output: a UNICODE_STRING and up to 64 KiB.
+const NAME_WORDS: usize = (0x10000 + 64) / 8;
+const PATH_CAP: usize = 32 * 1024 + 16;
+
+fn invalid(h: Handle) -> bool {
+    h.is_null() || h as isize == -1
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateThread(
+        attrs: *mut c_void,
+        stack: usize,
+        start: unsafe extern "system" fn(*mut c_void) -> u32,
+        param: *mut c_void,
+        flags: u32,
+        id: *mut u32,
+    ) -> Handle;
+    fn TerminateThread(thread: Handle, code: u32) -> i32;
+    fn WaitForSingleObject(h: *mut c_void, ms: u32) -> u32;
+    fn CreateEventW(attrs: *mut c_void, manual: i32, initial: i32, name: *const u16) -> Handle;
+    fn SetEvent(h: Handle) -> i32;
+    fn GetFileType(h: Handle) -> u32;
+    fn GetFileInformationByHandle(h: Handle, info: *mut ByHandleFileInformation) -> i32;
+    fn GetFileAttributesW(name: *const u16) -> u32;
+    fn GetVolumePathNameW(name: *const u16, out: *mut u16, len: u32) -> i32;
+    fn VirtualQueryEx(
+        process: Handle,
+        addr: *const c_void,
+        info: *mut MemoryBasicInformation,
+        len: usize,
+    ) -> usize;
+    fn K32GetMappedFileNameW(
+        process: Handle,
+        addr: *const c_void,
+        name: *mut u16,
+        size: u32,
+    ) -> u32;
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtQueryVolumeInformationFile(
+        h: Handle,
+        iosb: *mut [usize; 2],
+        info: *mut c_void,
+        len: u32,
+        class: u32,
+    ) -> i32;
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
+    fn LookupPrivilegeValueW(system: *const u16, name: *const u16, luid: *mut Luid) -> i32;
+    fn AdjustTokenPrivileges(
+        token: Handle,
+        disable_all: i32,
+        new_state: *const TokenPrivileges,
+        len: u32,
+        previous: *mut TokenPrivileges,
+        returned: *mut u32,
+    ) -> i32;
+}
+
+#[link(name = "iphlpapi")]
+extern "system" {
+    fn GetExtendedTcpTable(
+        table: *mut c_void,
+        size: *mut u32,
+        order: i32,
+        af: u32,
+        class: u32,
+        reserved: u32,
+    ) -> u32;
+    fn GetExtendedUdpTable(
+        table: *mut c_void,
+        size: *mut u32,
+        order: i32,
+        af: u32,
+        class: u32,
+        reserved: u32,
+    ) -> u32;
+}
+
+#[link(name = "ws2_32")]
+extern "system" {
+    fn WSAStartup(version: u16, data: *mut c_void) -> i32;
+    fn WSACleanup() -> i32;
+    fn getsockname(s: usize, name: *mut c_void, len: *mut i32) -> i32;
+    fn getpeername(s: usize, name: *mut c_void, len: *mut i32) -> i32;
+    fn getsockopt(s: usize, level: i32, name: i32, value: *mut c_void, len: *mut i32) -> i32;
+    fn GetNameInfoW(
+        addr: *const c_void,
+        addr_len: i32,
+        host: *mut u16,
+        host_len: u32,
+        serv: *mut u16,
+        serv_len: u32,
+        flags: i32,
+    ) -> i32;
+    fn getservbyport(port: i32, proto: *const u8) -> *const Servent;
+    fn getservbyname(name: *const u8, proto: *const u8) -> *const Servent;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Luid {
+    low: u32,
+    high: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct TokenPrivileges {
+    count: u32,
+    luid: Luid,
+    attributes: u32,
+}
+
+/// servent (the 64-bit field order).
+#[repr(C)]
+#[allow(dead_code)] // FFI mirror: every field keeps the layout, only some are read
+struct Servent {
+    name: *const u8,
+    aliases: *const *const u8,
+    proto: *const u8,
+    port: i16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)] // FFI mirror: every field keeps the layout, only some are read
+struct MemoryBasicInformation {
+    base: usize,
+    alloc_base: usize,
+    alloc_protect: u32,
+    #[cfg(target_pointer_width = "64")]
+    partition_id: u16,
+    region_size: usize,
+    state: u32,
+    protect: u32,
+    kind: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)] // FFI mirror: every field keeps the layout, only some are read
+struct HandleEntryRaw {
+    object: usize,
+    pid: usize,
+    handle: usize,
+    access: u32,
+    backtrace: u16,
+    type_index: u16,
+    attributes: u32,
+    reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)] // FFI mirror: every field keeps the layout, only some are read
+struct UnicodeStringRaw {
+    length: u16,
+    maximum_length: u16,
+    buffer: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+#[allow(dead_code)] // FFI mirror: every field keeps the layout, only some are read
+struct FileStandardInfo {
+    allocation: i64,
+    end_of_file: i64,
+    links: u32,
+    delete_pending: u8,
+    directory: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)] // FFI mirror: every field keeps the layout, only some are read
+struct FsVolumeInfo {
+    creation: i64,
+    serial: u32,
+    label_len: u32,
+    supports_objects: u8,
+    label: [u16; 34],
+}
+
+fn read<T: Copy>(buf: &[u8], off: usize) -> Option<T> {
+    let end = off.checked_add(std::mem::size_of::<T>())?;
+    if end > buf.len() {
+        return None;
+    }
+    // SAFETY: bounds checked above; read_unaligned tolerates any offset.
+    Some(unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off) as *const T) })
+}
+
+// ---- the query worker -------------------------------------------------------
+
+#[derive(Clone, Copy, Default)]
+struct Job {
+    kind: u32,
+    handle: usize,
+    flags: u32,
+}
+
+/// What one job found; all-zero is "nothing".
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct JobResult {
+    ftype: u32,
+    name_ok: bool,
+    afd: bool,
+    std_ok: bool,
+    delete_pending: bool,
+    directory: bool,
+    index_ok: bool,
+    serial_ok: bool,
+    pos_ok: bool,
+    sock_ok: bool,
+    peer_ok: bool,
+    stat_ok: bool,
+    nlink: u32,
+    serial: u32,
+    so_type: i32,
+    size: u64,
+    index: u64,
+    pos: u64,
+    local: [u8; 128],
+    peer: [u8; 128],
+    stat: ByHandleFileInformation,
+}
+
+struct Shared {
+    req: Handle,
+    done: Handle,
+    job: UnsafeCell<Job>,
+    res: UnsafeCell<JobResult>,
+    /// OBJECT_NAME_INFORMATION output (u64 words for alignment).
+    name: UnsafeCell<Vec<u64>>,
+    /// NUL-terminated path of a stat job.
+    path: UnsafeCell<Vec<u16>>,
+}
+
+/// The Afd device: a socket.
+const AFD: &[u8] = br"\Device\Afd";
+
+/// Does the queried name start with `prefix` (ASCII, any case) followed
+/// by a separator or its end? Reads only the worker's buffer.
+///
+/// SAFETY: `buf` holds an OBJECT_NAME_INFORMATION written by NtQueryObject.
+unsafe fn name_starts_with(buf: &[u64], prefix: &[u8]) -> bool {
+    let us: UnicodeStringRaw = std::ptr::read_unaligned(buf.as_ptr() as *const UnicodeStringRaw);
+    let base = buf.as_ptr() as usize;
+    let cap = buf.len() * 8;
+    let n = us.length as usize / 2;
+    if us.buffer < base || us.buffer + us.length as usize > base + cap || n < prefix.len() {
+        return false;
+    }
+    let s = std::slice::from_raw_parts(us.buffer as *const u16, n);
+    for (c, b) in s.iter().zip(prefix) {
+        if *c > 0x7f || !(*c as u8).eq_ignore_ascii_case(b) {
+            return false;
+        }
+    }
+    n == prefix.len() || s[prefix.len()] == u16::from(b'\\')
+}
+
+/// Decode the queried name (main thread).
+fn decode_name(buf: &[u64]) -> Option<String> {
+    // SAFETY: the buffer is at least a UNICODE_STRING long.
+    let us: UnicodeStringRaw =
+        unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const UnicodeStringRaw) };
+    if us.length == 0 {
+        return Some(String::new());
+    }
+    let base = buf.as_ptr() as usize;
+    let cap = buf.len() * 8;
+    if us.buffer < base || us.buffer + us.length as usize > base + cap {
+        return None;
+    }
+    // SAFETY: the range lies inside `buf`, checked above.
+    let units =
+        unsafe { std::slice::from_raw_parts(us.buffer as *const u16, us.length as usize / 2) };
+    Some(String::from_utf16_lossy(units))
+}
+
+/// SAFETY: `s` is a socket handle duplicated into this process.
+unsafe fn socket_queries(s: usize, res: &mut JobResult) {
+    let mut len = res.local.len() as i32;
+    res.sock_ok = getsockname(s, res.local.as_mut_ptr() as *mut c_void, &mut len) == 0;
+    let mut plen = res.peer.len() as i32;
+    res.peer_ok = getpeername(s, res.peer.as_mut_ptr() as *mut c_void, &mut plen) == 0;
+    let mut ty = 0i32;
+    let mut tlen = 4i32;
+    if getsockopt(
+        s,
+        SOL_SOCKET,
+        SO_TYPE,
+        &mut ty as *mut i32 as *mut c_void,
+        &mut tlen,
+    ) == 0
+    {
+        res.so_type = ty;
+    }
+}
+
+/// SAFETY: runs on the worker thread; `job.handle` is a duplicated handle.
+unsafe fn handle_job(s: &Shared, job: Job, res: &mut JobResult) {
+    let h = job.handle as Handle;
+    res.ftype = GetFileType(h);
+    if job.flags & JOB_SOCKETS_ONLY != 0 && res.ftype != FILE_TYPE_PIPE {
+        return;
+    }
+    let name = &mut *s.name.get();
+    let mut ret = 0u32;
+    let st = sys::NtQueryObject(
+        h,
+        1,
+        name.as_mut_ptr() as *mut c_void,
+        (name.len() * 8) as u32,
+        &mut ret,
+    );
+    if st >= 0 {
+        res.name_ok = true;
+        res.afd = name_starts_with(name, AFD);
+    }
+    if res.afd {
+        socket_queries(job.handle, res);
+    }
+    if job.flags & JOB_META == 0 {
+        return;
+    }
+    let mut iosb = [0usize; 2];
+    if res.ftype == FILE_TYPE_DISK && !res.afd {
+        let mut std_info = FileStandardInfo::default();
+        if sys::NtQueryInformationFile(
+            h,
+            &mut iosb,
+            &mut std_info as *mut FileStandardInfo as *mut c_void,
+            std::mem::size_of::<FileStandardInfo>() as u32,
+            5,
+        ) >= 0
+        {
+            res.std_ok = true;
+            res.size = std_info.end_of_file.max(0) as u64;
+            res.nlink = std_info.links;
+            res.delete_pending = std_info.delete_pending != 0;
+            res.directory = std_info.directory != 0;
+        }
+        let mut index = 0i64;
+        if sys::NtQueryInformationFile(h, &mut iosb, &mut index as *mut i64 as *mut c_void, 8, 6)
+            >= 0
+        {
+            res.index_ok = true;
+            res.index = index as u64;
+        }
+        let mut vol = FsVolumeInfo {
+            creation: 0,
+            serial: 0,
+            label_len: 0,
+            supports_objects: 0,
+            label: [0; 34],
+        };
+        let st = NtQueryVolumeInformationFile(
+            h,
+            &mut iosb,
+            &mut vol as *mut FsVolumeInfo as *mut c_void,
+            std::mem::size_of::<FsVolumeInfo>() as u32,
+            1,
+        );
+        if st >= 0 || st == STATUS_BUFFER_OVERFLOW {
+            res.serial_ok = true;
+            res.serial = vol.serial;
+        }
+    }
+    let mut pos = 0i64;
+    if sys::NtQueryInformationFile(h, &mut iosb, &mut pos as *mut i64 as *mut c_void, 8, 14) >= 0 {
+        res.pos_ok = true;
+        res.pos = pos.max(0) as u64;
+    }
+}
+
+/// SAFETY: runs on the worker thread; the path buffer is NUL-terminated.
+unsafe fn stat_job(s: &Shared, res: &mut JobResult) {
+    let path = &*s.path.get();
+    let h = sys::CreateFileW(
+        path.as_ptr(),
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_ALL,
+        null_mut(),
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        null_mut(),
+    );
+    if invalid(h) {
+        return;
+    }
+    res.stat_ok = GetFileInformationByHandle(h, &mut res.stat) != 0;
+    sys::CloseHandle(h);
+}
+
+/// The worker loop: no allocation, no unwinding.
+unsafe extern "system" fn worker_main(param: *mut c_void) -> u32 {
+    let s = &*(param as *const Shared);
+    loop {
+        WaitForSingleObject(s.req, INFINITE);
+        let job = *s.job.get();
+        if job.kind == JOB_QUIT {
+            SetEvent(s.done);
+            return 0;
+        }
+        let res = &mut *s.res.get();
+        *res = std::mem::zeroed();
+        if job.kind == JOB_HANDLE {
+            handle_job(s, job, res);
+        } else if job.kind == JOB_STAT {
+            stat_job(s, res);
+        }
+        SetEvent(s.done);
+    }
+}
+
+struct WorkerInner {
+    shared: *mut Shared,
+    thread: Handle,
+}
+
+impl WorkerInner {
+    fn spawn() -> Option<WorkerInner> {
+        // SAFETY: plain Win32 object creation; failures are checked.
+        unsafe {
+            let req = CreateEventW(null_mut(), 0, 0, std::ptr::null());
+            let done = CreateEventW(null_mut(), 0, 0, std::ptr::null());
+            if invalid(req) || invalid(done) {
+                if !invalid(req) {
+                    sys::CloseHandle(req);
+                }
+                if !invalid(done) {
+                    sys::CloseHandle(done);
+                }
+                return None;
+            }
+            let shared = Box::into_raw(Box::new(Shared {
+                req,
+                done,
+                job: UnsafeCell::new(Job::default()),
+                res: UnsafeCell::new(std::mem::zeroed()),
+                name: UnsafeCell::new(vec![0u64; NAME_WORDS]),
+                path: UnsafeCell::new(Vec::with_capacity(PATH_CAP)),
+            }));
+            let thread = CreateThread(
+                null_mut(),
+                256 * 1024,
+                worker_main,
+                shared as *mut c_void,
+                STACK_SIZE_PARAM_IS_A_RESERVATION,
+                null_mut(),
+            );
+            if invalid(thread) {
+                drop(Box::from_raw(shared));
+                sys::CloseHandle(req);
+                sys::CloseHandle(done);
+                return None;
+            }
+            Some(WorkerInner { shared, thread })
+        }
+    }
+
+    /// The worker missed its deadline inside a kernel call: kill it and
+    /// leak everything it may still touch.
+    fn abandon(self) {
+        // SAFETY: the thread handle is ours; the shared block is leaked.
+        unsafe {
+            TerminateThread(self.thread, 1);
+            sys::CloseHandle(self.thread);
+        }
+    }
+
+    fn quit(self) {
+        // SAFETY: the worker is idle between jobs; it exits on JOB_QUIT,
+        // after which the shared block is no longer referenced.
+        unsafe {
+            *(*self.shared).job.get() = Job {
+                kind: JOB_QUIT,
+                ..Job::default()
+            };
+            SetEvent((*self.shared).req);
+            if WaitForSingleObject((*self.shared).done, 1000) != WAIT_OBJECT_0
+                || WaitForSingleObject(self.thread, 1000) != WAIT_OBJECT_0
+            {
+                self.abandon();
+                return;
+            }
+            sys::CloseHandle(self.thread);
+            sys::CloseHandle((*self.shared).req);
+            sys::CloseHandle((*self.shared).done);
+            drop(Box::from_raw(self.shared));
+        }
+    }
+}
+
+/// A query worker that survives a hung query.
+struct Worker {
+    inner: Option<WorkerInner>,
+}
+
+impl Worker {
+    fn new() -> Self {
+        Worker {
+            inner: WorkerInner::spawn(),
+        }
+    }
+
+    /// Run a job; None when no worker exists or the deadline passed.
+    fn run(&mut self, job: Job, timeout_ms: u32) -> Option<(JobResult, Option<String>)> {
+        if self.inner.is_none() {
+            self.inner = WorkerInner::spawn();
+        }
+        let shared = self.inner.as_ref()?.shared;
+        // SAFETY: the worker is idle (it finished or was replaced), so the
+        // job slot is ours to write until the request is signalled, and
+        // the result is the worker's until done is signalled.
+        unsafe {
+            *(*shared).job.get() = job;
+            SetEvent((*shared).req);
+            if WaitForSingleObject((*shared).done, timeout_ms.max(1)) != WAIT_OBJECT_0 {
+                if let Some(stuck) = self.inner.take() {
+                    stuck.abandon();
+                }
+                return None;
+            }
+            let res = *(*shared).res.get();
+            let name = if res.name_ok {
+                decode_name(&*(*shared).name.get())
+            } else {
+                None
+            };
+            Some((res, name))
+        }
+    }
+
+    /// stat(2) of a path; None when the deadline passed, Some(None) when
+    /// the path could not be opened.
+    fn stat(&mut self, path: &str, timeout_ms: u32) -> Option<Option<ByHandleFileInformation>> {
+        if self.inner.is_none() {
+            self.inner = WorkerInner::spawn();
+        }
+        let shared = self.inner.as_ref()?.shared;
+        // SAFETY: as in run(): the worker is idle while the path is set.
+        unsafe {
+            let buf = &mut *(*shared).path.get();
+            buf.clear();
+            buf.extend(path.encode_utf16().take(PATH_CAP - 1));
+            buf.push(0);
+        }
+        let job = Job {
+            kind: JOB_STAT,
+            ..Job::default()
+        };
+        let (res, _) = self.run(job, timeout_ms)?;
+        Some(res.stat_ok.then_some(res.stat))
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.take() {
+            inner.quit();
+        }
+    }
+}
+
+// ---- privileges -----------------------------------------------------------------
+
+/// SeDebugPrivilege for the duration of the command (it only exists in an
+/// elevated token); the previous state is restored on drop, so the host
+/// process keeps its token as it was.
+struct DebugPrivilege {
+    token: Handle,
+    previous: TokenPrivileges,
+}
+
+impl DebugPrivilege {
+    fn enable() -> Option<DebugPrivilege> {
+        const TOKEN_ADJUST_PRIVILEGES: u32 = 0x0020;
+        const TOKEN_QUERY: u32 = 0x0008;
+        const SE_PRIVILEGE_ENABLED: u32 = 0x2;
+        // SAFETY: plain token calls on this process; failures are checked.
+        unsafe {
+            let mut token: Handle = null_mut();
+            if OpenProcessToken(
+                sys::GetCurrentProcess(),
+                TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                &mut token,
+            ) == 0
+            {
+                return None;
+            }
+            let name = sys::wide("SeDebugPrivilege");
+            let mut luid = Luid::default();
+            if LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut luid) == 0 {
+                sys::CloseHandle(token);
+                return None;
+            }
+            let state = TokenPrivileges {
+                count: 1,
+                luid,
+                attributes: SE_PRIVILEGE_ENABLED,
+            };
+            let mut previous = TokenPrivileges::default();
+            let mut len = 0u32;
+            let ok = AdjustTokenPrivileges(
+                token,
+                0,
+                &state,
+                std::mem::size_of::<TokenPrivileges>() as u32,
+                &mut previous,
+                &mut len,
+            ) != 0;
+            // ERROR_NOT_ALL_ASSIGNED: the token does not hold it.
+            if !ok || sys::GetLastError() != 0 || previous.count == 0 {
+                sys::CloseHandle(token);
+                return None;
+            }
+            Some(DebugPrivilege { token, previous })
+        }
+    }
+}
+
+impl Drop for DebugPrivilege {
+    fn drop(&mut self) {
+        // SAFETY: restores the state AdjustTokenPrivileges reported.
+        unsafe {
+            AdjustTokenPrivileges(
+                self.token,
+                0,
+                &self.previous,
+                std::mem::size_of::<TokenPrivileges>() as u32,
+                null_mut(),
+                null_mut(),
+            );
+            sys::CloseHandle(self.token);
+        }
+    }
+}
+
+// ---- handles and network tables -----------------------------------------------
+
+struct HandleEntry {
+    object: usize,
+    pid: u32,
+    handle: usize,
+    access: u32,
+    type_index: u16,
+}
+
+/// SystemExtendedHandleInformation.
+fn handle_table() -> Vec<HandleEntry> {
+    let Some(buf) = sys::query_system(64, 1 << 22) else {
+        return Vec::new();
+    };
+    let word = std::mem::size_of::<usize>();
+    let Some(count) = read::<usize>(&buf, 0) else {
+        return Vec::new();
+    };
+    let size = std::mem::size_of::<HandleEntryRaw>();
+    let mut out = Vec::with_capacity(count.min(buf.len() / size));
+    for i in 0..count {
+        let Some(e) = read::<HandleEntryRaw>(&buf, 2 * word + i * size) else {
+            break;
+        };
+        out.push(HandleEntry {
+            object: e.object,
+            pid: e.pid as u32,
+            handle: e.handle,
+            access: e.access,
+            type_index: e.type_index,
+        });
+    }
+    out
+}
+
+/// r, w or u from a file object's granted access (FILE_READ_DATA,
+/// FILE_WRITE_DATA | FILE_APPEND_DATA).
+fn access_char(granted: u32) -> char {
+    match (granted & 0x1 != 0, granted & 0x6 != 0) {
+        (true, true) => 'u',
+        (true, false) => 'r',
+        (false, true) => 'w',
+        (false, false) => ' ',
+    }
+}
+
+struct NetRow {
+    pid: u32,
+    v6: bool,
+    tcp: bool,
+    laddr: IpAddr,
+    lport: u16,
+    raddr: IpAddr,
+    rport: u16,
+    state: Option<&'static str>,
+}
+
+/// MIB_TCP_STATE in the Linux lsof spelling.
+fn mib_state(s: u32) -> Option<&'static str> {
+    Some(match s {
+        1 | 12 => "CLOSE",
+        2 => "LISTEN",
+        3 => "SYN_SENT",
+        4 => "SYN_RECV",
+        5 => "ESTABLISHED",
+        6 => "FIN_WAIT1",
+        7 => "FIN_WAIT2",
+        8 => "CLOSE_WAIT",
+        9 => "CLOSING",
+        10 => "LAST_ACK",
+        11 => "TIME_WAIT",
+        _ => return None,
+    })
+}
+
+fn port_at(b: &[u8], off: usize) -> u16 {
+    match (b.get(off), b.get(off + 1)) {
+        (Some(&hi), Some(&lo)) => u16::from_be_bytes([hi, lo]),
+        _ => 0,
+    }
+}
+
+fn v4_at(b: &[u8], off: usize) -> IpAddr {
+    match b.get(off..off + 4) {
+        Some(a) => IpAddr::V4(Ipv4Addr::new(a[0], a[1], a[2], a[3])),
+        None => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+    }
+}
+
+fn v6_at(b: &[u8], off: usize) -> IpAddr {
+    let mut a = [0u8; 16];
+    if let Some(s) = b.get(off..off + 16) {
+        a.copy_from_slice(s);
+    }
+    IpAddr::V6(Ipv6Addr::from(a))
+}
+
+/// GetExtendedTcpTable(TCP_TABLE_OWNER_PID_ALL) /
+/// GetExtendedUdpTable(UDP_TABLE_OWNER_PID) for one family.
+fn ip_table(tcp: bool, af: u32) -> Option<Vec<u8>> {
+    let call = |buf: *mut c_void, size: &mut u32| unsafe {
+        if tcp {
+            GetExtendedTcpTable(buf, size, 0, af, 5, 0)
+        } else {
+            GetExtendedUdpTable(buf, size, 0, af, 1, 0)
+        }
+    };
+    let mut size = 0u32;
+    let mut rc = call(null_mut(), &mut size);
+    for _ in 0..4 {
+        if rc != ERROR_INSUFFICIENT_BUFFER {
+            break;
+        }
+        size = size.saturating_add(4096);
+        let mut buf = vec![0u8; size as usize];
+        rc = call(buf.as_mut_ptr() as *mut c_void, &mut size);
+        if rc == 0 {
+            return Some(buf);
+        }
+    }
+    None
+}
+
+fn net_rows() -> Vec<NetRow> {
+    let mut rows = Vec::new();
+    let tables: [(bool, u16, usize); 4] = [
+        (true, AF_INET, 24),
+        (true, AF_INET6, 56),
+        (false, AF_INET, 12),
+        (false, AF_INET6, 28),
+    ];
+    for (tcp, af, size) in tables {
+        let Some(buf) = ip_table(tcp, u32::from(af)) else {
+            continue;
+        };
+        let count = read::<u32>(&buf, 0).unwrap_or(0) as usize;
+        for i in 0..count {
+            let off = 4 + i * size;
+            let Some(b) = buf.get(off..off + size) else {
+                break;
+            };
+            let u32_at = |o: usize| read::<u32>(b, o).unwrap_or(0);
+            let row = match (tcp, af) {
+                (true, AF_INET) => NetRow {
+                    pid: u32_at(20),
+                    v6: false,
+                    tcp,
+                    laddr: v4_at(b, 4),
+                    lport: port_at(b, 8),
+                    raddr: v4_at(b, 12),
+                    rport: port_at(b, 16),
+                    state: mib_state(u32_at(0)),
+                },
+                (true, _) => NetRow {
+                    pid: u32_at(52),
+                    v6: true,
+                    tcp,
+                    laddr: v6_at(b, 0),
+                    lport: port_at(b, 20),
+                    raddr: v6_at(b, 24),
+                    rport: port_at(b, 44),
+                    state: mib_state(u32_at(48)),
+                },
+                (false, AF_INET) => NetRow {
+                    pid: u32_at(8),
+                    v6: false,
+                    tcp,
+                    laddr: v4_at(b, 0),
+                    lport: port_at(b, 4),
+                    raddr: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                    rport: 0,
+                    state: None,
+                },
+                (false, _) => NetRow {
+                    pid: u32_at(24),
+                    v6: true,
+                    tcp,
+                    laddr: v6_at(b, 0),
+                    lport: port_at(b, 20),
+                    raddr: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+                    rport: 0,
+                    state: None,
+                },
+            };
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+/// An IPv4-mapped IPv6 address compares as its IPv4 address.
+fn unmap(a: IpAddr) -> IpAddr {
+    match a {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(a),
+        v4 => v4,
+    }
+}
+
+/// The table row of a socket: same endpoints, the owner's row first.
+fn find_row(rows: &[NetRow], used: &[bool], pid: u32, i: &Inet) -> Option<usize> {
+    let la = unmap(i.laddr);
+    let ra = i.remote.map(|(a, p)| (unmap(a), p));
+    rows.iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            r.tcp == i.tcp
+                && unmap(r.laddr) == la
+                && r.lport == i.lport
+                && (!i.tcp
+                    || match ra {
+                        Some((a, p)) => unmap(r.raddr) == a && r.rport == p,
+                        None => r.rport == 0,
+                    })
+        })
+        .min_by_key(|(k, r)| (r.pid != pid, used[*k]))
+        .map(|(k, _)| k)
+}
+
+fn row_file(r: &NetRow) -> LFile {
+    let remote =
+        (r.tcp && !(r.raddr.is_unspecified() && r.rport == 0)).then_some((r.raddr, r.rport));
+    LFile {
+        fd: Fd::Unk,
+        ftype: if r.v6 { "IPv6" } else { "IPv4" }.to_string(),
+        inet: Some(Inet {
+            v6: r.v6,
+            tcp: r.tcp,
+            laddr: r.laddr,
+            lport: r.lport,
+            remote,
+            state: r.state,
+        }),
+        ..LFile::default()
+    }
+}
+
+/// An IPv4/IPv6 sockaddr.
+fn sockaddr_ip(b: &[u8; 128]) -> Option<(IpAddr, u16)> {
+    let port = port_at(b, 2);
+    match u16::from_le_bytes([b[0], b[1]]) {
+        AF_INET => Some((v4_at(b, 4), port)),
+        AF_INET6 => Some((v6_at(b, 8), port)),
+        _ => None,
+    }
+}
+
+// ---- names -----------------------------------------------------------------------
+
+/// `rest` of `nt` after a device prefix that ends at a separator or the
+/// end of the name (ASCII case-insensitive).
+fn after_device<'n>(nt: &'n str, dev: &str) -> Option<&'n str> {
+    let head = nt.get(..dev.len())?;
+    if !head.eq_ignore_ascii_case(dev) {
+        return None;
+    }
+    let rest = &nt[dev.len()..];
+    (rest.is_empty() || rest.starts_with('\\')).then_some(rest)
+}
+
+/// NT device prefix -> drive spelling, longest prefix first.
+struct DosMap(Vec<(String, String)>);
+
+impl DosMap {
+    fn new() -> Self {
+        let mut map = sys::dos_device_map();
+        map.sort_by_key(|(dev, _)| std::cmp::Reverse(dev.len()));
+        DosMap(map)
+    }
+
+    /// A Win32 spelling of an NT path, and whether it is on a network
+    /// share.
+    fn win32(&self, nt: &str) -> Option<(String, bool)> {
+        for redirector in [
+            r"\Device\Mup",
+            r"\Device\LanmanRedirector",
+            r"\Device\WebDavRedirector",
+        ] {
+            if let Some(rest) = after_device(nt, redirector) {
+                let parts: Vec<&str> = rest
+                    .split('\\')
+                    .filter(|c| !c.is_empty())
+                    .skip_while(|c| c.starts_with(';'))
+                    .collect();
+                return Some((format!(r"\\{}", parts.join("\\")), true));
+            }
+        }
+        for (dev, drive) in &self.0 {
+            if let Some(rest) = after_device(nt, dev) {
+                let rest = if rest.is_empty() { "\\" } else { rest };
+                return Some((format!("{drive}{rest}"), false));
+            }
+        }
+        None
+    }
+}
+
+/// The \\?\ spelling of a Win32 path.
+fn extended(path: &str) -> String {
+    if path.starts_with(r"\\?\") {
+        path.to_string()
+    } else if let Some(rest) = path.strip_prefix(r"\\") {
+        format!(r"\\?\UNC\{rest}")
+    } else {
+        format!(r"\\?\{path}")
+    }
+}
+
+/// `\\server\share` or `c:\`: what a hung stat writes off.
+fn stat_root(key: &str) -> String {
+    if let Some(rest) = key.strip_prefix(r"\\") {
+        let mut parts = rest.splitn(3, '\\');
+        let server = parts.next().unwrap_or("");
+        let share = parts.next().unwrap_or("");
+        format!(r"\\{server}\{share}")
+    } else {
+        key.chars().take(3).collect()
+    }
+}
+
+#[derive(Default)]
+struct StatCache {
+    map: HashMap<String, Option<ByHandleFileInformation>>,
+    dead: Vec<String>,
+}
+
+fn path_file(
+    fd: Fd,
+    name: String,
+    dir: bool,
+    network: bool,
+    info: Option<ByHandleFileInformation>,
+) -> LFile {
+    let mut f = LFile {
+        fd,
+        ftype: if dir { "DIR" } else { "REG" }.to_string(),
+        name,
+        network,
+        ..LFile::default()
+    };
+    if let Some(i) = info {
+        if i.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            f.ftype = "DIR".to_string();
+        }
+        f.dev = Some(i.volume_serial);
+        f.size = Some(u64::from(i.size_high) << 32 | u64::from(i.size_low));
+        f.inode = Some(u64::from(i.index_high) << 32 | u64::from(i.index_low));
+        f.nlink = Some(u64::from(i.links));
+    }
+    f
+}
+
+/// Image and data files mapped into a process (the Linux `mem` entries).
+#[cfg(target_pointer_width = "64")]
+fn mapped_files(pid: u32) -> Vec<String> {
+    let Some(p) = sys::Proc::open(pid, PROCESS_QUERY_INFORMATION | sys::PROCESS_VM_READ) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen_bases = HashSet::new();
+    let mut seen_names = HashSet::new();
+    let mut name = vec![0u16; 1024];
+    let mut addr = 0usize;
+    loop {
+        // SAFETY: an all-zero MEMORY_BASIC_INFORMATION is valid.
+        let mut mbi: MemoryBasicInformation = unsafe { std::mem::zeroed() };
+        let got = unsafe {
+            VirtualQueryEx(
+                p.raw(),
+                addr as *const c_void,
+                &mut mbi,
+                std::mem::size_of::<MemoryBasicInformation>(),
+            )
+        };
+        if got == 0 {
+            break;
+        }
+        const MEM_FREE: u32 = 0x10000;
+        const MEM_IMAGE: u32 = 0x100_0000;
+        const MEM_MAPPED: u32 = 0x40000;
+        if mbi.state != MEM_FREE
+            && (mbi.kind == MEM_IMAGE || mbi.kind == MEM_MAPPED)
+            && seen_bases.insert(mbi.alloc_base)
+        {
+            let n = unsafe {
+                K32GetMappedFileNameW(
+                    p.raw(),
+                    mbi.base as *const c_void,
+                    name.as_mut_ptr(),
+                    name.len() as u32,
+                )
+            } as usize;
+            if n > 0 && n < name.len() {
+                let nt = String::from_utf16_lossy(&name[..n]);
+                if seen_names.insert(nt.clone()) {
+                    out.push(nt);
+                }
+            }
+        }
+        match mbi.base.checked_add(mbi.region_size) {
+            Some(next) if next > addr => addr = next,
+            _ => break,
+        }
+    }
+    out
+}
+
+#[cfg(not(target_pointer_width = "64"))]
+fn mapped_files(_pid: u32) -> Vec<String> {
+    Vec::new()
+}
+
+// ---- the collector --------------------------------------------------------------
+
+/// The live system.
+pub struct Live<'a> {
+    ctx: &'a Ctx<'a>,
+    hosts: RefCell<HashMap<IpAddr, Option<String>>>,
+    services: RefCell<HashMap<(u16, bool), Option<String>>>,
+    _debug: Option<DebugPrivilege>,
+    wsa: bool,
+}
+
+impl<'a> Live<'a> {
+    pub fn new(ctx: &'a Ctx<'a>) -> Self {
+        let mut data = [0u8; 512];
+        // SAFETY: WSADATA fits the buffer; balanced by WSACleanup in drop.
+        let wsa = unsafe { WSAStartup(0x0202, data.as_mut_ptr() as *mut c_void) } == 0;
+        Live {
+            ctx,
+            hosts: RefCell::new(HashMap::new()),
+            services: RefCell::new(HashMap::new()),
+            _debug: DebugPrivilege::enable(),
+            wsa,
+        }
+    }
+
+    fn stat_path(
+        &self,
+        w: &mut Worker,
+        path: &str,
+        g: &Gather,
+        cache: &mut StatCache,
+    ) -> Option<ByHandleFileInformation> {
+        if g.avoid_stat {
+            return None;
+        }
+        let key = path_key(path);
+        if g.exempt
+            .iter()
+            .chain(&cache.dead)
+            .any(|e| key.starts_with(e.as_str()))
+        {
+            return None;
+        }
+        if let Some(v) = cache.map.get(&key) {
+            return *v;
+        }
+        match w.stat(&extended(path), g.stat_timeout_ms) {
+            Some(info) => {
+                cache.map.insert(key, info);
+                info
+            }
+            None => {
+                cache.dead.push(stat_root(&key));
+                None
+            }
+        }
+    }
+
+    /// One handle of a process, as lsof shows it.
+    #[allow(clippy::too_many_arguments)]
+    fn handle_file(
+        &self,
+        e: &HandleEntry,
+        res: &JobResult,
+        name: Option<String>,
+        dos: &DosMap,
+        rows: &[NetRow],
+        used: &mut [bool],
+        pid: u32,
+    ) -> LFile {
+        let mut f = LFile {
+            fd: Fd::Num(e.handle as u32),
+            access: access_char(e.access),
+            offset: res.pos_ok.then_some(res.pos),
+            ..LFile::default()
+        };
+        let kaddr = (e.object != 0).then(|| format!("0x{:08x}", e.object));
+        let disk = |f: &mut LFile, name: String, network: bool| {
+            f.ftype = if res.std_ok && res.directory {
+                "DIR"
+            } else {
+                "REG"
+            }
+            .to_string();
+            f.name = name;
+            f.network = network;
+            if res.std_ok {
+                f.size = Some(res.size);
+                f.nlink = Some(u64::from(res.nlink));
+                if res.delete_pending {
+                    f.name.push_str(" (deleted)");
+                }
+            }
+            if res.index_ok {
+                f.inode = Some(res.index);
+            }
+            if res.serial_ok {
+                f.dev = Some(res.serial);
+            }
+        };
+        match name {
+            Some(_) if res.afd => {
+                f.dev_ch = kaddr;
+                self.socket_file(&mut f, res, rows, used, pid);
+            }
+            Some(n) => {
+                if let Some(rest) = after_device(&n, r"\Device\NamedPipe") {
+                    f.ftype = "FIFO".to_string();
+                    f.name = format!(r"\\.\pipe{}", if rest.is_empty() { "\\" } else { rest });
+                    f.dev_ch = kaddr;
+                } else if let Some(rest) = after_device(&n, r"\Device\Mailslot") {
+                    f.ftype = "FIFO".to_string();
+                    f.name = format!(r"\\.\mailslot{}", if rest.is_empty() { "\\" } else { rest });
+                    f.dev_ch = kaddr;
+                } else if let Some((path, network)) = dos.win32(&n) {
+                    disk(&mut f, path, network);
+                } else if res.ftype == FILE_TYPE_DISK {
+                    disk(&mut f, n, false);
+                } else {
+                    f.ftype = "CHR".to_string();
+                    f.name = n;
+                    f.dev_ch = kaddr;
+                }
+            }
+            None => {
+                match res.ftype {
+                    FILE_TYPE_DISK => disk(&mut f, String::new(), false),
+                    FILE_TYPE_CHAR => f.ftype = "CHR".to_string(),
+                    FILE_TYPE_PIPE => f.ftype = "FIFO".to_string(),
+                    _ => f.ftype = "unknown".to_string(),
+                }
+                if res.ftype != FILE_TYPE_DISK {
+                    f.dev_ch = kaddr;
+                }
+            }
+        }
+        f
+    }
+
+    fn socket_file(
+        &self,
+        f: &mut LFile,
+        res: &JobResult,
+        rows: &[NetRow],
+        used: &mut [bool],
+        pid: u32,
+    ) {
+        f.ftype = "sock".to_string();
+        if !res.sock_ok {
+            return;
+        }
+        match u16::from_le_bytes([res.local[0], res.local[1]]) {
+            AF_INET | AF_INET6 => {
+                let tcp = match res.so_type {
+                    1 => true,
+                    2 => false,
+                    _ => return,
+                };
+                let Some((laddr, lport)) = sockaddr_ip(&res.local) else {
+                    return;
+                };
+                let remote = if res.peer_ok {
+                    sockaddr_ip(&res.peer)
+                } else {
+                    None
+                };
+                let mut inet = Inet {
+                    v6: u16::from_le_bytes([res.local[0], res.local[1]]) == AF_INET6,
+                    tcp,
+                    laddr,
+                    lport,
+                    remote,
+                    state: None,
+                };
+                if let Some(k) = find_row(rows, used, pid, &inet) {
+                    used[k] = true;
+                    inet.state = rows[k].state;
+                }
+                f.ftype = if inet.v6 { "IPv6" } else { "IPv4" }.to_string();
+                f.inet = Some(inet);
+            }
+            AF_UNIX => {
+                let path_bytes = &res.local[2..];
+                let end = path_bytes
+                    .iter()
+                    .position(|&b| b == 0)
+                    .unwrap_or(path_bytes.len());
+                let path = String::from_utf8_lossy(&path_bytes[..end]).into_owned();
+                let ty = match res.so_type {
+                    1 => Some("STREAM"),
+                    2 => Some("DGRAM"),
+                    3 => Some("RAW"),
+                    5 => Some("SEQPACKET"),
+                    _ => None,
+                };
+                f.ftype = "unix".to_string();
+                f.unix = true;
+                f.name = match (path.is_empty(), ty) {
+                    (true, Some(t)) => format!("type={t}"),
+                    (false, Some(t)) => format!("{path} type={t}"),
+                    (_, None) => path,
+                };
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Drop for Live<'_> {
+    fn drop(&mut self) {
+        if self.wsa {
+            // SAFETY: balances the WSAStartup in new().
+            unsafe { WSACleanup() };
+        }
+    }
+}
+
+impl Collector for Live<'_> {
+    fn gather(&self, g: &Gather, want: &dyn Fn(&LProc) -> bool) -> Vec<LProc> {
+        let Some(snap) = sys::snapshot() else {
+            return Vec::new();
+        };
+        let mut accounts = NameCache::default();
+        let mut wanted = Vec::new();
+        for s in snap.iter().filter(|s| s.pid != 0) {
+            let proc_q = sys::Proc::open(
+                s.pid,
+                sys::PROCESS_QUERY_LIMITED_INFORMATION | sys::PROCESS_VM_READ,
+            )
+            .or_else(|| sys::Proc::open(s.pid, sys::PROCESS_QUERY_LIMITED_INFORMATION));
+            let mut lp = LProc {
+                pid: s.pid,
+                ppid: s.ppid,
+                pgid: s.pid,
+                uid: UNKNOWN_UID,
+                login: None,
+                cmd: crate::ps::model::comm_of_image(&s.image),
+                files: Vec::new(),
+            };
+            let mut params = None;
+            if let Some(p) = &proc_q {
+                if let Some(acc) = sys::token_user(p, &mut accounts) {
+                    lp.uid = acc.id;
+                    lp.login = (!acc.name.is_empty()).then_some(acc.name);
+                }
+                params = sys::process_parameters(p, false);
+                if let Some(pg) = params
+                    .as_ref()
+                    .map(|pp| pp.process_group)
+                    .filter(|&g| g != 0)
+                {
+                    lp.pgid = pg;
+                }
+            }
+            if want(&lp) {
+                wanted.push((lp, proc_q, params));
+            }
+        }
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+
+        // The File object type index: the one of a handle we own.
+        let nul = sys::wide("NUL");
+        // SAFETY: opening the null device; closed below.
+        let probe = unsafe {
+            sys::CreateFileW(
+                nul.as_ptr(),
+                0,
+                FILE_SHARE_ALL,
+                null_mut(),
+                OPEN_EXISTING,
+                0,
+                null_mut(),
+            )
+        };
+        let table = handle_table();
+        let me = sys::current_pid();
+        let file_type = (!invalid(probe))
+            .then(|| {
+                table
+                    .iter()
+                    .find(|e| e.pid == me && e.handle == probe as usize)
+                    .map(|e| e.type_index)
+            })
+            .flatten();
+        if !invalid(probe) {
+            // SAFETY: the probe handle is ours.
+            unsafe { sys::CloseHandle(probe) };
+        }
+        let mut by_pid: HashMap<u32, Vec<&HandleEntry>> = HashMap::new();
+        if let Some(ft) = file_type {
+            for e in table.iter().filter(|e| e.type_index == ft) {
+                if e.pid == me && e.handle == probe as usize {
+                    continue;
+                }
+                by_pid.entry(e.pid).or_default().push(e);
+            }
+        }
+        let rows = net_rows();
+        let mut used = vec![false; rows.len()];
+        let dos = DosMap::new();
+        let mut worker = Worker::new();
+        let mut stats = StatCache::default();
+        let mut flags = 0;
+        if g.sockets_only {
+            flags |= JOB_SOCKETS_ONLY;
+        }
+        if !g.avoid_stat {
+            flags |= JOB_META;
+        }
+        // SAFETY: a pseudo handle; never closed.
+        let current = unsafe { sys::GetCurrentProcess() };
+
+        let mut out = Vec::with_capacity(wanted.len());
+        for (mut lp, proc_q, params) in wanted {
+            let mut files = Vec::new();
+            if !g.sockets_only {
+                if let Some(cwd) = params.as_ref().map(|pp| pp.current_directory.as_str()) {
+                    if !cwd.is_empty() {
+                        let mut path = cwd.to_string();
+                        while path.len() > 3 && path.ends_with('\\') {
+                            path.pop();
+                        }
+                        let info = self.stat_path(&mut worker, &path, g, &mut stats);
+                        let network = path.starts_with(r"\\");
+                        files.push(path_file(Fd::Cwd, path, true, network, info));
+                    }
+                }
+                let image = proc_q.as_ref().and_then(sys::image_path);
+                if let Some(img) = &image {
+                    let info = self.stat_path(&mut worker, img, g, &mut stats);
+                    files.push(path_file(
+                        Fd::Txt,
+                        img.clone(),
+                        false,
+                        img.starts_with(r"\\"),
+                        info,
+                    ));
+                }
+                let image_key = image.as_deref().map(path_key);
+                for nt in mapped_files(lp.pid) {
+                    let Some((path, network)) = dos.win32(&nt) else {
+                        continue;
+                    };
+                    if image_key.as_deref() == Some(path_key(&path).as_str()) {
+                        continue;
+                    }
+                    let info = self.stat_path(&mut worker, &path, g, &mut stats);
+                    files.push(path_file(Fd::Mem, path, false, network, info));
+                }
+            }
+            let entries = by_pid.get(&lp.pid).map(Vec::as_slice).unwrap_or(&[]);
+            let source = if entries.is_empty() {
+                None
+            } else {
+                sys::Proc::open(lp.pid, sys::PROCESS_DUP_HANDLE)
+            };
+            if let Some(src) = &source {
+                for e in entries {
+                    let mut dup: Handle = null_mut();
+                    // SAFETY: duplicating a handle value of the source
+                    // process into ours; failures are skipped.
+                    let ok = unsafe {
+                        sys::DuplicateHandle(
+                            src.raw(),
+                            e.handle as Handle,
+                            current,
+                            &mut dup,
+                            0,
+                            0,
+                            DUPLICATE_SAME_ACCESS,
+                        )
+                    } != 0;
+                    if !ok {
+                        continue;
+                    }
+                    let job = Job {
+                        kind: JOB_HANDLE,
+                        handle: dup as usize,
+                        flags,
+                    };
+                    let result = worker.run(job, g.name_timeout_ms);
+                    // SAFETY: the duplicate is ours.
+                    unsafe { sys::CloseHandle(dup) };
+                    let file = match result {
+                        Some((res, name)) => {
+                            if g.sockets_only && !res.afd {
+                                continue;
+                            }
+                            self.handle_file(e, &res, name, &dos, &rows, &mut used, lp.pid)
+                        }
+                        None if g.sockets_only => continue,
+                        None => {
+                            // the query hung: the type is all that is known
+                            let mut res: JobResult = unsafe { std::mem::zeroed() };
+                            res.ftype = u32::MAX;
+                            self.handle_file(e, &res, None, &dos, &rows, &mut used, lp.pid)
+                        }
+                    };
+                    files.push(file);
+                }
+            }
+            // Endpoints of this process no handle accounted for.
+            for (k, r) in rows.iter().enumerate() {
+                if r.pid == lp.pid && !used[k] {
+                    used[k] = true;
+                    files.push(row_file(r));
+                }
+            }
+            lp.files = files;
+            out.push(lp);
+        }
+        out
+    }
+
+    fn host_name(&self, ip: &IpAddr) -> Option<String> {
+        if let Some(v) = self.hosts.borrow().get(ip) {
+            return v.clone();
+        }
+        let mut sa = [0u8; 28];
+        let len = match ip {
+            IpAddr::V4(v4) => {
+                sa[..2].copy_from_slice(&AF_INET.to_le_bytes());
+                sa[4..8].copy_from_slice(&v4.octets());
+                16
+            }
+            IpAddr::V6(v6) => {
+                sa[..2].copy_from_slice(&AF_INET6.to_le_bytes());
+                sa[8..24].copy_from_slice(&v6.octets());
+                28
+            }
+        };
+        let mut host = vec![0u16; 1025];
+        // SAFETY: the sockaddr and the output buffer are sized above.
+        let rc = unsafe {
+            GetNameInfoW(
+                sa.as_ptr() as *const c_void,
+                len,
+                host.as_mut_ptr(),
+                host.len() as u32,
+                null_mut(),
+                0,
+                NI_NAMEREQD,
+            )
+        };
+        let name = (rc == 0)
+            .then(|| sys::from_wide(&host))
+            .filter(|n| !n.is_empty());
+        self.hosts.borrow_mut().insert(*ip, name.clone());
+        name
+    }
+
+    fn service_name(&self, port: u16, tcp: bool) -> Option<String> {
+        if let Some(v) = self.services.borrow().get(&(port, tcp)) {
+            return v.clone();
+        }
+        let proto: &[u8] = if tcp { b"tcp\0" } else { b"udp\0" };
+        // SAFETY: getservbyport returns a per-thread entry or null; the
+        // name is copied out at once.
+        let name = unsafe {
+            let se = getservbyport(i32::from(port.to_be() as i16), proto.as_ptr());
+            if se.is_null() || (*se).name.is_null() {
+                None
+            } else {
+                Some(
+                    std::ffi::CStr::from_ptr((*se).name as *const std::ffi::c_char)
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            }
+        };
+        self.services.borrow_mut().insert((port, tcp), name.clone());
+        name
+    }
+
+    fn service_port(&self, name: &str, proto: &str) -> Option<u16> {
+        let name = std::ffi::CString::new(name).ok()?;
+        let proto = std::ffi::CString::new(proto).ok()?;
+        // SAFETY: NUL-terminated inputs; the entry is read at once.
+        unsafe {
+            let se = getservbyname(name.as_ptr() as *const u8, proto.as_ptr() as *const u8);
+            if se.is_null() {
+                None
+            } else {
+                Some(u16::from_be((*se).port as u16))
+            }
+        }
+    }
+
+    fn host_addrs(&self, name: &str) -> Vec<IpAddr> {
+        let mut out: Vec<IpAddr> = Vec::new();
+        if let Ok(addrs) = (name, 0u16).to_socket_addrs() {
+            for a in addrs {
+                if !out.contains(&a.ip()) {
+                    out.push(a.ip());
+                }
+            }
+        }
+        out
+    }
+
+    fn user_id(&self, login: &str) -> Option<u32> {
+        crate::winsys::imp::account_id_from_name(login).and_then(|id| id.parse().ok())
+    }
+
+    fn path_info(&self, path: &str, follow: bool) -> Result<PathInfo, String> {
+        let api = crate::fs_win::api_path(self.ctx, path);
+        if api.is_empty() {
+            return Err(ENOENT.to_string());
+        }
+        let w = sys::wide(&api);
+        // SAFETY: NUL-terminated path.
+        let attrs = unsafe { GetFileAttributesW(w.as_ptr()) };
+        if attrs == INVALID_FILE_ATTRIBUTES {
+            let e = unsafe { sys::GetLastError() };
+            return Err(crate::fs_win::win32_reason(e).to_string());
+        }
+        let reparse = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        let mut info = PathInfo {
+            key: path_key(&api),
+            is_dir: attrs & FILE_ATTRIBUTE_DIRECTORY != 0,
+            is_link: reparse && !follow,
+            ..PathInfo::default()
+        };
+        let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
+        if reparse && !follow {
+            flags |= FILE_FLAG_OPEN_REPARSE_POINT;
+        }
+        // SAFETY: attribute-only open, closed below.
+        let h = unsafe {
+            sys::CreateFileW(
+                w.as_ptr(),
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_ALL,
+                null_mut(),
+                OPEN_EXISTING,
+                flags,
+                null_mut(),
+            )
+        };
+        if !invalid(h) {
+            let mut bh = ByHandleFileInformation::default();
+            // SAFETY: valid handle and output struct.
+            if unsafe { GetFileInformationByHandle(h, &mut bh) } != 0 {
+                info.dev = Some(bh.volume_serial);
+                info.inode = Some(u64::from(bh.index_high) << 32 | u64::from(bh.index_low));
+                if follow {
+                    info.is_dir = bh.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+                }
+            }
+            unsafe { sys::CloseHandle(h) };
+        }
+        let mut root = vec![0u16; 1024];
+        // SAFETY: the output buffer length is passed.
+        if unsafe { GetVolumePathNameW(w.as_ptr(), root.as_mut_ptr(), root.len() as u32) } != 0 {
+            info.is_mount = path_key(&sys::from_wide(&root)) == info.key;
+        }
+        Ok(info)
+    }
+
+    fn read_dir(&self, path: &str) -> Result<Vec<String>, String> {
+        let api = crate::fs_win::api_path(self.ctx, path);
+        match std::fs::read_dir(&api) {
+            Ok(entries) => Ok(entries
+                .filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()),
+            Err(e) => Err(match e.raw_os_error() {
+                Some(code) => crate::fs_win::win32_reason(code as u32).to_string(),
+                None => ENOENT.to_string(),
+            }),
+        }
+    }
+
+    fn sleep(&self, secs: u64) {
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+    }
+
+    fn now(&self) -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    }
+}

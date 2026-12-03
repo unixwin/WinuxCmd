@@ -107,6 +107,7 @@ pub mod users;
 pub mod vmstat;
 pub mod who;
 pub mod whoami;
+pub mod winproc;
 pub mod winsys;
 pub mod xargs;
 

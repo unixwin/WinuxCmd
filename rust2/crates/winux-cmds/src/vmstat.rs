@@ -1,1199 +1,1203 @@
-//! `vmstat` — report virtual memory statistics (procps 4.0.4 formats, #1488).
+//! `vmstat` - procps-ng 4.0.4 semantics on Windows counters (#1488,
+//! WinuxCmd #1962).
 //!
-//! `std`-only + Win32 FFI on Windows, explicit `Io`/`Ctx`, zero globals.
+//! Output formats, option parsing (getopt_long with GNU abbreviations and
+//! diagnostics), the usage text and `vmstat from procps-ng 4.0.4` follow
+//! src/vmstat.c. The Linux counters map onto Windows sources as follows:
+//!
+//! | vmstat              | Windows source                                     |
+//! |---------------------|----------------------------------------------------|
+//! | r / b               | threads runnable / in paging waits (process table) |
+//! | swpd, swap totals   | commit limit/available (the model `free` uses)     |
+//! | free                | available physical memory minus the standby list   |
+//! | buff                | system file-cache working set                      |
+//! | cache, inact        | standby list (system cache minus file-cache WS)    |
+//! | active              | physical memory in use (total - available)         |
+//! | si / so             | hard-fault page reads / modified pages written to  |
+//! |                     | paging files (SystemPerformanceInformation)        |
+//! | bi / bo             | KiB read/written by the physical disks             |
+//! | in, cs              | per-CPU interrupt counts, kernel context switches  |
+//! | us/sy/id, IRQ, soft | GetSystemTimes + per-CPU interrupt/DPC time        |
+//! | forks               | the kernel's process-creation sequence number      |
+//! | boot time           | SystemTimeOfDayInformation.BootTime                |
+//! | -d/-D/-p            | IOCTL_DISK_PERFORMANCE on \\.\PhysicalDriveN and   |
+//! |                     | volumes; disks named sda, sdb... as Cygwin does    |
+//! | -m                  | kernel pool-tag allocator statistics               |
+//!
+//! Windows has no iowait, steal or guest time: wa/st/gu are honest zeros.
+//!
+//! `std`-only + Win32 FFI (winproc.rs) on Windows, explicit `Io`/`Ctx`,
+//! zero globals.
 
 use std::ffi::OsString;
-use std::io::Write;
-use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::argopt::{self, OptSpec};
-use crate::gnuhelp;
-use winux_core::{CmdResult, Ctx, Io};
+use crate::argopt;
+use crate::date::{effective_zone, strftime, DateTime, TimeZone};
+use winux_core::{i18n, tr, CmdResult, Ctx, Io};
 
-const OPTS: &[OptSpec] = &[
-    OptSpec { short: Some('a'), long: "active", takes_value: false },
-    OptSpec { short: Some('d'), long: "disk", takes_value: false },
-    OptSpec { short: Some('D'), long: "disk-sum", takes_value: false },
-    OptSpec { short: Some('f'), long: "forks", takes_value: false },
-    OptSpec { short: Some('m'), long: "slabs", takes_value: false },
-    OptSpec { short: Some('n'), long: "one-header", takes_value: false },
-    OptSpec { short: Some('p'), long: "partition", takes_value: true },
-    OptSpec { short: Some('s'), long: "stats", takes_value: false },
-    OptSpec { short: Some('S'), long: "unit", takes_value: true },
-    OptSpec { short: Some('t'), long: "timestamp", takes_value: false },
-    OptSpec { short: Some('w'), long: "wide", takes_value: false },
-    OptSpec { short: Some('y'), long: "no-first", takes_value: false },
-    OptSpec { short: Some('V'), long: "version", takes_value: false },
-];
+/// One counter sample (the /proc/stat, /proc/vmstat and /proc/meminfo
+/// fields vmstat reads). Memory in KiB, CPU in 100 Hz ticks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sample {
+    pub procs_running: u64,
+    pub procs_blocked: u64,
+    pub mem_total: u64,
+    pub mem_used: u64,
+    pub mem_free: u64,
+    pub mem_buffers: u64,
+    pub mem_cached: u64,
+    pub mem_active: u64,
+    pub mem_inactive: u64,
+    pub swap_total: u64,
+    pub swap_used: u64,
+    pub swap_free: u64,
+    /// Pages swapped in/out (pswpin/pswpout).
+    pub pswpin: u64,
+    pub pswpout: u64,
+    /// KiB read/written from block devices (pgpgin/pgpgout).
+    pub pgpgin: u64,
+    pub pgpgout: u64,
+    pub interrupts: u64,
+    pub ctx_switches: u64,
+    pub cpu_user: u64,
+    pub cpu_system: u64,
+    pub cpu_idle: u64,
+    pub cpu_irq: u64,
+    pub cpu_softirq: u64,
+    /// Seconds since the epoch.
+    pub boot_time: u64,
+    pub uptime: f64,
+    pub page_kib: u64,
+}
 
-const VMSTAT_HELP: &str = "\
-Usage: vmstat [OPTION]... [delay [count]]
+/// One disk row (diskstats fields), times in ms.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiskRow {
+    pub name: String,
+    pub reads: u64,
+    pub read_sectors: u64,
+    pub read_ms: u64,
+    pub writes: u64,
+    pub write_sectors: u64,
+    pub write_ms: u64,
+    pub in_progress: u64,
+    /// Time the device was busy (diskstats io_ticks).
+    pub io_ms: u64,
+    /// Sum of request times (diskstats weighted io_ticks).
+    pub weighted_ms: u64,
+}
 
-Report virtual memory statistics.
+/// One slab-cache row (Cache Num Total Size Pages).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SlabRow {
+    pub name: String,
+    pub active: u64,
+    pub total: u64,
+    pub size: u64,
+    pub pages: u64,
+}
 
-  -a, --active          show active and inactive memory
-  -d, --disk            display disk statistics
-  -D, --disk-sum        display disk summary
-  -f, --forks           display the number of forks since boot
-  -m, --slabs           display slabinfo
-  -n, --one-header      do not redisplay the header
-  -p, --partition=DEV   display partition statistics
-  -s, --stats           display event counter statistics
-  -S, --unit=UNIT       define display unit (b, k, K, m or M)
-  -t, --timestamp       show timestamp
-  -w, --wide            use wide output
-  -y, --no-first        skips first line of output
-  -V, --version         output version information and exit
-      --help            display this help and exit
+/// Where the counters come from (the live system, or a test double).
+pub trait Source {
+    fn sample(&self) -> Sample;
+    fn disks(&self) -> Vec<DiskRow>;
+    fn partition_count(&self) -> u64;
+    /// Partition/disk counters by name (`sda1`, `sda`, `C:`).
+    fn partition(&self, name: &str) -> Option<DiskRow>;
+    fn slabs(&self) -> Option<Vec<SlabRow>>;
+    fn forks(&self) -> u64;
+    fn sleep(&self, secs: u64);
+    /// Seconds since the epoch, for the -t timestamps.
+    fn now(&self) -> i64;
+}
+
+const STAT_VMSTAT: u32 = 0;
+const STAT_DISK: u32 = 0x01;
+const STAT_SUM: u32 = 0x02;
+const STAT_SLAB: u32 = 0x04;
+const STAT_PARTITION: u32 = 0x08;
+const STAT_DISKSUM: u32 = 0x10;
+
+struct Opts {
+    stat_mode: u32,
+    a_option: bool,
+    w_option: bool,
+    y_option: bool,
+    t_option: bool,
+    moreheaders: bool,
+    partition: String,
+    data_unit: f64,
+    unit_char: char,
+    sleep_time: u64,
+    infinite: bool,
+    num_updates: u64,
+    height: u64,
+}
+
+const USAGE: &str = "
+Usage:
+ vmstat [options] [delay [count]]
+
+Options:
+ -a, --active           active/inactive memory
+ -f, --forks            number of forks since boot
+ -m, --slabs            slabinfo
+ -n, --one-header       do not redisplay header
+ -s, --stats            event counter statistics
+ -d, --disk             disk statistics
+ -D, --disk-sum         summarize disk statistics
+ -p, --partition <dev>  partition specific statistics
+ -S, --unit <char>      define display unit
+ -w, --wide             wide output
+ -t, --timestamp        show timestamp
+ -y, --no-first         skips first line of output
+
+ -h, --help     display this help and exit
+ -V, --version  output version information and exit
+
+For more details see vmstat(8).
 ";
 
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum Mode {
-    Report,
-    Stats,
-    Disk,
-    DiskSum,
-    Partition,
-    Slabs,
-}
+const VERSION: &str = "vmstat from procps-ng 4.0.4\n";
 
-struct Config {
-    mode: Mode,
-    active: bool,
-    wide: bool,
-    one_header: bool,
-    timestamp: bool,
-    no_first: bool,
-    partition: String,
-    data_unit: u64,
-    unit_char: char,
-    delay: u64,
-    infinite: bool,
-    num_updates: i64,
-}
-
-#[derive(Clone, Default)]
-struct Sample {
-    mem_used_swap_kib: u64,
-    mem_free_kib: u64,
-    mem_buffer_kib: u64,
-    mem_cache_kib: u64,
-    mem_active_kib: u64,
-    mem_inactive_kib: u64,
-    swap_total_kib: u64,
-    swap_used_kib: u64,
-    swap_free_kib: u64,
-    phys_total_kib: u64,
-    phys_used_kib: u64,
-    pswpin_pages: u64,
-    pswpout_pages: u64,
-    pgpgin_kib: u64,
-    pgpgout_kib: u64,
-    interrupts: u64,
-    ctx_switches: u64,
-    cpu_user: u64,
-    cpu_sys: u64,
-    cpu_idle: u64,
-    procs_running: u64,
-    procs_blocked: u64,
-    process_count: u64,
-    uptime_seconds: u64,
-}
-
-#[derive(Clone, Default)]
-struct DiskStats {
-    index: i32,
-    reads: u64,
-    read_sectors: u64,
-    read_ms: u64,
-    writes: u64,
-    write_sectors: u64,
-    write_ms: u64,
-    queue_depth: u64,
-}
-
-#[cfg(windows)]
-mod win32 {
-    use super::*;
-    use std::ffi::{c_void, OsStr};
-    use std::os::windows::ffi::OsStrExt;
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct FileTime {
-        low: u32,
-        high: u32,
-    }
-
-    #[repr(C)]
-    struct MemoryStatusEx {
-        dw_length: u32,
-        dw_memory_load: u32,
-        ull_total_phys: u64,
-        ull_avail_phys: u64,
-        ull_total_page_file: u64,
-        ull_avail_page_file: u64,
-        ull_total_virtual: u64,
-        ull_avail_virtual: u64,
-        ull_avail_extended_virtual: u64,
-    }
-
-    #[repr(C)]
-    struct FileCacheInfo {
-        current_size: usize,
-        peak_size: usize,
-        page_fault_count: u32,
-        minimum_working_set: usize,
-        maximum_working_set: usize,
-        current_size_including_transition: usize,
-        peak_size_including_transition: usize,
-        transition_reallocation_count: u32,
-        flags: u32,
-    }
-
-    #[repr(C)]
-    struct PerformanceHead {
-        idle_process_time: i64,
-        io_read_transfer_count: i64,
-        io_write_transfer_count: i64,
-        io_other_transfer_count: i64,
-    }
-
-    #[repr(C)]
-    struct ProcessorPerformanceInfo {
-        idle_time: i64,
-        kernel_time: i64,
-        user_time: i64,
-        dpc_time: i64,
-        interrupt_time: i64,
-        interrupt_count: u32,
-        reserved: u32,
-    }
-
-    #[repr(C)]
-    struct VmThreadEntry {
-        kernel_time: i64,
-        user_time: i64,
-        create_time: i64,
-        wait_time: u32,
-        reserved0: u32,
-        start_address: *const c_void,
-        unique_process: *const c_void,
-        unique_thread: *const c_void,
-        priority: i32,
-        base_priority: i32,
-        context_switches: u32,
-        thread_state: u32,
-        wait_reason: u32,
-        reserved1: u32,
-    }
-
-    #[repr(C)]
-    struct DiskPerformance {
-        bytes_read: i64,
-        bytes_written: i64,
-        read_time: i64,
-        write_time: i64,
-        idle_time: i64,
-        read_count: u32,
-        write_count: u32,
-        queue_depth: u32,
-        split_count: u32,
-        query_time: i64,
-        storage_device_number: u32,
-        storage_manager_name: [u16; 8],
-    }
-
-    #[repr(C)]
-    struct Coord {
-        x: i16,
-        y: i16,
-    }
-
-    #[repr(C)]
-    struct SmallRect {
-        left: i16,
-        top: i16,
-        right: i16,
-        bottom: i16,
-    }
-
-    #[repr(C)]
-    struct ConsoleScreenBufferInfo {
-        dw_size: Coord,
-        dw_cursor_position: Coord,
-        w_attributes: u16,
-        sr_window: SmallRect,
-        dw_maximum_window_size: Coord,
-    }
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetTickCount64() -> u64;
-        fn GlobalMemoryStatusEx(lpBuffer: *mut MemoryStatusEx) -> i32;
-        fn GetSystemTimes(
-            lpIdleTime: *mut FileTime,
-            lpKernelTime: *mut FileTime,
-            lpUserTime: *mut FileTime,
-        ) -> i32;
-        fn GetModuleHandleW(lpModuleName: *const u16) -> isize;
-        fn GetProcAddress(hModule: isize, lpProcName: *const u8) -> *const c_void;
-        fn GetStdHandle(nStdHandle: u32) -> isize;
-        fn GetConsoleScreenBufferInfo(
-            hConsoleOutput: isize,
-            lpConsoleScreenBufferInfo: *mut ConsoleScreenBufferInfo,
-        ) -> i32;
-        fn GetLogicalDrives() -> u32;
-        fn CreateFileW(
-            lpFileName: *const u16,
-            dwDesiredAccess: u32,
-            dwShareMode: u32,
-            lpSecurityAttributes: *const c_void,
-            dwCreationDisposition: u32,
-            dwFlagsAndAttributes: u32,
-            hTemplateFile: isize,
-        ) -> isize;
-        fn DeviceIoControl(
-            hDevice: isize,
-            dwIoControlCode: u32,
-            lpInBuffer: *const c_void,
-            nInBufferSize: u32,
-            lpOutBuffer: *mut c_void,
-            nOutBufferSize: u32,
-            lpBytesReturned: *mut u32,
-            lpOverlapped: *const c_void,
-        ) -> i32;
-        fn CloseHandle(hObject: isize) -> i32;
-    }
-
-    type NtQuerySystemInformationFn =
-        unsafe extern "system" fn(u32, *mut c_void, u32, *mut u32) -> i32;
-
-    fn to_wide(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(Some(0)).collect()
-    }
-
-    fn nt_query(info_class: u32, initial_size: usize) -> Vec<u8> {
-        let wname = to_wide("ntdll.dll");
-        let ntdll = unsafe { GetModuleHandleW(wname.as_ptr()) };
-        if ntdll == 0 {
-            return Vec::new();
-        }
-        let proc_ptr = unsafe {
-            GetProcAddress(ntdll, b"NtQuerySystemInformation\0".as_ptr())
-        };
-        if proc_ptr.is_null() {
-            return Vec::new();
-        }
-        let func: NtQuerySystemInformationFn = unsafe { std::mem::transmute(proc_ptr) };
-        let mut buf = vec![0u8; initial_size];
-        let mut needed = 0u32;
-        let mut status = unsafe {
-            func(
-                info_class,
-                buf.as_mut_ptr() as *mut c_void,
-                buf.len() as u32,
-                &mut needed,
-            )
-        };
-        let mut attempt = 0;
-        while status == 0xC0000004u32 as i32 && attempt < 6 {
-            let next_len = if needed > 0 {
-                needed as usize
-            } else {
-                buf.len() * 2
-            };
-            buf.resize(next_len, 0);
-            status = unsafe {
-                func(
-                    info_class,
-                    buf.as_mut_ptr() as *mut c_void,
-                    buf.len() as u32,
-                    &mut needed,
-                )
-            };
-            attempt += 1;
-        }
-        if status != 0 {
-            Vec::new()
-        } else {
-            buf
-        }
-    }
-
-    fn filetime_ticks(ft: &FileTime) -> u64 {
-        ((ft.high as u64) << 32) | (ft.low as u64)
-    }
-
-    pub fn take_sample() -> Sample {
-        let mut sample = Sample {
-            uptime_seconds: unsafe { GetTickCount64() / 1000 } + 1,
-            ..Default::default()
-        };
-
-        let mut mem = MemoryStatusEx {
-            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
-            dw_memory_load: 0,
-            ull_total_phys: 0,
-            ull_avail_phys: 0,
-            ull_total_page_file: 0,
-            ull_avail_page_file: 0,
-            ull_total_virtual: 0,
-            ull_avail_virtual: 0,
-            ull_avail_extended_virtual: 0,
-        };
-        if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 {
-            sample.phys_total_kib = mem.ull_total_phys / 1024;
-            sample.phys_used_kib = (mem.ull_total_phys - mem.ull_avail_phys) / 1024;
-            sample.mem_free_kib = mem.ull_avail_phys / 1024;
-            sample.swap_total_kib = mem.ull_total_page_file / 1024;
-            sample.swap_free_kib = mem.ull_avail_page_file / 1024;
-            sample.swap_used_kib = sample.swap_total_kib.saturating_sub(sample.swap_free_kib);
-            sample.mem_used_swap_kib = sample.swap_used_kib;
-            sample.mem_active_kib = sample.phys_used_kib;
-        }
-
-        let cache_buf = nt_query(21, std::mem::size_of::<FileCacheInfo>());
-        if cache_buf.len() >= std::mem::size_of::<FileCacheInfo>() {
-            let info = unsafe { &*(cache_buf.as_ptr() as *const FileCacheInfo) };
-            sample.mem_cache_kib = (info.current_size / 1024) as u64;
-        }
-
-        let perf_buf = nt_query(2, 4096);
-        if perf_buf.len() >= std::mem::size_of::<PerformanceHead>() {
-            let perf = unsafe { &*(perf_buf.as_ptr() as *const PerformanceHead) };
-            sample.pgpgin_kib = (perf.io_read_transfer_count as u64) / 1024;
-            sample.pgpgout_kib = (perf.io_write_transfer_count as u64) / 1024;
-        }
-
-        let cpu_buf = nt_query(1, std::mem::size_of::<ProcessorPerformanceInfo>() * 64);
-        let entry_sz = std::mem::size_of::<ProcessorPerformanceInfo>();
-        for chunk in cpu_buf.chunks_exact(entry_sz) {
-            let info = unsafe { &*(chunk.as_ptr() as *const ProcessorPerformanceInfo) };
-            sample.interrupts += info.interrupt_count as u64;
-        }
-
-        let mut idle = FileTime::default();
-        let mut kernel = FileTime::default();
-        let mut user = FileTime::default();
-        if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } != 0 {
-            sample.cpu_idle = filetime_ticks(&idle);
-            sample.cpu_user = filetime_ticks(&user);
-            let ktot = filetime_ticks(&kernel);
-            sample.cpu_sys = ktot.saturating_sub(sample.cpu_idle);
-        }
-
-        let procs_buf = nt_query(5, 1 << 20);
-        if !procs_buf.is_empty() {
-            let mut offset = 0usize;
-            while offset + 8 <= procs_buf.len() {
-                let next_offset = u32::from_ne_bytes(
-                    procs_buf[offset..offset + 4].try_into().unwrap(),
-                ) as usize;
-                let thread_count = u32::from_ne_bytes(
-                    procs_buf[offset + 4..offset + 8].try_into().unwrap(),
-                ) as usize;
-                sample.process_count += 1;
-                let threads_off = offset + 256;
-                if threads_off > procs_buf.len() {
-                    break;
-                }
-                let entry_end = if next_offset != 0 && offset + next_offset <= procs_buf.len() {
-                    offset + next_offset
-                } else {
-                    procs_buf.len()
-                };
-                let avail = entry_end - threads_off;
-                let t_sz = std::mem::size_of::<VmThreadEntry>();
-                let readable = thread_count.min(avail / t_sz);
-                for i in 0..readable {
-                    let t_ptr = unsafe {
-                        procs_buf.as_ptr().add(threads_off + i * t_sz) as *const VmThreadEntry
-                    };
-                    let th = unsafe { &*t_ptr };
-                    sample.ctx_switches += th.context_switches as u64;
-                    match th.thread_state {
-                        1 | 2 | 3 | 7 => sample.procs_running += 1,
-                        5 => {
-                            if matches!(th.wait_reason, 1 | 2 | 8 | 9 | 23) {
-                                sample.procs_blocked += 1;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                if next_offset == 0 {
-                    break;
-                }
-                offset += next_offset;
-            }
-        }
-        sample
-    }
-
-    pub fn console_height() -> i64 {
-        let mut rows = 24i64;
-        let out = unsafe { GetStdHandle((-11i32) as u32) };
-        if out != 0 && out != -1 {
-            let mut info = unsafe { std::mem::zeroed::<ConsoleScreenBufferInfo>() };
-            if unsafe { GetConsoleScreenBufferInfo(out, &mut info) } != 0 {
-                let r = (info.sr_window.bottom - info.sr_window.top + 1) as i64;
-                if r > 0 {
-                    rows = r;
-                }
-            }
-        }
-        let h = rows - 3;
-        if h > 0 { h } else { 22 }
-    }
-
-    pub fn read_disk_stats(index: i32) -> Option<DiskStats> {
-        let wpath = to_wide(&format!(r"\\.\PhysicalDrive{index}"));
-        let h = unsafe {
-            CreateFileW(
-                wpath.as_ptr(),
-                0x80000000, // GENERIC_READ
-                3,          // FILE_SHARE_READ | FILE_SHARE_WRITE
-                std::ptr::null(),
-                3, // OPEN_EXISTING
-                0,
-                0,
-            )
-        };
-        if h == -1 {
-            return None;
-        }
-        let mut perf = unsafe { std::mem::zeroed::<DiskPerformance>() };
-        let mut returned = 0u32;
-        let ok = unsafe {
-            DeviceIoControl(
-                h,
-                0x00070020, // IOCTL_DISK_PERFORMANCE
-                std::ptr::null(),
-                0,
-                &mut perf as *mut DiskPerformance as *mut c_void,
-                std::mem::size_of::<DiskPerformance>() as u32,
-                &mut returned,
-                std::ptr::null(),
-            )
-        };
-        unsafe { CloseHandle(h) };
-        if ok == 0 {
-            return None;
-        }
-        Some(DiskStats {
-            index,
-            reads: perf.read_count as u64,
-            read_sectors: (perf.bytes_read as u64) / 512,
-            read_ms: (perf.read_time as u64) / 10000,
-            writes: perf.write_count as u64,
-            write_sectors: (perf.bytes_written as u64) / 512,
-            write_ms: (perf.write_time as u64) / 10000,
-            queue_depth: perf.queue_depth as u64,
-        })
-    }
-
-    pub fn logical_drive_count() -> i32 {
-        let mut mask = unsafe { GetLogicalDrives() };
-        let mut count = 0;
-        while mask != 0 {
-            count += (mask & 1) as i32;
-            mask >>= 1;
-        }
-        count
-    }
-
-    pub fn resolve_volume_disk(volume: &str) -> Option<i32> {
-        let mut vol = volume.to_string();
-        if vol.len() == 1 {
-            vol.push(':');
-        }
-        if !vol.starts_with(r"\\") {
-            vol = format!(r"\\.\{vol}");
-        }
-        while (vol.ends_with('\\') || vol.ends_with('/')) && vol.len() > 4 {
-            vol.pop();
-        }
-        let wvol = to_wide(&vol);
-        let h = unsafe {
-            CreateFileW(
-                wvol.as_ptr(),
-                0x80000000,
-                3,
-                std::ptr::null(),
-                3,
-                0,
-                0,
-            )
-        };
-        if h == -1 {
-            return None;
-        }
-        let mut buf = vec![0u32; 64];
-        let mut returned = 0u32;
-        let ok = unsafe {
-            DeviceIoControl(
-                h,
-                0x00560000, // IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS
-                std::ptr::null(),
-                0,
-                buf.as_mut_ptr() as *mut c_void,
-                (buf.len() * 4) as u32,
-                &mut returned,
-                std::ptr::null(),
-            )
-        };
-        unsafe { CloseHandle(h) };
-        if ok == 0 || buf[0] < 1 {
-            return None;
-        }
-        Some(buf[2] as i32)
-    }
-}
-
-#[cfg(not(windows))]
-mod win32 {
-    use super::*;
-
-    pub fn take_sample() -> Sample {
-        Sample {
-            uptime_seconds: 1,
-            cpu_idle: 100,
-            ..Default::default()
-        }
-    }
-
-    pub fn console_height() -> i64 {
-        22
-    }
-
-    pub fn read_disk_stats(_index: i32) -> Option<DiskStats> {
-        None
-    }
-
-    pub fn logical_drive_count() -> i32 {
-        0
-    }
-
-    pub fn resolve_volume_disk(_volume: &str) -> Option<i32> {
-        None
-    }
-}
-
-fn unit_convert(cfg: &Config, size_kib: u64) -> u64 {
-    ((size_kib as f64) / (cfg.data_unit as f64) * 1024.0) as u64
-}
-
-fn timestamp_now() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let days = (secs / 86400) as i64;
-    let rem = secs % 86400;
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z.rem_euclid(146097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}",
-        rem / 3600,
-        (rem % 3600) / 60,
-        rem % 60
-    )
-}
-
-fn cpu_percents(s: &Sample) -> (u64, u64, u64, u64, u64, u64) {
-    let div = s.cpu_user + s.cpu_sys + s.cpu_idle;
-    if div == 0 {
-        return (0, 0, 100, 0, 0, 0);
-    }
-    let half = div / 2;
-    let us = (100 * s.cpu_user + half) / div;
-    let sy = (100 * s.cpu_sys + half) / div;
-    let id = (100 * s.cpu_idle + half) / div;
-    (us, sy, id, 0, 0, 0)
-}
-
-fn print_report_header(cfg: &Config, io: &mut Io) -> std::io::Result<()> {
-    let mut line1 = if cfg.wide {
-        "--procs-- -----------------------memory---------------------- ---swap-- -----io---- -system-- ----------cpu----------".to_string()
+/// usage(): to stdout with status 0, or to stderr with status 1.
+fn usage(ctx: &Ctx, io: &mut Io, error: bool) -> CmdResult {
+    let text = i18n::text(ctx, "command.vmstat.usage", USAGE);
+    if error {
+        write!(io.stderr, "{text}")?;
+        Ok(1)
     } else {
-        "procs -----------memory---------- ---swap-- -----io---- -system-- -------cpu-------".to_string()
-    };
-    if cfg.timestamp {
-        line1.push_str(" -----timestamp-----");
+        write!(io.stdout, "{text}")?;
+        Ok(0)
     }
-    writeln!(io.stdout, "{line1}")?;
-
-    let c4 = if cfg.active { "inact" } else { "buff" };
-    let c5 = if cfg.active { "active" } else { "cache" };
-    let mut line2 = if cfg.wide {
-        format!(
-            "{:>4} {:>4} {:>12} {:>12} {:>12} {:>12} {:>4} {:>4} {:>5} {:>5} {:>4} {:>4} {:>3} {:>3} {:>3} {:>3} {:>3} {:>3}",
-            "r", "b", "swpd", "free", c4, c5, "si", "so", "bi", "bo", "in", "cs", "us", "sy", "id", "wa", "st", "gu"
-        )
-    } else {
-        format!(
-            "{:>2} {:>2} {:>6} {:>6} {:>6} {:>6} {:>4} {:>4} {:>5} {:>5} {:>4} {:>4} {:>2} {:>2} {:>2} {:>2} {:>2} {:>2}",
-            "r", "b", "swpd", "free", c4, c5, "si", "so", "bi", "bo", "in", "cs", "us", "sy", "id", "wa", "st", "gu"
-        )
-    };
-    if cfg.timestamp {
-        line2.push_str(&format!(" {:>19}", "UTC"));
-    }
-    writeln!(io.stdout, "{line2}")
 }
 
-#[allow(clippy::too_many_arguments)]
-fn format_report_row(
-    cfg: &Config,
-    s: &Sample,
-    r: u64,
-    b: u64,
-    si: u64,
-    so: u64,
-    bi: u64,
-    bo: u64,
-    intr: u64,
-    cs: u64,
-    cpu: (u64, u64, u64, u64, u64, u64),
-) -> String {
-    let v4 = unit_convert(
-        cfg,
-        if cfg.active {
-            s.mem_inactive_kib
-        } else {
-            s.mem_buffer_kib
-        },
-    );
-    let v5 = unit_convert(
-        cfg,
-        if cfg.active {
-            s.mem_active_kib
-        } else {
-            s.mem_cache_kib
-        },
-    );
-    let mut row = if cfg.wide {
-        format!(
-            "{:4} {:4} {:12} {:12} {:12} {:12} {:4} {:4} {:5} {:5} {:4} {:4} {:3} {:3} {:3} {:3} {:3} {:3}",
-            r,
-            b,
-            unit_convert(cfg, s.mem_used_swap_kib),
-            unit_convert(cfg, s.mem_free_kib),
-            v4,
-            v5,
-            si,
-            so,
-            bi,
-            bo,
-            intr,
-            cs,
-            cpu.0,
-            cpu.1,
-            cpu.2,
-            cpu.3,
-            cpu.4,
-            cpu.5
-        )
-    } else {
-        format!(
-            "{:2} {:2} {:6} {:6} {:6} {:6} {:4} {:4} {:5} {:5} {:4} {:4} {:2} {:2} {:2} {:2} {:2} {:2}",
-            r,
-            b,
-            unit_convert(cfg, s.mem_used_swap_kib),
-            unit_convert(cfg, s.mem_free_kib),
-            v4,
-            v5,
-            si,
-            so,
-            bi,
-            bo,
-            intr,
-            cs,
-            cpu.0,
-            cpu.1,
-            cpu.2,
-            cpu.3,
-            cpu.4,
-            cpu.5
-        )
-    };
-    if cfg.timestamp {
-        row.push(' ');
-        row.push_str(&timestamp_now());
-    }
-    row
+/// xerrx(): "vmstat: <message>" and status 1.
+fn die(io: &mut Io, msg: &str) -> CmdResult {
+    writeln!(io.stderr, "vmstat: {msg}")?;
+    Ok(1)
 }
 
-fn run_report(cfg: &Config, io: &mut Io) -> CmdResult {
-    let more_headers = !cfg.one_header;
-    let height = win32::console_height();
-    let mut previous = win32::take_sample();
-    print_report_header(cfg, io)?;
+const LONGOPTS: &[(&str, bool, char)] = &[
+    ("active", false, 'a'),
+    ("forks", false, 'f'),
+    ("slabs", false, 'm'),
+    ("one-header", false, 'n'),
+    ("stats", false, 's'),
+    ("disk", false, 'd'),
+    ("disk-sum", false, 'D'),
+    ("partition", true, 'p'),
+    ("unit", true, 'S'),
+    ("wide", false, 'w'),
+    ("timestamp", false, 't'),
+    ("help", false, 'h'),
+    ("version", false, 'V'),
+    ("no-first", false, 'y'),
+];
 
-    if !cfg.no_first {
-        let cpu = cpu_percents(&previous);
-        let up = previous.uptime_seconds.max(1);
-        let div_ticks = ((previous.cpu_user + previous.cpu_sys + previous.cpu_idle) / 100_000).max(1);
-        let row = format_report_row(
-            cfg,
-            &previous,
-            previous.procs_running,
-            previous.procs_blocked,
-            unit_convert(cfg, previous.pswpin_pages * 4) / up,
-            unit_convert(cfg, previous.pswpout_pages * 4) / up,
-            previous.pgpgin_kib / up,
-            previous.pgpgout_kib / up,
-            previous.interrupts / up,
-            previous.ctx_switches / div_ticks,
-            cpu,
-        );
-        writeln!(io.stdout, "{row}")?;
-    }
-
-    let total_rows = if cfg.no_first {
-        cfg.num_updates + 1
-    } else {
-        cfg.num_updates
-    };
-    let mut i = 1i64;
-    while cfg.infinite || i < total_rows {
-        thread::sleep(Duration::from_secs(cfg.delay));
-        let current = win32::take_sample();
-        if more_headers && height > 0 && (i % height) == 0 {
-            print_report_header(cfg, io)?;
-        }
-        let delta = Sample {
-            cpu_user: current.cpu_user.saturating_sub(previous.cpu_user),
-            cpu_sys: current.cpu_sys.saturating_sub(previous.cpu_sys),
-            cpu_idle: current.cpu_idle.saturating_sub(previous.cpu_idle),
-            ..Default::default()
-        };
-        let cpu = cpu_percents(&delta);
-        let half = cfg.delay / 2;
-        let rate = |d: u64| -> u64 {
-            if cfg.delay > 0 {
-                (d + half) / cfg.delay
-            } else {
-                d
-            }
-        };
-        let row = format_report_row(
-            cfg,
-            &current,
-            current.procs_running,
-            current.procs_blocked,
-            rate(unit_convert(
-                cfg,
-                current.pswpin_pages.saturating_sub(previous.pswpin_pages) * 4,
-            )),
-            rate(unit_convert(
-                cfg,
-                current.pswpout_pages.saturating_sub(previous.pswpout_pages) * 4,
-            )),
-            rate(current.pgpgin_kib.saturating_sub(previous.pgpgin_kib)),
-            rate(current.pgpgout_kib.saturating_sub(previous.pgpgout_kib)),
-            rate(current.interrupts.saturating_sub(previous.interrupts)),
-            rate(current.ctx_switches.saturating_sub(previous.ctx_switches)),
-            cpu,
-        );
-        writeln!(io.stdout, "{row}")?;
-        previous = current;
-        i += 1;
-    }
-    Ok(0)
+/// One getopt_long result: an option char with its optarg, or the
+/// diagnostic getopt prints when it reaches a bad option (usage(stderr)
+/// follows). Errors are reported in argv order, so an earlier -V/-h/-f
+/// exits before a later bad option is ever looked at.
+enum Got {
+    Opt(char, Option<String>),
+    Bad(String),
 }
 
-fn run_stats(cfg: &Config, io: &mut Io) -> CmdResult {
-    let s = win32::take_sample();
-    let ticks = 100_000u64;
-    let now_epoch = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let boot_time = now_epoch.saturating_sub(s.uptime_seconds.saturating_sub(1));
-    let uc = cfg.unit_char;
-    writeln!(io.stdout, "{:13} {} total memory", unit_convert(cfg, s.phys_total_kib), uc)?;
-    writeln!(io.stdout, "{:13} {} used memory", unit_convert(cfg, s.phys_used_kib), uc)?;
-    writeln!(io.stdout, "{:13} {} active memory", unit_convert(cfg, s.mem_active_kib), uc)?;
-    writeln!(io.stdout, "{:13} {} inactive memory", unit_convert(cfg, s.mem_inactive_kib), uc)?;
-    writeln!(io.stdout, "{:13} {} free memory", unit_convert(cfg, s.mem_free_kib), uc)?;
-    writeln!(io.stdout, "{:13} {} buffer memory", unit_convert(cfg, s.mem_buffer_kib), uc)?;
-    writeln!(io.stdout, "{:13} {} swap cache", unit_convert(cfg, s.mem_cache_kib), uc)?;
-    writeln!(io.stdout, "{:13} {} total swap", unit_convert(cfg, s.swap_total_kib), uc)?;
-    writeln!(io.stdout, "{:13} {} used swap", unit_convert(cfg, s.swap_used_kib), uc)?;
-    writeln!(io.stdout, "{:13} {} free swap", unit_convert(cfg, s.swap_free_kib), uc)?;
-    writeln!(io.stdout, "{:13} non-nice user cpu ticks", s.cpu_user / ticks)?;
-    writeln!(io.stdout, "{:13} nice user cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} system cpu ticks", s.cpu_sys / ticks)?;
-    writeln!(io.stdout, "{:13} idle cpu ticks", s.cpu_idle / ticks)?;
-    writeln!(io.stdout, "{:13} IO-wait cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} IRQ cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} softirq cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} stolen cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} non-nice guest cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} nice guest cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} K paged in", s.pgpgin_kib)?;
-    writeln!(io.stdout, "{:13} K paged out", s.pgpgout_kib)?;
-    writeln!(io.stdout, "{:13} pages swapped in", s.pswpin_pages)?;
-    writeln!(io.stdout, "{:13} pages swapped out", s.pswpout_pages)?;
-    writeln!(io.stdout, "{:13} interrupts", s.interrupts)?;
-    writeln!(io.stdout, "{:13} CPU context switches", s.ctx_switches)?;
-    writeln!(io.stdout, "{:13} boot time", boot_time)?;
-    writeln!(io.stdout, "{:13} forks", s.process_count)?;
-    Ok(0)
-}
-
-fn enumerate_disks() -> Vec<DiskStats> {
-    let mut disks = Vec::new();
-    let mut misses = 0;
-    for i in 0..32 {
-        if misses >= 4 {
+/// GNU getopt_long over "afmnsdDp:S:wthVy" plus LONGOPTS, with argument
+/// permutation: returns the options in argv order and the operands.
+fn getopt(ctx: &Ctx, args: &[String]) -> (Vec<Got>, Vec<String>) {
+    let mut opts = Vec::new();
+    let mut operands = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--" {
+            operands.extend(args[i + 1..].iter().cloned());
             break;
         }
-        if let Some(d) = win32::read_disk_stats(i) {
-            disks.push(d);
-            misses = 0;
-        } else {
-            misses += 1;
-        }
-    }
-    disks
-}
-
-fn print_disk_header(cfg: &Config, io: &mut Io) -> std::io::Result<()> {
-    let mut line1 = if cfg.wide {
-        "disk- -------------------reads------------------- -------------------writes------------------ ------IO-------".to_string()
-    } else {
-        "disk- ------------reads------------ ------------writes----------- -----IO------".to_string()
-    };
-    if cfg.timestamp {
-        line1.push_str(" -----timestamp-----");
-    }
-    writeln!(io.stdout, "{line1}")?;
-    let mut line2 = if cfg.wide {
-        format!(
-            "{:>5} {:>9} {:>9} {:>11} {:>11} {:>9} {:>9} {:>11} {:>11} {:>7} {:>7}",
-            " ", "total", "merged", "sectors", "ms", "total", "merged", "sectors", "ms", "cur", "sec"
-        )
-    } else {
-        format!(
-            "{:>5} {:>6} {:>6} {:>7} {:>7} {:>6} {:>6} {:>7} {:>7} {:>6} {:>6}",
-            " ", "total", "merged", "sectors", "ms", "total", "merged", "sectors", "ms", "cur", "sec"
-        )
-    };
-    if cfg.timestamp {
-        line2.push_str(&format!(" {:>19}", "UTC"));
-    }
-    writeln!(io.stdout, "{line2}")
-}
-
-fn run_disk(cfg: &Config, io: &mut Io) -> CmdResult {
-    let more_headers = !cfg.one_header;
-    let height = win32::console_height();
-    print_disk_header(cfg, io)?;
-    let mut i = 0i64;
-    while cfg.infinite || i < cfg.num_updates {
-        if i > 0 {
-            thread::sleep(Duration::from_secs(cfg.delay));
-        }
-        let disks = enumerate_disks();
-        for (j, d) in disks.iter().enumerate() {
-            if more_headers && height > 0 && j > 0 && (j as i64 % height) == 0 {
-                print_disk_header(cfg, io)?;
+        if let Some(body) = a.strip_prefix("--") {
+            let (name, inline) = match body.split_once('=') {
+                Some((n, v)) => (n, Some(v.to_string())),
+                None => (body, None),
+            };
+            let exact = LONGOPTS.iter().find(|o| o.0 == name);
+            let hits: Vec<&(&str, bool, char)> =
+                LONGOPTS.iter().filter(|o| o.0.starts_with(name)).collect();
+            let found = match (exact, hits.len()) {
+                (Some(o), _) => o,
+                (None, 1) => hits[0],
+                (None, 0) => {
+                    opts.push(Got::Bad(argopt::unrecognized_option(ctx, a)));
+                    return (opts, operands);
+                }
+                (None, _) => {
+                    let list: Vec<String> = hits.iter().map(|o| format!("'--{}'", o.0)).collect();
+                    let msg = argopt::ambiguous_option(ctx, &format!("--{name}"), &list.join(" "));
+                    opts.push(Got::Bad(msg));
+                    return (opts, operands);
+                }
+            };
+            let (long, takes, c) = *found;
+            if takes {
+                let value = match inline {
+                    Some(v) => Some(v),
+                    None => {
+                        i += 1;
+                        args.get(i).cloned()
+                    }
+                };
+                match value {
+                    Some(v) => opts.push(Got::Opt(c, Some(v))),
+                    None => {
+                        let msg = argopt::option_requires_argument(ctx, &format!("--{long}"));
+                        opts.push(Got::Bad(msg));
+                        return (opts, operands);
+                    }
+                }
+            } else if inline.is_some() {
+                let msg = argopt::option_no_argument(ctx, &format!("--{long}"));
+                opts.push(Got::Bad(msg));
+                return (opts, operands);
+            } else {
+                opts.push(Got::Opt(c, None));
             }
-            let name = format!("PhysicalDrive{}", d.index);
-            let mut row = if cfg.wide {
+            i += 1;
+            continue;
+        }
+        if a.len() > 1 && a.starts_with('-') {
+            let chars: Vec<char> = a.chars().skip(1).collect();
+            let mut k = 0;
+            while k < chars.len() {
+                let c = chars[k];
+                match c {
+                    'a' | 'f' | 'm' | 'n' | 's' | 'd' | 'D' | 'w' | 't' | 'h' | 'V' | 'y' => {
+                        opts.push(Got::Opt(c, None));
+                        k += 1;
+                    }
+                    'p' | 'S' => {
+                        let rest: String = chars[k + 1..].iter().collect();
+                        let value = if !rest.is_empty() {
+                            Some(rest)
+                        } else {
+                            i += 1;
+                            args.get(i).cloned()
+                        };
+                        match value {
+                            Some(v) => opts.push(Got::Opt(c, Some(v))),
+                            None => {
+                                let msg =
+                                    argopt::short_option_requires_argument(ctx, &c.to_string());
+                                opts.push(Got::Bad(msg));
+                                return (opts, operands);
+                            }
+                        }
+                        k = chars.len();
+                    }
+                    _ => {
+                        opts.push(Got::Bad(argopt::invalid_option(ctx, &c.to_string())));
+                        return (opts, operands);
+                    }
+                }
+            }
+            i += 1;
+            continue;
+        }
+        operands.push(a.clone());
+        i += 1;
+    }
+    (opts, operands)
+}
+
+/// strtol_or_err(): the whole text must be a decimal long.
+fn strtol_or_err(s: &str) -> Result<i64, bool> {
+    let t = s.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
+    if t.is_empty() {
+        return Err(false);
+    }
+    let (neg, digits) = match t.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, t.strip_prefix('+').unwrap_or(t)),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(false);
+    }
+    match digits.parse::<i64>() {
+        Ok(v) => Ok(if neg { -v } else { v }),
+        Err(_) => Err(true), // ERANGE
+    }
+}
+
+fn parse_failure(ctx: &Ctx, io: &mut Io, arg: &str, range: bool) -> CmdResult {
+    let msg = if range {
+        tr!(
+            ctx,
+            "command.vmstat.error.parse_argument_range",
+            "failed to parse argument: '{arg}': Numerical result out of range",
+            arg = arg
+        )
+    } else {
+        tr!(
+            ctx,
+            "command.vmstat.error.parse_argument",
+            "failed to parse argument: '{arg}'",
+            arg = arg
+        )
+    };
+    writeln!(io.stderr, "vmstat: {msg}")?;
+    Ok(1)
+}
+
+pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+    #[cfg(windows)]
+    {
+        vmstat_run(args, io, ctx, &win::WinSource::new())
+    }
+    #[cfg(not(windows))]
+    {
+        vmstat_run(args, io, ctx, &NullSource)
+    }
+}
+
+/// vmstat over an injected counter source.
+pub fn vmstat_run(args: &[OsString], io: &mut Io, ctx: &Ctx, src: &dyn Source) -> CmdResult {
+    let argv: Vec<String> = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let (got, operands) = getopt(ctx, &argv);
+    let mut o = Opts {
+        stat_mode: STAT_VMSTAT,
+        a_option: false,
+        w_option: false,
+        y_option: false,
+        t_option: false,
+        moreheaders: true,
+        partition: String::new(),
+        data_unit: 1024.0,
+        unit_char: 'K',
+        sleep_time: 1,
+        infinite: false,
+        num_updates: 1,
+        height: 22,
+    };
+    // getopt_long returns one option at a time; -V, -h and -f act at once.
+    for g in got {
+        match g {
+            Got::Bad(msg) => {
+                writeln!(io.stderr, "vmstat: {msg}")?;
+                return usage(ctx, io, true);
+            }
+            Got::Opt(c, v) => match c {
+                'V' => {
+                    write!(io.stdout, "{VERSION}")?;
+                    return Ok(0);
+                }
+                'h' => return usage(ctx, io, false),
+                'd' => o.stat_mode |= STAT_DISK,
+                'a' => o.a_option = true,
+                'f' => {
+                    writeln!(io.stdout, "{:13} forks", src.forks())?;
+                    return Ok(0);
+                }
+                'm' => o.stat_mode |= STAT_SLAB,
+                'D' => o.stat_mode |= STAT_DISKSUM,
+                'n' => o.moreheaders = false,
+                'p' => {
+                    o.stat_mode |= STAT_PARTITION;
+                    let p = v.unwrap_or_default();
+                    o.partition = p.strip_prefix("/dev/").unwrap_or(&p).to_string();
+                }
+                'S' => {
+                    let p = v.unwrap_or_default();
+                    let c0 = p.chars().next().unwrap_or('\0');
+                    o.data_unit = match c0 {
+                        'b' | 'B' => 1.0,
+                        'k' => 1000.0,
+                        'K' => 1024.0,
+                        'm' => 1_000_000.0,
+                        'M' => 1_048_576.0,
+                        _ => {
+                            let msg = i18n::text(
+                                ctx,
+                                "command.vmstat.error.unit",
+                                "-S requires k, K, m or M (default is KiB)",
+                            );
+                            return die(io, &msg);
+                        }
+                    };
+                    o.unit_char = c0;
+                }
+                's' => o.stat_mode |= STAT_SUM,
+                'w' => o.w_option = true,
+                't' => o.t_option = true,
+                'y' => o.y_option = true,
+                _ => return usage(ctx, io, true),
+            },
+        }
+    }
+
+    let mut rest = operands.iter();
+    if let Some(d) = rest.next() {
+        let tmp = match strtol_or_err(d) {
+            Ok(v) => v,
+            Err(range) => return parse_failure(ctx, io, d, range),
+        };
+        if tmp < 1 {
+            let msg = i18n::text(
+                ctx,
+                "command.vmstat.error.delay",
+                "delay must be positive integer",
+            );
+            return die(io, &msg);
+        } else if tmp > i64::from(u32::MAX) {
+            let msg = i18n::text(
+                ctx,
+                "command.vmstat.error.delay_large",
+                "too large delay value",
+            );
+            return die(io, &msg);
+        }
+        o.sleep_time = tmp as u64;
+        o.infinite = true;
+    }
+    o.num_updates = 1;
+    if let Some(c) = rest.next() {
+        let n = match strtol_or_err(c) {
+            Ok(v) => v,
+            Err(range) => return parse_failure(ctx, io, c, range),
+        };
+        // (unsigned long) cast: a negative count becomes huge
+        o.num_updates = n as u64;
+        o.infinite = false;
+    }
+    if rest.next().is_some() {
+        return usage(ctx, io, true);
+    }
+    if o.moreheaders {
+        // winhi(): the library's stdout is never a terminal, so the
+        // 24-row default applies (24 - 3).
+        o.height = 21;
+    }
+    let tz = effective_zone(false, ctx.env);
+    let mut out = String::new();
+    let rc = match o.stat_mode {
+        STAT_VMSTAT => {
+            new_format(&o, src, &tz, &mut out);
+            0
+        }
+        STAT_SUM => {
+            sum_format(&o, &src.sample(), src.forks(), &mut out);
+            0
+        }
+        STAT_DISK => {
+            disk_format(&o, src, &tz, &mut out);
+            0
+        }
+        STAT_PARTITION => {
+            if src.partition(&o.partition).is_none() {
+                let msg = tr!(
+                    ctx,
+                    "command.vmstat.error.partition",
+                    "Disk/Partition {name} not found",
+                    name = o.partition
+                );
+                return die(io, &msg);
+            }
+            match partition_format(&o, src, &mut out) {
+                Ok(()) => 0,
+                Err(()) => {
+                    io.stdout.write_all(out.as_bytes())?;
+                    let msg = tr!(
+                        ctx,
+                        "command.vmstat.error.partition",
+                        "Disk/Partition {name} not found",
+                        name = o.partition
+                    );
+                    return die(io, &msg);
+                }
+            }
+        }
+        STAT_SLAB => match src.slabs() {
+            Some(_) => {
+                slab_format(&o, src, &mut out);
+                0
+            }
+            None => {
+                let msg = i18n::text(
+                    ctx,
+                    "command.vmstat.error.slabinfo",
+                    "Unable to create slabinfo structure",
+                );
+                return die(io, &msg);
+            }
+        },
+        STAT_DISKSUM => {
+            disksum_format(src, &mut out);
+            0
+        }
+        _ => return usage(ctx, io, true),
+    };
+    io.stdout.write_all(out.as_bytes())?;
+    Ok(rc)
+}
+
+fn unit_convert(o: &Opts, size: u64) -> u64 {
+    let factor = if o.stat_mode == STAT_SLAB {
+        1.0
+    } else {
+        1024.0
+    };
+    (size as f64 / o.data_unit * factor) as u64
+}
+
+fn local(tz: &TimeZone, epoch: i64) -> DateTime {
+    let (off, name) = tz.at(epoch);
+    DateTime::from_epoch(epoch, off, name)
+}
+
+fn timestamp(tz: &TimeZone, epoch: i64) -> String {
+    strftime(&local(tz, epoch), "%Y-%m-%d %H:%M:%S")
+}
+
+/// The " -----timestamp-----" header's zone label (%Z, at most 19 cells).
+fn zone_label(tz: &TimeZone, epoch: i64) -> String {
+    let name: String = local(tz, epoch).tzname.chars().take(19).collect();
+    format!(" {name:>19}")
+}
+
+const TIMESTAMP_HEADER: &str = " -----timestamp-----";
+
+fn new_header(o: &Opts, tz: &TimeZone, now: i64, out: &mut String) {
+    out.push_str(if o.w_option {
+        "--procs-- -----------------------memory---------------------- ---swap-- -----io---- -system-- ----------cpu----------"
+    } else {
+        "procs -----------memory---------- ---swap-- -----io---- -system-- -------cpu-------"
+    });
+    if o.t_option {
+        out.push_str(TIMESTAMP_HEADER);
+    }
+    out.push('\n');
+    let (c4, c5) = if o.a_option {
+        ("inact", "active")
+    } else {
+        ("buff", "cache")
+    };
+    let names = [
+        "r", "b", "swpd", "free", c4, c5, "si", "so", "bi", "bo", "in", "cs", "us", "sy", "id",
+        "wa", "st", "gu",
+    ];
+    let widths: [usize; 18] = if o.w_option {
+        [4, 4, 12, 12, 12, 12, 4, 4, 5, 5, 4, 4, 3, 3, 3, 3, 3, 3]
+    } else {
+        [2, 2, 6, 6, 6, 6, 4, 4, 5, 5, 4, 4, 2, 2, 2, 2, 2, 2]
+    };
+    let cells: Vec<String> = names
+        .iter()
+        .zip(widths)
+        .map(|(n, w)| format!("{n:>w$}"))
+        .collect();
+    out.push_str(&cells.join(" "));
+    if o.t_option {
+        out.push_str(&zone_label(tz, now));
+    }
+    out.push('\n');
+}
+
+fn report_row(o: &Opts, vals: [u64; 18]) -> String {
+    let widths: [usize; 18] = if o.w_option {
+        [4, 4, 12, 12, 12, 12, 4, 4, 5, 5, 4, 4, 3, 3, 3, 3, 3, 3]
+    } else {
+        [2, 2, 6, 6, 6, 6, 4, 4, 5, 5, 4, 4, 2, 2, 2, 2, 2, 2]
+    };
+    let cells: Vec<String> = vals
+        .iter()
+        .zip(widths)
+        .map(|(v, w)| format!("{v:w$}"))
+        .collect();
+    cells.join(" ")
+}
+
+/// new_format(): the default report.
+fn new_format(o: &Opts, src: &dyn Source, tz: &TimeZone, out: &mut String) {
+    let mut prev = src.sample();
+    let uptime = if prev.uptime == 0.0 { 1.0 } else { prev.uptime };
+    let kb_per_page = prev.page_kib.max(1);
+    new_header(o, tz, src.now(), out);
+    let mut num_updates = o.num_updates;
+    let mem4 = |s: &Sample| {
+        if o.a_option {
+            s.mem_inactive
+        } else {
+            s.mem_buffers
+        }
+    };
+    let mem5 = |s: &Sample| {
+        if o.a_option {
+            s.mem_active
+        } else {
+            s.mem_cached
+        }
+    };
+    if !o.y_option {
+        let s = &prev;
+        let cpu_use = s.cpu_user;
+        let cpu_sys = s.cpu_system + s.cpu_irq + s.cpu_softirq;
+        let mut cpu_idl = s.cpu_idle;
+        let mut div = cpu_use + cpu_sys + cpu_idl;
+        if div == 0 {
+            div = 1;
+            cpu_idl = 1;
+        }
+        let divo2 = div / 2;
+        let pct = |v: u64| (100 * v + divo2) / div;
+        let row = report_row(
+            o,
+            [
+                s.procs_running,
+                s.procs_blocked,
+                unit_convert(o, s.swap_used),
+                unit_convert(o, s.mem_free),
+                unit_convert(o, mem4(s)),
+                unit_convert(o, mem5(s)),
+                (unit_convert(o, s.pswpin * kb_per_page) as f64 / uptime) as u64,
+                (unit_convert(o, s.pswpout * kb_per_page) as f64 / uptime) as u64,
+                (s.pgpgin as f64 / uptime) as u64,
+                (s.pgpgout as f64 / uptime) as u64,
+                (s.interrupts as f64 / uptime) as u64,
+                s.ctx_switches / div,
+                pct(cpu_use),
+                pct(cpu_sys),
+                pct(cpu_idl),
+                0,
+                0,
+                0,
+            ],
+        );
+        out.push_str(&row);
+        if o.t_option {
+            out.push(' ');
+            out.push_str(&timestamp(tz, src.now()));
+        }
+        out.push('\n');
+    } else {
+        num_updates = num_updates.wrapping_add(1);
+    }
+    let sleep_half = o.sleep_time / 2;
+    let mut debt: i64 = 0;
+    let mut i: u64 = 1;
+    while o.infinite || i < num_updates {
+        src.sleep(o.sleep_time);
+        if o.moreheaders && i % o.height == 0 {
+            new_header(o, tz, src.now(), out);
+        }
+        let cur = src.sample();
+        let cpu_use = cur.cpu_user.saturating_sub(prev.cpu_user) as i64;
+        let cpu_sys = (cur.cpu_system + cur.cpu_irq + cur.cpu_softirq)
+            .saturating_sub(prev.cpu_system + prev.cpu_irq + prev.cpu_softirq)
+            as i64;
+        let mut cpu_idl = cur.cpu_idle as i64 - prev.cpu_idle as i64;
+        // idle can run backwards for a moment
+        if debt != 0 {
+            cpu_idl += debt;
+            debt = 0;
+        }
+        if cpu_idl < 0 {
+            debt = cpu_idl;
+            cpu_idl = 0;
+        }
+        let mut div = cpu_use + cpu_sys + cpu_idl;
+        if div == 0 {
+            div = 1;
+            cpu_idl = 1;
+        }
+        let divo2 = div / 2;
+        let pct = |v: i64| ((100 * v + divo2) / div).max(0) as u64;
+        let rate = |d: u64| (d + sleep_half) / o.sleep_time.max(1);
+        let row = report_row(
+            o,
+            [
+                cur.procs_running,
+                cur.procs_blocked,
+                unit_convert(o, cur.swap_used),
+                unit_convert(o, cur.mem_free),
+                unit_convert(o, mem4(&cur)),
+                unit_convert(o, mem5(&cur)),
+                rate(unit_convert(
+                    o,
+                    cur.pswpin.wrapping_sub(prev.pswpin) * kb_per_page,
+                )),
+                rate(unit_convert(
+                    o,
+                    cur.pswpout.wrapping_sub(prev.pswpout) * kb_per_page,
+                )),
+                rate(cur.pgpgin.saturating_sub(prev.pgpgin)),
+                rate(cur.pgpgout.saturating_sub(prev.pgpgout)),
+                rate(cur.interrupts.saturating_sub(prev.interrupts)),
+                // the kernel counter is 32-bit: deltas wrap
+                rate(u64::from(
+                    (cur.ctx_switches as u32).wrapping_sub(prev.ctx_switches as u32),
+                )),
+                pct(cpu_use),
+                pct(cpu_sys),
+                pct(cpu_idl),
+                0,
+                0,
+                0,
+            ],
+        );
+        out.push_str(&row);
+        if o.t_option {
+            out.push(' ');
+            out.push_str(&timestamp(tz, src.now()));
+        }
+        out.push('\n');
+        prev = cur;
+        i += 1;
+    }
+}
+
+/// sum_format(): the -s event counter summary.
+fn sum_format(o: &Opts, s: &Sample, forks: u64, out: &mut String) {
+    let u = o.unit_char;
+    let mem = |label: &str, v: u64, out: &mut String| {
+        out.push_str(&format!("{:13} {u} {label}\n", unit_convert(o, v)));
+    };
+    mem("total memory", s.mem_total, out);
+    mem("used memory", s.mem_used, out);
+    mem("active memory", s.mem_active, out);
+    mem("inactive memory", s.mem_inactive, out);
+    mem("free memory", s.mem_free, out);
+    mem("buffer memory", s.mem_buffers, out);
+    mem("swap cache", s.mem_cached, out);
+    mem("total swap", s.swap_total, out);
+    mem("used swap", s.swap_used, out);
+    mem("free swap", s.swap_free, out);
+    let rows: [(u64, &str); 18] = [
+        (s.cpu_user, "non-nice user cpu ticks"),
+        (0, "nice user cpu ticks"),
+        (s.cpu_system, "system cpu ticks"),
+        (s.cpu_idle, "idle cpu ticks"),
+        (0, "IO-wait cpu ticks"),
+        (s.cpu_irq, "IRQ cpu ticks"),
+        (s.cpu_softirq, "softirq cpu ticks"),
+        (0, "stolen cpu ticks"),
+        (0, "non-nice guest cpu ticks"),
+        (0, "nice guest cpu ticks"),
+        (s.pgpgin, "K paged in"),
+        (s.pgpgout, "K paged out"),
+        (s.pswpin, "pages swapped in"),
+        (s.pswpout, "pages swapped out"),
+        (s.interrupts, "interrupts"),
+        (s.ctx_switches, "CPU context switches"),
+        (s.boot_time, "boot time"),
+        (forks, "forks"),
+    ];
+    for (v, label) in rows {
+        out.push_str(&format!("{v:13} {label}\n"));
+    }
+}
+
+fn disk_header(o: &Opts, tz: &TimeZone, now: i64, out: &mut String) {
+    out.push_str(if o.w_option {
+        "disk- -------------------reads------------------- -------------------writes------------------ ------IO-------"
+    } else {
+        "disk- ------------reads------------ ------------writes----------- -----IO------"
+    });
+    if o.t_option {
+        out.push_str(TIMESTAMP_HEADER);
+    }
+    out.push('\n');
+    let names = [
+        " ", "total", "merged", "sectors", "ms", "total", "merged", "sectors", "ms", "cur", "sec",
+    ];
+    let widths: [usize; 11] = if o.w_option {
+        [5, 9, 9, 11, 11, 9, 9, 11, 11, 7, 7]
+    } else {
+        [5, 6, 6, 7, 7, 6, 6, 7, 7, 6, 6]
+    };
+    let cells: Vec<String> = names
+        .iter()
+        .zip(widths)
+        .map(|(n, w)| format!("{n:>w$}"))
+        .collect();
+    out.push_str(&cells.join(" "));
+    if o.t_option {
+        out.push_str(&zone_label(tz, now));
+    }
+    out.push('\n');
+}
+
+/// diskformat(): the -d table, one header per update (and per screen).
+fn disk_format(o: &Opts, src: &dyn Source, tz: &TimeZone, out: &mut String) {
+    if !o.moreheaders {
+        disk_header(o, tz, src.now(), out);
+    }
+    let mut i: u64 = 0;
+    while o.infinite || i < o.num_updates {
+        let disks = src.disks();
+        let stamp = timestamp(tz, src.now());
+        for (j, d) in disks.iter().enumerate() {
+            if o.moreheaders && (j as u64) % o.height == 0 {
+                disk_header(o, tz, src.now(), out);
+            }
+            let row = if o.w_option {
                 format!(
                     "{:<5} {:9} {:9} {:11} {:11} {:9} {:9} {:11} {:11} {:7} {:7}",
-                    name,
+                    d.name,
                     d.reads,
-                    0u64,
+                    0,
                     d.read_sectors,
                     d.read_ms,
                     d.writes,
-                    0u64,
+                    0,
                     d.write_sectors,
                     d.write_ms,
-                    d.queue_depth / 1000,
-                    (d.read_ms + d.write_ms) / 1000
+                    d.in_progress / 1000,
+                    d.io_ms / 1000
                 )
             } else {
                 format!(
                     "{:<5} {:6} {:6} {:7} {:7} {:6} {:6} {:7} {:7} {:6} {:6}",
-                    name,
+                    d.name,
                     d.reads,
-                    0u64,
+                    0,
                     d.read_sectors,
                     d.read_ms,
                     d.writes,
-                    0u64,
+                    0,
                     d.write_sectors,
                     d.write_ms,
-                    d.queue_depth / 1000,
-                    (d.read_ms + d.write_ms) / 1000
+                    d.in_progress / 1000,
+                    d.io_ms / 1000
                 )
             };
-            if cfg.timestamp {
-                row.push(' ');
-                row.push_str(&timestamp_now());
+            out.push_str(&row);
+            if o.t_option {
+                out.push(' ');
+                out.push_str(&stamp);
             }
-            writeln!(io.stdout, "{row}")?;
+            out.push('\n');
+        }
+        if o.infinite || i + 1 < o.num_updates {
+            src.sleep(o.sleep_time);
         }
         i += 1;
     }
-    Ok(0)
 }
 
-fn run_disk_sum(io: &mut Io) -> CmdResult {
-    let disks = enumerate_disks();
-    let mut reads = 0u64;
-    let mut read_sectors = 0u64;
-    let mut milli_reading = 0u64;
-    let mut writes = 0u64;
-    let mut written_sectors = 0u64;
-    let mut milli_writing = 0u64;
-    let mut inprogress = 0u64;
-    let mut milli_spent = 0u64;
-    for d in &disks {
-        reads += d.reads;
-        read_sectors += d.read_sectors;
-        milli_reading += d.read_ms;
-        writes += d.writes;
-        written_sectors += d.write_sectors;
-        milli_writing += d.write_ms;
-        inprogress += d.queue_depth / 1000;
-        milli_spent += d.read_ms + d.write_ms;
-    }
-    writeln!(io.stdout, "{:13} disks", disks.len())?;
-    writeln!(io.stdout, "{:13} partitions", win32::logical_drive_count())?;
-    writeln!(io.stdout, "{:13} total reads", reads)?;
-    writeln!(io.stdout, "{:13} merged reads", 0u64)?;
-    writeln!(io.stdout, "{:13} read sectors", read_sectors)?;
-    writeln!(io.stdout, "{:13} milli reading", milli_reading)?;
-    writeln!(io.stdout, "{:13} writes", writes)?;
-    writeln!(io.stdout, "{:13} merged writes", 0u64)?;
-    writeln!(io.stdout, "{:13} written sectors", written_sectors)?;
-    writeln!(io.stdout, "{:13} milli writing", milli_writing)?;
-    writeln!(io.stdout, "{:13} inprogress IO", inprogress)?;
-    writeln!(io.stdout, "{:13} milli spent IO", milli_spent)?;
-    writeln!(io.stdout, "{:13} milli weighted IO", milli_spent)?;
-    Ok(0)
-}
-
-fn resolve_partition_disk(name: &str) -> Option<i32> {
-    let lower = name.to_ascii_lowercase();
-    if let Some(rest) = lower.strip_prefix("physicaldrive") {
-        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-            return rest.parse::<i32>().ok();
+/// diskpartition_format(): the -p table.
+fn partition_format(o: &Opts, src: &dyn Source, out: &mut String) -> Result<(), ()> {
+    out.push_str(&format!(
+        "{:<10} {:>10}  {:>16}  {:>10}  {:>16}\n",
+        o.partition, "reads", "read sectors", "writes", "requested writes"
+    ));
+    let mut i: u64 = 0;
+    while o.infinite || i < o.num_updates {
+        let p = src.partition(&o.partition).ok_or(())?;
+        out.push_str(&format!(
+            "{:21}  {:16}  {:10}  {:16}\n",
+            p.reads, p.read_sectors, p.writes, p.write_sectors
+        ));
+        if o.infinite || i + 1 < o.num_updates {
+            src.sleep(o.sleep_time);
         }
-    }
-    win32::resolve_volume_disk(name)
-}
-
-fn run_partition(cfg: &Config, io: &mut Io) -> CmdResult {
-    let Some(disk) = resolve_partition_disk(&cfg.partition) else {
-        writeln!(io.stderr, "vmstat: Disk/Partition {} not found", cfg.partition)?;
-        return Ok(1);
-    };
-    writeln!(
-        io.stdout,
-        "{:<10} {:>10}  {:>16}  {:>10}  {:>16}",
-        cfg.partition, "reads", "read sectors", "writes", "requested writes"
-    )?;
-    let mut i = 0i64;
-    while cfg.infinite || i < cfg.num_updates {
-        if i > 0 {
-            thread::sleep(Duration::from_secs(cfg.delay));
-        }
-        let Some(stats) = win32::read_disk_stats(disk) else {
-            writeln!(io.stderr, "vmstat: Disk/Partition {} not found", cfg.partition)?;
-            return Ok(1);
-        };
-        writeln!(
-            io.stdout,
-            "{:21}  {:16}  {:10}  {:16}",
-            stats.reads, stats.read_sectors, stats.writes, stats.write_sectors
-        )?;
         i += 1;
     }
-    Ok(0)
+    Ok(())
 }
 
-fn run_slabs(cfg: &Config, io: &mut Io) -> CmdResult {
-    writeln!(
-        io.stdout,
-        "{:<24} {:>6} {:>6} {:>6} {:>6}",
+fn slab_header(out: &mut String) {
+    out.push_str(&format!(
+        "{:<24} {:>6} {:>6} {:>6} {:>6}\n",
         "Cache", "Num", "Total", "Size", "Pages"
-    )?;
-    let mut i = 1i64;
-    while cfg.infinite || i < cfg.num_updates {
-        thread::sleep(Duration::from_secs(cfg.delay));
-        i += 1;
-    }
-    Ok(0)
+    ));
 }
 
-pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    let p = match argopt::parse("vmstat", args, OPTS, io, ctx, 1) {
-        Ok(p) => p,
-        Err(rc) => return Ok(rc),
-    };
-    if p.has(argopt::HELP) {
-        write!(io.stdout, "{VMSTAT_HELP}")?;
-        return Ok(0);
+/// slabformat(): the -m table, sorted by name, a header per update.
+fn slab_format(o: &Opts, src: &dyn Source, out: &mut String) {
+    if !o.moreheaders {
+        slab_header(out);
     }
-    if p.has(argopt::VERSION) || p.has("version") {
-        write!(io.stdout, "{}", gnuhelp::coreutils_version("vmstat", "WinuxCmd"))?;
-        return Ok(0);
-    }
-    if p.has("forks") {
-        let s = win32::take_sample();
-        writeln!(io.stdout, "{:13} forks\n", s.process_count)?;
-        return Ok(0);
-    }
-
-    let mut mode = Mode::Report;
-    let mut modes = 0usize;
-    if p.has("stats") {
-        mode = Mode::Stats;
-        modes += 1;
-    }
-    if p.has("disk") {
-        mode = Mode::Disk;
-        modes += 1;
-    }
-    if p.has("disk-sum") {
-        mode = Mode::DiskSum;
-        modes += 1;
-    }
-    if p.has("slabs") {
-        mode = Mode::Slabs;
-        modes += 1;
-    }
-    let mut partition = String::new();
-    if let Some(part) = p.value_of("partition") {
-        mode = Mode::Partition;
-        modes += 1;
-        partition = part.strip_prefix("/dev/").unwrap_or(part).to_string();
-    }
-    if modes > 1 {
-        writeln!(io.stderr, "vmstat: only one of -s, -d, -D, -p and -m may be used")?;
-        writeln!(io.stderr, "Try 'vmstat --help' for more information.")?;
-        return Ok(1);
-    }
-
-    let mut data_unit = 1024u64;
-    let mut unit_char = 'K';
-    if let Some(u) = p.value_of("unit") {
-        let c = u.chars().next().unwrap_or('\0');
-        data_unit = match c {
-            'b' | 'B' => 1,
-            'k' => 1000,
-            'K' => 1024,
-            'm' => 1_000_000,
-            'M' => 1_048_576,
-            _ => {
-                writeln!(io.stderr, "vmstat: -S requires k, K, m or M (default is KiB)")?;
-                writeln!(io.stderr, "Try 'vmstat --help' for more information.")?;
-                return Ok(1);
+    let mut i: u64 = 0;
+    while o.infinite || i < o.num_updates {
+        let mut slabs = src.slabs().unwrap_or_default();
+        slabs.sort_by(|a, b| a.name.cmp(&b.name));
+        for (j, s) in slabs.iter().enumerate() {
+            if o.moreheaders && (j as u64) % o.height == 0 {
+                slab_header(out);
             }
-        };
-        unit_char = c;
-    }
-
-    let mut delay = 0u64;
-    let mut infinite = false;
-    let mut num_updates = 1i64;
-    if let Some(d_os) = p.positionals.first() {
-        let d_str = d_os.to_string_lossy();
-        let Ok(d_val) = d_str.parse::<i64>() else {
-            writeln!(io.stderr, "vmstat: failed to parse argument: '{d_str}'")?;
-            writeln!(io.stderr, "Try 'vmstat --help' for more information.")?;
-            return Ok(1);
-        };
-        if d_val < 1 {
-            writeln!(io.stderr, "vmstat: delay must be positive integer")?;
-            writeln!(io.stderr, "Try 'vmstat --help' for more information.")?;
-            return Ok(1);
+            let name: String = s.name.chars().take(24).collect();
+            out.push_str(&format!(
+                "{:<24} {:6} {:6} {:6} {:6}\n",
+                name, s.active, s.total, s.size, s.pages
+            ));
         }
-        if (d_val as u64) > 0xFFFF_FFFF {
-            writeln!(io.stderr, "vmstat: too large delay value")?;
-            writeln!(io.stderr, "Try 'vmstat --help' for more information.")?;
-            return Ok(1);
+        if o.infinite || i + 1 < o.num_updates {
+            src.sleep(o.sleep_time);
         }
-        delay = d_val as u64;
-        infinite = true;
+        i += 1;
     }
-    if let Some(c_os) = p.positionals.get(1) {
-        let c_str = c_os.to_string_lossy();
-        let Ok(c_val) = c_str.parse::<i64>() else {
-            writeln!(io.stderr, "vmstat: failed to parse argument: '{c_str}'")?;
-            writeln!(io.stderr, "Try 'vmstat --help' for more information.")?;
-            return Ok(1);
-        };
-        num_updates = c_val;
-        infinite = false;
+}
+
+/// disksum_format(): the -D summary (upstream divides the in-progress
+/// count and both I/O times by 1000).
+fn disksum_format(src: &dyn Source, out: &mut String) {
+    let disks = src.disks();
+    let sum = |f: &dyn Fn(&DiskRow) -> u64| disks.iter().map(f).sum::<u64>();
+    out.push_str(&format!("{:13} disks\n", disks.len()));
+    out.push_str(&format!("{:13} partitions\n", src.partition_count()));
+    out.push_str(&format!("{:13} total reads\n", sum(&|d| d.reads)));
+    out.push_str(&format!("{:13} merged reads\n", 0));
+    out.push_str(&format!("{:13} read sectors\n", sum(&|d| d.read_sectors)));
+    out.push_str(&format!("{:13} milli reading\n", sum(&|d| d.read_ms)));
+    out.push_str(&format!("{:13} writes\n", sum(&|d| d.writes)));
+    out.push_str(&format!("{:13} merged writes\n", 0));
+    out.push_str(&format!(
+        "{:13} written sectors\n",
+        sum(&|d| d.write_sectors)
+    ));
+    out.push_str(&format!("{:13} milli writing\n", sum(&|d| d.write_ms)));
+    out.push_str(&format!(
+        "{:13} inprogress IO\n",
+        sum(&|d| d.in_progress / 1000)
+    ));
+    out.push_str(&format!("{:13} milli spent IO\n", sum(&|d| d.io_ms / 1000)));
+    out.push_str(&format!(
+        "{:13} milli weighted IO\n",
+        sum(&|d| d.weighted_ms / 1000)
+    ));
+}
+
+/// A source with no counters (non-Windows builds).
+#[cfg(not(windows))]
+struct NullSource;
+
+#[cfg(not(windows))]
+impl Source for NullSource {
+    fn sample(&self) -> Sample {
+        Sample {
+            uptime: 1.0,
+            page_kib: 4,
+            ..Default::default()
+        }
     }
-    if p.positionals.len() > 2 {
-        writeln!(io.stderr, "vmstat: too many arguments")?;
-        writeln!(io.stderr, "Try 'vmstat --help' for more information.")?;
-        return Ok(1);
+    fn disks(&self) -> Vec<DiskRow> {
+        Vec::new()
+    }
+    fn partition_count(&self) -> u64 {
+        0
+    }
+    fn partition(&self, _name: &str) -> Option<DiskRow> {
+        None
+    }
+    fn slabs(&self) -> Option<Vec<SlabRow>> {
+        None
+    }
+    fn forks(&self) -> u64 {
+        0
+    }
+    fn sleep(&self, secs: u64) {
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+    }
+    fn now(&self) -> i64 {
+        crate::winproc::filetime_to_unix(crate::winproc::sys::now_filetime())
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    //! The live Windows counters.
+
+    use super::{DiskRow, Sample, SlabRow, Source};
+    use crate::winproc::{self, sys, DiskPerf};
+
+    pub struct WinSource {
+        page_size: u64,
     }
 
-    let cfg = Config {
-        mode,
-        active: p.has("active"),
-        wide: p.has("wide"),
-        one_header: p.has("one-header"),
-        timestamp: p.has("timestamp"),
-        no_first: p.has("no-first"),
-        partition,
-        data_unit,
-        unit_char,
-        delay,
-        infinite,
-        num_updates,
-    };
+    impl WinSource {
+        pub fn new() -> Self {
+            WinSource {
+                page_size: u64::from(crate::winsys::imp::page_size().max(1)),
+            }
+        }
 
-    match cfg.mode {
-        Mode::Report => run_report(&cfg, io),
-        Mode::Stats => run_stats(&cfg, io),
-        Mode::Disk => run_disk(&cfg, io),
-        Mode::DiskSum => run_disk_sum(io),
-        Mode::Partition => run_partition(&cfg, io),
-        Mode::Slabs => run_slabs(&cfg, io),
+        fn uptime_100ns(&self) -> u64 {
+            let now = sys::now_filetime();
+            sys::boot_filetime()
+                .map(|b| now.saturating_sub(b))
+                .unwrap_or(0)
+        }
+
+        fn row(name: String, p: &DiskPerf, uptime: u64) -> DiskRow {
+            DiskRow {
+                name,
+                reads: p.read_count,
+                read_sectors: p.bytes_read / 512,
+                read_ms: p.read_time / 10_000,
+                writes: p.write_count,
+                write_sectors: p.bytes_written / 512,
+                write_ms: p.write_time / 10_000,
+                in_progress: p.queue_depth,
+                io_ms: uptime.saturating_sub(p.idle_time) / 10_000,
+                weighted_ms: (p.read_time + p.write_time) / 10_000,
+            }
+        }
+    }
+
+    impl Source for WinSource {
+        fn sample(&self) -> Sample {
+            let mut s = Sample {
+                page_kib: (self.page_size / 1024).max(1),
+                ..Default::default()
+            };
+            if let Some(m) = sys::memory_status() {
+                s.mem_total = m.total_phys / 1024;
+                let avail = m.avail_phys / 1024;
+                s.mem_used = s.mem_total.saturating_sub(avail);
+                s.mem_active = s.mem_used;
+                s.swap_total = m.total_page_file / 1024;
+                s.swap_free = m.avail_page_file / 1024;
+                s.swap_used = s.swap_total.saturating_sub(s.swap_free);
+                let buffers = sys::file_cache_bytes().unwrap_or(0) / 1024;
+                let system_cache = sys::performance_info()
+                    .map(|p| (p.system_cache as u64).saturating_mul(p.page_size as u64) / 1024)
+                    .unwrap_or(0);
+                let standby = system_cache.saturating_sub(buffers);
+                s.mem_buffers = buffers;
+                s.mem_cached = standby;
+                s.mem_inactive = standby;
+                s.mem_free = avail.saturating_sub(standby);
+            }
+            if let Some((reads, writes, switches)) = sys::paging_and_switches() {
+                s.pswpin = u64::from(reads);
+                s.pswpout = u64::from(writes);
+                s.ctx_switches = u64::from(switches);
+            }
+            for (_, p) in sys::disks() {
+                s.pgpgin += p.bytes_read / 1024;
+                s.pgpgout += p.bytes_written / 1024;
+            }
+            let (dpc, intr, count) = sys::processor_dpc_interrupt();
+            s.interrupts = count;
+            if let Some((idle, kernel, user)) = sys::system_times() {
+                const TICK: u64 = 100_000; // 100 ns -> 100 Hz
+                s.cpu_user = user / TICK;
+                s.cpu_idle = idle / TICK;
+                s.cpu_irq = intr / TICK;
+                s.cpu_softirq = dpc / TICK;
+                s.cpu_system = kernel
+                    .saturating_sub(idle)
+                    .saturating_sub(intr)
+                    .saturating_sub(dpc)
+                    / TICK;
+            }
+            if let Some(table) = sys::snapshot() {
+                for p in table.iter().filter(|p| p.pid != 0) {
+                    for t in &p.threads {
+                        match winproc::thread_state_char(t.state, t.wait_reason) {
+                            'R' => s.procs_running += 1,
+                            'D' => s.procs_blocked += 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let now = sys::now_filetime();
+            if let Some(boot) = sys::boot_filetime() {
+                s.boot_time = winproc::filetime_to_unix(boot).max(0) as u64;
+                s.uptime = now.saturating_sub(boot) as f64 / winproc::TICKS_PER_SEC as f64;
+            }
+            s
+        }
+
+        fn disks(&self) -> Vec<DiskRow> {
+            let up = self.uptime_100ns();
+            sys::disks()
+                .into_iter()
+                .map(|(n, p)| Self::row(winproc::disk_name(n), &p, up))
+                .collect()
+        }
+
+        fn partition_count(&self) -> u64 {
+            sys::disks()
+                .iter()
+                .map(|(n, _)| sys::partitions(*n).len() as u64)
+                .sum()
+        }
+
+        fn partition(&self, name: &str) -> Option<DiskRow> {
+            let up = self.uptime_100ns();
+            if let Some((disk, part)) = winproc::parse_disk_name(name) {
+                if part == 0 {
+                    return sys::disk_perf(disk).map(|p| Self::row(name.to_string(), &p, up));
+                }
+                let start = sys::partitions(disk)
+                    .into_iter()
+                    .find(|(n, _)| *n == part)
+                    .map(|(_, s)| s)?;
+                let vol = sys::volumes()
+                    .into_iter()
+                    .find(|v| v.extent == Some((disk, start)))?;
+                return sys::volume_perf(&vol.guid_path)
+                    .map(|p| Self::row(name.to_string(), &p, up));
+            }
+            // A drive letter: "C:" or "C".
+            let letter = name.trim_end_matches(['\\', '/']);
+            let letter = letter.strip_suffix(':').unwrap_or(letter);
+            if letter.len() == 1 && letter.chars().all(|c| c.is_ascii_alphabetic()) {
+                return sys::volume_perf(&format!(r"\\.\{letter}:"))
+                    .map(|p| Self::row(name.to_string(), &p, up));
+            }
+            None
+        }
+
+        fn slabs(&self) -> Option<Vec<SlabRow>> {
+            let tags = sys::pool_tags()?;
+            let page = self.page_size.max(1);
+            let mut out = Vec::new();
+            for t in tags {
+                for (kind, allocs, frees, used) in [
+                    ("paged", t.paged_allocs, t.paged_frees, t.paged_used),
+                    (
+                        "nonpaged",
+                        t.nonpaged_allocs,
+                        t.nonpaged_frees,
+                        t.nonpaged_used,
+                    ),
+                ] {
+                    let active = allocs.saturating_sub(frees);
+                    if active == 0 || used == 0 {
+                        continue;
+                    }
+                    out.push(SlabRow {
+                        name: format!("{}-{kind}", t.tag),
+                        active,
+                        total: active,
+                        size: used / active,
+                        pages: used.div_ceil(page),
+                    });
+                }
+            }
+            Some(out)
+        }
+
+        fn forks(&self) -> u64 {
+            sys::current_process()
+                .and_then(|p| sys::sequence_number(&p))
+                .unwrap_or(0)
+        }
+
+        fn sleep(&self, secs: u64) {
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+        }
+
+        fn now(&self) -> i64 {
+            winproc::filetime_to_unix(sys::now_filetime())
+        }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use winux_core::test_support::{os, MemIo, ScratchCtx};
-
-    #[test]
-    fn vmstat_report_and_stats() {
-        let sb = ScratchCtx::new("vmstat");
-        let ctx = sb.ctx();
-        let mut h = MemIo::new("");
-        let mut io = h.split();
-        let rc = vmstat_cmd(&os(&[]), &mut io, &ctx).unwrap();
-        assert_eq!(rc, 0);
-        assert!(h.out().contains("swpd"));
-
-        let mut h2 = MemIo::new("");
-        let mut io2 = h2.split();
-        let rc2 = vmstat_cmd(&os(&["-s"]), &mut io2, &ctx).unwrap();
-        assert_eq!(rc2, 0);
-        assert!(h2.out().contains("total memory"));
-    }
-}
+mod tests;

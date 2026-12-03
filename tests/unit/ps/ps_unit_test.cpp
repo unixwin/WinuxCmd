@@ -107,17 +107,31 @@ TEST(ps, ps_sort_by_memory) {
 
   Pipeline p;
   p.set_cwd(tmp.wpath());
-  p.add(L"ps.exe", {L"--sort", L"-mem"});
+  // procps 4.0.4 sort keys are format specifiers: %mem, not "mem"
+  // (WinuxCmd#1965).
+  p.add(L"ps.exe", {L"--sort", L"-%mem"});
 
-  TEST_LOG_CMD_LIST("ps.exe", L"--sort", L"-mem");
+  TEST_LOG_CMD_LIST("ps.exe", L"--sort", L"-%mem");
 
   auto r = p.run();
 
   TEST_LOG_EXIT_CODE(r);
-  TEST_LOG("ps.exe --sort -mem output", r.stdout_text);
+  TEST_LOG("ps.exe --sort -%mem output", r.stdout_text);
 
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_FALSE(r.stdout_text.empty());
+}
+
+// An unknown sort key is an error, not silently ignored (WinuxCmd#1965).
+TEST(ps, ps_sort_rejects_unknown_key) {
+  Pipeline p;
+  p.add(L"ps.exe", {L"--sort", L"-mem"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stderr_text.find("error: unknown sort specifier") !=
+              std::string::npos);
 }
 
 TEST(ps, ps_pid_filter_with_custom_format_and_no_headers) {
@@ -167,9 +181,14 @@ TEST(ps, ps_long_pid_and_format_print_common_headers) {
 
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_FALSE(r.stdout_text.empty());
-  EXPECT_TRUE(r.stdout_text.find(
-                  "PID PPID COMMAND COMMAND USER ELAPSED RSS %MEM %CPU") !=
-              std::string::npos);
+  // procps column widths: the headers appear in order, padded.
+  size_t at = 0;
+  for (std::string_view head : {"PID", "PPID", "COMMAND", "COMMAND", "USER",
+                                "ELAPSED", "RSS", "%MEM", "%CPU"}) {
+    at = r.stdout_text.find(head, at);
+    ASSERT_NE(at, std::string::npos);
+    at += head.size();
+  }
   EXPECT_TRUE(r.stdout_text.find(pid_text) != std::string::npos);
 }
 
@@ -188,7 +207,8 @@ TEST(ps, ps_format_rejects_unknown_field) {
   TEST_LOG("ps.exe -o pid,unknown_field stderr", r.stderr_text);
 
   EXPECT_NE(r.exit_code, 0);
-  EXPECT_TRUE(r.stderr_text.find("unsupported format field") !=
+  EXPECT_TRUE(r.stderr_text.find(
+                  "unknown user-defined format specifier \"unknown_field\"") !=
               std::string::npos);
 }
 
@@ -225,9 +245,20 @@ TEST(ps, ps_help) {
   TEST_LOG("ps.exe --help output", r.stdout_text);
 
   EXPECT_EQ(r.exit_code, 0);
-  // Should contain help information
-  EXPECT_TRUE(r.stdout_text.find("Usage:") != std::string::npos);
-  EXPECT_TRUE(r.stdout_text.find("OPTIONS") != std::string::npos);
+  // procps-ng's own help: the usage line and the section pointer.
+  EXPECT_TRUE(r.stdout_text.find("Usage:\n ps [options]") != std::string::npos);
+  EXPECT_TRUE(r.stdout_text.find("for additional help text.") !=
+              std::string::npos);
+}
+
+TEST(ps, ps_version_names_procps_ng) {
+  Pipeline p;
+  p.add(L"ps.exe", {L"--version"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text, "ps from procps-ng 4.0.4\n");
 }
 
 // [#1462] procps BSD face: `ps aux` is the user-format listing of
@@ -265,17 +296,26 @@ TEST(ps, ps_garbage_operand_rejected) {
   auto r = p.run();
 
   EXPECT_NE(r.exit_code, 0);
-  EXPECT_TRUE(r.stderr_text.find("process ID list syntax error") !=
+  EXPECT_TRUE(r.stderr_text.find("unsupported option (BSD syntax)") !=
               std::string::npos);
 }
 
-// --version not supported
-
-// [niubash#993 S5] `ps` and `ps -W` use the Cygwin/Git-Bash listing
-// face: PID PPID PGID WINPID TTY UID STIME COMMAND.
-TEST(ps, ps_default_lists_winpid_column) {
+// WinuxCmd#1965: plain `ps` is the procps default face.
+TEST(ps, ps_default_face_is_procps) {
   Pipeline p;
   p.add(L"ps.exe", {});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stdout_text.find("    PID TTY          TIME CMD\n") == 0);
+}
+
+// [niubash#993 S5] `ps -W` keeps the Cygwin/Git-Bash listing face:
+// PID PPID PGID WINPID TTY UID STIME COMMAND.
+TEST(ps, ps_windows_face_lists_winpid_column) {
+  Pipeline p;
+  p.add(L"ps.exe", {L"-W"});
 
   auto r = p.run();
 
