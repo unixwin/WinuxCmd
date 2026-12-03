@@ -526,10 +526,10 @@ impl<'a> Parser<'a> {
                     Ok(Node::Literal('$'))
                 }
             }
-            b'.' => Ok(if self.opts.multiline || self.opts.strict_utf8_dot {
+            b'.' => Ok(if self.opts.multiline || self.strict_dot() {
                 Node::DotRestricted {
                     exclude_newline: self.opts.multiline,
-                    reject_invalid_utf8: self.opts.strict_utf8_dot,
+                    reject_invalid_utf8: self.strict_dot(),
                 }
             } else {
                 Node::Dot
@@ -562,7 +562,8 @@ impl<'a> Parser<'a> {
                 // following quantifier repeats the character, not its
                 // last byte). Ill-formed bytes decode as single-byte
                 // characters, mirroring the matcher's text decode.
-                let (c, w) = crate::matcher::decode_char_at(self.pattern, self.pos - 1);
+                let (c, w) =
+                    crate::matcher::decode_unit(self.opts.single_byte, self.pattern, self.pos - 1);
                 self.pos = self.pos - 1 + w;
                 Ok(Node::Literal(c))
             }
@@ -673,7 +674,8 @@ impl<'a> Parser<'a> {
             _ => {
                 // `\` before a multibyte character quotes the whole
                 // character (one atom, like the unescaped form).
-                let (c, w) = crate::matcher::decode_char_at(self.pattern, self.pos - 1);
+                let (c, w) =
+                    crate::matcher::decode_unit(self.opts.single_byte, self.pattern, self.pos - 1);
                 self.pos = self.pos - 1 + w;
                 Ok(Node::Literal(c))
             }
@@ -865,7 +867,8 @@ impl<'a> Parser<'a> {
             // is one CHARACTER (WinuxCmd #1907): a multibyte member
             // decodes whole, so the class holds characters, not the
             // member's UTF-8 bytes.
-            let (start, start_w) = crate::matcher::decode_char_at(self.pattern, self.pos);
+            let (start, start_w) =
+                crate::matcher::decode_unit(self.opts.single_byte, self.pattern, self.pos);
             self.pos += start_w;
 
             // Range? A `-` right before the closing `]` stays literal, and
@@ -876,7 +879,8 @@ impl<'a> Parser<'a> {
                 && !(first_member && start == ']');
             if is_range {
                 self.pos += 1; // `-`
-                let (end, end_w) = crate::matcher::decode_char_at(self.pattern, self.pos);
+                let (end, end_w) =
+                    crate::matcher::decode_unit(self.opts.single_byte, self.pattern, self.pos);
                 self.pos += end_w;
                 // GNU checks the RAW endpoints first: `[z-a]` and even
                 // `grep -i '[Z-A]'` / `grep -i '[a-Z]'` all error
@@ -901,6 +905,12 @@ impl<'a> Parser<'a> {
             }
             first_member = false;
         }
+    }
+
+    /// Does `.` reject ill-formed bytes? Never in a single-byte locale,
+    /// where every byte is a character.
+    fn strict_dot(&self) -> bool {
+        self.opts.strict_utf8_dot && !self.opts.single_byte
     }
 
     /// `[:name:]` inside a bracket. Committing at `[:` is final: a missing
@@ -962,7 +972,7 @@ impl<'a> Parser<'a> {
             ));
         }
         self.pos = cursor + 2;
-        let (c, _) = crate::matcher::decode_char_at(name, 0);
+        let (c, _) = crate::matcher::decode_unit(self.opts.single_byte, name, 0);
         Ok(ClassAtom::Literal(if self.ignore_case {
             crate::matcher::fold_char(c)
         } else {

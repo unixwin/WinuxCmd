@@ -69,7 +69,8 @@ use std::collections::HashMap;
 
 use crate::ast::Node;
 use crate::matcher::{
-    chars_equal, class_effective_intervals, fold_stays_ascii, fold_variants, raw_byte_of,
+    chars_equal, class_effective_intervals, class_matches, decode_unit, fold_stays_ascii,
+    fold_variants, raw_byte_of,
 };
 use crate::Regex;
 
@@ -164,6 +165,8 @@ struct Nfa {
     uses_word: bool,
     has_dot: bool,
     too_big: bool,
+    /// Single-byte locale: every byte set is exact on any input.
+    single_byte: bool,
 }
 
 impl Nfa {
@@ -276,8 +279,25 @@ impl Nfa {
             return None;
         }
         let eol = self.eol;
+        let single_byte = self.single_byte;
+        let unit = |b: u8| decode_unit(true, &[b], 0).0;
         let id = match node {
             Node::Empty => next,
+            Node::Literal(c) if single_byte => {
+                let c = *c;
+                self.bytes(ByteSet::from_fn(eol, |b| chars_equal(ic, unit(b), c)), next)
+            }
+            Node::CharClass { negated, atoms } if single_byte => {
+                let set =
+                    ByteSet::from_fn(eol, |b| class_matches(ic, true, *negated, atoms, unit(b)));
+                self.bytes(set, next)
+            }
+            Node::Dot if single_byte => self.bytes(ByteSet::from_fn(eol, |_| true), next),
+            Node::DotRestricted {
+                exclude_newline, ..
+            } if single_byte && (!exclude_newline || eol == b'\n') => {
+                self.bytes(ByteSet::from_fn(eol, |_| true), next)
+            }
             Node::Literal(c) => {
                 let c = *c;
                 // A lone ill-formed byte cannot be told apart from the
@@ -581,14 +601,22 @@ impl LineDfa {
             .iter()
             .map(|r| (r.root(), r.ignore_case()))
             .collect();
-        Self::from_nodes(&nodes, mode, eol)
+        // one program, one locale
+        let single_byte = regexes.first().is_some_and(|r| r.single_byte());
+        Self::from_nodes(&nodes, mode, eol, single_byte)
     }
 
     /// Build from raw node trees, each with its `-i` flag (grep builds its
     /// `-F` literal sets this way). Same contract as [`LineDfa::new`]
     /// applied to regexes with those roots and flags.
-    pub fn from_nodes(nodes: &[(&Node, bool)], mode: LineMode, eol: u8) -> Option<LineDfa> {
+    pub fn from_nodes(
+        nodes: &[(&Node, bool)],
+        mode: LineMode,
+        eol: u8,
+        single_byte: bool,
+    ) -> Option<LineDfa> {
         let mut nfa = Nfa {
+            single_byte,
             states: Vec::new(),
             sets: Vec::new(),
             set_ids: HashMap::new(),
@@ -617,7 +645,11 @@ impl LineDfa {
                 let lc = nfa.push(NState::Eps(Vec::new()));
                 let any = ByteSet::from_fn(eol, |_| true);
                 let lb = nfa.bytes(any, lc);
-                let attempt = nfa.push(NState::Assert(Assert::NextNotContinuation, p0));
+                let attempt = if single_byte {
+                    p0
+                } else {
+                    nfa.push(NState::Assert(Assert::NextNotContinuation, p0))
+                };
                 nfa.states[lc as usize] = NState::Eps(vec![attempt, lb]);
                 vec![p0, lb]
             }

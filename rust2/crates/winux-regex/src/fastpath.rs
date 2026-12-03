@@ -44,8 +44,8 @@
 
 use crate::ast::{ClassAtom, Node};
 use crate::matcher::{
-    class_effective_intervals, decode_char_at, first_byte, fold_stays_ascii, fold_variants,
-    raw_byte_of,
+    chars_equal, class_effective_intervals, class_matches, decode_char_at, decode_unit, first_byte,
+    fold_stays_ascii, fold_variants, raw_byte_of,
 };
 use crate::Regex;
 
@@ -92,8 +92,13 @@ impl FastPath {
     }
 
     /// Compute the filters for `root`. Pure function of the tree plus the
-    /// two compile flags; called once per compiled regex.
-    pub(crate) fn build(root: &Node, capture_count: usize, ignore_case: bool) -> FastPath {
+    /// compile flags; called once per compiled regex.
+    pub(crate) fn build(
+        root: &Node,
+        capture_count: usize,
+        ignore_case: bool,
+        single_byte: bool,
+    ) -> FastPath {
         let mut fast = FastPath {
             anchored: analyze_anchored(root),
             first_any: true,
@@ -101,16 +106,16 @@ impl FastPath {
             prefix: Vec::new(),
             first: [false; 256],
         };
-        let info = analyze_first(root, ignore_case);
+        let info = analyze_first(root, ignore_case, single_byte);
         fast.first = info.bytes;
         // A pattern that can match empty yields a match at every position; a
         // first-byte scan would miss those empty matches, so fall back.
         fast.first_any = info.any || info.can_be_empty;
 
         let mut prefix = Vec::new();
-        extract_required_prefix(root, ignore_case, &mut prefix);
+        extract_required_prefix(root, ignore_case, single_byte, &mut prefix);
         if let Some(&c0) = prefix.first() {
-            if (0x80..0xC0).contains(&c0) {
+            if !single_byte && (0x80..0xC0).contains(&c0) {
                 // A continuation-range first byte would place candidates on
                 // positions the legacy traversal never attempts (it skips
                 // UTF-8 continuation runs after each failed attempt); keep
@@ -121,7 +126,7 @@ impl FastPath {
         fast.prefix = prefix;
 
         if capture_count == 0 && !fast.prefix.is_empty() {
-            let literal_len = pure_literal_length(root);
+            let literal_len = pure_literal_length(root, single_byte);
             fast.pure_literal = literal_len != NOT_PURE_LITERAL
                 && literal_len <= MAX_FAST_PREFIX
                 && literal_len == fast.prefix.len();
@@ -163,7 +168,7 @@ struct FirstInfo {
 /// Bytes a match's first consumed byte may be, whether the first byte is
 /// arbitrary, and whether the node can match empty (regex.cppm
 /// `analyze_first`).
-fn analyze_first(node: &Node, ignore_case: bool) -> FirstInfo {
+fn analyze_first(node: &Node, ignore_case: bool, single_byte: bool) -> FirstInfo {
     match node {
         Node::Empty
         | Node::AnchorStart
@@ -181,7 +186,7 @@ fn analyze_first(node: &Node, ignore_case: bool) -> FirstInfo {
             can_be_empty: true,
         },
         Node::Literal(b) => FirstInfo {
-            bytes: literal_byte_set(*b, ignore_case),
+            bytes: literal_byte_set(*b, ignore_case, single_byte),
             any: false,
             can_be_empty: false,
         },
@@ -191,7 +196,7 @@ fn analyze_first(node: &Node, ignore_case: bool) -> FirstInfo {
             can_be_empty: false,
         },
         Node::CharClass { negated, atoms } => FirstInfo {
-            bytes: expand_class_set(*negated, atoms, ignore_case),
+            bytes: expand_class_set(*negated, atoms, ignore_case, single_byte),
             any: false,
             can_be_empty: false,
         },
@@ -202,7 +207,7 @@ fn analyze_first(node: &Node, ignore_case: bool) -> FirstInfo {
                 can_be_empty: true,
             };
             for child in children {
-                let sub = analyze_first(child, ignore_case);
+                let sub = analyze_first(child, ignore_case, single_byte);
                 for b in 0..256 {
                     info.bytes[b] = info.bytes[b] || sub.bytes[b];
                 }
@@ -223,7 +228,7 @@ fn analyze_first(node: &Node, ignore_case: bool) -> FirstInfo {
                 can_be_empty: false,
             };
             for child in children {
-                let sub = analyze_first(child, ignore_case);
+                let sub = analyze_first(child, ignore_case, single_byte);
                 for b in 0..256 {
                     info.bytes[b] = info.bytes[b] || sub.bytes[b];
                 }
@@ -232,7 +237,7 @@ fn analyze_first(node: &Node, ignore_case: bool) -> FirstInfo {
             }
             info
         }
-        Node::Capture { child, .. } => analyze_first(child, ignore_case),
+        Node::Capture { child, .. } => analyze_first(child, ignore_case, single_byte),
         Node::BackReference(_) => {
             // Matches an unknown (possibly empty, possibly arbitrary) span.
             FirstInfo {
@@ -242,7 +247,7 @@ fn analyze_first(node: &Node, ignore_case: bool) -> FirstInfo {
             }
         }
         Node::Repeat { min, child, .. } => {
-            let mut info = analyze_first(child, ignore_case);
+            let mut info = analyze_first(child, ignore_case, single_byte);
             info.can_be_empty = *min == 0 || info.can_be_empty;
             info
         }
@@ -253,8 +258,14 @@ fn analyze_first(node: &Node, ignore_case: bool) -> FirstInfo {
 /// (`chars_equal` under the compile flags): the first byte of every
 /// character in the literal's fold class (regex.cppm `literal_byte_set`,
 /// character-wise since WinuxCmd #1909).
-fn literal_byte_set(ch: char, ignore_case: bool) -> [bool; 256] {
+fn literal_byte_set(ch: char, ignore_case: bool, single_byte: bool) -> [bool; 256] {
     let mut set = [false; 256];
+    if single_byte {
+        for (b, hit) in set.iter_mut().enumerate() {
+            *hit = chars_equal(ignore_case, decode_unit(true, &[b as u8], 0).0, ch);
+        }
+        return set;
+    }
     let variants: &[char] = if ignore_case {
         &fold_variants(ch)
     } else {
@@ -274,7 +285,20 @@ fn literal_byte_set(ch: char, ignore_case: bool) -> [bool; 256] {
 /// lead byte, or the ill-formed lone byte itself — is in the set. When
 /// the effective set cannot be enumerated (huge -i ranges), every byte
 /// is admitted: the filter degrades to a no-op, never to a wrong skip.
-fn expand_class_set(negated: bool, atoms: &[ClassAtom], ignore_case: bool) -> [bool; 256] {
+fn expand_class_set(
+    negated: bool,
+    atoms: &[ClassAtom],
+    ignore_case: bool,
+    single_byte: bool,
+) -> [bool; 256] {
+    if single_byte {
+        let mut out = [false; 256];
+        for (b, hit) in out.iter_mut().enumerate() {
+            let c = decode_unit(true, &[b as u8], 0).0;
+            *hit = class_matches(ignore_case, true, negated, atoms, c);
+        }
+        return out;
+    }
     let Some(set) = class_effective_intervals(ignore_case, negated, atoms) else {
         return [true; 256];
     };
@@ -311,7 +335,12 @@ fn expand_class_set(negated: bool, atoms: &[ClassAtom], ignore_case: bool) -> [b
 ///   ASCII (`prefix_matches_at` folds ASCII byte-wise), which excludes
 ///   `i`/`k`/`s`; any other character only when it is caseless, since a
 ///   cased variant encodes differently.
-fn push_prefix_char(out: &mut Vec<u8>, c: char, ignore_case: bool) -> bool {
+fn push_prefix_char(out: &mut Vec<u8>, c: char, ignore_case: bool, single_byte: bool) -> bool {
+    if single_byte {
+        // one byte per character, and -i folds ASCII byte-wise
+        out.push(first_byte(c));
+        return true;
+    }
     if raw_byte_of(c).is_some() {
         return false;
     }
@@ -326,13 +355,18 @@ fn push_prefix_char(out: &mut Vec<u8>, c: char, ignore_case: bool) -> bool {
 /// when the walk hit a construct that breaks the fixed byte run (or the cap
 /// was reached); the prefix accumulated so far stays valid either way
 /// (regex.cppm `extract_required_prefix`).
-fn extract_required_prefix(node: &Node, ignore_case: bool, out: &mut Vec<u8>) -> bool {
+fn extract_required_prefix(
+    node: &Node,
+    ignore_case: bool,
+    single_byte: bool,
+    out: &mut Vec<u8>,
+) -> bool {
     if out.len() >= MAX_FAST_PREFIX {
         return false;
     }
     match node {
         Node::Literal(c) => {
-            if !push_prefix_char(out, *c, ignore_case) {
+            if !push_prefix_char(out, *c, ignore_case, single_byte) {
                 return false;
             }
             out.len() < MAX_FAST_PREFIX
@@ -351,8 +385,20 @@ fn extract_required_prefix(node: &Node, ignore_case: bool, out: &mut Vec<u8>) ->
             // Zero-width: the bytes before and after stay consecutive.
             true
         }
-        Node::Capture { child, .. } => extract_required_prefix(child, ignore_case, out),
+        Node::Capture { child, .. } => {
+            extract_required_prefix(child, ignore_case, single_byte, out)
+        }
         Node::CharClass { negated, atoms } => {
+            if single_byte {
+                // exactly one member byte
+                let set = expand_class_set(*negated, atoms, ignore_case, true);
+                let mut members = (0..=255u8).filter(|b| set[*b as usize]);
+                let (Some(only), None) = (members.next(), members.next()) else {
+                    return false;
+                };
+                out.push(only);
+                return out.len() < MAX_FAST_PREFIX;
+            }
             // A class contributes to the prefix only when its effective
             // character set is exactly one character; that character
             // then obeys the literal byte-stability rule.
@@ -363,14 +409,14 @@ fn extract_required_prefix(node: &Node, ignore_case: bool, out: &mut Vec<u8>) ->
                 return false;
             }
             let only = char::from_u32(set[0].0).expect("effective set holds scalars");
-            if !push_prefix_char(out, only, ignore_case) {
+            if !push_prefix_char(out, only, ignore_case, false) {
                 return false;
             }
             out.len() < MAX_FAST_PREFIX
         }
         Node::Sequence(children) => {
             for child in children {
-                if !extract_required_prefix(child, ignore_case, out) {
+                if !extract_required_prefix(child, ignore_case, single_byte, out) {
                     return false;
                 }
             }
@@ -384,7 +430,7 @@ fn extract_required_prefix(node: &Node, ignore_case: bool, out: &mut Vec<u8>) ->
                 return false;
             }
             let start = out.len();
-            if !extract_required_prefix(child, ignore_case, out) {
+            if !extract_required_prefix(child, ignore_case, single_byte, out) {
                 return false;
             }
             let segment = out[start..].to_vec();
@@ -408,13 +454,14 @@ fn extract_required_prefix(node: &Node, ignore_case: bool, out: &mut Vec<u8>) ->
 /// a prefix candidate IS the match, byte-for-byte what the interpreter
 /// would report. Anything else falls back to the interpreter (regex.cppm
 /// `pure_literal_length`).
-fn pure_literal_length(node: &Node) -> usize {
+fn pure_literal_length(node: &Node, single_byte: bool) -> usize {
     match node {
+        Node::Literal(_) if single_byte => 1,
         Node::Literal(c) => c.len_utf8(),
         Node::Sequence(children) => {
             let mut total = 0usize;
             for child in children {
-                let len = pure_literal_length(child);
+                let len = pure_literal_length(child, single_byte);
                 if len == NOT_PURE_LITERAL {
                     return NOT_PURE_LITERAL;
                 }
@@ -502,12 +549,12 @@ mod tier_tests {
 
     fn fast_of(syntax: Syntax, pattern: &[u8]) -> FastPath {
         let re = Regex::compile_bytes(syntax, pattern).expect("compiles");
-        FastPath::build(re.root(), re.capture_count(), re.ignore_case())
+        FastPath::build(re.root(), re.capture_count(), re.ignore_case(), false)
     }
 
     fn fast_of_ic(syntax: Syntax, pattern: &[u8]) -> FastPath {
         let re = Regex::compile_bytes_ignore_case(syntax, pattern, true).expect("compiles");
-        FastPath::build(re.root(), re.capture_count(), re.ignore_case())
+        FastPath::build(re.root(), re.capture_count(), re.ignore_case(), false)
     }
 
     #[test]

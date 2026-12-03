@@ -23,7 +23,8 @@
 
 use crate::ast::{ClassAtom, Node};
 use crate::matcher::{
-    chars_equal, class_matches, decode_char_at, fold_stays_ascii, ASCII_FOLD_OUTSIDERS,
+    chars_equal, class_matches, decode_char_at, decode_unit, fold_stays_ascii, unit_width,
+    ASCII_FOLD_OUTSIDERS,
 };
 use crate::Regex;
 
@@ -93,7 +94,7 @@ fn byte_representable_class(ignore_case: bool, negated: bool, atoms: &[ClassAtom
         && !(ignore_case
             && ASCII_FOLD_OUTSIDERS
                 .iter()
-                .any(|&c| class_matches(true, false, atoms, c)))
+                .any(|&c| class_matches(true, false, false, atoms, c)))
 }
 
 #[derive(Debug, Clone)]
@@ -110,6 +111,7 @@ struct Builder {
     sets: Vec<[u64; 4]>,
     preds: Vec<CharPred>,
     ignore_case: bool,
+    single_byte: bool,
 }
 
 impl Builder {
@@ -144,6 +146,8 @@ impl Builder {
     /// that continues at `next`.
     fn emit(&mut self, node: &Node, next: u32) -> Option<u32> {
         let ic = self.ignore_case;
+        let single_byte = self.single_byte;
+        let unit = |b: u8| decode_unit(true, &[b], 0).0;
         Some(match node {
             Node::Empty => next,
             Node::Literal(c) => {
@@ -151,7 +155,10 @@ impl Builder {
                 // Byte set only when every matching character is one
                 // ASCII byte: a multibyte literal, and the -i fold
                 // partners of i/k/s, need the character predicate.
-                if c.is_ascii() && (!ic || fold_stays_ascii(c)) {
+                if single_byte {
+                    let s = self.set_of(|b| chars_equal(ic, unit(b), c));
+                    self.push(Inst::Set(s, next))?
+                } else if c.is_ascii() && (!ic || fold_stays_ascii(c)) {
                     let s = self.set_of(|b| b < 0x80 && chars_equal(ic, b as char, c));
                     self.push(Inst::Set(s, next))?
                 } else {
@@ -160,9 +167,13 @@ impl Builder {
                 }
             }
             Node::CharClass { negated, atoms } => {
-                if byte_representable_class(ic, *negated, atoms) {
-                    let s =
-                        self.set_of(|b| b < 0x80 && class_matches(ic, *negated, atoms, b as char));
+                if single_byte {
+                    let s = self.set_of(|b| class_matches(ic, true, *negated, atoms, unit(b)));
+                    self.push(Inst::Set(s, next))?
+                } else if byte_representable_class(ic, *negated, atoms) {
+                    let s = self.set_of(|b| {
+                        b < 0x80 && class_matches(ic, false, *negated, atoms, b as char)
+                    });
                     self.push(Inst::Set(s, next))?
                 } else {
                     let pr = self.pred(CharPred::Class {
@@ -241,12 +252,13 @@ impl Builder {
 }
 
 impl Nfa {
-    pub(crate) fn build(root: &Node, ignore_case: bool) -> Option<Nfa> {
+    pub(crate) fn build(root: &Node, ignore_case: bool, single_byte: bool) -> Option<Nfa> {
         let mut b = Builder {
             insts: Vec::new(),
             sets: Vec::new(),
             preds: Vec::new(),
             ignore_case,
+            single_byte,
         };
         let m = b.push(Inst::Match)?;
         let start = b.emit(root, m)?;
@@ -312,17 +324,19 @@ impl MatchCache {
     }
 }
 
-fn check_assert(a: Assert, text: &[u8], pos: usize) -> bool {
+fn check_assert(a: Assert, single_byte: bool, text: &[u8], pos: usize) -> bool {
     use crate::matcher::{is_word_cp_at, is_word_cp_before};
+    let at = || is_word_cp_at(single_byte, text, pos);
+    let before = || is_word_cp_before(single_byte, text, pos);
     match a {
         Assert::Start => pos == 0,
         Assert::End => pos == text.len(),
         Assert::LineStart(d) => pos == 0 || text[pos - 1] == d,
         Assert::LineEnd(d) => pos == text.len() || text[pos] == d,
-        Assert::WordStart => is_word_cp_at(text, pos) && !is_word_cp_before(text, pos),
-        Assert::WordEnd => is_word_cp_before(text, pos) && !is_word_cp_at(text, pos),
-        Assert::WordBoundary => is_word_cp_before(text, pos) != is_word_cp_at(text, pos),
-        Assert::NotWordBoundary => is_word_cp_before(text, pos) == is_word_cp_at(text, pos),
+        Assert::WordStart => at() && !before(),
+        Assert::WordEnd => before() && !at(),
+        Assert::WordBoundary => before() != at(),
+        Assert::NotWordBoundary => before() == at(),
     }
 }
 
@@ -395,7 +409,7 @@ impl Regex {
                                 let ok = match &nfa.preds[pred as usize] {
                                     CharPred::Literal(l) => chars_equal(nfa.ignore_case, c, *l),
                                     CharPred::Class { negated, atoms } => {
-                                        class_matches(nfa.ignore_case, *negated, atoms, c)
+                                        class_matches(nfa.ignore_case, false, *negated, atoms, c)
                                     }
                                 };
                                 if ok {
@@ -411,7 +425,7 @@ impl Regex {
                             next,
                         } => {
                             if p < len && !(exclude_newline && text[p] == b'\n') {
-                                let w = crate::matcher::utf8_char_width_at(text, p);
+                                let w = unit_width(self.single_byte, text, p);
                                 if !(reject_invalid && w == 1 && text[p] >= 0x80) {
                                     self.slot_for(cache, p + w);
                                     let g = cache.slots[(p + w) % SLOTS].gen;
@@ -499,7 +513,7 @@ impl Regex {
                     stack.push(a);
                 }
                 Inst::Assert(a, next) => {
-                    if check_assert(a, text, pos) {
+                    if check_assert(a, self.single_byte, text, pos) {
                         stack.push(next);
                     }
                 }
@@ -527,7 +541,7 @@ impl Regex {
         if p > text.len() {
             return false;
         }
-        if p != start && p < text.len() && (0x80..0xC0).contains(&text[p]) {
+        if !self.single_byte && p != start && p < text.len() && (0x80..0xC0).contains(&text[p]) {
             return false;
         }
         if self.fast.anchored && p != 0 {

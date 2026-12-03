@@ -340,3 +340,89 @@ fn ignore_case_captures_follow_the_matched_widths() {
         );
     }
 }
+
+// --- single-byte locales: every byte is a character --------------------------
+
+/// All engines under `single_byte`; the DFA must be exact on any input
+/// except under word assertions.
+fn assert_all_engines_bytes(syntax: Syntax, pat: &[u8], ic: bool, line: &[u8], want: bool) {
+    let opts = CompileOptions {
+        ignore_case: ic,
+        single_byte: true,
+        ..CompileOptions::default()
+    };
+    let re = Regex::compile_with(syntax, pat, opts).unwrap();
+    let ctx = format!("pattern {pat:x?} ic={ic} line {line:x?}");
+    let mut bare = re.clone();
+    bare.disable_fast_path();
+    assert_eq!(bare.find_at_bytes(line, 0).is_some(), want, "interp: {ctx}");
+    assert_eq!(re.find_at_bytes(line, 0).is_some(), want, "fast: {ctx}");
+    let mut cache = re.new_cache();
+    assert_eq!(re.is_match_with(&mut cache, line), want, "nfa: {ctx}");
+    assert_eq!(
+        re.find_at_bytes_with(&mut cache, line, 0)
+            .map(|m| (m.begin, m.end)),
+        bare.find_at_bytes(line, 0).map(|m| (m.begin, m.end)),
+        "spans: {ctx}"
+    );
+    if let Some(mut dfa) = LineDfa::new(&[&re], LineMode::Contains, b'\n') {
+        if dfa.input_requirement() != InputRequirement::Ascii || line.is_ascii() {
+            assert_eq!(dfa.is_match_line(line), want, "dfa: {ctx}");
+        }
+    }
+}
+
+#[test]
+fn single_byte_locale_works_on_raw_bytes() {
+    let e = Syntax::Extended;
+    let text = "a中é".as_bytes(); // 61 e4 b8 ad c3 a9
+    for (pat, want) in [
+        (&b"[\x80-\xff]"[..], true),
+        (b"\xa9", true), // a continuation byte is its own character
+        (b"\xb8\xad", true),
+        (b"^a...", true),
+        (b"^a.....$", true),
+        (b"^a..$", false), // six bytes, not three characters
+        (b"[^\x01-\x7f]{5}", true),
+        ("[é]{2}".as_bytes(), true), // the class holds the bytes c3, a9
+        ("é+".as_bytes(), true),
+        (b"a\\b", true), // no byte >= 0x80 is a word constituent
+        (b"\\w\\W", true),
+    ] {
+        assert_all_engines_bytes(e, pat, false, text, want);
+    }
+    // -i folds ASCII only: no É/é, no dotless i, long s or Kelvin sign
+    assert_all_engines_bytes(e, "é".as_bytes(), true, "É".as_bytes(), false);
+    assert_all_engines_bytes(e, b"i", true, "ı".as_bytes(), false);
+    assert_all_engines_bytes(e, b"[a-z]", true, "ſ\u{212A}".as_bytes(), false);
+    assert_all_engines_bytes(e, b"[{-\xff]", true, b"s", false);
+    assert_all_engines_bytes(e, b"[A-Z]x", true, b"qX", true);
+    assert_all_engines_bytes(e, b"kis", true, b"KIS", true);
+}
+
+#[test]
+fn single_byte_ranges_replace_every_byte() {
+    // sed 's/[\x80-\xff]//g' strips each byte of a multibyte character.
+    let mut opts = CompileOptions::sed(false, false);
+    opts.single_byte = true;
+    let re = Regex::compile_with(Syntax::Basic, b"[\x80-\xff]", opts).unwrap();
+    assert_eq!(re.find_all_bytes("a中é".as_bytes()).len(), 5);
+    let mut cache = re.new_cache();
+    let mid = re.find_at_bytes_with(&mut cache, "中".as_bytes(), 1);
+    assert_eq!(mid.map(|m| (m.begin, m.end)), Some((1, 2)));
+    // back-reference capture offsets are byte offsets
+    let re = Regex::compile_with(Syntax::Basic, b"\\(.\\)\\(.\\)", opts).unwrap();
+    let m = re
+        .find_at_bytes_with(&mut cache, "é".as_bytes(), 0)
+        .expect("two bytes");
+    assert_eq!((m.captures[1].end, m.captures[2].end), (1, 2));
+}
+
+#[test]
+fn utf8_locale_ranges_keep_character_semantics() {
+    // the same pattern in the default (UTF-8) mode matches lone bytes only
+    let e = Syntax::Extended;
+    assert_all_engines(e, b"[\x80-\xff]", false, "a中é".as_bytes(), false);
+    assert_all_engines(e, b"[\x80-\xff]", false, b"a\xE9", true);
+    assert_all_engines(e, b"^a..$", false, "a中é".as_bytes(), true);
+}

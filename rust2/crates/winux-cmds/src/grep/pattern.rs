@@ -18,8 +18,8 @@
 
 use winux_regex::ast::Node;
 use winux_regex::dfa::{InputRequirement, LineDfa, LineMode};
-use winux_regex::matcher::{decode_char_at, first_byte, fold_char, fold_variants};
-use winux_regex::{ErrorKind, Regex, Syntax};
+use winux_regex::matcher::{decode_char_at, decode_unit, first_byte, fold_char, fold_variants};
+use winux_regex::{CompileOptions, ErrorKind, Regex, Syntax};
 
 use super::bytes::{memchr, memrchr, Finder};
 use super::text::Ui;
@@ -48,6 +48,9 @@ pub struct MatchFlags {
 struct LitSet {
     lits: Vec<Vec<u8>>,
     ic: bool,
+    /// UTF-8 locale; otherwise every byte is a character and `-i` folds
+    /// ASCII only.
+    utf8: bool,
     has_empty: bool,
     /// literal indexes by first byte (both cases under -i)
     by_first: Vec<Vec<u32>>,
@@ -93,14 +96,17 @@ fn fold_match_len(line: &[u8], pos: usize, lit: &[u8]) -> Option<usize> {
 }
 
 impl LitSet {
-    fn new(lits: Vec<Vec<u8>>, ic: bool) -> LitSet {
+    fn new(lits: Vec<Vec<u8>>, ic: bool, utf8: bool) -> LitSet {
         let mut by_first = vec![Vec::new(); 256];
         let mut has_empty = false;
         for (k, l) in lits.iter().enumerate() {
             match l.first() {
                 None => has_empty = true,
                 Some(&b) => {
-                    if ic {
+                    if ic && !utf8 && b.is_ascii_alphabetic() {
+                        by_first[b.to_ascii_lowercase() as usize].push(k as u32);
+                        by_first[b.to_ascii_uppercase() as usize].push(k as u32);
+                    } else if ic && utf8 {
                         // Every first byte a fold-equal character can
                         // start with.
                         let (c, _) = decode_char_at(l, 0);
@@ -119,14 +125,22 @@ impl LitSet {
         LitSet {
             lits,
             ic,
+            utf8,
             has_empty,
             by_first,
         }
     }
 
+    /// Does matching go character by character through the Unicode fold?
+    fn unicode_fold(&self) -> bool {
+        self.ic && self.utf8
+    }
+
     fn eq(&self, a: &[u8], b: &[u8]) -> bool {
-        if self.ic {
+        if self.unicode_fold() {
             fold_eq(a, b)
+        } else if self.ic {
+            a.eq_ignore_ascii_case(b)
         } else {
             a == b
         }
@@ -138,7 +152,7 @@ impl LitSet {
         if pos < line.len() {
             for &k in &self.by_first[line[pos] as usize] {
                 let l = &self.lits[k as usize];
-                let hit = if self.ic {
+                let hit = if self.unicode_fold() {
                     fold_match_len(line, pos, l)
                         .filter(|&len| len <= max_len && best.map_or(true, |b| len > b))
                 } else if l.len() <= max_len
@@ -165,7 +179,7 @@ impl LitSet {
             if let Some(len) = self.longest_at(line, p, usize::MAX) {
                 return Some((p, len));
             }
-            if self.ic {
+            if self.unicode_fold() {
                 // Fold matching is character-wise: attempts belong on
                 // character boundaries, advancing one whole character
                 // (a continuation byte decoded as a Latin-1 character
@@ -207,7 +221,7 @@ impl LitSet {
                 let mut cs = Vec::new();
                 let mut i = 0usize;
                 while i < l.len() {
-                    let (c, w) = decode_char_at(l, i);
+                    let (c, w) = decode_unit(!self.utf8, l, i);
                     cs.push(c);
                     i += w;
                 }
@@ -938,6 +952,7 @@ pub fn compile(
         Pats::Lits(LitSet::new(
             lines.iter().map(|p| p.to_vec()).collect(),
             f.ignore_case,
+            f.utf8,
         ))
     } else {
         let syntax = if matcher == Matcher::Extended {
@@ -948,7 +963,12 @@ pub fn compile(
         let mut res = Vec::with_capacity(raw.len());
         let mut failed = false;
         for r in raw {
-            match Regex::compile_bytes_ignore_case(syntax, &r.bytes, f.ignore_case) {
+            let opts = CompileOptions {
+                ignore_case: f.ignore_case,
+                single_byte: !f.utf8,
+                ..CompileOptions::default()
+            };
+            match Regex::compile_with(syntax, &r.bytes, opts) {
                 Ok(re) => res.push(re),
                 Err(e) => {
                     failed = true;
@@ -994,7 +1014,7 @@ pub fn compile(
                 {
                     finder = Some(Finder::new(&set.lits[0]));
                 } else if let Some(node) = set.trie() {
-                    dfa = LineDfa::from_nodes(&[(&node, f.ignore_case)], mode, f.eol);
+                    dfa = LineDfa::from_nodes(&[(&node, f.ignore_case)], mode, f.eol, !f.utf8);
                 }
             }
             Pats::Res(res) => {
