@@ -999,6 +999,27 @@ auto move_aside(const fs::path& target, fs::path* parked_out) -> bool;
 /// walks the receipts to find shim packages the map does not know yet.
 auto receipts_dir(const fs::path& root) -> fs::path;
 
+/// Declared intra-package link sets (unixwin/WinuxCmd#1835): a deduplicated
+/// archive (niu-git's links.json, format `niugit-links/1`) stores one
+/// physical copy per unique content and names the alternates. Install
+/// materializes them and records them in the receipt; `links rebuild` and
+/// `expose` rerun the same reconcile. Defined with the receipt helpers.
+struct DeclaredLink {
+  fs::path source;
+  fs::path target;
+};
+struct LinkReconcileCounts {
+  int created = 0;
+  int unchanged = 0;
+  int failed = 0;
+};
+auto reconcile_declared_links(const std::vector<DeclaredLink>& links,
+                              bool dry_run, bool verbose)
+    -> LinkReconcileCounts;
+auto receipt_link_sets(const fs::path& root) -> std::vector<DeclaredLink>;
+auto files_equal(const fs::path& a, const fs::path& b) -> bool;
+auto path_is_within(const fs::path& root, const fs::path& path) -> bool;
+
 /// Defined with the shim helpers below; the command-link rebuild resolves a
 /// package's payloads through the same resolver the install path uses.
 auto shim_payload_for(const fs::path& root, const std::string& package,
@@ -1231,6 +1252,18 @@ auto rebuild_links(const fs::path& root, bool force, bool dry_run, bool verbose)
         ++failed;
       }
     }
+  }
+
+  // Declared intra-package link sets the install receipts recorded (a
+  // deduplicated archive's links.json): the same idempotent reconcile as the
+  // command links, so a replaced payload never leaves an alternate name on
+  // the previous inode (unixwin/WinuxCmd#1835).
+  {
+    const auto declared =
+        reconcile_declared_links(receipt_link_sets(root), dry_run, verbose);
+    created += declared.created;
+    unchanged += declared.unchanged;
+    failed += declared.failed;
   }
 
   safePrintLn(
@@ -2636,10 +2669,20 @@ auto materialize_file(const fs::path& source, const fs::path& target,
   if (CreateHardLinkW(target.wstring().c_str(), source.wstring().c_str(),
                       nullptr))
     return true;
-  const DWORD link_error = GetLastError();
-  ec = std::error_code(static_cast<int>(link_error), std::system_category());
+  const std::string link_error =
+      std::error_code(static_cast<int>(GetLastError()), std::system_category())
+          .message();
   fs::copy_file(source, target, fs::copy_options::overwrite_existing, ec);
-  return !ec;
+  if (ec) return false;
+  // A filesystem that refuses hardlinks (FAT/exFAT, a network share, a
+  // cross-volume pair) still gets the name - as a physical copy, and says
+  // so: never a silent duplicate, never a missing name (unixwin/WinuxCmd#1835,
+  // the niu-git package.py contract).
+  safeErrorPrintLn(wpm_text("command.wpm.warn.hardlink_fallback",
+                            "wpm: hardlink failed for '{}' ({}); placed a "
+                            "physical copy instead",
+                            target.string(), link_error));
+  return true;
 }
 
 auto copy_directory_contents(const fs::path& src, const fs::path& dest,
@@ -3011,7 +3054,10 @@ auto create_package_entry_links(const fs::path& root, const nlohmann::json& pkg,
     std::error_code ec;
     if (!fs::exists(payload, ec)) continue;
     if (same_path_name(current, link)) continue;  // never touch the running exe
-    if (same_file(payload, link)) continue;       // already the right bytes
+    // Already the right bytes: a hardlink on link-capable filesystems, or the
+    // physical copy materialize_file placed where links are refused - without
+    // the content check that copy was re-placed on every pass (#1835).
+    if (same_file(payload, link) || files_equal(payload, link)) continue;
     if (dry_run) {
       if (json) {
         safeErrorPrintLn("wpm: dry-run: would link " + link.string());
@@ -3655,7 +3701,9 @@ auto receipt_install_records(const fs::path& root)
 }
 
 auto write_install_receipt(const fs::path& root, const nlohmann::json& pkg,
-                           const nlohmann::json& artifact) -> void {
+                           const nlohmann::json& artifact,
+                           const std::vector<DeclaredLink>& declared_links = {})
+    -> void {
   const std::string name = pkg.value("name", "");
   if (name.empty()) return;
   auto destinations = artifact_destination_paths(root, artifact, name);
@@ -3673,6 +3721,20 @@ auto write_install_receipt(const fs::path& root, const nlohmann::json& pkg,
   for (const auto& [payload, link] : package_entry_links(root, pkg, artifact)) {
     (void)payload;
     receipt["destinations"].push_back(link.string());
+  }
+  // The declared link set (a deduplicated archive's links.json) is recorded
+  // so `links rebuild` and `expose` can rerun it, and each target is a
+  // managed destination: an upgrade whose manifest no longer declares a name
+  // prunes it, one that still declares it relinks it in place, so a replaced
+  // payload never leaves an alternate name on the previous inode
+  // (unixwin/WinuxCmd#1835).
+  if (!declared_links.empty()) {
+    receipt["links"] = nlohmann::json::array();
+    for (const auto& link : declared_links) {
+      receipt["links"].push_back(
+          {{"source", link.source.string()}, {"target", link.target.string()}});
+      receipt["destinations"].push_back(link.target.string());
+    }
   }
   std::error_code ec;
   fs::create_directories(receipts_dir(root), ec);
@@ -3780,6 +3842,259 @@ auto files_equal(const fs::path& a, const fs::path& b) -> bool {
   std::string sb((std::istreambuf_iterator<char>(ib)),
                  std::istreambuf_iterator<char>());
   return sa == sb;
+}
+
+// ---- Declared intra-package links (unixwin/WinuxCmd#1835) ----
+//
+// A deduplicated archive (niu-git since unixwin/niu-git#23) stores one
+// physical copy per unique content plus a links.json manifest at its root,
+// format `niugit-links/1`: {"links": [{"target": ..., "source": ...}]} with
+// archive-relative names. Install materializes every target as a hardlink of
+// its source inside the installed tree - a physical copy plus a warning
+// where the filesystem refuses links - and records the set in the receipt.
+
+constexpr std::string_view kDeclaredLinkManifest = "links.json";
+constexpr std::string_view kDeclaredLinkFormat = "niugit-links/1";
+constexpr std::string_view kDeclaredLinkFamily = "niugit-links/";
+
+/// What an archive's links.json declares, resolved against the install root.
+struct DeclaredLinkSet {
+  std::vector<DeclaredLink> links;
+  /// Non-empty when the archive ships a manifest of a newer niugit-links
+  /// version this wpm cannot read: materializing it would be a guess.
+  std::string unsupported_format;
+};
+
+/// A string member of a JSON object, or "" (never throws: wpm builds without
+/// /EHsc, so a nlohmann type_error would terminate the process).
+auto json_string_member(const nlohmann::json& object, const char* key)
+    -> std::string {
+  if (!object.is_object()) return {};
+  const auto it = object.find(key);
+  if (it == object.end() || !it->is_string()) return {};
+  return it->get<std::string>();
+}
+
+/// A manifest name must be a plain archive-relative path: no root, no drive
+/// or stream colon, no `..` segment. The receipt guard (path_is_within) only
+/// proves "inside the root"; this keeps a link inside the package's own
+/// mapped files, never on another package's name or the winuxcmd image.
+auto plain_archive_name(std::string_view name) -> bool {
+  if (name.empty() || name.front() == '/' || name.front() == '\\') return false;
+  if (name.find(':') != std::string_view::npos) return false;
+  size_t start = 0;
+  while (true) {
+    const size_t end = name.find_first_of("/\\", start);
+    const auto segment = name.substr(start, end == std::string_view::npos
+                                                ? std::string_view::npos
+                                                : end - start);
+    if (segment == "..") return false;
+    if (end == std::string_view::npos) return true;
+    start = end + 1;
+  }
+}
+
+/// Where an archive-relative name lands once the files mapping is applied:
+/// a directory mapping covers everything below `from`, a file mapping its
+/// exact name - the same spelling links.json and `files` both use.
+auto installed_path_for_archive_name(const fs::path& root,
+                                     const nlohmann::json& artifact,
+                                     std::string_view package,
+                                     const std::string& archive_name)
+    -> std::optional<fs::path> {
+  if (!artifact.contains("files") || !artifact["files"].is_array())
+    return std::nullopt;
+  auto normalize = [](std::string name) {
+    std::ranges::replace(name, '\\', '/');
+    while (name.starts_with("./")) name.erase(0, 2);
+    return name;
+  };
+  const std::string wanted = normalize(archive_name);
+  for (const auto& mapping : artifact["files"]) {
+    const std::string raw_from = json_string_member(mapping, "from");
+    if (raw_from.empty()) continue;
+    std::string from = normalize(trim_trailing_separators(raw_from));
+    if (from.empty()) from = ".";
+    auto destination =
+        artifact_destination_for_mapping(root, artifact, package, mapping);
+    if (!destination) continue;
+    if (mapping_is_directory(mapping)) {
+      if (from == ".") return *destination / fs::path(wanted);
+      if (!wanted.starts_with(from + "/")) continue;
+      return *destination / fs::path(wanted.substr(from.size() + 1));
+    }
+    if (wanted == from) return *destination;
+  }
+  return std::nullopt;
+}
+
+/// Read the archive's links.json and resolve every declared pair against the
+/// installed tree. A file named links.json that is not a niugit-links
+/// manifest is package data, not ours; a niugit-links manifest of another
+/// version is refused. Pairs that the files mapping does not cover (or that
+/// are not plain archive names) are skipped with a warning.
+auto resolve_declared_links(const fs::path& root, std::string_view package,
+                            const nlohmann::json& artifact,
+                            const fs::path& extracted) -> DeclaredLinkSet {
+  DeclaredLinkSet set;
+  auto text = read_text(extracted / kDeclaredLinkManifest);
+  if (!text) return set;
+  auto manifest = parse_json_text(*text);
+  if (!manifest || !manifest->is_object()) return set;
+  const std::string format = json_string_member(*manifest, "format");
+  if (format != kDeclaredLinkFormat) {
+    if (format.starts_with(kDeclaredLinkFamily))
+      set.unsupported_format = format;
+    return set;
+  }
+  const auto links = manifest->find("links");
+  if (links == manifest->end() || !links->is_array()) return set;
+  for (const auto& item : *links) {
+    const std::string target = json_string_member(item, "target");
+    const std::string source = json_string_member(item, "source");
+    if (target.empty() || source.empty()) continue;
+    if (!plain_archive_name(target) || !plain_archive_name(source)) {
+      safeErrorPrintLn(wpm_text("command.wpm.warn.declared_link_unsafe",
+                                "wpm: skipping declared link '{}': not a plain "
+                                "archive-relative name",
+                                target));
+      continue;
+    }
+    auto installed_source =
+        installed_path_for_archive_name(root, artifact, package, source);
+    auto installed_target =
+        installed_path_for_archive_name(root, artifact, package, target);
+    if (!installed_source || !installed_target ||
+        !path_is_within(root, *installed_source) ||
+        !path_is_within(root, *installed_target)) {
+      safeErrorPrintLn(
+          wpm_text("command.wpm.warn.declared_link_unmapped",
+                   "wpm: skipping declared link '{}': not covered by the "
+                   "files mapping",
+                   target));
+      continue;
+    }
+    set.links.push_back({*installed_source, *installed_target});
+  }
+  return set;
+}
+
+/// The `links` array of one parsed receipt; every target must resolve inside
+/// `root` (the guard receipt-driven deletions get) before anything is
+/// materialized at it.
+auto receipt_links(const fs::path& root, const nlohmann::json& receipt,
+                   std::vector<DeclaredLink>& out) -> void {
+  if (!receipt.is_object()) return;
+  const auto links = receipt.find("links");
+  if (links == receipt.end() || !links->is_array()) return;
+  for (const auto& entry : *links) {
+    const std::string source = json_string_member(entry, "source");
+    const std::string target = json_string_member(entry, "target");
+    if (source.empty() || target.empty()) continue;
+    const fs::path installed_target(target);
+    if (!path_is_within(root, installed_target)) continue;
+    out.push_back({fs::path(source), installed_target});
+  }
+}
+
+/// Every link set the install receipts recorded, for the whole-installation
+/// reconcile `wpm links rebuild` runs.
+auto receipt_link_sets(const fs::path& root) -> std::vector<DeclaredLink> {
+  std::vector<DeclaredLink> links;
+  std::error_code ec;
+  for (const auto& item : fs::directory_iterator(
+           receipts_dir(root), fs::directory_options::skip_permission_denied,
+           ec)) {
+    if (ec) break;
+    std::error_code file_ec;
+    if (!item.is_regular_file(file_ec) || file_ec) continue;
+    if (item.path().extension() != ".json") continue;
+    auto text = read_text(item.path());
+    if (!text) continue;
+    if (auto receipt = parse_json_text(*text))
+      receipt_links(root, *receipt, links);
+  }
+  return links;
+}
+
+/// One package's recorded link set (`wpm expose`).
+auto read_receipt_links(const fs::path& root, std::string_view package)
+    -> std::vector<DeclaredLink> {
+  std::vector<DeclaredLink> links;
+  auto text = read_text(receipt_path(root, package));
+  if (!text) return links;
+  if (auto receipt = parse_json_text(*text))
+    receipt_links(root, *receipt, links);
+  return links;
+}
+
+/// Materialize a declared link set, `links rebuild` style: identical content
+/// is left alone; a name on the wrong inode (a replaced payload) is unlinked
+/// POSIX-style and re-created from the live source; a name that cannot be
+/// unlinked (held by a running process) is parked and the link created over
+/// the freed name; a filesystem that refuses hardlinks gets a physical copy
+/// via materialize_file. Never a missing name.
+auto reconcile_declared_links(const std::vector<DeclaredLink>& links,
+                              bool dry_run, bool verbose)
+    -> LinkReconcileCounts {
+  LinkReconcileCounts counts;
+  const fs::path current = current_exe_path();
+  for (const auto& link : links) {
+    std::error_code ec;
+    if (!fs::is_regular_file(link.source, ec)) {
+      safeErrorPrintLn(wpm_text("command.wpm.error.declared_link_source",
+                                "wpm: declared link source missing: {}",
+                                link.source.string()));
+      ++counts.failed;
+      continue;
+    }
+    if (same_path_name(current, link.target)) continue;  // the running image
+    ec.clear();
+    const bool exists = fs::exists(link.target, ec);
+    if (exists && (same_file(link.source, link.target) ||
+                   files_equal(link.source, link.target))) {
+      ++counts.unchanged;
+      continue;
+    }
+    if (dry_run) {
+      safePrintLn(wpm_text("command.wpm.status.link", "link {} -> {}",
+                           link.target.string(), link.source.string()));
+      ++counts.created;
+      continue;
+    }
+    ec.clear();
+    fs::create_directories(link.target.parent_path(), ec);
+    fs::path parked;
+    if (exists && !delete_file_name(link.target) &&
+        !move_aside(link.target, &parked)) {
+      safeErrorPrintLn(wpm_text("command.wpm.error.declared_link_remove",
+                                "wpm: failed to replace declared link '{}': {}",
+                                link.target.string(),
+                                win32_error_text(GetLastError())));
+      ++counts.failed;
+      continue;
+    }
+    if (!materialize_file(link.source, link.target, true, ec)) {
+      if (!parked.empty()) {
+        std::error_code restore_ec;
+        fs::rename(parked, link.target, restore_ec);
+      }
+      safeErrorPrintLn(wpm_text("command.wpm.error.declared_link_create",
+                                "wpm: failed to create declared link '{}': {}",
+                                link.target.string(), ec.message()));
+      ++counts.failed;
+      continue;
+    }
+    if (!parked.empty()) {
+      std::error_code parked_ec;
+      fs::remove(parked, parked_ec);
+    }
+    ++counts.created;
+    if (verbose)
+      safePrintLn(wpm_text("command.wpm.status.linked", "linked {}",
+                           link.target.string()));
+  }
+  return counts;
 }
 
 // The shim template ships next to wpm itself; fall back to a copy already
@@ -4222,11 +4537,11 @@ auto prune_stale_entries(const fs::path& installed, const fs::path& source,
 // older flat packaging. Only paths this package's own receipt recorded are
 // considered, they must resolve inside the root, and the winuxcmd image and
 // the running executable are never touched.
-auto prune_superseded_install(const fs::path& root, const std::string& package,
-                              const nlohmann::json& pkg,
-                              const nlohmann::json& artifact,
-                              const fs::path& extracted, bool dry_run,
-                              bool verbose) -> void {
+auto prune_superseded_install(
+    const fs::path& root, const std::string& package, const nlohmann::json& pkg,
+    const nlohmann::json& artifact, const fs::path& extracted, bool dry_run,
+    bool verbose, const std::vector<DeclaredLink>& still_declared = {})
+    -> void {
   if (package.empty()) return;
   auto text = read_text(receipt_path(root, package));
   if (!text) return;
@@ -4263,6 +4578,13 @@ auto prune_superseded_install(const fs::path& root, const std::string& package,
   for (const auto& [payload, link] : package_entry_links(root, pkg, artifact)) {
     (void)payload;
     covered.push_back({link, fs::path{}, false});
+  }
+  // Names the new archive still declares in links.json are covered too: the
+  // declared-link reconcile after the copy relinks them in place, so a
+  // reinstall neither deletes them first nor reports them as superseded
+  // (unixwin/WinuxCmd#1835). A name the new manifest dropped is pruned.
+  for (const auto& link : still_declared) {
+    covered.push_back({link.target, fs::path{}, false});
   }
 
   const bool upgraded =
@@ -4494,6 +4816,24 @@ auto install_package(const Options& opts, std::string_view package_name,
     return finish(false, "error");
   }
 
+  // A deduplicated archive names its alternate files in links.json. Resolve
+  // the set now, so a manifest version this wpm cannot read refuses the
+  // install before anything is parked or written (unixwin/WinuxCmd#1835).
+  const auto declared = resolve_declared_links(
+      opts.root, pkg->value("name", std::string(package_name)), *artifact,
+      extracted);
+  if (!declared.unsupported_format.empty()) {
+    auto line = wpm_text(
+        "command.wpm.error.declared_links_format",
+        "wpm: '{}' ships a '{}' link manifest this wpm cannot read; update "
+        "wpm first",
+        pkg->value("name", std::string(package_name)),
+        declared.unsupported_format);
+    safeErrorPrintLn(line);
+    json_errors.push_back(std::move(line));
+    return finish(false, "error");
+  }
+
   // Park every destination before writing anything. A file held by a running
   // process cannot be deleted or overwritten - but it can be *renamed* aside,
   // which is how a package with a live fsmonitor daemon still upgrades - and a
@@ -4529,8 +4869,9 @@ auto install_package(const Options& opts, std::string_view package_name,
   const bool shim_layout = artifact_layout(*artifact) == "shim";
   // Reconcile the previous install before laying the new payload down, so a
   // renamed/removed file cannot survive as an inert leftover.
-  prune_superseded_install(opts.root, pkg->value("name", std::string(package_name)),
-                           *pkg, *artifact, extracted, opts.dry_run, opts.verbose);
+  prune_superseded_install(
+      opts.root, pkg->value("name", std::string(package_name)), *pkg, *artifact,
+      extracted, opts.dry_run, opts.verbose, declared.links);
   progress(wpm_text("command.wpm.status.installing_files",
                     "wpm: installing files..."));
   if (!copy_artifact_files(
@@ -4541,6 +4882,26 @@ auto install_package(const Options& opts, std::string_view package_name,
                  "wpm: failed to install one or more files for '{}'",
                  pkg->value("name", std::string(package_name))));
     return finish(false, "error");
+  }
+  // The declared names are materialized against the payload that just
+  // landed: hardlinks of the canonical copy, a physical copy plus a warning
+  // where the filesystem refuses links (unixwin/WinuxCmd#1835).
+  if (!declared.links.empty()) {
+    if (opts.dry_run) {
+      for (const auto& link : declared.links)
+        progress(wpm_text("command.wpm.status.link", "link {} -> {}",
+                          link.target.string(), link.source.string()));
+    } else {
+      const auto link_counts =
+          reconcile_declared_links(declared.links, false, opts.verbose);
+      if (link_counts.failed > 0) {
+        json_errors.push_back(wpm_text(
+            "command.wpm.error.declared_links_failed",
+            "wpm: failed to materialize {} declared link(s) for '{}'",
+            link_counts.failed, pkg->value("name", std::string(package_name))));
+        return finish(false, "error");
+      }
+    }
   }
   if (shim_layout && !opts.dry_run) {
     cleanup_legacy_flat_artifacts(opts.root, extracted, *artifact, *pkg, json);
@@ -4581,7 +4942,7 @@ auto install_package(const Options& opts, std::string_view package_name,
                  pkg->value("name", std::string(package_name))));
     return finish(false, "error");
   }
-  write_install_receipt(opts.root, *pkg, *artifact);
+  write_install_receipt(opts.root, *pkg, *artifact, declared.links);
   discard_parked(staging, opts.verbose);
   // The extraction directory has served its purpose and would otherwise keep a
   // second copy of the payload - and, historically, the inode the PATH entry
@@ -6357,6 +6718,12 @@ auto expose_package(const Options& opts, const nlohmann::json& index,
         safePrintLn(wpm_text("command.wpm.status.linked", "linked {}",
                              link.string()));
     }
+    // The intra-package link set the install recorded is reconciled in the
+    // same pass - `links rebuild` semantics for the declared names, so an
+    // exposed package never runs with an alternate name missing (#1835).
+    const auto declared = reconcile_declared_links(
+        read_receipt_links(opts.root, package), opts.dry_run, opts.verbose);
+    if (declared.failed > 0) ok = false;
     if (!opts.dry_run)
       sync_receipt_entry_links(opts.root, *pkg, *artifact, true);
   } else {

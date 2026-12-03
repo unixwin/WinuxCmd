@@ -290,6 +290,20 @@ MANUAL_MESSAGES = {
     "command.wpm.status.link": "link {} -> {}",
     "command.wpm.status.linked": "linked {}",
     "command.wpm.error.create_link": "wpm: failed to create hard link '{}': {}",
+    # Declared intra-package links (links.json, unixwin/WinuxCmd#1835).
+    "command.wpm.warn.hardlink_fallback":
+        "wpm: hardlink failed for '{}' ({}); placed a physical copy instead",
+    "command.wpm.warn.declared_link_unsafe":
+        "wpm: skipping declared link '{}': not a plain archive-relative name",
+    "command.wpm.warn.declared_link_unmapped":
+        "wpm: skipping declared link '{}': not covered by the files mapping",
+    "command.wpm.error.declared_links_format":
+        "wpm: '{}' ships a '{}' link manifest this wpm cannot read; update wpm first",
+    "command.wpm.error.declared_link_source": "wpm: declared link source missing: {}",
+    "command.wpm.error.declared_link_remove": "wpm: failed to replace declared link '{}': {}",
+    "command.wpm.error.declared_link_create": "wpm: failed to create declared link '{}': {}",
+    "command.wpm.error.declared_links_failed":
+        "wpm: failed to materialize {} declared link(s) for '{}'",
     "command.wpm.status.links_summary": "wpm: links created={} unchanged={} stale_removed={} failed={}",
     "command.wpm.status.shims_created": "wpm: created {} shim(s), unchanged {}, for '{}' payload in opt/{}",
     "command.wpm.status.shim_migrated": "wpm: removed {} stale flat file(s) from usr/bin for '{}'",

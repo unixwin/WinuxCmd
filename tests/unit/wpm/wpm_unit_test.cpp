@@ -4332,3 +4332,183 @@ TEST(wpm, wpm_user_path_expose_adds_bin_entry) {
   ASSERT_TRUE(after.has_value());
   EXPECT_TRUE(*after == L"C:\\Tools;" + entry);
 }
+
+// ---------------------------------------------------------------------------
+// Issue #1835 (B-side of #1844): a deduplicated archive ships one physical
+// copy per unique content plus links.json at its root (niu-git's
+// `niugit-links/1` manifest, unixwin/niu-git#23). wpm materializes every
+// declared target as a hardlink of its source inside the installed tree,
+// records the set in the receipt, and `links rebuild` / uninstall keep it in
+// step. Every install here passes --no-path: none of these pins touch the
+// user PATH (#2013).
+// ---------------------------------------------------------------------------
+namespace {
+
+auto stage_declared_link_fixture(const TempDir& tmp,
+                                 const std::string& links_json) -> bool {
+  const auto payload_dir = tmp.path / L"payload";
+  const auto archive_path = tmp.path / L"tool.tar.gz";
+  tmp.write("payload/bin/tool.exe", "external exe\n");
+  tmp.write("payload/runtime/lang.txt", "runtime file\n");
+  tmp.write("payload/links.json", links_json);
+  auto tar_result = run_command(
+      L"tar.exe",
+      {L"-czf", archive_path.wstring(), L"-C", payload_dir.wstring(), L"."});
+  if (tar_result.exit_code != 0) return false;
+  const auto sha256 = sha256_file_hex(archive_path);
+  if (sha256.size() != 64) return false;
+  const auto size = std::filesystem::file_size(archive_path);
+  tmp.write(".wpm/indexes/official.json",
+            "{\n"
+            "  \"schema\": 1,\n"
+            "  \"name\": \"fixture\",\n"
+            "  \"version\": \"fixture-declared-links\",\n"
+            "  \"packages\": [\n"
+            "    {\"name\":\"tool\",\"version\":\"1.0.0\","
+            "\"description\":\"declared links fixture\","
+            "\"kind\":\"external\",\"commands\":[\"tool\"],"
+            "\"artifacts\":{\"" +
+                current_arch_key() + "\":{\"type\":\"tar.gz\",\"size\":" +
+                std::to_string(size) + ",\"sha256\":\"" + sha256 +
+                "\",\"urls\":[\"" + file_url(archive_path) +
+                "\"],\"files\":["
+                "{\"from\":\"bin/tool.exe\",\"to\":\"tool.exe\"},"
+                "{\"from\":\"runtime\",\"to\":\"runtime\","
+                "\"kind\":\"dir\"}]}}}\n"
+                "  ]\n"
+                "}\n");
+  return true;
+}
+
+auto run_wpm_verb(const TempDir& tmp,
+                  std::initializer_list<const wchar_t*> verb_args)
+    -> CommandResult {
+  std::vector<std::wstring> args = {L"wpm"};
+  for (const wchar_t* arg : verb_args) args.emplace_back(arg);
+  args.emplace_back(L"--root");
+  args.emplace_back(tmp.wpath());
+  Pipeline p;
+  p.add(L"winuxcmd.exe", args);
+  return p.run();
+}
+
+constexpr const char* kTwoDeclaredLinks =
+    "{\"format\":\"niugit-links/1\",\"compat_archive\":\"tool-compat.zip\","
+    "\"links\":["
+    "{\"target\":\"runtime/alias.txt\",\"source\":\"runtime/lang.txt\"},"
+    "{\"target\":\"runtime/sub/deep.txt\",\"source\":\"runtime/lang.txt\"}]}";
+
+}  // namespace
+
+TEST(wpm, issue1835_install_materializes_declared_links_lifecycle) {
+  TempDir tmp;
+  if (!stage_declared_link_fixture(tmp, kTwoDeclaredLinks)) {
+    std::cout << "  SKIPPED (cannot build the tar.gz fixture)\n";
+    return;
+  }
+  const auto canonical = tmp.path / L"runtime" / L"lang.txt";
+  const auto alias = tmp.path / L"runtime" / L"alias.txt";
+  const auto deep = tmp.path / L"runtime" / L"sub" / L"deep.txt";
+
+  auto install = run_wpm_verb(tmp, {L"install", L"tool", L"--no-path"});
+  EXPECT_EXIT_CODE(install, 0);
+  EXPECT_CONTAINS(install.stdout_text, "installed tool");
+
+  // Every declared name is the canonical copy's inode, parents created.
+  EXPECT_EQ(tmp.read("runtime/alias.txt"), "runtime file\n");
+  EXPECT_EQ(tmp.read("runtime/sub/deep.txt"), "runtime file\n");
+  EXPECT_TRUE(same_file(canonical, alias));
+  EXPECT_TRUE(same_file(canonical, deep));
+  // The receipt records the set, so later passes can rerun it.
+  const auto receipt = tmp.read(".wpm/installed/tool.json");
+  EXPECT_CONTAINS(receipt, "\"links\"");
+  EXPECT_CONTAINS(receipt, "alias.txt");
+  EXPECT_CONTAINS(receipt, "deep.txt");
+
+  // `links rebuild` re-materializes a declared name that went missing.
+  std::filesystem::remove(alias);
+  plant_rebuild_root(tmp);
+  auto rebuild = run_links_rebuild(tmp, {});
+  EXPECT_EXIT_CODE(rebuild, 0);
+  EXPECT_TRUE(same_file(canonical, alias));
+
+  // Uninstall takes the declared names with the mapped tree (--yes: the
+  // confirmation prompt would otherwise read EOF and abort with rc 0).
+  auto uninstall = run_wpm_verb(tmp, {L"uninstall", L"tool", L"--yes"});
+  EXPECT_EXIT_CODE(uninstall, 0);
+  EXPECT_TRUE(uninstall.stdout_text.find("aborted") == std::string::npos);
+  EXPECT_FALSE(std::filesystem::exists(alias));
+  EXPECT_FALSE(std::filesystem::exists(deep));
+  EXPECT_FALSE(std::filesystem::exists(canonical));
+}
+
+TEST(wpm, issue1835_install_dry_run_plans_declared_links_only) {
+  TempDir tmp;
+  if (!stage_declared_link_fixture(tmp, kTwoDeclaredLinks)) {
+    std::cout << "  SKIPPED (cannot build the tar.gz fixture)\n";
+    return;
+  }
+  auto r = run_wpm_verb(tmp, {L"install", L"tool", L"--dry-run"});
+  EXPECT_EXIT_CODE(r, 0);
+  // Planned, not failed: the canonical copy only lands in a real run.
+  EXPECT_TRUE(r.stderr_text.find("declared link source missing") ==
+              std::string::npos);
+  EXPECT_FALSE(std::filesystem::exists(tmp.path / L"runtime" / L"alias.txt"));
+}
+
+TEST(wpm, issue1835_install_skips_unmapped_and_unsafe_declared_links) {
+  TempDir tmp;
+  if (!stage_declared_link_fixture(
+          tmp,
+          "{\"format\":\"niugit-links/1\",\"links\":["
+          "{\"target\":\"elsewhere/x.txt\",\"source\":\"runtime/lang.txt\"},"
+          "{\"target\":\"runtime/../../evil.txt\","
+          "\"source\":\"runtime/lang.txt\"},"
+          "{\"target\":\"runtime/alias.txt\",\"source\":\"runtime/lang.txt\"}"
+          "]}")) {
+    std::cout << "  SKIPPED (cannot build the tar.gz fixture)\n";
+    return;
+  }
+  auto r = run_wpm_verb(tmp, {L"install", L"tool", L"--no-path"});
+  EXPECT_EXIT_CODE(r, 0);
+  EXPECT_CONTAINS(r.stderr_text,
+                  "wpm: skipping declared link 'elsewhere/x.txt': not "
+                  "covered by the files mapping");
+  EXPECT_CONTAINS(r.stderr_text,
+                  "wpm: skipping declared link 'runtime/../../evil.txt': not "
+                  "a plain archive-relative name");
+  EXPECT_FALSE(std::filesystem::exists(tmp.path / L"evil.txt"));
+  EXPECT_FALSE(std::filesystem::exists(tmp.path.parent_path() / L"evil.txt"));
+  // The covered pair still lands.
+  EXPECT_TRUE(same_file(tmp.path / L"runtime" / L"lang.txt",
+                        tmp.path / L"runtime" / L"alias.txt"));
+}
+
+TEST(wpm, issue1835_links_json_format_decides_ownership) {
+  // A newer niugit-links version is refused before anything is written...
+  {
+    TempDir tmp;
+    if (!stage_declared_link_fixture(
+            tmp, "{\"format\":\"niugit-links/2\",\"links\":[]}")) {
+      std::cout << "  SKIPPED (cannot build the tar.gz fixture)\n";
+      return;
+    }
+    auto r = run_wpm_verb(tmp, {L"install", L"tool", L"--no-path"});
+    EXPECT_EXIT_CODE(r, 1);
+    EXPECT_CONTAINS(r.stderr_text,
+                    "wpm: 'tool' ships a 'niugit-links/2' link manifest this "
+                    "wpm cannot read");
+    EXPECT_FALSE(std::filesystem::exists(canonical_exe(tmp.path, L"tool.exe")));
+  }
+  // ...while a links.json that is no niugit-links manifest is package data.
+  {
+    TempDir tmp;
+    if (!stage_declared_link_fixture(tmp, "{\"links\":\"not a manifest\"}")) {
+      std::cout << "  SKIPPED (cannot build the tar.gz fixture)\n";
+      return;
+    }
+    auto r = run_wpm_verb(tmp, {L"install", L"tool", L"--no-path"});
+    EXPECT_EXIT_CODE(r, 0);
+    EXPECT_EQ(tmp.read("usr/bin/tool.exe"), "external exe\n");
+  }
+}

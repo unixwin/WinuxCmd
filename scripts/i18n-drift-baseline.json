@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-03T14:35:25.689621+00:00",
+  "recorded_at": "2026-12-03T14:35:55.267652+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here.",
   "locales": {
     "zh-CN": {
@@ -13,6 +13,14 @@
         "command.ln.error.junction_with_relative",
         "command.ln.error.junction_with_symbolic",
         "command.ln.option.junction",
+        "command.wpm.error.declared_link_create",
+        "command.wpm.error.declared_link_remove",
+        "command.wpm.error.declared_link_source",
+        "command.wpm.error.declared_links_failed",
+        "command.wpm.error.declared_links_format",
+        "command.wpm.warn.declared_link_unmapped",
+        "command.wpm.warn.declared_link_unsafe",
+        "command.wpm.warn.hardlink_fallback",
         "legacy.222df790951f4e9c",
         "legacy.24d1d5a52ccd8e7a",
         "legacy.2da57d42de900279",
