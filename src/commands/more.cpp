@@ -8,6 +8,7 @@
 /// @Copyright: Copyright © 2026 WinuxCmd
 
 #include "pch/pch.h"
+// include other header after pch.h
 #include "core/command_macros.h"
 
 import std;
@@ -35,13 +36,17 @@ auto constexpr MORE_OPTIONS = std::array{
     OPTION("-NUM", "", "same as -n NUM", INT_TYPE),
     OPTION("-V", "--version", "output version information and exit")};
 
-REGISTER_COMMAND(
-    more, "more", "more [OPTION]... [FILE]...",
-    "Display the contents of a file, one screenful at a time.",
-    "  more file.txt         display file one page at a time\n"
-    "  more -s file.txt      squeeze blank lines\n"
-    "  more -n 40 file.txt   use 40 lines per page\n"
-    "  cat file | more       page through piped input",
-    "less(1)", "WinuxCmd", "Copyright © 2026 WinuxCmd", MORE_OPTIONS) {
+REGISTER_COMMAND(more, "more", "more [OPTION]... [FILE]...",
+                 "Display the contents of a file, one screenful at a time.",
+                 "  more file.txt         display file one page at a time\n"
+                 "  more -s file.txt      squeeze blank lines\n"
+                 "  more -n 40 file.txt   use 40 lines per page\n"
+                 "  cat file | more       page through piped input",
+                 "less(1)", "WinuxCmd", "Copyright © 2026 WinuxCmd",
+                 MORE_OPTIONS) {
+  // #1994: MORE_OPTIONS is man/completion metadata only. util-linux more
+  // owns its argument language ($MORE first, the -NUM/+NUM/+/PAT pre-pass,
+  // getopt_long with -h/-V), so option_policy_for_command("more") hands
+  // every token to the wired rust2 body (winux-cmds/src/more.rs) verbatim.
   return winux::rust2::run_command_with_stdin_streaming("more", ctx.raw_args);
 }

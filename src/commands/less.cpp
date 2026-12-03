@@ -8,6 +8,7 @@
 /// @Copyright: Copyright © 2026 WinuxCmd
 
 #include "pch/pch.h"
+// include other header after pch.h
 #include "core/command_macros.h"
 
 import std;
@@ -28,8 +29,7 @@ auto constexpr LESS_OPTIONS = std::array{
     OPTION("-I", "--IGNORE-CASE", "ignore case in all searches", BOOL_TYPE),
     OPTION("-K", "--quit-on-intr", "exit less in response to Ctrl+C",
            BOOL_TYPE),
-    OPTION("-n", "--line-numbers", "display line number at start of each line",
-           BOOL_TYPE),
+    OPTION("-n", "--line-numbers", "suppress line numbers", BOOL_TYPE),
     OPTION("-N", "--LINE-NUMBERS", "display line number at start of each line",
            BOOL_TYPE),
     OPTION("-S", "--chop-long-lines", "chop long lines (do not wrap)",
@@ -73,5 +73,10 @@ REGISTER_COMMAND(
     "  less -F file.txt          # Quit if fits on one screen\n"
     "  less -K file.txt          # Quit on Ctrl+C",
     "more(1), most(1)", "WinuxCmd", "Copyright © 2026 WinuxCmd", LESS_OPTIONS) {
+  // #1999: LESS_OPTIONS is man/completion metadata only. less owns its
+  // argument language (option.c scan_option over the full less 710 table,
+  // the LESS variable first, warnings instead of errors), so
+  // option_policy_for_command("less") hands every token to the wired
+  // rust2 body (rust2/crates/winux-cmds/src/less.rs) verbatim.
   return winux::rust2::run_command_with_stdin_streaming("less", ctx.raw_args);
 }

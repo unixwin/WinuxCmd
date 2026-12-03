@@ -184,8 +184,9 @@ TEST(less, p2c_options_accepted_in_passthrough) {
   EXPECT_EQ_TEXT(r.stdout_text, "alpha\nbeta\n");
 }
 
-// [refs #1127] A negative --line-num-width is a usage error.
-TEST(less, negative_line_num_width_rejected) {
+// [less 710] #1999 item 7: a negative --line-num-width is option.c's
+// getnumc warning, not a usage error; the file is still shown, rc 0.
+TEST(less, negative_line_num_width_warns_and_continues) {
   TempDir tmp;
   tmp.write("doc.txt", "alpha\n");
 
@@ -195,5 +196,45 @@ TEST(less, negative_line_num_width_rejected) {
 
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "alpha\n");
+  EXPECT_TRUE(
+      r.stderr_text.find("Negative number not allowed in --line-num-width") !=
+      std::string::npos);
+}
+
+// [less 710] #1999 item 6: an unknown option is reported and ignored; the
+// dispatcher must hand less its own argv (option_policy_for_command).
+TEST(less, unknown_option_warns_and_continues) {
+  TempDir tmp;
+  tmp.write("doc.txt", "alpha\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"less.exe", {L"--bogus", L"doc.txt"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "alpha\n");
+  EXPECT_TRUE(r.stderr_text.find(
+                  "There is no --bogus option (\"less --help\" for help)") !=
+              std::string::npos);
+}
+
+// [less 710] #1999 items 3+5: errno wording, and a failure after the first
+// shown file is part of the output stream (stdout), rc 0.
+TEST(less, later_missing_file_reports_on_stdout) {
+  TempDir tmp;
+  tmp.write("doc.txt", "alpha\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"less.exe", {L"doc.txt", L"missing.txt"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text,
+                 "alpha\nmissing.txt: No such file or directory\n");
 }

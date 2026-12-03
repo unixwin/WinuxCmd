@@ -157,6 +157,40 @@ TEST(more, more_plain_and_exit_on_eof_options_are_accepted) {
                  "plain\n");
 }
 
+// [util-linux 2.39.3] #1994 item 1: -n 0 is strtou16 0, i.e. "screen
+// height - 1", not an error.
+TEST(more, more_zero_lines_is_accepted) {
+  TempDir tmp;
+  tmp.write("test.txt", "line1\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"more.exe", {L"-n", L"0", L"test.txt"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text,
+                 "::::::::::::::\ntest.txt\n::::::::::::::\nline1\n");
+}
+
+// [util-linux 2.39.3] #1994 item 2: -n is strtou16_or_err("argument error").
+TEST(more, more_lines_out_of_u16_range_is_rejected) {
+  TempDir tmp;
+  tmp.write("test.txt", "line1\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"more.exe", {L"-n", L"70000", L"test.txt"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_TRUE(
+      r.stderr_text.find(
+          "more: argument error: '70000': Numerical result out of range") !=
+      std::string::npos);
+}
+
 TEST(more, more_nonexistent_file) {
   Pipeline p;
   p.add(L"more.exe", {L"nonexistent_file_xyz.txt"});

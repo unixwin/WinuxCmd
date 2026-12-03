@@ -168,6 +168,19 @@ export auto option_policy_for_command(std::string_view command)
   if (command == "sed") {
     policy.all_args_are_positionals = true;
   }
+  // [less 710] less never calls getopt: option.c scan_option reads the
+  // LESS environment variable and argv with its own grammar (-+x resets,
+  // --name=value and abbreviations by its own case rules, $ ends an option
+  // string, +cmd first commands) and an unknown or malformed option is a
+  // warning, not an error (`less --bogus f` shows f and exits 0). [util-
+  // linux 2.39.3] more's argscan pre-pass takes -NUM/+NUM/+/PAT out of
+  // argv before getopt_long, honors $MORE, and owns -h/-V. Both wired
+  // rust2 bodies (less.rs, more.rs; #1999, #1994) implement that, so the
+  // generic parser must not judge their argv and the dispatcher's
+  // abbreviation/help/version pre-passes stand down.
+  if (command == "less" || command == "more") {
+    policy.all_args_are_positionals = true;
+  }
   // [GNU] echo.c also never calls getopt (its hand-rolled scan consumes
   // only leading [-neE]-only tokens and treats everything else — "-0",
   // "-x", "--upper", "--repeat", a non-sole "--help" — as data). The

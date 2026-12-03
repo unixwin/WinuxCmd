@@ -343,6 +343,23 @@ fn run_direct(argv: &[std::ffi::OsString]) -> i32 {
                 Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
             }
         }
+        // The pagers decide between copying and paging on isatty(1), and
+        // between "Missing filename"/"bad usage" and reading stdin on
+        // isatty(0) (less main.c/edit.c, util-linux more.c initterm).
+        "less" => {
+            let meta = stdio_meta();
+            match winux_cmds::less::less_with_meta(&args, &mut io, &ctx, &meta) {
+                Ok(s) => s as i32,
+                Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
+            }
+        }
+        "more" => {
+            let meta = stdio_meta();
+            match winux_cmds::more::more_with_meta(&args, &mut io, &ctx, &meta) {
+                Ok(s) => s as i32,
+                Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
+            }
+        }
         "touch" => {
             let mut host = ProcessStdoutTimes;
             match winux_cmds::touch::touch_with_stdout(&args, &mut io, &ctx, Some(&mut host)) {
