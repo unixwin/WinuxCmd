@@ -922,6 +922,14 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
     behavior.parse_error_exit_code = 2;
   }
 
+  // [util-linux] #1988: the wired rust2 hexdump owns its whole argv (every
+  // token is an operand, command_context.cppm), so only the sole
+  // --help/--version keep the WinuxCmd-branded answer; -h, -V and a
+  // non-sole --help reach the library, which answers like util-linux.
+  if (name == "hexdump") {
+    behavior.help_version_only_when_sole_argument = true;
+  }
+
   if (name == "head") {
     behavior.validate_args = head_invalid_obsolete_count_context;
     behavior.validation_prefix = "head";

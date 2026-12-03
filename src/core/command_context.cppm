@@ -119,6 +119,15 @@ export auto option_policy_for_command(std::string_view command)
     // '-0' (and `--help` after an operand is a variable name too).
     policy.stop_options_after_positionals = 1;
   }
+  // [util-linux] hexdump.c's getopt_long run ("bcCde:f:L::n:os:vxhV" plus
+  // the long table: --canonical, --format, --color[=WHEN], ...) lives in
+  // the wired rust2 body (hexdump.rs, #1988), which applies each option as
+  // it is met and prints util-linux's own diagnostics, help (-h) and
+  // version (-V). The generic parser passes every token through; the sole
+  // --help/--version keep the branded interception (dispatcher.cppm).
+  if (command == "hexdump") {
+    policy.all_args_are_positionals = true;
+  }
   if (command == "test" || command == "[") {
     policy.allow_long_options = false;
   }

@@ -463,3 +463,76 @@ TEST(hexdump, hexdump_f_opens_non_ascii_filename_issue1522) {
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_EQ_TEXT(r.stdout_text, "61\n62\n63\n64\n65\n");
 }
+
+// #1988: the wired body owns hexdump's argv. Long options, --color=WHEN,
+// stacked display modes and util-linux's -V reach it instead of dying in
+// the generic parser; "-" is an ordinary file name.
+TEST(hexdump, hexdump_long_options_and_stacked_modes_issue1988) {
+  TempDir tmp;
+  write_binary_file(tmp.path / "a3", "abc");
+
+  Pipeline stacked;
+  stacked.set_cwd(tmp.wpath());
+  stacked.add(L"hexdump.exe", {L"-C", L"-x", L"a3"});
+  auto rs = stacked.run();
+  EXPECT_EQ(rs.exit_code, 0);
+  EXPECT_EQ_TEXT(rs.stdout_text, std::string("00000000  61 62 63") +
+                                     std::string(42, ' ') +
+                                     "|abc|\n0000000    6261    0063" +
+                                     std::string(48, ' ') + "\n0000003\n");
+
+  Pipeline canonical;
+  canonical.set_cwd(tmp.wpath());
+  canonical.add(L"hexdump.exe", {L"--canonical", L"--color=never", L"a3"});
+  auto rc = canonical.run();
+  EXPECT_EQ(rc.exit_code, 0);
+  EXPECT_EQ_TEXT(rc.stdout_text, std::string("00000000  61 62 63") +
+                                     std::string(42, ' ') +
+                                     "|abc|\n00000003\n");
+
+  Pipeline version;
+  version.add(L"hexdump.exe", {L"-V"});
+  auto rv = version.run();
+  EXPECT_EQ(rv.exit_code, 0);
+  EXPECT_EQ_TEXT(rv.stdout_text, "hexdump from util-linux 2.39.3\n");
+}
+
+TEST(hexdump, hexdump_offsets_and_names_issue1988) {
+  TempDir tmp;
+  write_binary_file(tmp.path / "a3", "abc");
+  tmp.write_bytes("u5", {'\x80', '\xff', 0, 0x7f, 0x1b});
+
+  Pipeline end_offset;
+  end_offset.set_cwd(tmp.wpath());
+  end_offset.add(L"hexdump.exe", {L"-e", L"3/1 \"%02x \" \"%_Ax\\n\"", L"a3"});
+  auto re = end_offset.run();
+  EXPECT_EQ(re.exit_code, 0);
+  EXPECT_EQ_TEXT(re.stdout_text, "61 62 633\n");
+
+  Pipeline names;
+  names.set_cwd(tmp.wpath());
+  names.add(L"hexdump.exe", {L"-e", L"5/1 \"%_u \" \"\\n\"", L"u5"});
+  auto rn = names.run();
+  EXPECT_EQ(rn.exit_code, 0);
+  EXPECT_EQ_TEXT(rn.stdout_text, "80 ff nul del esc\n");
+
+  Pipeline past_end;
+  past_end.set_cwd(tmp.wpath());
+  past_end.add(L"hexdump.exe", {L"-s", L"100", L"a3"});
+  auto rp = past_end.run();
+  EXPECT_EQ(rp.exit_code, 0);
+  EXPECT_EQ_TEXT(rp.stdout_text, "0000003\n");
+}
+
+TEST(hexdump, hexdump_dash_is_a_file_operand_issue1988) {
+  TempDir tmp;
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.set_stdin("abc");
+  p.add(L"hexdump.exe", {L"-"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_TRUE(r.stderr_text.find("all input file arguments failed") !=
+              std::string::npos);
+}
