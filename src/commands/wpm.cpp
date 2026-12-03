@@ -58,7 +58,12 @@ auto constexpr WPM_OPTIONS = std::array{
            "add the root's bin directory to the user PATH (links rebuild)"),
     // [EXT] option
     OPTION("", "--no-path",
-           "do not add the root's bin directory to the user PATH")};
+           "do not add the root's bin directory to the user PATH"),
+    // [EXT] option (#2018). Long-only on purpose: -s is --source, and a
+    // one-letter typo must not reach a write every user can see.
+    OPTION("", "--scope",
+           "per-machine installation: use the user (default) or machine scope",
+           STRING_TYPE)};
 
 namespace wpm {
 namespace fs = std::filesystem;
@@ -131,7 +136,13 @@ struct HttpResult {
   std::string error;
 };
 
+/// The two writable layers of a per-machine installation
+/// (unixwin/WinuxCmd#2018, unixwin/niubash#1144).
+enum class Scope { User, Machine };
+
 struct Options {
+  /// The root this invocation works on: `--root`, the installation root,
+  /// or - in a per-machine installation - the selected scope's root.
   fs::path root;
   std::string source;
   std::string category;
@@ -146,6 +157,16 @@ struct Options {
   bool yes = false;
   bool path = false;
   bool no_path = false;
+  bool root_given = false;
+  bool scope_given = false;
+  std::string scope_arg;
+  /// Set by resolve_scope for a per-machine installation reached without
+  /// --root: `root` is then `user_root` or `machine_root`, and the status
+  /// views (installed, outdated) read both layers.
+  bool layered = false;
+  Scope scope = Scope::User;
+  fs::path machine_root;
+  fs::path user_root;
 };
 
 struct FileId {
@@ -1077,8 +1098,13 @@ auto missing_shim_map_entries(
   return missing;
 }
 
-auto rebuild_links(const fs::path& root, bool force, bool dry_run, bool verbose)
-    -> int {
+/// `builtin_links` is false for the user scope of a per-machine installation
+/// (#2018): that root holds packages only. The WinuxCmd command links belong
+/// to the machine root, and linking the running (machine-owned) image into a
+/// user's root would pin its inode there across machine updates, so only the
+/// package shims are reconciled.
+auto rebuild_links(const fs::path& root, bool force, bool dry_run, bool verbose,
+                   bool builtin_links = true) -> int {
   const fs::path canonical_source = canonical_winuxcmd_path(root);
   const fs::path legacy_source = root / "winuxcmd.exe";
   const fs::path source = fs::exists(canonical_source) ? canonical_source
@@ -1086,7 +1112,7 @@ auto rebuild_links(const fs::path& root, bool force, bool dry_run, bool verbose)
                                                        : current_exe_path();
   const fs::path current = current_exe_path();
 
-  if (!fs::exists(source)) {
+  if (builtin_links && !fs::exists(source)) {
     safeErrorPrintLn(wpm_text("command.wpm.error.executable_missing",
                               "wpm: winuxcmd.exe not found in root: {}",
                               root.string()));
@@ -1096,17 +1122,22 @@ auto rebuild_links(const fs::path& root, bool force, bool dry_run, bool verbose)
   int created = 0;
   int unchanged = 0;
   int failed = 0;
-  auto [stale_removed, stale_failed] =
-      remove_stale_legacy_links(root, source, current, dry_run, verbose);
-  failed += stale_failed;
-  // The default edition also retires the full-only entry names a previous
-  // image left in usr\bin (#1438); the full edition is a no-op here.
-  auto [edition_removed, edition_failed] =
-      retire_edition_links(root, current, dry_run, verbose);
-  stale_removed += edition_removed;
-  failed += edition_failed;
+  int stale_removed = 0;
+  if (builtin_links) {
+    const auto [legacy_removed, legacy_failed] =
+        remove_stale_legacy_links(root, source, current, dry_run, verbose);
+    stale_removed += legacy_removed;
+    failed += legacy_failed;
+    // The default edition also retires the full-only entry names a previous
+    // image left in usr\bin (#1438); the full edition is a no-op here.
+    const auto [edition_removed, edition_failed] =
+        retire_edition_links(root, current, dry_run, verbose);
+    stale_removed += edition_removed;
+    failed += edition_failed;
+  }
 
-  for (const auto& name : command_names()) {
+  for (const auto& name :
+       builtin_links ? command_names() : std::vector<std::string>{}) {
     fs::path target = canonical_bin_dir(root) / exe_suffix(name);
     if (same_file(source, target)) {
       ++unchanged;
@@ -3181,6 +3212,14 @@ auto write_user_path_value(const std::wstring& value) -> LONG {
   return ERROR_SUCCESS;
 }
 
+/// Whether a package write should make its root's bin directory reachable
+/// through the user PATH. A per-machine installation's machine scope is on
+/// the machine PATH its installer maintains (unixwin/niubash#1144), so a
+/// write there never touches any one user's PATH (#2018).
+auto user_path_applies(const Options& opts) -> bool {
+  return !(opts.layered && opts.scope == Scope::Machine);
+}
+
 /// The one ensure every call site shares. `requested` is the call site's
 /// consent decision; the helper never writes when it is false, and never
 /// writes under --dry-run. A failure is reported in the outcome, never
@@ -3853,22 +3892,23 @@ auto create_package_shims(const fs::path& root, const nlohmann::json& pkg,
     return true;
   }
 
-  fs::path self_exe = canonical_winuxcmd_path(root);
-  std::error_code ec;
-  if (!fs::is_regular_file(self_exe, ec)) {
-    safeErrorPrintLn(wpm_text("command.wpm.error.shim_template",
-                              "wpm: '{}' not found; shims were not created",
-                              self_exe.string()));
-    return false;
-  }
-
   fs::path bin_dir = canonical_bin_dir(root);
   // A `layout: shim` command is a link to the forwarder when this installation
   // has one; the forwarder reads the payload path from the map instead of being
   // a whole dispatcher (unixwin/WinuxCmd#1207). Installations without it keep
-  // the previous behaviour, so nothing breaks on an older root.
+  // the previous behaviour, so nothing breaks on an older root. Only the
+  // source actually linked has to exist: the user scope of a per-machine
+  // installation carries the forwarder but never winuxcmd.exe (#2018).
   const fs::path forwarder = package_shim_source(root);
+  const fs::path self_exe = canonical_winuxcmd_path(root);
   const fs::path shim_source = forwarder.empty() ? self_exe : forwarder;
+  std::error_code ec;
+  if (!fs::is_regular_file(shim_source, ec)) {
+    safeErrorPrintLn(wpm_text("command.wpm.error.shim_template",
+                              "wpm: '{}' not found; shims were not created",
+                              shim_source.string()));
+    return false;
+  }
   // #1492: the map entry must be reconciled for EVERY command of the package,
   // including ones whose shim link is already current: a reinstall that moves
   // the payload (index `files` change) leaves the map pointing at the old
@@ -4676,7 +4716,7 @@ auto install_packages(const Options& opts,
   // (install_from_manifest and restore funnel through here as well.)
   const bool any_installed = failed < static_cast<int>(packages.size());
   std::optional<UserPathOutcome> path_outcome;
-  if (any_installed)
+  if (any_installed && user_path_applies(opts))
     path_outcome = ensure_user_path_entry(opts, !opts.no_path);
   if (opts.json) {
     nlohmann::json payload = {
@@ -5435,8 +5475,150 @@ auto update_index(const Options& opts, bool json_payload) -> int {
 auto package_is_installed(const fs::path& root, const nlohmann::json& pkg)
     -> bool;
 
+// ---------------------------------------------------------------------------
+// Scopes (unixwin/WinuxCmd#2018, the wpm side of unixwin/niubash#1144).
+//
+// A per-user installation has one writable root: the installation directory,
+// which wpm has always written. A per-machine installation (Program Files,
+// read-only to ordinary users) has two. The machine scope is the
+// installation root - written by administrators and the installer, read by
+// every user. The user scope is %LOCALAPPDATA%\Niubash\root, the current
+// user's own root. wpm writes the user scope unless told `--scope machine`,
+// and it never elevates itself (no UAC prompt, no gsudo, no sudo): an
+// unwritable machine root is reported with the remedy instead. Which copy of
+// a command wins is the host's PATH order (user scope first, niubash#1144);
+// wpm writes either scope and reports both.
+//
+// The per-machine installer declares the mode with a marker in the
+// installation root, `.wpm/install-scope` holding the word `machine`. Without
+// it - every installation the per-user installers produce - wpm keeps its
+// single-root behaviour.
+// ---------------------------------------------------------------------------
+
+auto install_scope_marker(const fs::path& root) -> fs::path {
+  return state_dir(root) / "install-scope";
+}
+
+auto is_machine_installation(const fs::path& root) -> bool {
+  const auto text = read_text(install_scope_marker(root));
+  return text && lower_ascii(trim_ascii(*text)) == "machine";
+}
+
+/// A process environment variable as a path, read wide so a non-ASCII
+/// profile directory survives.
+auto environment_path(const wchar_t* name) -> std::optional<fs::path> {
+  const DWORD size = GetEnvironmentVariableW(name, nullptr, 0);
+  if (size == 0) return std::nullopt;
+  std::wstring value(size, L'\0');
+  const DWORD written = GetEnvironmentVariableW(name, value.data(), size);
+  if (written == 0 || written >= size) return std::nullopt;
+  value.resize(written);
+  return fs::path(value);
+}
+
+/// The user scope root: %LOCALAPPDATA%\Niubash\root (niubash#1144).
+auto user_scope_root() -> std::optional<fs::path> {
+  if (auto local = environment_path(L"LOCALAPPDATA"))
+    return *local / L"Niubash" / L"root";
+  if (auto profile = environment_path(L"USERPROFILE"))
+    return *profile / L"AppData" / L"Local" / L"Niubash" / L"root";
+  return std::nullopt;
+}
+
+/// Whether this process may create files in `root`: the honest form of
+/// "elevated enough for the machine scope" (an administrator may have
+/// granted a group write access, and an elevated token can still be denied).
+auto root_writable(const fs::path& root) -> bool {
+  std::error_code ec;
+  fs::path dir = state_dir(root);
+  if (!fs::is_directory(dir, ec)) dir = root;
+  const fs::path probe =
+      dir / (".wpm-scope-probe-" + std::to_string(GetCurrentProcessId()));
+  HANDLE handle = CreateFileW(
+      probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+      FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) return false;
+  CloseHandle(handle);
+  return true;
+}
+
+/// Make the user scope self-contained before working in it - each root
+/// resolves its own payloads (niubash#1144): the layout, the local index the
+/// machine scope already has (so package names resolve without a fetch), and
+/// the package-shim forwarder. `layout: shim` packages route through the
+/// forwarder, and the user scope never carries winuxcmd.exe itself.
+void provision_user_scope(const Options& opts) {
+  (void)ensure_install_layout(opts.user_root);
+  std::error_code ec;
+  const fs::path user_index = local_index_path(opts.user_root);
+  const fs::path machine_index = local_index_path(opts.machine_root);
+  if (!fs::exists(user_index, ec) && fs::is_regular_file(machine_index, ec)) {
+    fs::create_directories(user_index.parent_path(), ec);
+    fs::copy_file(machine_index, user_index, fs::copy_options::skip_existing,
+                  ec);
+  }
+  const fs::path forwarder = package_shim_source(opts.machine_root);
+  if (forwarder.empty()) return;
+  const fs::path copy =
+      canonical_bin_dir(opts.user_root) / forwarder.filename();
+  const bool present = fs::exists(copy, ec);
+  if (present && files_equal(forwarder, copy)) return;
+  // A copy, not a link: the machine scope replaces its forwarder on update,
+  // and a running shim may still hold the user's previous copy - park that
+  // one aside first, and put it back if the new copy cannot be written.
+  fs::path parked;
+  if (present && !move_aside(copy, &parked)) return;
+  std::error_code copy_ec;
+  fs::copy_file(forwarder, copy, fs::copy_options::overwrite_existing, copy_ec);
+  if (parked.empty()) return;
+  std::error_code restore_ec;
+  if (copy_ec) {
+    fs::rename(parked, copy, restore_ec);
+  } else {
+    fs::remove(parked, restore_ec);
+  }
+}
+
+/// One installed package of one scope: its index entry, the version on disk
+/// (the receipt's; the index's for a package installed without wpm), and
+/// whether wpm installed it there or it shipped with the installation.
+struct ScopedPackage {
+  nlohmann::json pkg;
+  std::string version;
+  bool receipt = false;
+};
+
+auto installed_in_scope(const fs::path& root) -> std::vector<ScopedPackage> {
+  std::vector<ScopedPackage> installed;
+  const auto receipts = receipt_install_records(root);
+  for (const auto& pkg : package_array(load_index(root))) {
+    if (!package_is_installed(root, pkg)) continue;
+    const auto receipt = receipts.find(pkg.value("name", ""));
+    const bool has_receipt = receipt != receipts.end();
+    installed.push_back(
+        {pkg,
+         has_receipt ? receipt->second : pkg.value("version", std::string{}),
+         has_receipt});
+  }
+  return installed;
+}
+
+auto find_scoped(const std::vector<ScopedPackage>& installed,
+                 std::string_view name) -> const ScopedPackage* {
+  for (const auto& entry : installed)
+    if (entry.pkg.value("name", "") == name) return &entry;
+  return nullptr;
+}
+
+/// `newer` orders above `older` - or, for vendor spellings that cannot be
+/// ordered, simply differs (the rule `outdated` applies to the index).
+auto version_newer(std::string_view newer, std::string_view older) -> bool {
+  if (newer.empty() || newer == older) return false;
+  const auto order = compare_versions(newer, older);
+  return !order || *order > 0;
+}
+
 auto list_outdated(const Options& opts) -> int {
-  auto index = load_index(opts.root);
   std::string used_source;
   auto remote = try_fetch_index(opts, used_source);
   if (!remote) {
@@ -5457,37 +5639,88 @@ auto list_outdated(const Options& opts) -> int {
   // destinations all exist. Comparing the local index copy against the remote
   // one made `outdated` agree with a just-updated index instead of the disk
   // and report "all up to date" while old files were still installed (#1156).
-  std::map<std::string, std::string> installed_versions =
-      receipt_install_records(opts.root);
-  for (const auto& pkg : package_array(index)) {
-    const std::string name = pkg.value("name", "");
-    if (name.empty() || name == "winuxcmd") continue;
-    if (installed_versions.contains(name)) continue;
-    if (!package_is_installed(opts.root, pkg)) continue;
-    installed_versions.emplace(name, pkg.value("version", ""));
+  auto installed_versions_of = [](const fs::path& root) {
+    std::map<std::string, std::string> versions = receipt_install_records(root);
+    for (const auto& pkg : package_array(load_index(root))) {
+      const std::string name = pkg.value("name", "");
+      if (name.empty() || name == "winuxcmd") continue;
+      if (versions.contains(name)) continue;
+      if (!package_is_installed(root, pkg)) continue;
+      versions.emplace(name, pkg.value("version", ""));
+    }
+    return versions;
+  };
+
+  // A per-machine installation checks both scopes (#2018); --scope narrows
+  // the check to one of them.
+  struct ScopeVersions {
+    std::string_view scope;  // empty: a single-root installation
+    std::map<std::string, std::string> versions;
+  };
+  std::vector<ScopeVersions> scopes;
+  const bool user_scope = !opts.scope_given || opts.scope == Scope::User;
+  const bool machine_scope = !opts.scope_given || opts.scope == Scope::Machine;
+  if (!opts.layered) {
+    scopes.push_back({"", installed_versions_of(opts.root)});
+  } else {
+    if (user_scope)
+      scopes.push_back({"user", installed_versions_of(opts.user_root)});
+    if (machine_scope)
+      scopes.push_back({"machine", installed_versions_of(opts.machine_root)});
   }
 
   int checked = 0;
   nlohmann::json outdated = nlohmann::json::array();
-  for (const auto& [name, local_version] : installed_versions) {
-    ++checked;
-    auto it = remote_versions.find(name);
-    if (it == remote_versions.end()) continue;
-    if (it->second.empty() || it->second == local_version) continue;
-    // A stale mirror can advertise an older version (or an older packaging
-    // revision) than what is installed; only report an update when the remote
-    // version actually orders higher. Vendor spellings keep the conservative
-    // "difference means update" rule.
-    if (auto order = compare_versions(it->second, local_version);
-        order && *order <= 0)
-      continue;
-    outdated.push_back({{"name", name},
-                        {"version", local_version},
-                        {"available", it->second}});
-    if (!opts.json)
-      safePrintLn(wpm_text("command.wpm.status.outdated_available",
-                           "wpm: update available: {} {} -> {}", name,
-                           local_version, it->second));
+  for (const auto& [scope, versions] : scopes) {
+    for (const auto& [name, local_version] : versions) {
+      ++checked;
+      auto it = remote_versions.find(name);
+      if (it == remote_versions.end()) continue;
+      if (it->second.empty() || it->second == local_version) continue;
+      // A stale mirror can advertise an older version (or an older
+      // packaging revision) than what is installed; only report an update
+      // when the remote version actually orders higher. Vendor spellings
+      // keep the conservative "difference means update" rule.
+      if (auto order = compare_versions(it->second, local_version);
+          order && *order <= 0)
+        continue;
+      nlohmann::json entry = {{"name", name},
+                              {"version", local_version},
+                              {"available", it->second}};
+      if (!scope.empty()) entry["scope"] = std::string(scope);
+      outdated.push_back(std::move(entry));
+      if (opts.json) continue;
+      if (scope == "machine") {
+        safePrintLn(wpm_text("command.wpm.status.outdated_available_machine",
+                             "wpm: update available: {} {} -> {} [machine]",
+                             name, local_version, it->second));
+      } else {
+        safePrintLn(wpm_text("command.wpm.status.outdated_available",
+                             "wpm: update available: {} {} -> {}", name,
+                             local_version, it->second));
+      }
+    }
+  }
+
+  // A user copy the machine scope has overtaken still wins on PATH, so a
+  // machine-side fix (a CVE update) would stay shadowed: report it (#2018).
+  nlohmann::json behind = nlohmann::json::array();
+  if (opts.layered && user_scope && machine_scope) {
+    const auto& user_versions = scopes[0].versions;
+    const auto& machine_versions = scopes[1].versions;
+    for (const auto& [name, user_version] : user_versions) {
+      const auto machine = machine_versions.find(name);
+      if (machine == machine_versions.end()) continue;
+      if (!version_newer(machine->second, user_version)) continue;
+      behind.push_back({{"name", name},
+                        {"version", user_version},
+                        {"machine_version", machine->second}});
+      if (!opts.json)
+        safePrintLn(wpm_text(
+            "command.wpm.status.outdated_behind_machine",
+            "wpm: user copy behind machine: {} {} [user] (machine has {})",
+            name, user_version, machine->second));
+    }
   }
 
   if (opts.json) {
@@ -5495,10 +5728,11 @@ auto list_outdated(const Options& opts) -> int {
                               {"source", used_source},
                               {"checked", checked},
                               {"outdated", std::move(outdated)}};
+    if (opts.layered) payload["behind_machine"] = std::move(behind);
     safePrintLn(payload.dump(2));
     return 0;
   }
-  if (outdated.empty())
+  if (outdated.empty() && behind.empty())
     safePrintLn(
         winux::i18n::translate("command.wpm.status.outdated_none",
                                "wpm: all installed packages are up to date"));
@@ -5770,18 +6004,101 @@ auto package_info_json(const fs::path& root, const nlohmann::json& pkg)
   return out;
 }
 
-auto print_installed_package_summary(const nlohmann::json& pkg) -> void {
-  std::string version = pkg.value("version", "");
+/// `  [tag] name version [commands] {category} - description[ note]`.
+auto installed_package_line(std::string_view tag, const nlohmann::json& pkg,
+                            std::string version, std::string_view note)
+    -> std::string {
   if (!version.empty()) version = " " + version;
   std::string commands = join_json_string_array(pkg, "commands");
   if (!commands.empty()) commands = " [" + commands + "]";
   std::string category = pkg.value("category", "");
   if (!category.empty()) category = " {" + category + "}";
-  safePrintLn("  [installed] " + pkg.value("name", "") + version + commands +
-              category + " - " + pkg.value("description", ""));
+  std::string line = "  [" + std::string(tag) + "] " + pkg.value("name", "") +
+                     version + commands + category + " - " +
+                     pkg.value("description", "");
+  if (!note.empty()) line += " " + std::string(note);
+  return line;
+}
+
+auto print_installed_package_summary(const nlohmann::json& pkg) -> void {
+  safePrintLn(
+      installed_package_line("installed", pkg, pkg.value("version", ""), {}));
+}
+
+/// `installed` for a per-machine installation (#2018): the user scope's
+/// packages as `[installed]`, then the machine scope's as `[shared]`
+/// (installed there with wpm) or `[system]` (shipped with the installation).
+/// A user copy the machine scope has overtaken says so, and a machine copy
+/// a user copy shadows says that. --scope lists one scope.
+auto list_installed_layered(const Options& opts) -> int {
+  const bool show_user = !opts.scope_given || opts.scope == Scope::User;
+  const bool show_machine = !opts.scope_given || opts.scope == Scope::Machine;
+  const auto user = installed_in_scope(opts.user_root);
+  const auto machine = installed_in_scope(opts.machine_root);
+  int matched = 0;
+  nlohmann::json json_packages = nlohmann::json::array();
+
+  auto emit = [&](const ScopedPackage& entry, bool user_scope) {
+    const std::string name = entry.pkg.value("name", "");
+    const std::string source =
+        user_scope ? "user" : (entry.receipt ? "shared" : "system");
+    nlohmann::json summary;
+    if (opts.json) {
+      summary = package_summary_json(
+          user_scope ? opts.user_root : opts.machine_root, entry.pkg);
+      summary["scope"] = user_scope ? "user" : "machine";
+      summary["source"] = source;
+      summary["installed_version"] = entry.version;
+    }
+    std::string note;
+    if (user_scope) {
+      if (const auto* other = find_scoped(machine, name)) {
+        const bool behind = version_newer(other->version, entry.version);
+        summary["machine_version"] = other->version;
+        summary["behind_machine"] = behind;
+        if (behind)
+          note = wpm_text("command.wpm.status.installed_machine_newer",
+                          "(machine has {})", other->version);
+      }
+    } else if (find_scoped(user, name) != nullptr) {
+      summary["shadowed"] = true;
+      note = wpm_text("command.wpm.status.installed_shadowed",
+                      "(shadowed by your copy)");
+    }
+    if (opts.json) {
+      json_packages.push_back(std::move(summary));
+    } else {
+      safePrintLn(installed_package_line(user_scope ? "installed" : source,
+                                         entry.pkg, entry.version, note));
+    }
+    ++matched;
+  };
+  if (show_user)
+    for (const auto& entry : user) emit(entry, true);
+  if (show_machine)
+    for (const auto& entry : machine) emit(entry, false);
+
+  if (opts.json) {
+    nlohmann::json payload = {{"schema", 1},
+                              {"matched", matched},
+                              {"packages", std::move(json_packages)},
+                              {"roots",
+                               {{"user", opts.user_root.string()},
+                                {"machine", opts.machine_root.string()}}}};
+    safePrintLn(payload.dump(2));
+    return 0;
+  }
+  if (matched == 0) {
+    safePrintLn("wpm: no installed packages matched the local index");
+    safePrintLn(
+        "wpm: run 'wpm index update' if the index is missing packages you "
+        "installed");
+  }
+  return 0;
 }
 
 auto list_installed_packages(const Options& opts) -> int {
+  if (opts.layered) return list_installed_layered(opts);
   auto index = load_index(opts.root);
   int matched = 0;
   nlohmann::json json_packages = nlohmann::json::array();
@@ -6033,12 +6350,56 @@ auto uninstall_package(const Options& opts, const nlohmann::json& pkg)
           {"dry_run", opts.dry_run}};
 }
 
+/// The machine scope's copy of `name`, when a per-machine installation has
+/// one: its installed version (#2018).
+auto machine_scope_version(const Options& opts, std::string_view name)
+    -> std::optional<std::string> {
+  if (!opts.layered) return std::nullopt;
+  const auto pkg = find_package(load_index(opts.machine_root), name);
+  if (!pkg || !package_is_installed(opts.machine_root, *pkg))
+    return std::nullopt;
+  const auto receipts = receipt_install_records(opts.machine_root);
+  const auto receipt = receipts.find(pkg->value("name", ""));
+  return receipt != receipts.end() ? receipt->second
+                                   : pkg->value("version", std::string{});
+}
+
 auto uninstall_packages(const Options& opts,
                         std::span<const std::string_view> names) -> int {
   auto index = load_index(opts.root);
   nlohmann::json results = nlohmann::json::array();
   int failed = 0;
   int removed_count = 0;
+
+  // #2018: in the user scope of a per-machine installation, a package that
+  // only the machine scope provides is not this user's to remove - say how
+  // it is removed instead of reporting "not installed".
+  const bool user_scope = opts.layered && opts.scope == Scope::User;
+  std::vector<std::string_view> own_names;
+  if (user_scope) {
+    for (const auto name : names) {
+      const auto pkg = find_package(index, name);
+      const bool user_copy = package_has_receipt(opts.root, name) ||
+                             (pkg && package_is_installed(opts.root, *pkg));
+      if (user_copy || !machine_scope_version(opts, name)) {
+        own_names.push_back(name);
+        continue;
+      }
+      auto line = wpm_text("command.wpm.error.uninstall_machine_provided",
+                           "wpm: '{}' is provided by the installation; use "
+                           "'wpm uninstall {} --scope machine' in an elevated "
+                           "shell",
+                           name, name);
+      safeErrorPrintLn(line);
+      results.push_back({{"name", std::string(name)},
+                         {"status", "provided_by_machine"},
+                         {"removed", nlohmann::json::array()},
+                         {"errors", nlohmann::json::array({line})},
+                         {"dry_run", opts.dry_run}});
+      ++failed;
+    }
+    names = own_names;
+  }
 
   // Interactive confirmation. Skipped for --yes, --dry-run, and --json
   // (non-interactive consumers). Only packages that are actually installed
@@ -6094,7 +6455,7 @@ auto uninstall_packages(const Options& opts,
     }
 
     nlohmann::json result = uninstall_package(opts, *pkg);
-    const std::string& status = result["status"].get_ref<const std::string&>();
+    const std::string status = result["status"].get<std::string>();
     if (status == "not_installed") {
       safeErrorPrintLn(wpm_text("command.wpm.error.uninstall_not_installed",
                                 "wpm: package '{}' is not installed", name));
@@ -6110,10 +6471,24 @@ auto uninstall_packages(const Options& opts,
                                  "wpm: dry-run: would remove {}", name)
                       : wpm_text("command.wpm.status.uninstall_removed",
                                  "wpm: uninstalled {}", name);
+      // #2018: removing the user copy uncovers the machine scope's copy;
+      // say so, or the command still answering reads as a failed uninstall.
+      std::string fallback;
+      if (user_scope) {
+        if (const auto machine_version = machine_scope_version(opts, name)) {
+          result["falls_back_to_machine"] = *machine_version;
+          fallback = wpm_text("command.wpm.status.uninstall_machine_fallback",
+                              "wpm: '{}' now resolves to the machine scope "
+                              "copy ({})",
+                              name, *machine_version);
+        }
+      }
       if (opts.json) {
         safeErrorPrintLn(line);
+        if (!fallback.empty()) safeErrorPrintLn(fallback);
       } else {
         safePrintLn(line);
+        if (!fallback.empty()) safePrintLn(fallback);
         if (opts.verbose) {
           for (const auto& path : result["removed"])
             safePrintLn("  - " + path.get<std::string>());
@@ -6499,7 +6874,7 @@ auto expose_packages(const Options& opts,
   // Expose is the other direct user moment that puts commands into
   // <root>/bin (#2013); unexpose never adds PATH.
   std::optional<UserPathOutcome> path_outcome;
-  if (expose && changed > 0)
+  if (expose && changed > 0 && user_path_applies(opts))
     path_outcome = ensure_user_path_entry(opts, !opts.no_path);
   if (opts.json) {
     nlohmann::json payload = {
@@ -6764,7 +7139,14 @@ auto print_usage() -> int {
       "list\n"
       "  outdated                              list installed packages with "
       "updates\n"
-      "  uninstall|remove|erase <package>...   uninstall one or more packages\n"
+      "  uninstall|remove|erase <package>...   uninstall one or more packages; "
+      "in a\n"
+      "                                        per-machine installation this "
+      "removes\n"
+      "                                        your copy, and the command "
+      "falls "
+      "back\n"
+      "                                        to the machine scope's copy\n"
       "  expose <package>...                   create bin\\ command links for "
       "an\n"
       "                                        installed package\n"
@@ -6807,6 +7189,13 @@ auto print_usage() -> int {
       "      --no-path                         do not add the root's bin "
       "directory\n"
       "                                        to the user PATH\n"
+      "      --scope user|machine              per-machine installation: work "
+      "on your\n"
+      "                                        user scope (default) or the "
+      "machine\n"
+      "                                        scope (needs an elevated shell; "
+      "wpm\n"
+      "                                        never elevates itself)\n"
       "      --help                            display this help and exit\n"
       "  -V, --version                         output version information and "
       "exit\n";
@@ -6822,7 +7211,10 @@ auto build_options(const CommandContext<WPM_OPTIONS.size()>& ctx) -> Options {
   // `--root` is folded through the same bin-directory rule as the exe-path
   // inference: a caller that passes `usr\bin` gets the owning root instead of
   // a nested `usr\bin\usr\bin` link farm (see fold_bin_dir).
+  opts.root_given = !root.empty();
   opts.root = root.empty() ? default_root() : fold_bin_dir(fs::path(root));
+  opts.scope_given = ctx.has("--scope");
+  opts.scope_arg = ctx.get<std::string>("--scope", "");
   opts.source = ctx.get<std::string>("--source", "");
   if (opts.source.empty()) opts.source = ctx.get<std::string>("-s", "");
   opts.all = ctx.get<bool>("--all", false) || ctx.get<bool>("-a", false);
@@ -6839,8 +7231,118 @@ auto build_options(const CommandContext<WPM_OPTIONS.size()>& ctx) -> Options {
   opts.from = ctx.get<std::string>("--from", "");
   opts.json = ctx.get<bool>("--json", false);
   opts.plain = ctx.has("--plain");
-  if (!opts.dry_run) (void)ensure_install_layout(opts.root);
   return opts;
+}
+
+/// Whether the command (with its subcommand) writes the root it works on;
+/// these are the ones the machine scope's write gate guards (#2018).
+auto command_writes(std::span<const std::string_view> args) -> bool {
+  if (args.empty()) return false;
+  const std::string_view command = args[0];
+  const std::string_view sub = args.size() >= 2 ? args[1] : std::string_view{};
+  if (command == "install" || command == "uninstall" || command == "remove" ||
+      command == "erase" || command == "restore" || command == "expose" ||
+      command == "unexpose" || command == "clean" ||
+      command == "update-index" || command == "update" || command == "upgrade")
+    return true;
+  if (command == "links") return sub == "rebuild" || sub == "remove";
+  if (command == "cache") return sub == "clean";
+  if (command == "index") return sub == "update";
+  if (command == "source")
+    return sub == "use" || sub == "add" || sub == "remove" || sub == "delete" ||
+           sub == "region" || sub == "test";
+  return false;
+}
+
+/// Settle the root this invocation works on (#2018), after the options are
+/// read and before anything touches disk. Returns 0 to go on, or the exit
+/// status after a diagnostic. `--root` names one root exactly, as before; a
+/// per-user installation is its own single scope; a per-machine one works
+/// on the user scope unless `--scope machine` (or `update winuxcmd`, which
+/// replaces the machine-owned core) selects the installation root - and
+/// then only if this shell can write it: wpm never elevates itself.
+auto resolve_scope(Options& opts, std::span<const std::string_view> args)
+    -> int {
+  if (opts.scope_given) {
+    if (opts.scope_arg == "user") {
+      opts.scope = Scope::User;
+    } else if (opts.scope_arg == "machine") {
+      opts.scope = Scope::Machine;
+    } else {
+      safeErrorPrintLn(wpm_text("command.wpm.error.scope_invalid",
+                                "wpm: invalid scope '{}': use 'user' or "
+                                "'machine'",
+                                opts.scope_arg));
+      return 1;
+    }
+    if (opts.root_given) {
+      safeErrorPrintLn(wpm_text("command.wpm.error.scope_with_root",
+                                "wpm: --scope cannot be combined with "
+                                "--root"));
+      return 1;
+    }
+  }
+
+  const std::string_view command = args.empty() ? std::string_view{} : args[0];
+  const bool core_update = command == "update" || command == "upgrade";
+  if (!opts.root_given && is_machine_installation(opts.root)) {
+    const auto user_root = user_scope_root();
+    if (!user_root) {
+      safeErrorPrintLn(wpm_text("command.wpm.error.user_scope_unknown",
+                                "wpm: cannot locate the user scope: "
+                                "LOCALAPPDATA is not set"));
+      return 1;
+    }
+    opts.layered = true;
+    opts.machine_root = opts.root;
+    opts.user_root = *user_root;
+    if (core_update) {
+      // winuxcmd itself exists in the machine scope only.
+      if (opts.scope_given && opts.scope == Scope::User) {
+        safeErrorPrintLn(wpm_text(
+            "command.wpm.error.core_machine_scope",
+            "wpm: winuxcmd belongs to the machine scope; run 'wpm update "
+            "winuxcmd' in an elevated shell, or update through the "
+            "installer"));
+        return 1;
+      }
+      opts.scope = Scope::Machine;
+    }
+    opts.root =
+        opts.scope == Scope::Machine ? opts.machine_root : opts.user_root;
+  } else if (opts.scope_given && opts.scope == Scope::Machine) {
+    safeErrorPrintLn(wpm_text("command.wpm.error.no_machine_scope",
+                              "wpm: this installation has no machine scope; "
+                              "reinstall per-machine or use --scope user"));
+    return 1;
+  }
+
+  // Refuse up front, before a download or a half-applied change: the
+  // machine scope is writable from an elevated shell only.
+  if (opts.layered && opts.scope == Scope::Machine && command_writes(args) &&
+      !root_writable(opts.machine_root)) {
+    if (core_update) {
+      safeErrorPrintLn(wpm_text(
+          "command.wpm.error.core_machine_scope",
+          "wpm: winuxcmd belongs to the machine scope; run 'wpm update "
+          "winuxcmd' in an elevated shell, or update through the "
+          "installer"));
+    } else {
+      safeErrorPrintLn(wpm_text("command.wpm.error.scope_requires_elevation",
+                                "wpm: this scope requires an elevated shell; "
+                                "or install to your user scope (default)"));
+    }
+    return 1;
+  }
+
+  if (!opts.dry_run) {
+    if (opts.layered && opts.scope == Scope::User) {
+      provision_user_scope(opts);
+    } else {
+      (void)ensure_install_layout(opts.root);
+    }
+  }
+  return 0;
 }
 
 auto dispatch(const Options& opts, std::span<const std::string_view> args)
@@ -6861,8 +7363,11 @@ auto dispatch(const Options& opts, std::span<const std::string_view> args)
   if (args[0] == "links") {
     if (args.size() == 1 || args[1] == "list") return list_links(opts);
     if (args[1] == "rebuild") {
-      const int rc =
-          rebuild_links(opts.root, opts.force, opts.dry_run, opts.verbose);
+      // The user scope of a per-machine installation holds packages only:
+      // its rebuild reconciles their shims, never the WinuxCmd links.
+      const bool builtin_links = !(opts.layered && opts.scope == Scope::User);
+      const int rc = rebuild_links(opts.root, opts.force, opts.dry_run,
+                                   opts.verbose, builtin_links);
       if (rc == 0) {
         // #2013 consent gate: the niubash installer's [Run] step invokes
         // exactly this command line, and a user who declined the
@@ -7051,9 +7556,10 @@ REGISTER_COMMAND(
     WPM_OPTIONS) {
   try {
     auto opts = wpm::build_options(ctx);
-    return wpm::dispatch(
-        opts, std::span<const std::string_view>(ctx.positionals.data(),
-                                                ctx.positionals.size()));
+    const std::span<const std::string_view> args(ctx.positionals.data(),
+                                                 ctx.positionals.size());
+    if (const int rc = wpm::resolve_scope(opts, args); rc != 0) return rc;
+    return wpm::dispatch(opts, args);
   } catch (const std::exception& e) {
     safeErrorPrintLn(winux::i18n::format("command.wpm.error.exception",
                                          "wpm: {}", e.what()));

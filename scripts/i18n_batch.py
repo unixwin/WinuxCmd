@@ -183,48 +183,75 @@ MANUAL_MESSAGES = {
         "      setenv TZ `tzset`\n"
     ),
     "command.wpm.custom_help": (
-        'Winux Package Manager {}\\n'
-        'Usage: wpm <command> [args] [options]\\n'
-        '\\n'
-        'Commands:\\n'
-        '  links list|rebuild|remove             manage WinuxCmd hardlinks\\n'
-        '  clean [cache|staging|all]             remove transient downloads and staging\\n'
-        '  cache clean [cache|staging|all]       alias for clean\\n'
-        '  index status|update                   inspect or refresh local index\\n'
-        '  update-index                          alias for index update\\n'
-        '  source list|use|add|region|test       manage and test index sources\\n'
-        '  list                                  list indexed packages and install state\\n'
-        '  categories                            list package categories and counts\\n'
-        '  search <query>                        search names, commands, categories, licenses\\n'
-        '  info <package>                        show package metadata\\n'
-        '  install <package>...                  install one or more packages\\n'
-        '  install --from <manifest>             install packages listed in a manifest file or URL\\n'
-        '  installed                             list packages present in this root\\n'
-        '  export [--plain]                      print installed package names for profiles\\n'
-        '  restore <file>                        install packages from a plain list\\n'
-        '  outdated                              list installed packages with updates\\n'
-        '  uninstall|remove|erase <package>...   uninstall one or more packages\\n'
-        '  update|upgrade winuxcmd               update WinuxCmd from local index\\n'
-        '\\n'
-        'Options:\\n'
-        '  -r, --root <dir>                      manage a specific WinuxCmd root\\n'
-        '  -s, --source <name>                   use a specific index source\\n'
-        '  -a, --all                             show index-only packages in list output\\n'
-        '  -f, --force                           overwrite existing files when safe\\n'
-        '  -n, --dry-run                         show planned changes without writing\\n'
-        '  -v, --verbose                         print detailed progress\\n'
-        '  -y, --yes                             assume yes for interactive prompts\\n'
-        '      --category <name>                 filter list/search output by category\\n'
-        '      --json                            print machine-readable JSON\\n'
-        '      --plain                           print only package names for export\\n'
-        '      --proxy <url>                     use the given HTTP proxy for downloads (env: HTTP_PROXY,\\n'
-        '                                        HTTPS_PROXY, WPM_HTTP_PROXY, WPM_HTTPS_PROXY, NO_PROXY)\\n'
-        '      --from <manifest>                 install packages from a manifest file or URL (TOML,\\n'
-        '                                        JSON, or plain list)\\n'
-        '      --help                            display this help and exit\\n'
-        '  -V, --version                         output version information and exit\\n'
-        ''
+        'Winux Package Manager {}\n'
+        'Usage: wpm <command> [args] [options]\n'
+        '\n'
+        'Commands:\n'
+        '  links list|rebuild|remove             manage WinuxCmd hardlinks\n'
+        '  clean [cache|staging|all]             remove transient downloads and staging\n'
+        '  cache clean [cache|staging|all]       alias for clean\n'
+        '  index status|update                   inspect or refresh local index\n'
+        '  update-index                          alias for index update\n'
+        '  source list|use|add|region|test       manage and test index sources\n'
+        '  list                                  list indexed packages and install state\n'
+        '  categories                            list package categories and counts\n'
+        '  search <query>                        search names, commands, categories, licenses\n'
+        '  info <package>                        show package metadata\n'
+        '  install <package>...                  install one or more packages; use\n'
+        '                                        --force to reinstall or overwrite\n'
+        '  installed                             list packages present in this root\n'
+        '  export [--plain]                      print installed package names for profiles\n'
+        '  restore <file>                        install packages from a plain list\n'
+        '  outdated                              list installed packages with updates\n'
+        '  uninstall|remove|erase <package>...   uninstall one or more packages; in a\n'
+        '                                        per-machine installation this removes\n'
+        '                                        your copy, and the command falls back\n'
+        "                                        to the machine scope's copy\n"
+        '  expose <package>...                   create bin\\ command links for an\n'
+        '                                        installed package\n'
+        "  unexpose <package>...                 revoke a package's bin\\ command\n"
+        '                                        links without uninstalling\n'
+        '  update|upgrade winuxcmd               update WinuxCmd from local index\n'
+        '\n'
+        'Options:\n'
+        '  -r, --root <dir>                      manage a specific WinuxCmd root\n'
+        '  -s, --source <name>                   use a specific index source\n'
+        '  -a, --all                             show index-only packages in list output\n'
+        '  -f, --force                           overwrite existing files when safe\n'
+        '  -n, --dry-run                         show planned changes without writing\n'
+        '  -v, --verbose                         print detailed progress\n'
+        '  -y, --yes                             assume yes for interactive prompts\n'
+        '      --category <name>                 filter list/search output by category\n'
+        '      --json                            print machine-readable JSON\n'
+        '      --plain                           print only package names for export\n'
+        '      --proxy <url>                     use the given HTTP proxy for downloads (env: HTTP_PROXY,\n'
+        '                                        HTTPS_PROXY, WPM_HTTP_PROXY, WPM_HTTPS_PROXY, NO_PROXY)\n'
+        '      --from <manifest>                 install packages from a manifest file or URL\n'
+        '                                        (TOML, JSON, or plain list)\n'
+        "      --path                            (links rebuild) add the root's bin\n"
+        '                                        directory to the user PATH\n'
+        "      --no-path                         do not add the root's bin directory\n"
+        '                                        to the user PATH\n'
+        '      --scope user|machine              per-machine installation: work on your\n'
+        '                                        user scope (default) or the machine\n'
+        '                                        scope (needs an elevated shell; wpm\n'
+        '                                        never elevates itself)\n'
+        '      --help                            display this help and exit\n'
+        '  -V, --version                         output version information and exit\n'
     ),
+    # unixwin/WinuxCmd#2018: --scope user|machine for per-machine installations.
+    "command.wpm.error.scope_invalid": "wpm: invalid scope '{}': use 'user' or 'machine'",
+    "command.wpm.error.scope_with_root": "wpm: --scope cannot be combined with --root",
+    "command.wpm.error.user_scope_unknown": "wpm: cannot locate the user scope: LOCALAPPDATA is not set",
+    "command.wpm.error.no_machine_scope": "wpm: this installation has no machine scope; reinstall per-machine or use --scope user",
+    "command.wpm.error.scope_requires_elevation": "wpm: this scope requires an elevated shell; or install to your user scope (default)",
+    "command.wpm.error.core_machine_scope": "wpm: winuxcmd belongs to the machine scope; run 'wpm update winuxcmd' in an elevated shell, or update through the installer",
+    "command.wpm.error.uninstall_machine_provided": "wpm: '{}' is provided by the installation; use 'wpm uninstall {} --scope machine' in an elevated shell",
+    "command.wpm.status.uninstall_machine_fallback": "wpm: '{}' now resolves to the machine scope copy ({})",
+    "command.wpm.status.outdated_available_machine": "wpm: update available: {} {} -> {} [machine]",
+    "command.wpm.status.outdated_behind_machine": "wpm: user copy behind machine: {} {} [user] (machine has {})",
+    "command.wpm.status.installed_machine_newer": "(machine has {})",
+    "command.wpm.status.installed_shadowed": "(shadowed by your copy)",
     "command.chown.error.unsupported_ownership": "chown: changing ownership is not supported on Windows",
     "command.wpm.error.invalid_json": "wpm: invalid JSON: {}",
     "command.wpm.error.clean": "wpm: failed to clean '{}': {}",

@@ -6,6 +6,10 @@ repository release tags.
 
 ## [Unreleased]
 
+### Added
+
+- **wpm `--scope user|machine` for per-machine installations (#2018)**: an installation root marked per-machine (`.wpm/install-scope` = `machine`, written by a per-machine installer, unixwin/niubash#1144) gets two writable layers. `wpm install` and friends write the user scope (`%LOCALAPPDATA%\Niubash\root`) by default; `--scope machine` writes the installation root and is refused up front with an actionable message when the shell cannot write it (wpm never elevates itself); `update winuxcmd` always targets the machine scope. `installed` merges `[installed]` (user), `[shared]` (machine, installed with wpm) and `[system]` (shipped with the installation) and flags shadowing; `outdated` checks both scopes and reports user copies the machine scope has overtaken; `uninstall` removes only the user copy, says the command now resolves to the machine copy, and refuses machine-only packages with the elevated-shell spelling. A per-user installation is unchanged and answers `--scope machine` with "this installation has no machine scope".
+
 ### Fixed
 
 - **ptx layout follows GNU's ptx.c (#1906)**: the rust2 port now computes contexts, field widths and wrap-around exactly like coreutils — the keyword column is `width/2 + gap` (L1), a keyword is never cut at small widths (L2), and contexts are sentences that wrap into tail/head fields instead of being cut at the line (L3). Also from the same port: `-t` is the 9.4 no-op, `-G` defaults to roff and takes an output operand, `-f` folds to upper case, `-i`/`-o` read one word per line, `-F/-S/-W` are unescaped, `-g`/`-w` accept `0x`/octal spellings, unreadable files report `ptx: FILE: reason`, and `--format=` is ambiguous. Eight gate rows move from `win` to `strict`, and five strict regression rows are added.

@@ -76,6 +76,29 @@ WPM expects the following directory structure under the WinuxCmd root:
 
 When you run any `wpm install` command, the layout is automatically created if it does not exist.
 
+### Per-machine installations: user and machine scope
+
+A per-user installation (the default installers) has one root, the installation directory, and WPM writes it directly.
+
+A per-machine installation (Program Files, read-only to ordinary users; see unixwin/niubash#1144) marks its root with `.wpm/install-scope` containing `machine`. Such an installation has two writable roots:
+
+| Scope | Root | Written by | Seen by |
+|---|---|---|---|
+| machine | the installation root | administrators and the installer | every user |
+| user | `%LOCALAPPDATA%\Niubash\root` | the current user | the current user |
+
+```bash
+wpm install fd                    # user scope (default), no elevation needed
+wpm install fd --scope machine    # machine scope: run from an elevated shell
+wpm installed                     # both scopes: [installed] yours, [shared] machine (wpm), [system] shipped
+wpm installed --scope machine     # one scope only
+```
+
+- WPM never elevates itself: a machine-scope write from a shell that cannot write the installation root stops before anything is downloaded, with `wpm: this scope requires an elevated shell; or install to your user scope (default)`.
+- `wpm update winuxcmd` always writes the machine scope.
+- A per-user installation answers `--scope machine` with `this installation has no machine scope`; `--scope` cannot be combined with `--root`.
+- Which copy of a command wins is decided by the host's PATH order (the user scope comes first). `wpm installed` and `wpm outdated` flag a user copy that is older than the machine scope's copy.
+
 ---
 
 ## 3. Quick Start
@@ -145,6 +168,7 @@ wpm erase gzip --dry-run
 - The canonical `winuxcmd.exe` (`usr/bin/winuxcmd.exe`) is **never** deleted.
 - The currently running executable is **never** deleted.
 - The core `winuxcmd` package cannot be uninstalled this way — use `wpm update winuxcmd` instead.
+- In a per-machine installation, `uninstall` removes only your user-scope copy; the command then falls back to the machine scope's copy, and WPM says so. A package that only the machine scope provides is refused with `use 'wpm uninstall <pkg> --scope machine' in an elevated shell`.
 
 ### 4.3 `wpm update | upgrade winuxcmd`
 
@@ -308,6 +332,7 @@ These options apply to all subcommands:
 | `--category <name>` | | Filter `list` and `search` output by category. |
 | `--json` | | Output machine-readable JSON instead of human text. |
 | `--plain` | | Print only package names (for `export`). |
+| `--scope user\|machine` | | Per-machine installation: work on your user scope (default) or the machine scope (needs an elevated shell). Long form only. |
 | `--help` | | Display help and exit. |
 | `--version` | `-V` | Display version information and exit. |
 
