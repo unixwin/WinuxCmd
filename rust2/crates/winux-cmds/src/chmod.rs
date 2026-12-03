@@ -19,8 +19,9 @@
 //! (rwxr-xr-x)` (values come from the reconstructed model; bytes are
 //! platform-bound, the gate classifies them exit-mode). `-f` suppresses
 //! error diagnostics but not the aggregate status. `-R` walks preorder
-//! (directory first — GNU fts order, verified), skips symlink entries, and
-//! refuses filesystem roots unless `--no-preserve-root`
+//! (directory first — GNU fts order, verified), skips symlink entries,
+//! reports a dangling link operand as `cannot operate on dangling symlink`,
+//! and refuses filesystem roots unless `--no-preserve-root`
 //! (`it is dangerous to operate recursively on '/'` / `use
 //! --no-preserve-root to override this failsafe`, verified wording).
 
@@ -85,6 +86,14 @@ const OPTS: &[OptSpec] = &[
         long: "verbose",
         takes_value: false,
     },
+    // GNU 9.4 chmod has no -h. Registered short-only (flag key "h") so the
+    // shared parser does not turn a bare -h into --help; rejected after
+    // parse. The empty long keeps it out of ambiguity listings.
+    OptSpec {
+        short: Some('h'),
+        long: "",
+        takes_value: false,
+    },
 ];
 
 /// The mode letters GNU chmod.c declares as optional-argument short
@@ -134,6 +143,9 @@ fn split_dash_modes(args: &[OsString]) -> (Vec<String>, Vec<OsString>) {
     (modes, rest)
 }
 
+/// Win32 error for a reparse chain that cannot be resolved (ELOOP).
+const ERROR_CANT_RESOLVE_FILENAME: i32 = 1921;
+
 struct Apply<'i, 'o, 'c, 'e> {
     /// display prefix as typed by the user (for -v paths)
     verbose: bool,
@@ -170,6 +182,60 @@ impl Apply<'_, '_, '_, '_> {
                 mode_string(after)
             );
         }
+    }
+
+    /// A command-line operand whose referent cannot be stat'ed. GNU 9.4
+    /// chmod.c process_file: a link to nothing (FTS_SLNONE) is `cannot
+    /// operate on dangling symlink 'X'`, anything else `cannot access 'X':
+    /// <errno>`. -v adds `'X' could not be accessed` on stdout, and -f
+    /// silences only the stderr diagnostic. Junctions count as links.
+    fn report_inaccessible(&mut self, name: &str, path: &Path, err: &std::io::Error) {
+        self.failed = true;
+        if self.verbose {
+            let _ = writeln!(
+                *self.io.stdout,
+                "{} could not be accessed",
+                winux_core::q(name)
+            );
+        }
+        if self.quiet {
+            return;
+        }
+        // A trailing separator asks for the referent, so GNU reports a
+        // plain access failure there instead of naming the link.
+        let is_link = !name.ends_with(['/', '\\'])
+            && std::fs::symlink_metadata(path)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
+        let loops = is_link && err.raw_os_error() == Some(ERROR_CANT_RESOLVE_FILENAME);
+        if is_link && err.kind() == std::io::ErrorKind::NotFound {
+            let _ = writeln!(
+                self.io.stderr,
+                "chmod: {}",
+                tr!(
+                    self.ctx,
+                    "command.chmod.error.dangling_symlink",
+                    "cannot operate on dangling symlink {file}",
+                    file = winux_core::q(name)
+                )
+            );
+            return;
+        }
+        let reason = if loops {
+            "Too many levels of symbolic links"
+        } else {
+            "No such file or directory"
+        };
+        let _ = writeln!(
+            self.io.stderr,
+            "chmod: {}: {reason}",
+            tr!(
+                self.ctx,
+                "command.chmod.error.cannot_access",
+                "cannot access {file}",
+                file = winux_core::q(name)
+            )
+        );
     }
 
     fn apply_path(&mut self, display: &str, path: &Path) {
@@ -216,6 +282,11 @@ pub fn chmod_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Ok(p) => p,
         Err(s) => return Ok(s),
     };
+    if p.has("h") {
+        let msg = argopt::invalid_option(ctx, "h");
+        let _ = usage_error(ctx, io, "chmod", &msg);
+        return Ok(1);
+    }
     if p.has("help") || p.has("version") {
         return Ok(0);
     }
@@ -361,21 +432,8 @@ pub fn chmod_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             ap.failed = true;
             continue;
         }
-        if !path.exists() {
-            if !quiet {
-                let _ = writeln!(
-                    ap.io.stderr,
-                    "chmod: {}: {}",
-                    tr!(
-                        ap.ctx,
-                        "command.chmod.error.cannot_access",
-                        "cannot access {file}",
-                        file = winux_core::q(name)
-                    ),
-                    "No such file or directory"
-                );
-            }
-            ap.failed = true;
+        if let Err(err) = std::fs::metadata(&path) {
+            ap.report_inaccessible(name, &path, &err);
             continue;
         }
         if recursive && path.is_dir() {
@@ -827,6 +885,70 @@ mod tests {
             let (r, _, e) = run(&["-R", "755", "junc-sub"], &sc);
             assert_eq!(r, 0, "{e}");
         }
+    }
+
+    #[test]
+    fn dangling_link_operand() {
+        // GNU 9.4: `chmod 644 dangling` -> rc 1, "cannot operate on
+        // dangling symlink 'dangling'". A junction whose target is gone is
+        // the unprivileged Windows analog.
+        let sc = ScratchCtx::new("chmod-dangling");
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(sc.path("dang"))
+            .arg(sc.path("gone"))
+            .output()
+            .expect("mklink /J");
+        assert!(out.status.success(), "mklink /J failed");
+        std::fs::write(sc.path("f"), "x").unwrap();
+        const MSG: &str = "chmod: cannot operate on dangling symlink 'dang'\n";
+
+        let (r, out, e) = run(&["644", "dang"], &sc);
+        assert_eq!((r, out.as_str(), e.as_str()), (1, "", MSG));
+        let (r, out, e) = run(&["-c", "644", "dang"], &sc);
+        assert_eq!((r, out.as_str(), e.as_str()), (1, "", MSG));
+        let (r, out, e) = run(&["-R", "644", "dang"], &sc);
+        assert_eq!((r, out.as_str(), e.as_str()), (1, "", MSG));
+        // -v adds the stdout line; later operands are still processed
+        let (r, out, e) = run(&["-v", "444", "dang", "f"], &sc);
+        assert_eq!((r, e.as_str()), (1, MSG));
+        assert!(out.starts_with("'dang' could not be accessed\n"), "{out}");
+        assert!(mode_of(&sc, "f") & 0o200 == 0);
+        // -f silences stderr only
+        let (r, out, e) = run(&["-f", "-v", "644", "dang"], &sc);
+        assert_eq!(
+            (r, out.as_str(), e.as_str()),
+            (1, "'dang' could not be accessed\n", "")
+        );
+        let (r, out, e) = run(&["-f", "644", "dang"], &sc);
+        assert_eq!((r, out.as_str(), e.as_str()), (1, "", ""));
+        // with a trailing separator it is a plain access failure
+        let (r, _, e) = run(&["644", "dang/"], &sc);
+        assert_eq!(r, 1);
+        assert!(e.contains("cannot access 'dang/'"), "{e}");
+        assert!(!e.contains("dangling"), "{e}");
+        // a dangling reference is a failed stat, not a dangling operand
+        let (r, _, e) = run(&["--reference=dang", "f"], &sc);
+        assert_eq!(r, 1);
+        assert!(e.contains("failed to get attributes of 'dang'"), "{e}");
+        // the same -v line accompanies an ordinary missing operand
+        let (r, out, _) = run(&["-v", "644", "nosuch"], &sc);
+        assert_eq!((r, out.as_str()), (1, "'nosuch' could not be accessed\n"));
+    }
+
+    #[test]
+    fn short_h_is_invalid() {
+        // GNU 9.4 chmod has no -h: it is neither --help nor a no-op
+        let sc = ScratchCtx::new("chmod-h");
+        std::fs::write(sc.path("f"), "x").unwrap();
+        for args in [vec!["-h", "444", "f"], vec!["-Rh", "444", "f"]] {
+            let (r, out, e) = run(&args, &sc);
+            assert_eq!(r, 1, "{args:?}");
+            assert!(out.is_empty(), "{out}");
+            assert!(e.contains("chmod: invalid option -- 'h'"), "{e}");
+            assert!(e.contains("Try 'chmod --help' for more information."));
+        }
+        assert!(mode_of(&sc, "f") & 0o200 != 0);
     }
 
     #[test]

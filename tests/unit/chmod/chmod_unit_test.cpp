@@ -23,7 +23,57 @@ auto set_readonly(const std::filesystem::path& path, bool readonly) -> bool {
 
   return SetFileAttributesW(path.wstring().c_str(), attrs) != 0;
 }
+
+// A junction needs no privilege; commands treat it like a symlink.
+auto make_junction(const std::filesystem::path& link,
+                   const std::filesystem::path& target) -> bool {
+  const std::wstring command = L"mklink /J \"" + link.wstring() + L"\" \"" +
+                               target.wstring() + L"\" >nul";
+  return _wsystem(command.c_str()) == 0;
+}
 }  // namespace
+
+// WinuxCmd#2007: GNU 9.4 refuses to operate on a dangling link operand.
+TEST(chmod, chmod_dangling_symlink_operand) {
+  TempDir tmp;
+  tmp.write("f", "x");
+  EXPECT_TRUE(make_junction(tmp.path / "dang", tmp.path / "gone"));
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"chmod.exe", {L"-v", L"444", L"dang", L"f"});
+  auto r = p.run();
+
+  TEST_LOG_EXIT_CODE(r);
+  TEST_LOG("chmod stdout", r.stdout_text);
+  TEST_LOG("chmod stderr", r.stderr_text);
+
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_NE(
+      r.stderr_text.find("chmod: cannot operate on dangling symlink 'dang'"),
+      std::string::npos);
+  EXPECT_NE(r.stdout_text.find("'dang' could not be accessed"),
+            std::string::npos);
+  EXPECT_TRUE(is_readonly(tmp.path / "f"));
+}
+
+// WinuxCmd#2007: GNU 9.4 chmod has no -h.
+TEST(chmod, chmod_short_h_is_invalid) {
+  TempDir tmp;
+  tmp.write("f", "x");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"chmod.exe", {L"-h", L"444", L"f"});
+  auto r = p.run();
+
+  TEST_LOG_EXIT_CODE(r);
+  TEST_LOG("chmod stderr", r.stderr_text);
+
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_NE(r.stderr_text.find("invalid option -- 'h'"), std::string::npos);
+  EXPECT_FALSE(is_readonly(tmp.path / "f"));
+}
 
 TEST(chmod, chmod_numeric_644) {
   TempDir tmp;
