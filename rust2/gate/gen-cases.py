@@ -6303,6 +6303,108 @@ mv_rows = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# tree (#1952): tree 2.1.1 oracle (Ubuntu 24.04 package `tree`). Directory
+# st_size is ext4's 4096 on the oracle and NTFS's 0 on Windows, so -s/-h/
+# --si/--du rows use file operands and --sort=size a files-only directory.
+# ---------------------------------------------------------------------------
+TREE_FX = ("mkdir -p d/sub/deep d/empty d2/x; printf 'hello\\n' > d/a.txt; "
+           "printf 0123456789abc > d/b.log; printf x > d/sub/c.txt; "
+           "printf '' > d/sub/deep/z; printf yy > d/.hidden; printf q > d2/x/q; "
+           "printf B > d/B.txt; printf u > d/_u")
+TREE_TIMES = (TREE_FX + "; touch -d @1546344000 d/B.txt; touch -d @1577880000 d/a.txt; "
+              "touch -d @1609502400 d/b.log; touch -d @1641038400 d/_u; "
+              "touch -d @1672574400 d/sub/c.txt; touch -d @1685620800 d/sub/deep; "
+              "touch -d @1514808000 d/sub d/empty")
+TREE_SZ = "mkdir sz; printf 1 > sz/a; printf 333 > sz/b; printf 22 > sz/c; printf 333 > sz/d"
+TREE_VER = "mkdir v; touch v/f10 v/f9 v/f1 v/f01 v/f001 v/f1.10 v/f1.9 v/f010 v/fa"
+TREE_FL = (TREE_FX + "; mkdir -p fl/big; printf a > fl/big/a; printf b > fl/big/b; "
+           "printf c > fl/big/c; printf f > fl/f")
+TREE_BIG = "head -c 1280 /dev/zero > f1280; head -c 2000000 /dev/zero > big"
+TREE_SP = "mkdir sp; printf '' > 'sp/a b'; printf '' > sp/é"
+TREE_DATE = TREE_FX + "; touch -d @1560600000 d/a.txt"
+TREE_TERM = "TERM=xterm,LS_COLORS="
+
+tree_rows = [
+    ("tr01-plain", "strict", TREE_FX, "", "", ["d"]),
+    ("tr02-two-operands", "strict", TREE_FX, "", "", ["d", "d2"]),
+    ("tr03-missing", "strict", TREE_FX, "", "", ["nosuch"]),
+    ("tr04-missing-between", "strict", TREE_FX, "", "", ["d", "nosuch", "d2"]),
+    ("tr05-file-operand", "strict", TREE_FX, "", "", ["d/a.txt"]),
+    ("tr06-trailing-slash", "strict", TREE_FX, "", "", ["d2/"]),
+    ("tr07-dot-dirs", "strict", TREE_FX, "", "", ["-d"]),
+    ("tr08-dirsfirst", "strict", TREE_FX, "", "", ["--dirsfirst", "d"]),
+    ("tr09-filesfirst", "strict", TREE_FX, "", "", ["--filesfirst", "d"]),
+    ("tr10-reverse", "strict", TREE_FX, "", "", ["-r", "d"]),
+    ("tr11-mtime-oldest-first", "strict", TREE_TIMES, "", "", ["-t", "d"]),
+    ("tr12-mtime-reverse", "strict", TREE_TIMES, "", "", ["-t", "-r", "d"]),
+    ("tr13-sort-size", "strict", TREE_SZ, "", "", ["--sort=size", "sz"]),
+    ("tr14-sort-bogus", "strict", TREE_FX, "", "", ["--sort=bogus", "d"]),
+    ("tr15-version-sort", "strict", TREE_VER, "", "", ["-v", "v"]),
+    ("tr16-all", "strict", TREE_FX, "", "", ["-a", "d"]),
+    ("tr17-dirs-only", "strict", TREE_FX, "", "", ["-d", "d"]),
+    ("tr18-full-path", "strict", TREE_FX, "", "", ["-f", "d"]),
+    ("tr19-full-path-slashes", "strict", TREE_FX, "", "", ["-f", "d2//"]),
+    ("tr20-level", "strict", TREE_FX, "", "", ["-L", "1", "d"]),
+    ("tr21-level-zero", "strict", TREE_FX, "", "", ["-L", "0", "d"]),
+    ("tr22-level-cluster", "strict", TREE_FX, "", "", ["-L2", "d"]),
+    ("tr23-P", "strict", TREE_FX, "", "", ["-P", "*.txt", "d"]),
+    ("tr24-P-alternation", "strict", TREE_FX, "", "", ["-P", "*.txt|*.log", "d"]),
+    ("tr25-P-bang-literal", "strict", TREE_FX, "", "", ["-P", "[!a]*", "d"]),
+    ("tr26-P-caret", "strict", TREE_FX, "", "", ["-P", "[^a]*", "d"]),
+    ("tr27-P-dash-range", "strict", TREE_FX, "", "", ["-P", "[a-]*", "d"]),
+    ("tr28-P-class-escape", "strict", TREE_FX, "", "", ["-P", "[\\]]*", "d"]),
+    ("tr29-I-alternation", "strict", TREE_FX, "", "", ["-I", "sub|*.log", "d"]),
+    ("tr30-ignore-case", "strict", TREE_FX, "", "", ["--ignore-case", "-P", "B*", "d"]),
+    ("tr31-matchdirs", "strict", TREE_FX, "", "", ["--matchdirs", "-P", "sub", "d"]),
+    ("tr32-prune", "strict", TREE_FX, "", "", ["--prune", "-P", "*.txt", "d"]),
+    ("tr33-noreport", "strict", TREE_FX, "", "", ["--noreport", "d"]),
+    ("tr34-filelimit-top", "strict", TREE_FX, "", "", ["--filelimit", "2", "d"]),
+    ("tr35-filelimit-sub", "strict", TREE_FL, "", "", ["--filelimit=2", "fl"]),
+    ("tr36-noindent", "strict", TREE_FX, "", "", ["-i", "d"]),
+    ("tr37-classify", "strict", TREE_FX, "", "", ["-F", "d"]),
+    ("tr38-quote", "strict", TREE_FX, "", "", ["-Q", "d"]),
+    ("tr39-protections", "strict", TREE_FX, "", "", ["-p", "d2"]),
+    ("tr40-metafirst", "strict", TREE_FX, "", "", ["--metafirst", "-p", "d2"]),
+    ("tr41-size-bytes", "strict", TREE_FX, "", "", ["-s", "d/b.log", "d/a.txt"]),
+    ("tr42-size-human", "strict", TREE_BIG, "", "", ["-h", "f1280", "big"]),
+    ("tr43-size-si", "strict", TREE_BIG, "", "", ["--si", "f1280", "big"]),
+    ("tr44-du-file", "strict", TREE_FX, "", "", ["--du", "d/b.log"]),
+    ("tr45-date", "strict", TREE_DATE, "TZ=UTC", "", ["-D", "d/a.txt"]),
+    ("tr46-timefmt", "strict", TREE_DATE, "TZ=UTC", "",
+     ["--timefmt", "%Y-%m-%d %H:%M", "d/a.txt"]),
+    ("tr47-json", "strict", TREE_FX, "", "", ["-J", "d2"]),
+    ("tr48-json-after-error", "strict", TREE_FX, "", "", ["-J", "nosuch", "d2"]),
+    ("tr49-xml", "strict", TREE_FX, "", "", ["-X", "d2"]),
+    ("tr50-xml-missing", "strict", TREE_FX, "", "", ["-X", "nosuch"]),
+    ("tr51-json-perms-noindent", "strict", TREE_FX, "", "", ["-J", "-p", "-i", "d2"]),
+    ("tr52-charset-ascii", "strict", TREE_FX, "", "", ["--charset=ascii", "d"]),
+    ("tr53-c-locale", "strict", TREE_FX, "LC_ALL=C", "", ["d"]),
+    ("tr54-ansi-lines", "strict", TREE_FX, "", "", ["-A", "d"]),
+    ("tr55-cp437", "strict", TREE_FX, "", "", ["-S", "d"]),
+    ("tr56-color-default", "strict", TREE_FX, TREE_TERM, "", ["-C", "d"]),
+    ("tr57-color-ls-colors", "strict", TREE_FX, "TERM=xterm,LS_COLORS=di=01;31:*.txt=01;32",
+     "", ["-C", "d"]),
+    ("tr58-color-clicolor-force", "strict", TREE_FX, TREE_TERM + ",CLICOLOR_FORCE=1", "",
+     ["d2"]),
+    ("tr59-color-no-color", "strict", TREE_FX, TREE_TERM + ",CLICOLOR_FORCE=1,NO_COLOR=1",
+     "", ["d2"]),
+    ("tr60-version", "strict", "", "", "", ["--version"]),
+    ("tr61-help", "strict", "", "", "", ["--help"]),
+    ("tr62-bad-short", "strict", TREE_FX, "", "", ["-z", "d"]),
+    ("tr63-bad-long", "strict", TREE_FX, "", "", ["--bogus", "d"]),
+    ("tr64-missing-arg", "strict", "", "", "", ["-P"]),
+    ("tr65-output-file", "strict", TREE_FX, "", "", ["-o", "out.txt", "d2"]),
+    ("tr66-dashdash", "strict", TREE_FX, "", "", ["--", "d2"]),
+    ("tr67-names-utf8", "strict", TREE_SP, "", "", ["sp"]),
+    ("tr68-names-c-locale", "strict", TREE_SP, "LC_ALL=C", "", ["sp"]),
+    ("tr69-names-q-Q-c-locale", "strict", TREE_SP, "LC_ALL=C", "", ["-q", "-Q", "sp"]),
+    ("tr70-unsorted", "strict", TREE_FX, "", "", ["-U", "d2"]),
+    ("tr71-version-c-locale", "strict", "", "LC_ALL=C", "", ["--version"]),
+    ("tr72-sort-prefix-arg", "strict", TREE_SZ, "", "", ["--sort", "size", "sz"]),
+]
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6363,6 +6465,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # #1952: tree 2.1.1 oracle
+        ("tree", tree_rows),
     ]
 
 

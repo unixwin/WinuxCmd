@@ -568,7 +568,9 @@ jobs:
             commands: "mkdir rmdir touch truncate mktemp ln unlink readlink realpath"
           - runner: windows-2025
             shard: fs-meta
-            commands: "stat df du pathchk basename dirname"
+            commands: "stat df du pathchk basename dirname tree"
+            # tree is not in the base Ubuntu image (#1952, 72 rows ~36 s)
+            oracle_packages: "tree"
           - runner: windows-2025
             shard: fs-owner
             commands: "mknod mkfifo chmod chgrp chown chcon runcon"
@@ -704,6 +706,17 @@ jobs:
           # the hostid GNU leg, which win-mode rows do not score anyway.
           wsl -d Ubuntu-24.04 -u root -- sh -c "printf 'G2H!' > /etc/hostid && chmod 0644 /etc/hostid"
           if ($LASTEXITCODE -ne 0) { Write-Host 'hostid /etc/hostid seed failed (non-fatal); continuing' }
+
+      # Oracle programs the base image does not ship (tree is its own Ubuntu
+      # package, #1952) are installed only for the shard that drives them.
+      # A failed install is fatal: preflight would refuse the shard anyway,
+      # and scoring against a missing oracle is the #1632 vacuous-green class.
+      - name: Install extra oracle packages (${{ matrix.shard }})
+        if: matrix.oracle_packages
+        shell: pwsh
+        run: |
+          wsl -d Ubuntu-24.04 -u root -- sh -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ${{ matrix.oracle_packages }}"
+          if ($LASTEXITCODE -ne 0) { throw "apt-get install ${{ matrix.oracle_packages }} failed ($LASTEXITCODE)" }
 
       # Fail loud BEFORE any row is scored: every program this shard drives
       # must resolve in the distro, and the distro's tools must actually be
