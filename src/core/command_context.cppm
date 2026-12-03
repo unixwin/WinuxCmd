@@ -119,6 +119,17 @@ export auto option_policy_for_command(std::string_view command)
     // '-0' (and `--help` after an operand is a variable name too).
     policy.stop_options_after_positionals = 1;
   }
+  if (command == "cpio") {
+    // [GNU] cpio parses with argp in ARGP_IN_ORDER mode, which the wired
+    // rust2 body owns (rust2/crates/winux-cmds/src/cpio.rs, #1959):
+    // options stop at the first operand, parse errors exit 64, the mode
+    // and CHECK_USAGE errors exit 2, and -c/-C/-f/-n/-E/-r/-b/-s/-S/-I/
+    // -O/-M/-W/-l/-0/--sparse/--to-stdout/... are its options, not ours
+    // to reject. --help/-?/--usage/--version print the argp text. The
+    // generic parser and the dispatcher pre-passes stand down (the
+    // sed/find treatment).
+    policy.all_args_are_positionals = true;
+  }
   if (command == "test" || command == "[") {
     policy.allow_long_options = false;
   }

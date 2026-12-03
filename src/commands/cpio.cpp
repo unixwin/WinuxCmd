@@ -85,12 +85,11 @@ REGISTER_COMMAND(
     /* options */
     CPIO_OPTIONS) {
   // #1488 mechanical replacement: semantics live in rust2
-  // (rust2/crates/winux-cmds/src/cpio.rs, cpio_cmd).
-  if (!ctx.has("--help") && !ctx.has("--version") &&
-      (ctx.has("-o") || ctx.has("--create") || ctx.has("-p") ||
-       ctx.has("--pass-through") ||
-       (!ctx.has("-F") && !ctx.has("--file")))) {
-    return winux::rust2::run_command_with_stdin("cpio", ctx.raw_args);
-  }
-  return winux::rust2::run_command("cpio", ctx.raw_args);
+  // (rust2/crates/winux-cmds/src/cpio.rs, cpio_cmd). The library owns
+  // cpio's argp grammar (#1959), so ctx.raw_args reaches it verbatim
+  // (option_policy_for_command "cpio": all_args_are_positionals). stdin
+  // is pulled through the streaming entry: it carries the name list or
+  // the archive, and a -F/-I archive run never touches fd 0.
+  return winux::rust2::run_command_with_stdin_streaming("cpio",
+                                                        ctx.raw_args);
 }

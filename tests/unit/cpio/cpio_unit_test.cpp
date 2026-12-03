@@ -5,8 +5,8 @@
 
 TEST(cpio, cpio_basic) {
   // [#1462] Names that do not exist are per-file errors in GNU cpio
-  // ("cpio: <name>: No such file or directory") and the run fails;
-  // the historical build warned and still exited 0.
+  // ("cpio: <name>: Cannot stat: No such file or directory") and the run
+  // fails; [#1959] with paxlib's ERROR status, exit 2 like GNU cpio 2.15.
   Pipeline p;
   p.set_stdin("hello\nworld\n");
   p.add(L"cpio.exe", {L"-o"});
@@ -17,8 +17,8 @@ TEST(cpio, cpio_basic) {
 
   TEST_LOG_EXIT_CODE(r);
 
-  EXPECT_EQ(r.exit_code, 1);
-  EXPECT_NE(r.stderr_text.find("hello"), std::string::npos);
+  EXPECT_EQ(r.exit_code, 2);
+  EXPECT_NE(r.stderr_text.find("hello: Cannot stat"), std::string::npos);
 }
 
 TEST(cpio, cpio_newc_create_and_list_roundtrip) {
@@ -28,7 +28,7 @@ TEST(cpio, cpio_newc_create_and_list_roundtrip) {
   Pipeline create;
   create.set_cwd(tmp.wpath());
   create.set_stdin("cat-no-newline.txt\n");
-  create.add(L"cpio.exe", {L"-o"});
+  create.add(L"cpio.exe", {L"-o", L"-H", L"newc"});
   auto created = create.run();
 
   EXPECT_EQ(created.exit_code, 0);
@@ -59,7 +59,7 @@ TEST(cpio, cpio_file_option_create_and_list_issue1422) {
   Pipeline create;
   create.set_cwd(tmp.wpath());
   create.set_stdin("f.txt\n");
-  create.add(L"cpio.exe", {L"-o", L"-F", L"arc.cpio"});
+  create.add(L"cpio.exe", {L"-o", L"-H", L"newc", L"-F", L"arc.cpio"});
   auto created = create.run();
 
   EXPECT_EQ(created.exit_code, 0);
@@ -85,8 +85,11 @@ TEST(cpio, cpio_file_option_missing_archive_issue1422) {
   list.add(L"cpio.exe", {L"-t", L"-F", L"nope.cpio"});
   auto listed = list.run();
 
-  EXPECT_EQ(listed.exit_code, 1);
-  EXPECT_NE(listed.stderr_text.find("cannot open archive"), std::string::npos);
+  // [#1959] main.c open_archive failure: "Cannot open %s" plus the
+  // errno text, exit 2.
+  EXPECT_EQ(listed.exit_code, 2);
+  EXPECT_NE(listed.stderr_text.find("Cannot open nope.cpio"),
+            std::string::npos);
 }
 
 // [#1422] Member names go through the shared operand boundary: a member
@@ -182,7 +185,8 @@ TEST(cpio, append_requires_archive_file) {
 
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 1);
+  // [#1959] a USAGE_ERROR: exit 2 (PAXEXIT_FAILURE).
+  EXPECT_EQ(r.exit_code, 2);
   EXPECT_NE(r.stderr_text.find("no archive file name is given"),
             std::string::npos);
 }
@@ -205,12 +209,13 @@ TEST(cpio, block_size_pads_archive_and_validates) {
   bad.set_stdin("a.txt\n");
   bad.add(L"cpio.exe", {L"-o", L"--block-size", L"0"});
   auto r_bad = bad.run();
-  EXPECT_EQ(r_bad.exit_code, 1);
+  EXPECT_EQ(r_bad.exit_code, 2);
   EXPECT_NE(r_bad.stderr_text.find("invalid block size"), std::string::npos);
 }
 
-// [refs #1127] --device-independent renumbers inodes from 1, making
-// repeated archives of the same input byte-identical.
+// [refs #1127] --device-independent renumbers inodes, making repeated
+// archives of the same input byte-identical. [#1959] GNU's next_inode
+// starts at 0, and the default format is bin, so newc is asked for.
 TEST(cpio, device_independent_renumbers_inodes) {
   TempDir tmp;
   tmp.write("a.txt", "AAA");
@@ -219,16 +224,16 @@ TEST(cpio, device_independent_renumbers_inodes) {
   Pipeline first;
   first.set_cwd(tmp.wpath());
   first.set_stdin("a.txt\nb.txt\n");
-  first.add(L"cpio.exe", {L"-o", L"--device-independent"});
+  first.add(L"cpio.exe", {L"-o", L"-H", L"newc", L"--device-independent"});
   auto r1 = first.run();
   EXPECT_EQ(r1.exit_code, 0);
   // newc header: magic (6) then the 8-hex-digit inode field.
-  EXPECT_TRUE(r1.stdout_text.substr(6, 8) == "00000001");
+  EXPECT_TRUE(r1.stdout_text.substr(6, 8) == "00000000");
 
   Pipeline second;
   second.set_cwd(tmp.wpath());
   second.set_stdin("a.txt\nb.txt\n");
-  second.add(L"cpio.exe", {L"-o", L"--reproducible"});
+  second.add(L"cpio.exe", {L"-o", L"-H", L"newc", L"--reproducible"});
   auto r2 = second.run();
   EXPECT_EQ(r2.stdout_text, r1.stdout_text);
 }
@@ -298,8 +303,9 @@ TEST(cpio, pass_through_requires_destination) {
 
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 1);
-  EXPECT_NE(r.stderr_text.find("destination directory"), std::string::npos);
+  // [#1959] main.c: "Not enough arguments" usage error, exit 2.
+  EXPECT_EQ(r.exit_code, 2);
+  EXPECT_NE(r.stderr_text.find("Not enough arguments"), std::string::npos);
 }
 
 
@@ -314,7 +320,7 @@ TEST(cpio, cpio_empty_file_and_directory_roundtrip_issue1462) {
   Pipeline create;
   create.set_cwd(src.wpath());
   create.set_stdin("empty.txt\nsubdir\n");
-  create.add(L"cpio.exe", {L"-o"});
+  create.add(L"cpio.exe", {L"-o", L"-H", L"newc"});
   auto created = create.run();
 
   EXPECT_EQ(created.exit_code, 0);
@@ -397,7 +403,7 @@ TEST(cpio, cpio_format_validation_issue1462) {
   bogus.add(L"cpio.exe", {L"-o", L"-H", L"bogus"});
   auto r1 = bogus.run();
 
-  EXPECT_EQ(r1.exit_code, 1);
+  EXPECT_EQ(r1.exit_code, 2);
   EXPECT_NE(r1.stderr_text.find("invalid archive format"),
             std::string::npos);
 
@@ -406,7 +412,7 @@ TEST(cpio, cpio_format_validation_issue1462) {
   tar.add(L"cpio.exe", {L"-o", L"-H", L"tar"});
   auto r2 = tar.run();
 
-  EXPECT_EQ(r2.exit_code, 1);
+  EXPECT_EQ(r2.exit_code, 2);
   EXPECT_NE(r2.stderr_text.find("not supported for --create"),
             std::string::npos);
 }
@@ -483,14 +489,64 @@ TEST(cpio, cpio_list_verbose_and_quiet_issue1462) {
 }
 
 // [#1462] A stream that does not start with a new-ASCII magic is an
-// error, not a silent empty success.
+// error, not a silent empty success. [#1959] copyin.c skips junk looking
+// for a header and, out of input, stops with "premature end of archive",
+// exit 2.
 TEST(cpio, cpio_bad_magic_is_an_error_issue1462) {
   Pipeline p;
   p.set_stdin("this is not an archive at all........");
   p.add(L"cpio.exe", {L"-i"});
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 1);
-  EXPECT_NE(r.stderr_text.find("unsupported archive format"),
+  EXPECT_EQ(r.exit_code, 2);
+  EXPECT_NE(r.stderr_text.find("premature end of archive"),
             std::string::npos);
+}
+
+// [#1959] GNU cpio 2.15 writes the binary format by default (main.c:
+// archive_format = arf_binary), -c is odc.
+TEST(cpio, default_format_is_bin_and_c_is_odc) {
+  TempDir tmp;
+  tmp.write("a.txt", "hello\n");
+
+  Pipeline bin;
+  bin.set_cwd(tmp.wpath());
+  bin.set_stdin("a.txt\n");
+  bin.add(L"cpio.exe", {L"-o", L"--quiet"});
+  auto r_bin = bin.run();
+  EXPECT_EQ(r_bin.exit_code, 0);
+  ASSERT_TRUE(r_bin.stdout_text.size() == 512u);
+  EXPECT_TRUE(static_cast<unsigned char>(r_bin.stdout_text[0]) == 0xc7);
+  EXPECT_TRUE(static_cast<unsigned char>(r_bin.stdout_text[1]) == 0x71);
+
+  Pipeline odc;
+  odc.set_cwd(tmp.wpath());
+  odc.set_stdin("a.txt\n");
+  odc.add(L"cpio.exe", {L"-o", L"-c", L"--quiet"});
+  auto r_odc = odc.run();
+  EXPECT_EQ(r_odc.exit_code, 0);
+  EXPECT_TRUE(r_odc.stdout_text.starts_with("070707"));
+}
+
+// [#1959] cpio owns its argp grammar: a second mode or format is a usage
+// error (exit 2), an unknown option is argp's parse error (exit 64).
+TEST(cpio, usage_errors_follow_argp) {
+  Pipeline modes;
+  modes.add(L"cpio.exe", {L"-o", L"-i"});
+  auto r_modes = modes.run();
+  EXPECT_EQ(r_modes.exit_code, 2);
+  EXPECT_CONTAINS(r_modes.stderr_text, "Mode already defined");
+
+  Pipeline formats;
+  formats.add(L"cpio.exe", {L"-o", L"-H", L"newc", L"-H", L"odc"});
+  auto r_formats = formats.run();
+  EXPECT_EQ(r_formats.exit_code, 2);
+  EXPECT_CONTAINS(r_formats.stderr_text, "Archive format multiply defined");
+
+  Pipeline unknown;
+  unknown.add(L"cpio.exe", {L"-q"});
+  auto r_unknown = unknown.run();
+  EXPECT_EQ(r_unknown.exit_code, 64);
+  EXPECT_CONTAINS(r_unknown.stderr_text,
+                  "Try 'cpio --help' or 'cpio --usage' for more information.");
 }
