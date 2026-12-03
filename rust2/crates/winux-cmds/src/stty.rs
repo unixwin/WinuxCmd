@@ -40,7 +40,6 @@
 //! the input handle); `rows`/`cols` resize that window.
 
 use std::ffi::OsString;
-use std::io::Write;
 
 use winux_core::{CmdResult, Ctx, Io};
 
@@ -591,7 +590,10 @@ static SPEEDS: &[(&str, u32, u64)] = &[
 ];
 
 fn string_to_baud(arg: &str) -> Option<u32> {
-    SPEEDS.iter().find(|(s, _, _)| *s == arg).map(|&(_, b, _)| b)
+    SPEEDS
+        .iter()
+        .find(|(s, _, _)| *s == arg)
+        .map(|&(_, b, _)| b)
 }
 
 fn baud_to_value(speed: u32) -> u64 {
@@ -742,6 +744,7 @@ fn set_mode(info: &ModeInfo, reversed: bool, t: &mut Termios) -> bool {
 
 /// A terminating diagnostic: GNU `error (EXIT_FAILURE, ...)` (no try-help)
 /// or `error (0, ...)` + `usage (EXIT_FAILURE)` (with it).
+#[derive(Debug)]
 struct Die {
     msg: String,
     try_help: bool,
@@ -792,13 +795,14 @@ fn integer_arg(s: &str, max: u64) -> Result<u64, Die> {
         return Err(invalid());
     }
     let body = body.strip_prefix('+').unwrap_or(body);
-    let (radix, digits) = if let Some(h) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-        (16, h)
-    } else if body.len() > 1 && body.starts_with('0') {
-        (8, &body[1..])
-    } else {
-        (10, body)
-    };
+    let (radix, digits) =
+        if let Some(h) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+            (16, h)
+        } else if body.len() > 1 && body.starts_with('0') {
+            (8, &body[1..])
+        } else {
+            (10, body)
+        };
     let end = digits
         .char_indices()
         .find(|&(_, c)| !c.is_digit(radix))
@@ -1027,9 +1031,7 @@ fn display_window_size(
             }
             Ok(())
         }
-        Err(SizeError::Failed(reason)) => {
-            Err(die(format!("{}: {reason}", fsutil::quotef(device))))
-        }
+        Err(SizeError::Failed(reason)) => Err(die(format!("{}: {reason}", fsutil::quotef(device)))),
         Err(SizeError::Unsupported) if fancy => Ok(()),
         Err(SizeError::Unsupported) => Err(die(format!(
             "{}: no size information for this device",
@@ -1446,9 +1448,13 @@ fn apply_settings(
     Ok(())
 }
 
+/// Opens the device: stdin when `None`, the `-F` operand otherwise; the
+/// error is the strerror-style reason.
+type DeviceOpener<'a> = dyn FnMut(Option<&str>) -> Result<Box<dyn Device>, String> + 'a;
+
 /// Context the real console backend supplies on top of the device.
 struct Host<'a> {
-    open: &'a mut dyn FnMut(Option<&str>) -> Result<Box<dyn Device>, String>,
+    open: &'a mut DeviceOpener<'a>,
     stdout_cols: Option<u16>,
 }
 
@@ -1476,7 +1482,7 @@ fn run(args: &[String], io: &mut Io, ctx: &Ctx, host: &mut Host<'_>) -> Result<u
     }
     if !scan.noargs && (scan.all || scan.save) {
         return Err(die(
-            "when specifying an output style, modes may not be set".to_string(),
+            "when specifying an output style, modes may not be set".to_string()
         ));
     }
     let device_name = scan
@@ -1640,6 +1646,9 @@ mod console {
         max_window: Coord,
     }
 
+    // Other modules declare these kernel32 entry points with pointer-typed
+    // handles; the ABI is identical, so the redeclaration lint is noise.
+    #[allow(clashing_extern_declarations)]
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetStdHandle(n: u32) -> isize;
@@ -1664,7 +1673,10 @@ mod console {
     }
 
     fn wide(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
 
     fn last_error_reason() -> String {
@@ -1702,7 +1714,10 @@ mod console {
         if h == INVALID_HANDLE || h == 0 {
             Err(unsafe { GetLastError() })
         } else {
-            Ok(Handle { raw: h, owned: true })
+            Ok(Handle {
+                raw: h,
+                owned: true,
+            })
         }
     }
 
@@ -1875,7 +1890,10 @@ mod console {
             }));
         };
         let lower = file.to_ascii_lowercase();
-        let path = if matches!(lower.as_str(), "con" | "conin$" | "/dev/tty" | "/dev/console") {
+        let path = if matches!(
+            lower.as_str(),
+            "con" | "conin$" | "/dev/tty" | "/dev/console"
+        ) {
             "CONIN$".to_string()
         } else {
             let resolved = fsutil::resolve(ctx, file);
@@ -1955,8 +1973,16 @@ mod tests {
         let mut dev = MemDevice::new(t);
         let mut out = String::new();
         let dev_ref: &mut dyn Device = &mut dev;
-        if apply_settings(&s, &mut t, &mut pass, Some(dev_ref), "standard input", 80, &mut out)
-            .is_err()
+        if apply_settings(
+            &s,
+            &mut t,
+            &mut pass,
+            Some(dev_ref),
+            "standard input",
+            80,
+            &mut out,
+        )
+        .is_err()
         {
             panic!("apply failed: {settings:?}");
         }
@@ -2014,7 +2040,9 @@ echoctl echoke -flusho -extproc
         assert!(raw_all.contains(
             "-ignbrk -brkint -ignpar -parmrk -inpck -istrip -inlcr -igncr -icrnl -ixon -ixoff\n"
         ));
-        assert!(raw_all.contains("\n-isig -icanon iexten echo echoe echok -echonl -noflsh -xcase -tostop -echoprt\n"));
+        assert!(raw_all.contains(
+            "\n-isig -icanon iexten echo echoe echok -echonl -noflsh -xcase -tostop -echoprt\n"
+        ));
     }
 
     #[test]
@@ -2062,14 +2090,20 @@ echoctl echoke -flusho -extproc
             display_recoverable(&cooked),
             "526:5:bf:8a3b:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0\n"
         );
-        assert_eq!(changed_text(&cooked, 80), "speed 38400 baud; line = 0;\n-imaxbel\n");
+        assert_eq!(
+            changed_text(&cooked, 80),
+            "speed 38400 baud; line = 0;\n-imaxbel\n"
+        );
         let ctl = applied(&pty_default(), &["intr", "^X", "eof", "undef"]);
         assert_eq!(
             changed_text(&ctl, 80),
             "speed 38400 baud; line = 0;\nintr = ^X; eof = <undef>;\n-brkint -imaxbel\n"
         );
         let mt = applied(&pty_default(), &["min", "5", "time", "3"]);
-        assert_eq!(changed_text(&mt, 80), "speed 38400 baud; line = 0;\n-brkint -imaxbel\n");
+        assert_eq!(
+            changed_text(&mt, 80),
+            "speed 38400 baud; line = 0;\n-brkint -imaxbel\n"
+        );
         let mt = applied(&mt, &["-icanon"]);
         assert_eq!(
             changed_text(&mt, 80),
@@ -2081,17 +2115,25 @@ echoctl echoke -flusho -extproc
             "speed 38400 baud; line = 0;\ndiscard = ^X;\n-brkint -imaxbel\n"
         );
         let slow = applied(&pty_default(), &["9600"]);
-        assert_eq!(changed_text(&slow, 80), "speed 9600 baud; line = 0;\n-brkint -imaxbel\n");
+        assert_eq!(
+            changed_text(&slow, 80),
+            "speed 9600 baud; line = 0;\n-brkint -imaxbel\n"
+        );
         assert!(display_recoverable(&slow).starts_with("500:5:bd:8a3b:"));
         let line = applied(&pty_default(), &["line", "3"]);
-        assert_eq!(changed_text(&line, 80), "speed 38400 baud; line = 3;\n-brkint -imaxbel\n");
+        assert_eq!(
+            changed_text(&line, 80),
+            "speed 38400 baud; line = 3;\n-brkint -imaxbel\n"
+        );
     }
 
     #[test]
     fn control_characters_render_like_cat_v() {
         let t = applied(
             &pty_default(),
-            &["intr", "0x81", "quit", "0xa0", "erase", "0xff", "kill", "0x7f", "eof", "200"],
+            &[
+                "intr", "0x81", "quit", "0xa0", "erase", "0xff", "kill", "0x7f", "eof", "200",
+            ],
         );
         assert!(all_text(&t, (0, 0), 80).contains(
             "intr = M-^A; quit = M- ; erase = M-^?; kill = ^?; eof = M-H; eol = <undef>;\n"
@@ -2146,7 +2188,11 @@ echoctl echoke -flusho -extproc
         Missing,
     }
 
-    fn run_fake(args: &[&str], fake: Fake, env: &[(&str, &str)]) -> (u32, String, String, Option<Termios>) {
+    fn run_fake(
+        args: &[&str],
+        fake: Fake,
+        env: &[(&str, &str)],
+    ) -> (u32, String, String, Option<Termios>) {
         let mut sc = ScratchCtx::new("stty-fake");
         for (k, v) in env {
             sc.env.set(k, v);
@@ -2220,7 +2266,9 @@ echoctl echoke -flusho -extproc
             Err("Inappropriate ioctl for device".to_string())
         }
         fn size(&mut self) -> Result<(u16, u16), SizeError> {
-            Err(SizeError::Failed("Inappropriate ioctl for device".to_string()))
+            Err(SizeError::Failed(
+                "Inappropriate ioctl for device".to_string(),
+            ))
         }
         fn set_size(&mut self, _r: u16, _c: u16) -> Result<(), String> {
             Err("Inappropriate ioctl for device".to_string())
@@ -2232,7 +2280,8 @@ echoctl echoke -flusho -extproc
         let (rc, out, _, _) = run_fake(&["-g"], Fake::Tty(pty_default(), 0), &[]);
         assert_eq!(rc, 0);
         assert!(out.starts_with("500:5:bf:8a3b:3:1c:7f:15:4:0:1:0:11:13:1a:"));
-        let (rc, out, _, _) = run_fake(&["--al"], Fake::Tty(pty_default(), 0), &[("COLUMNS", "80")]);
+        let (rc, out, _, _) =
+            run_fake(&["--al"], Fake::Tty(pty_default(), 0), &[("COLUMNS", "80")]);
         assert_eq!(rc, 0);
         assert!(out.starts_with("speed 38400 baud; rows 24; columns 80; line = 0;\n"));
         let (rc, out, _, _) = run_fake(&[], Fake::Tty(pty_default(), 0), &[]);
@@ -2255,7 +2304,11 @@ echoctl echoke -flusho -extproc
         let (rc, _, err, set) = run_fake(&["-echo"], Fake::Tty(pty_default(), 0), &[]);
         assert_eq!(rc, 0, "{err}");
         assert_eq!(set.unwrap().lflag, 0x8a33);
-        let (rc, out, err, _) = run_fake(&["rows", "24", "cols", "100", "size"], Fake::Tty(pty_default(), 0), &[]);
+        let (rc, out, err, _) = run_fake(
+            &["rows", "24", "cols", "100", "size"],
+            Fake::Tty(pty_default(), 0),
+            &[],
+        );
         assert_eq!(rc, 0, "{err}");
         assert_eq!(out, "24 100\n");
     }
@@ -2279,7 +2332,10 @@ echoctl echoke -flusho -extproc
         // #1985 items 6/7.
         let (rc, _, err, _) = run_fake(&[], Fake::NotTty, &[]);
         assert_eq!(rc, 1);
-        assert_eq!(err, "stty: 'standard input': Inappropriate ioctl for device\n");
+        assert_eq!(
+            err,
+            "stty: 'standard input': Inappropriate ioctl for device\n"
+        );
         let (rc, _, err, _) = run_fake(&["-F", "tmp", "-g"], Fake::NotTty, &[]);
         assert_eq!(rc, 1);
         assert_eq!(err, "stty: tmp: Inappropriate ioctl for device\n");
@@ -2289,10 +2345,16 @@ echoctl echoke -flusho -extproc
         // Settings are validated before the device is opened.
         let (rc, _, err, _) = run_fake(&["foo"], Fake::NotTty, &[]);
         assert_eq!(rc, 1);
-        assert_eq!(err, "stty: invalid argument 'foo'\nTry 'stty --help' for more information.\n");
+        assert_eq!(
+            err,
+            "stty: invalid argument 'foo'\nTry 'stty --help' for more information.\n"
+        );
         let (rc, _, err, _) = run_fake(&["echo"], Fake::NotTty, &[]);
         assert_eq!(rc, 1);
-        assert_eq!(err, "stty: 'standard input': Inappropriate ioctl for device\n");
+        assert_eq!(
+            err,
+            "stty: 'standard input': Inappropriate ioctl for device\n"
+        );
     }
 
     #[test]
