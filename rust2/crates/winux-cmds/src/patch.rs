@@ -1,122 +1,35 @@
-//! GNU `patch` 2.7.6 engine semantics (`#1488`).
+//! GNU `patch` 2.7.6 engine semantics (`#1488`, `#1968`).
 //!
 //! Ported from `src/commands/patch.cpp` with explicit `Io` / `Ctx`
 //! (no process globals, `std`-only, zero third-party dependencies).
-//! Supports unified, context, and normal (ed-style) diffs, `-p`/`--strip`,
-//! `-F`/`--fuzz`, `-R`/`-N`/`-f`/`-t`/`-l`/`-b`/`-o`/`-r`/`-d`/`-V`,
-//! `--quoting-style`, `--read-only`, `--remove-empty-files`, `--dry-run`,
-//! `--posix`, header safety enclave filtering, DWIM reversed-patch
-//! detection, and reject file generation.
+//! The command line, `--help` and `--version` follow `patch.c`; unified,
+//! context, normal and ed diffs are applied, with `--merge`, `-D`,
+//! `--reject-format`, `-T`/`-Z`, `--binary` and `-g` (RCS/SCCS).
+//!
+//! Windows differences: ed scripts run on an internal `ed` subset;
+//! without `--binary` CRLF targets keep CRLF whatever the patch uses;
+//! `-x` implements the offset trace (bit 1); dangerous names are judged
+//! by where they land; local header times ignore `TZ`.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use winux_core::{CmdResult, Ctx, Io};
+use winux_core::{tr, CmdResult, Ctx, Io};
 
-use crate::argopt::{self, OptSpec};
-use crate::{fsutil, gnuhelp};
+use crate::{fs_win, fsutil};
 
-const DEFAULT_FUZZ: i64 = 2;
+mod cli;
+mod ed;
+mod merge;
+mod quote;
+mod stamp;
+mod vcs;
 
-const fn opt(short: Option<char>, long: &'static str, takes_value: bool) -> OptSpec {
-    OptSpec { short, long, takes_value }
-}
-
-const OPTS: &[OptSpec] = &[
-    opt(Some('p'), "strip", true),
-    opt(Some('i'), "input", true),
-    opt(Some('z'), "suffix", true),
-    opt(Some('R'), "reverse", false),
-    opt(Some('N'), "forward", false),
-    opt(Some('b'), "backup", false),
-    opt(None, "dry-run", false),
-    opt(Some('d'), "directory", true),
-    opt(Some('D'), "ifdef", true),
-    opt(Some('E'), "remove-empty-files", false),
-    opt(Some('f'), "force", false),
-    opt(Some('F'), "fuzz", true),
-    opt(Some('o'), "output", true),
-    opt(None, "backup-if-mismatch", false),
-    opt(None, "no-backup-if-mismatch", false),
-    opt(Some('r'), "reject-file", true),
-    opt(None, "reject-format", true),
-    opt(Some('s'), "silent", false),
-    opt(Some('q'), "quiet", false),
-    opt(Some('t'), "batch", false),
-    opt(Some('T'), "set-time", false),
-    opt(None, "set-utc", false),
-    opt(Some('u'), "unified", false),
-    opt(Some('l'), "ignore-whitespace", false),
-    opt(Some('c'), "context", false),
-    opt(Some('n'), "normal", false),
-    opt(Some('e'), "ed", false),
-    opt(Some('V'), "version-control", true),
-    opt(None, "prefix", true),
-    opt(None, "basename-prefix", true),
-    opt(None, "quoting-style", true),
-    opt(None, "get", true),
-    opt(None, "read-only", true),
-    opt(Some('v'), "verbose", false),
-    opt(None, "binary", false),
-    opt(None, "posix", false),
-    opt(None, "merge", false),
-    opt(None, "strip-trailing-slashes", false),
-];
-
-const HELP: &str = "\
-Usage: patch [OPTION]... [ORIGFILE [PATCHFILE]]
-Apply a diff file to an original.
-Apply a patch (unified diff) to one or more original files, following GNU patch semantics: multi-file patches, offset and fuzz search, reject files, and backup-if-mismatch behavior.
-
-  -p, --strip=NUM               strip NUM leading components from file names
-  -i, --input=FILE              read patch from FILE
-  -z, --suffix=SUF              set backup suffix
-  -R, --reverse                 assume patch was created with old and new files swapped
-  -N, --forward                 skip patches that seem reversed or already applied
-  -b, --backup                  back up the original file
-      --dry-run                 do not actually change any files
-  -d, --directory=DIR           change to DIR first
-  -D, --ifdef=WORD              use WORD to patch files
-  -E, --remove-empty-files      remove empty output files
-  -f, --force                   force this patch, even if it seems reversed
-  -F, --fuzz=NUM                set maximum fuzz factor
-  -o, --output=FILE             output to FILE instead of the patched file
-      --backup-if-mismatch      backup if patch does not match exactly
-      --no-backup-if-mismatch   don't backup if patch matches
-  -r, --reject-file=FILE        output rejects to FILE
-      --reject-format=FORMAT    produce output in FORMAT
-  -s, --silent                  work silently unless an error occurs
-  -q, --quiet                   work silently unless an error occurs
-  -t, --batch                   same as --force, with diagnostics
-  -T, --set-time                set the patch's modification time
-      --set-utc                 set the patch's modification time to UTC
-  -u, --unified                 interpret the patch as unified diff
-  -l, --ignore-whitespace       ignore whitespace runs when matching
-  -c, --context                 interpret the patch as a context diff
-  -n, --normal                  interpret the patch as a normal diff
-  -e, --ed                      interpret the patch as an ed script
-  -V, --version-control=STYLE   use STYLE for backup file names
-      --prefix=PREFIX           prefix backup file names with PREFIX
-      --basename-prefix=PREFIX  prefix backup file basenames with PREFIX
-      --quoting-style=STYLE     quote file names in diagnostics
-      --get=NUM                 get files from RCS or SCCS if NUM is positive
-      --read-only=MODE          how to handle read-only files: ignore, warn, or fail
-  -v, --verbose                 print verbose output
-      --binary                  read and write in binary mode
-      --posix                   conform to POSIX standard
-      --strip-trailing-slashes  strip trailing slashes from file names
-      --help                    display this help and exit
-      --version                 output version information and exit
-
-Examples:
-  patch < changes.diff
-  patch -p1 < changes.diff
-  patch -i patch.txt original.c
-  patch -b -z .bak < changes.diff
-";
+use cli::{DiffType, Options, RoMode};
 
 fn is_dev_null(name: &str) -> bool {
     matches!(name, "/dev/null" | "dev/null" | "NUL" | "nul")
@@ -164,6 +77,7 @@ enum PatchFormat {
     Unified,
     Context,
     Normal,
+    Ed,
 }
 
 #[derive(Clone, Debug)]
@@ -171,6 +85,7 @@ struct FilePatch {
     old_name: String,
     new_name: String,
     hunks: Vec<Hunk>,
+    ed: Vec<ed::EdCommand>,
     format: PatchFormat,
     index_name: String,
     old_header_raw: String,
@@ -186,6 +101,7 @@ impl Default for FilePatch {
             old_name: String::new(),
             new_name: String::new(),
             hunks: Vec::new(),
+            ed: Vec::new(),
             format: PatchFormat::Unified,
             index_name: String::new(),
             old_header_raw: String::new(),
@@ -251,15 +167,17 @@ fn parse_hunk_header(line: &str, hunk: &mut Hunk) -> bool {
     true
 }
 
-fn split_lines(raw: &str) -> (Vec<TLine>, bool) {
+/// Split into lines. Unless `binary`, CRs are stripped and reported so
+/// the file can be written back with the same endings.
+fn split_lines(raw: &str, binary: bool) -> (Vec<TLine>, bool) {
     let mut lines = Vec::new();
-    let crlf = raw.contains("\r\n");
+    let crlf = !binary && raw.contains("\r\n");
     let mut start = 0usize;
     while start < raw.len() {
         match raw[start..].find('\n') {
             None => {
                 let mut text = raw[start..].to_string();
-                if text.ends_with('\r') {
+                if !binary && text.ends_with('\r') {
                     text.pop();
                 }
                 lines.push(TLine { text, nl: false });
@@ -268,7 +186,7 @@ fn split_lines(raw: &str) -> (Vec<TLine>, bool) {
             Some(rel_nl) => {
                 let nl = start + rel_nl;
                 let mut text = raw[start..nl].to_string();
-                if text.ends_with('\r') {
+                if !binary && text.ends_with('\r') {
                     text.pop();
                 }
                 lines.push(TLine { text, nl: true });
@@ -326,6 +244,9 @@ fn file_exists(ctx: &Ctx, filename: &str) -> bool {
 fn backup_file_to(ctx: &Ctx, filename: &str, dest: &str) -> bool {
     let src = fsutil::resolve(ctx, filename);
     let dst = fsutil::resolve(ctx, dest);
+    if let Some(parent) = dst.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
     fs::copy(src, dst).is_ok()
 }
 
@@ -606,7 +527,15 @@ fn locate_hunk(
     };
     for offset in min_offset..=max_offset {
         if offset <= max_pos_offset
-            && patch_match(file, pat, first_guess, offset, prefix_fuzz, suffix_fuzz, ignore_ws)
+            && patch_match(
+                file,
+                pat,
+                first_guess,
+                offset,
+                prefix_fuzz,
+                suffix_fuzz,
+                ignore_ws,
+            )
         {
             *in_offset += offset;
             return first_guess + offset;
@@ -742,7 +671,8 @@ fn parse_context_range(line: &str, marker: &str, trailer: &str) -> Option<(i64, 
 }
 
 fn is_context_separator(line: &str) -> bool {
-    line.len() >= 7 && line.bytes().all(|b| b == b'*')
+    // The stars may be followed by the hunk's function context.
+    line.starts_with("*******")
 }
 
 fn section_text(line: &str) -> String {
@@ -870,7 +800,18 @@ fn convert_context_hunk(
     h
 }
 
-fn parse_context_hunk(lines: &[String], sep: usize, cur: &mut FilePatch) -> usize {
+fn parse_context_hunk(
+    lines: &[String],
+    sep: usize,
+    cur: &mut FilePatch,
+    keeps_cr: &dyn Fn(usize) -> bool,
+) -> usize {
+    let with_cr = |at: usize, mut line: SecLine| {
+        if keeps_cr(at) {
+            line.text.push('\r');
+        }
+        line
+    };
     let n = lines.len();
     let mut i = sep + 1;
     let mut of = 0i64;
@@ -903,7 +844,7 @@ fn parse_context_hunk(lines: &[String], sep: usize, cur: &mut FilePatch) -> usiz
                 let Some(sl) = context_section_line(l, true) else {
                     break;
                 };
-                old_seq.push(sl);
+                old_seq.push(with_cr(i, sl));
                 i += 1;
             }
         }
@@ -927,7 +868,7 @@ fn parse_context_hunk(lines: &[String], sep: usize, cur: &mut FilePatch) -> usiz
                 let Some(sl) = context_section_line(l, false) else {
                     break;
                 };
-                new_seq.push(sl);
+                new_seq.push(with_cr(i, sl));
                 i += 1;
             }
         }
@@ -936,6 +877,7 @@ fn parse_context_hunk(lines: &[String], sep: usize, cur: &mut FilePatch) -> usiz
         return sep + 1;
     }
     let mut h = convert_context_hunk(of, ol, &old_seq, nf, &new_seq, old_nn, new_nn);
+    h.func_context = lines[sep].trim_start_matches('*').to_string();
     h.ctx_old = old_seq;
     h.ctx_new = new_seq;
     if have_old_range {
@@ -992,83 +934,6 @@ fn parse_normal_head(line: &str) -> Option<(i64, i64, char, i64, i64)> {
     }
 }
 
-fn quotearg_simple(s: &str) -> String {
-    if s.is_empty() {
-        return "''".to_string();
-    }
-    let safe = s.bytes().all(|c| {
-        c.is_ascii_alphanumeric()
-            || matches!(
-                c,
-                b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-'
-            )
-    });
-    if safe {
-        return s.to_string();
-    }
-    let mut out = String::from("'");
-    for c in s.chars() {
-        if c == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(c);
-        }
-    }
-    out.push('\'');
-    out
-}
-
-fn numeric_string(io: &mut Io, s: &str, argtype: &str) -> Option<i64> {
-    let bytes = s.as_bytes();
-    let mut i = 0usize;
-    let mut sign = 1i64;
-    if i < bytes.len() && (bytes[i] == b'-' || bytes[i] == b'+') {
-        sign = if bytes[i] == b'-' { -1 } else { 1 };
-        i += 1;
-    }
-    let mut value = 0i64;
-    let mut any_digits = false;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if !c.is_ascii_digit() {
-            let _ = writeln!(
-                io.stderr,
-                "patch: **** {argtype} {} is not a number",
-                quotearg_simple(s)
-            );
-            return None;
-        }
-        any_digits = true;
-        value = value * 10 + sign * ((c - b'0') as i64);
-        if value > i32::MAX as i64 || value < i32::MIN as i64 {
-            let _ = writeln!(
-                io.stderr,
-                "patch: **** {argtype} {} is too large",
-                quotearg_simple(s)
-            );
-            return None;
-        }
-        i += 1;
-    }
-    if !any_digits {
-        let _ = writeln!(
-            io.stderr,
-            "patch: **** {argtype} {} is not a number",
-            quotearg_simple(s)
-        );
-        return None;
-    }
-    if value < 0 {
-        let _ = writeln!(
-            io.stderr,
-            "patch: **** {argtype} {} is negative",
-            quotearg_simple(s)
-        );
-        return None;
-    }
-    Some(value)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VcMode {
     Simple,
@@ -1076,180 +941,425 @@ enum VcMode {
     Existing,
 }
 
-fn quote_name(name: &str, quoting_style: &str) -> String {
-    if quoting_style.is_empty() || quoting_style == "literal" {
-        return name.to_string();
+/// Append a line, terminating a previous unterminated one first.
+fn emit(out: &mut Vec<TLine>, line: TLine) {
+    if let Some(last) = out.last_mut() {
+        last.nl = true;
     }
-    let c_quote = |n: &str| -> String {
-        let mut out = String::from("\"");
-        for c in n.chars() {
-            if c == '"' || c == '\\' {
-                out.push('\\');
-            }
-            out.push(c);
-        }
-        out.push('"');
-        out
-    };
-    let shell_quote = |n: &str| -> String {
-        let mut out = String::from("'");
-        for c in n.chars() {
-            if c == '\'' {
-                out.push_str("'\\''");
-            } else {
-                out.push(c);
-            }
-        }
-        out.push('\'');
-        out
-    };
-    let name_is_safe = |n: &str| -> bool {
-        !n.is_empty()
-            && n.bytes().all(|c| {
-                c.is_ascii_alphanumeric()
-                    || matches!(c, b'.' | b'_' | b'-' | b'/' | b'\\' | b':' | b'~' | b'+')
-            })
-    };
-    match quoting_style {
-        "c" | "clocale" => c_quote(name),
-        "c-maybe" | "locale" => {
-            if name_is_safe(name) {
-                name.to_string()
-            } else {
-                c_quote(name)
-            }
-        }
-        "shell-always" | "shell-escape-always" => shell_quote(name),
-        "shell" | "shell-escape" => {
-            if name_is_safe(name) {
-                name.to_string()
-            } else {
-                shell_quote(name)
-            }
-        }
-        _ => {
-            let mut out = String::new();
-            for c in name.bytes() {
-                if !c.is_ascii_alphanumeric() && !matches!(c, b'.' | b'_' | b'-') {
-                    out.push('\\');
+    out.push(line);
+}
+
+/// `copy_till`: copy input up to (not including) 0-based line `upto`.
+/// `None` means the hunks are misordered.
+fn copy_till(state: &mut FileState, input: &[TLine], upto: i64) -> Option<()> {
+    if state.copy_ptr > upto || upto > input.len() as i64 {
+        return None;
+    }
+    for line in &input[state.copy_ptr as usize..upto as usize] {
+        emit(&mut state.out, line.clone());
+    }
+    state.copy_ptr = upto;
+    Some(())
+}
+
+/// `apply_hunk` with `-D NAME`: keep both versions under `#ifdef`.
+fn apply_ifdef(state: &mut FileState, hunk: &Hunk, where0: i64, name: &str) -> Option<()> {
+    #[derive(PartialEq)]
+    enum Region {
+        Outside,
+        Negated,
+        Plain,
+        Alternative,
+    }
+    fn marker(state: &mut FileState, text: String) {
+        emit(&mut state.out, TLine { text, nl: true });
+    }
+    let input = std::mem::take(&mut state.input);
+    let mut apply = || -> Option<()> {
+        let mut def = Region::Outside;
+        let mut old = 0i64;
+        let last_new = hunk.lines.iter().rposition(|l| l.tag != '-');
+        for (i, line) in hunk.lines.iter().enumerate() {
+            match line.tag {
+                ' ' => {
+                    if def != Region::Outside {
+                        marker(state, "#endif".to_string());
+                        def = Region::Outside;
+                    }
+                    old += 1;
                 }
-                out.push(c as char);
+                '-' => {
+                    copy_till(state, &input, where0 + old)?;
+                    if def == Region::Outside {
+                        marker(state, format!("#ifndef {name}"));
+                        def = Region::Negated;
+                    } else if def == Region::Plain {
+                        marker(state, "#else".to_string());
+                        def = Region::Alternative;
+                    }
+                    marker(state, line.text.clone());
+                    state.copy_ptr += 1;
+                    old += 1;
+                }
+                _ => {
+                    copy_till(state, &input, where0 + old)?;
+                    if def == Region::Negated {
+                        marker(state, "#else".to_string());
+                        def = Region::Alternative;
+                    } else if def == Region::Outside {
+                        marker(state, format!("#ifdef {name}"));
+                        def = Region::Plain;
+                    }
+                    emit(
+                        &mut state.out,
+                        TLine {
+                            text: line.text.clone(),
+                            nl: !(hunk.new_no_newline && Some(i) == last_new),
+                        },
+                    );
+                }
             }
-            out
         }
+        if def != Region::Outside {
+            marker(state, "#endif".to_string());
+        }
+        Some(())
+    };
+    let done = apply();
+    state.input = input;
+    done
+}
+
+/// One answer to a prompt; `None` when there is nobody to ask (the patch
+/// itself is on stdin) or at end of input. Reads no further than the
+/// newline so later prompts still see their lines.
+fn read_answer(io: &mut Io, patch_on_stdin: bool) -> Option<String> {
+    if patch_on_stdin {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let mut byte = [0u8; 1];
+    while let Ok(1) = io.stdin.read(&mut byte) {
+        bytes.push(byte[0]);
+        if byte[0] == b'\n' {
+            break;
+        }
+    }
+    if bytes.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    Some(text.trim_end_matches(['\r', '\n']).to_string())
+}
+
+/// `version_get`: fetch `name` from its master. `Ok(false)` when the user
+/// declined, `Err` is a fatal status.
+#[allow(clippy::too_many_arguments)]
+fn version_get(
+    o: &Options,
+    ctx: &Ctx,
+    io: &mut Io,
+    patch_on_stdin: bool,
+    name: &str,
+    controlled: &vcs::Controlled,
+    exists: bool,
+    readonly: bool,
+) -> Result<bool, u32> {
+    let quoted = quote::quote(name, o.quoting);
+    let system = controlled.system;
+    let lock = if readonly {
+        String::new()
+    } else {
+        tr!(ctx, "command.patch.get.with_lock", " with lock")
+    };
+    if o.get < 0 {
+        let prompt = tr!(
+            ctx,
+            "command.patch.prompt.get",
+            "Get file {file} from {system}{lock}? [y] ",
+            file = quoted,
+            system = system,
+            lock = lock
+        );
+        let _ = write!(io.stdout, "{prompt}");
+        let _ = io.stdout.flush();
+        match read_answer(io, patch_on_stdin) {
+            Some(answer) if answer.starts_with('n') => return Ok(false),
+            Some(_) => {}
+            None => {
+                let _ = writeln!(io.stdout);
+            }
+        }
+    }
+    if o.dry_run {
+        if !exists {
+            let msg = tr!(
+                ctx,
+                "command.patch.error.get_dry_run",
+                "can't do dry run on nonexistent version-controlled file {file}; invoke '{program}' and try again",
+                file = quoted,
+                program = controlled.command_text()
+            );
+            return Err(cli::fatal(io, &msg));
+        }
+    } else {
+        if o.verbose {
+            let msg = tr!(
+                ctx,
+                "command.patch.get.getting",
+                "Getting file {file} from {system}{lock}...",
+                file = quoted,
+                system = system,
+                lock = lock
+            );
+            let _ = writeln!(io.stdout, "{msg}");
+        }
+        if !vcs::fetch(ctx, io, controlled) || !file_exists(ctx, name) {
+            let msg = tr!(
+                ctx,
+                "command.patch.error.get_failed",
+                "Can't get file {file} from {system}",
+                file = quoted,
+                system = system
+            );
+            return Err(cli::fatal(io, &msg));
+        }
+    }
+    Ok(true)
+}
+
+/// Both stdout and stderr of `-o -` go to standard error.
+struct Shared<'a, 'b>(&'a RefCell<&'b mut dyn Write>);
+
+impl Write for Shared<'_, '_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.borrow_mut().flush()
+    }
+}
+
+fn set_times(ctx: &Ctx, name: &str, ticks: u64) {
+    let time = fs_win::FileTime::from_u64(ticks);
+    let _ = fs_win::set_file_times(ctx, name, None, Some(time), Some(time), false, false);
+}
+
+/// `check_line_endings`: does the patch end its first line differently
+/// from the input line at 1-based `at`?
+fn line_endings_differ(input: &[TLine], pat: &[String], at: i64) -> bool {
+    let Some(first) = pat.first() else {
+        return false;
+    };
+    if input.is_empty() {
+        return false;
+    }
+    let line = &input[at.clamp(1, input.len() as i64) as usize - 1];
+    first.ends_with('\r') != line.text.ends_with('\r')
+}
+
+/// `abort_hunk_unified`.
+fn unified_reject(content: &mut String, h: &Hunk, out_offset: i64) {
+    content.push_str(&format!(
+        "@@ -{} +{} @@{}\n",
+        range_str(h.old_start + out_offset, h.old_count),
+        range_str(h.new_start + out_offset, h.new_count),
+        h.func_context
+    ));
+    let mut at = 0usize;
+    while at < h.lines.len() {
+        if h.lines[at].tag == ' ' {
+            content.push_str(&format!(" {}\n", h.lines[at].text));
+            at += 1;
+            continue;
+        }
+        let mut minus_lines = String::new();
+        let mut plus_lines = String::new();
+        while at < h.lines.len() && h.lines[at].tag != ' ' {
+            if h.lines[at].tag == '-' {
+                minus_lines.push_str(&format!("-{}\n", h.lines[at].text));
+            } else {
+                plus_lines.push_str(&format!("+{}\n", h.lines[at].text));
+            }
+            at += 1;
+        }
+        content.push_str(&minus_lines);
+        content.push_str(&plus_lines);
+    }
+    if h.old_no_newline || h.new_no_newline {
+        content.push_str("\\ No newline at end of file\n");
+    }
+}
+
+/// The two halves of a context hunk built from unified order; a run that
+/// both removes and adds is marked `!` (`pch_normalize`).
+fn context_sides(h: &Hunk, changes_as_bang: bool) -> (Vec<SecLine>, Vec<SecLine>) {
+    let (mut old, mut new) = (Vec::new(), Vec::new());
+    let line = |tag: char, l: &HunkLine| SecLine {
+        tag,
+        text: l.text.clone(),
+    };
+    let mut at = 0usize;
+    while at < h.lines.len() {
+        if h.lines[at].tag == ' ' {
+            old.push(line(' ', &h.lines[at]));
+            new.push(line(' ', &h.lines[at]));
+            at += 1;
+            continue;
+        }
+        let end = at + h.lines[at..].iter().take_while(|l| l.tag != ' ').count();
+        let run = &h.lines[at..end];
+        let both = run.iter().any(|l| l.tag == '-') && run.iter().any(|l| l.tag == '+');
+        for l in run {
+            let tag = if both && changes_as_bang { '!' } else { l.tag };
+            if l.tag == '-' {
+                old.push(line(tag, l));
+            } else {
+                new.push(line(tag, l));
+            }
+        }
+        at = end;
+    }
+    (old, new)
+}
+
+/// `abort_hunk_context`. Normal diffs reject in the old context style.
+fn context_reject(content: &mut String, h: &Hunk, out_offset: i64, source: PatchFormat) {
+    let (stars, minuses) = if source == PatchFormat::Normal {
+        ("", " -----")
+    } else {
+        (" ****", " ----")
+    };
+    let range = |first: i64, count: i64| -> String {
+        if count <= 0 {
+            "0".to_string()
+        } else if count == 1 {
+            (first + out_offset).to_string()
+        } else {
+            format!("{},{}", first + out_offset, first + out_offset + count - 1)
+        }
+    };
+    content.push_str(&format!("***************{}\n", h.func_context));
+    let (old, new, old_range, new_range) = if source == PatchFormat::Context {
+        (
+            h.ctx_old.clone(),
+            h.ctx_new.clone(),
+            (h.ctx_old_first, h.ctx_old_count),
+            (h.ctx_new_first, h.ctx_new_count),
+        )
+    } else {
+        let (old, new) = context_sides(h, source != PatchFormat::Normal);
+        (
+            old,
+            new,
+            (h.old_start, h.old_count),
+            (h.new_start, h.new_count),
+        )
+    };
+    content.push_str(&format!("*** {}{stars}\n", range(old_range.0, old_range.1)));
+    for l in &old {
+        content.push_str(&format!("{} {}\n", l.tag, l.text));
+    }
+    content.push_str(&format!(
+        "--- {}{minuses}\n",
+        range(new_range.0, new_range.1)
+    ));
+    for l in &new {
+        content.push_str(&format!("{} {}\n", l.tag, l.text));
     }
 }
 
 pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    let parsed = match argopt::parse("patch", args, OPTS, io, ctx, 2) {
-        Ok(p) => p,
+    let options = match cli::parse(ctx, io, args) {
+        Ok(o) => o,
         Err(rc) => return Ok(rc),
     };
-    if parsed.has("help") {
-        let _ = write!(io.stdout, "{HELP}");
-        return Ok(0);
-    }
-    if parsed.has("version") {
-        let _ = write!(
-            io.stdout,
-            "{}",
-            gnuhelp::coreutils_version("patch", "WinuxCmd")
-        );
-        return Ok(0);
-    }
-
-    let posixly_env = ctx.env.get("POSIXLY_CORRECT").is_some();
-    let posix_mode = posixly_env || parsed.has("posix");
-
-    let strip_specified = parsed.has("strip");
-    let mut strip_components = 0i64;
-    if strip_specified {
-        let value = parsed.value_of("strip").unwrap_or("");
-        let Some(v) = numeric_string(io, value, "strip count") else {
-            return Ok(2);
+    // `-d` is a chdir: every later name resolves there.
+    let here = Ctx::with_host(options.cwd.clone(), ctx.env, ctx.host);
+    if options.output.as_deref() == Some("-") {
+        // The patched text takes stdout; messages move to stderr.
+        let mut content = Vec::new();
+        let status = {
+            let sink: &mut dyn Write = &mut *io.stderr;
+            let shared = RefCell::new(sink);
+            let (mut out, mut err) = (Shared(&shared), Shared(&shared));
+            let mut inner = Io {
+                stdin: &mut *io.stdin,
+                stdout: &mut out,
+                stderr: &mut err,
+            };
+            run(&options, &mut inner, &here, &mut content)
         };
-        strip_components = v;
+        io.stdout.write_all(&content)?;
+        return status;
     }
+    run(&options, io, &here, &mut Vec::new())
+}
 
-    let mut maxfuzz = DEFAULT_FUZZ;
-    if parsed.has("fuzz") {
-        let value = parsed.value_of("fuzz").unwrap_or("");
-        let Some(v) = numeric_string(io, value, "fuzz factor") else {
-            return Ok(2);
-        };
-        maxfuzz = v;
-    }
-
-    let reverse = parsed.has("reverse");
-    let force = parsed.has("force");
-    let batch = parsed.has("batch");
-    let forward = parsed.has("forward");
-    let silent = parsed.has("silent") || parsed.has("quiet");
-    let verbose = parsed.has("verbose");
-    let dry_run = parsed.has("dry-run");
-    let make_backups = parsed.has("backup");
-    let backup_if_mismatch = !posix_mode;
-
-    let output_file = parsed.value_of("output").unwrap_or("").to_string();
-    let reject_file_opt = parsed.value_of("reject-file").unwrap_or("").to_string();
-    let mut backup_suffix = parsed.value_of("suffix").unwrap_or("").to_string();
-    if backup_suffix.is_empty() {
-        if let Some(env_suf) = ctx.env.get("SIMPLE_BACKUP_SUFFIX") {
-            backup_suffix = env_suf.to_string_lossy().into_owned();
-        }
-    }
-    if backup_suffix.is_empty() {
-        backup_suffix = ".orig".to_string();
-    }
-
-    let ignore_ws = parsed.has("ignore-whitespace");
+fn run(o: &Options, io: &mut Io, ctx: &Ctx, stdout_content: &mut Vec<u8>) -> CmdResult {
+    let posix_mode = o.posix;
+    let strip_specified = o.strip.is_some();
+    let strip_components = o.strip.unwrap_or(0);
+    // Merging never applies with fuzz.
+    let maxfuzz = if o.merge.is_some() { 0 } else { o.fuzz };
+    let reverse = o.reverse;
+    let force = o.force;
+    let batch = o.batch;
+    let forward = o.forward;
+    let silent = o.silent;
+    let verbose = o.verbose;
+    let dry_run = o.dry_run;
+    let make_backups = o.backup;
+    let backup_if_mismatch = o.backup_if_mismatch;
+    let output_file = o.output.clone().unwrap_or_default();
+    let reject_file_opt = o.reject_file.clone().unwrap_or_default();
+    let ignore_ws = o.ignore_ws;
 
     let mut vc_mode: Option<VcMode> = None;
-    {
-        let mut vc = parsed.value_of("version-control").unwrap_or("").to_string();
-        if vc.is_empty() {
-            if let Some(env_vc) = ctx.env.get("VERSION_CONTROL") {
-                vc = env_vc.to_string_lossy().into_owned();
-            }
-        }
-        if !vc.is_empty() {
-            match vc.as_str() {
-                "none" | "off" | "numbered" | "t" => vc_mode = Some(VcMode::Numbered),
-                "simple" | "never" => vc_mode = Some(VcMode::Simple),
-                "existing" | "nil" => vc_mode = Some(VcMode::Existing),
-                _ => {
-                    let _ = writeln!(
-                        io.stderr,
-                        "patch: invalid argument '{vc}' for '--version-control or -V option'"
-                    );
-                    let _ = writeln!(io.stderr, "Valid arguments are:");
-                    let _ = writeln!(io.stderr, "  - 'none', 'off'");
-                    let _ = writeln!(io.stderr, "  - 'simple', 'never'");
-                    let _ = writeln!(io.stderr, "  - 'existing', 'nil'");
-                    let _ = writeln!(io.stderr, "  - 'numbered', 't'");
-                    return Ok(2);
-                }
+    if let Some(vc) = o.version_control.as_deref().filter(|v| !v.is_empty()) {
+        match vc {
+            "none" | "off" | "numbered" | "t" => vc_mode = Some(VcMode::Numbered),
+            "simple" | "never" => vc_mode = Some(VcMode::Simple),
+            "existing" | "nil" => vc_mode = Some(VcMode::Existing),
+            _ => {
+                let msg = tr!(
+                    ctx,
+                    "command.patch.error.invalid_version_control",
+                    "invalid argument '{value}' for '{context}'",
+                    value = vc,
+                    context = o.version_control_context
+                );
+                let _ = writeln!(io.stderr, "patch: {msg}");
+                let _ = writeln!(io.stderr, "Valid arguments are:");
+                let _ = writeln!(io.stderr, "  - 'none', 'off'");
+                let _ = writeln!(io.stderr, "  - 'simple', 'never'");
+                let _ = writeln!(io.stderr, "  - 'existing', 'nil'");
+                let _ = writeln!(io.stderr, "  - 'numbered', 't'");
+                return Ok(2);
             }
         }
     }
 
-    let backup_prefix = parsed.value_of("prefix").unwrap_or("").to_string();
-    let backup_basename_prefix = parsed.value_of("basename-prefix").unwrap_or("").to_string();
+    let simple_suffix = ctx
+        .env
+        .get("SIMPLE_BACKUP_SUFFIX")
+        .map(|v| v.to_string_lossy().into_owned())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| ".orig".to_string());
 
     let compute_backup_name = |target: &str| -> String {
-        if !backup_prefix.is_empty() {
-            return format!("{backup_prefix}{target}");
-        }
-        if !backup_basename_prefix.is_empty() {
-            return match target.rfind(['/', '\\']) {
-                None => format!("{backup_basename_prefix}{target}"),
-                Some(sep) => format!(
-                    "{}{}{}",
-                    &target[..=sep],
-                    backup_basename_prefix,
-                    &target[sep + 1..]
-                ),
-            };
+        // -B, -Y and -z compose one simple name and bypass -V.
+        if o.prefix.is_some() || o.basename_prefix.is_some() || o.suffix.is_some() {
+            let cut = target.rfind(['/', '\\']).map_or(0, |at| at + 1);
+            return format!(
+                "{}{}{}{}{}",
+                o.prefix.as_deref().unwrap_or(""),
+                &target[..cut],
+                o.basename_prefix.as_deref().unwrap_or(""),
+                &target[cut..],
+                o.suffix.as_deref().unwrap_or(""),
+            );
         }
         let numbered_name = || -> String {
             let mut n = 1i64;
@@ -1264,73 +1374,23 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         match vc_mode.unwrap_or(VcMode::Simple) {
             VcMode::Numbered => numbered_name(),
             VcMode::Existing => {
-                let any_numbered = (1..=100_000i64)
-                    .any(|n| file_exists(ctx, &format!("{target}.~{n}~")));
+                let any_numbered =
+                    (1..=100_000i64).any(|n| file_exists(ctx, &format!("{target}.~{n}~")));
                 if any_numbered {
                     numbered_name()
                 } else {
-                    format!("{target}{backup_suffix}")
+                    format!("{target}{simple_suffix}")
                 }
             }
-            VcMode::Simple => format!("{target}{backup_suffix}"),
+            VcMode::Simple => format!("{target}{simple_suffix}"),
         }
     };
 
-    let quoting_style = parsed.value_of("quoting-style").unwrap_or("").to_string();
-    if !quoting_style.is_empty() {
-        const STYLES: &[&str] = &[
-            "literal",
-            "shell",
-            "shell-always",
-            "shell-escape",
-            "shell-escape-always",
-            "c",
-            "c-maybe",
-            "escape",
-            "locale",
-            "clocale",
-        ];
-        if !STYLES.contains(&quoting_style.as_str()) {
-            let _ = writeln!(
-                io.stderr,
-                "patch: invalid argument '{quoting_style}' for 'quoting style'"
-            );
-            let _ = writeln!(io.stderr, "Try 'patch --help' for more information.");
-            return Ok(2);
-        }
-    }
+    let quoted = |name: &str| quote::quote(name, o.quoting);
 
-    if parsed.has("get") {
-        let get_value = parsed.value_of("get").unwrap_or("");
-        if get_value.parse::<i64>().is_err() {
-            let _ = writeln!(
-                io.stderr,
-                "patch: **** get option value {get_value} is not a number"
-            );
-            let _ = writeln!(io.stderr, "Try 'patch --help' for more information.");
-            return Ok(2);
-        }
-    }
-
-    let read_only_mode = parsed.value_of("read-only").unwrap_or("").to_string();
-    if !read_only_mode.is_empty()
-        && !matches!(read_only_mode.as_str(), "ignore" | "warn" | "fail")
-    {
-        let _ = writeln!(
-            io.stderr,
-            "patch: invalid argument '{read_only_mode}' for '--read-only option'"
-        );
-        let _ = writeln!(io.stderr, "Valid arguments are:");
-        let _ = writeln!(io.stderr, "  - 'ignore'");
-        let _ = writeln!(io.stderr, "  - 'warn'");
-        let _ = writeln!(io.stderr, "  - 'fail'");
-        return Ok(2);
-    }
-
-    let directory = parsed.value_of("directory").unwrap_or("").to_string();
-    let mut patch_file = parsed.value_of("input").unwrap_or("").to_string();
     let expand_first_operand = |operand: &str| -> String {
-        let native_glob = ctx.env.get("WINUX_SHELL_GLOB").as_deref() == Some(std::ffi::OsStr::new("native"));
+        let native_glob =
+            ctx.env.get("WINUX_SHELL_GLOB").as_deref() == Some(std::ffi::OsStr::new("native"));
         if native_glob && crate::glob::contains_wildcard(operand) {
             if let Some(files) = crate::glob::glob_expand_in(ctx, operand) {
                 if let Some(first) = files.first() {
@@ -1340,74 +1400,49 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
         operand.to_string()
     };
-    let orig_file_arg = parsed
-        .positionals
+    let orig_file_arg = o
+        .operands
         .first()
-        .map(|s| expand_first_operand(&s.to_string_lossy()))
+        .map(|s| expand_first_operand(s))
         .unwrap_or_default();
-    if patch_file.is_empty() && parsed.positionals.len() > 1 {
-        patch_file = expand_first_operand(&parsed.positionals[1].to_string_lossy());
-    }
+    // A PATCHFILE operand wins over -i; "-" is standard input.
+    let patch_file = o
+        .operands
+        .get(1)
+        .map(|s| expand_first_operand(s))
+        .or_else(|| o.input.clone())
+        .filter(|f| f != "-")
+        .unwrap_or_default();
+    let patch_on_stdin = patch_file.is_empty();
 
-    let remove_empty_flag = parsed.has("remove-empty-files");
+    let remove_empty_flag = o.remove_empty;
     let remove_empty_output = remove_empty_flag || !posix_mode;
 
-    let unsupported = |io: &mut Io, name: &str| -> CmdResult {
-        let _ = writeln!(io.stderr, "patch: {name} is not supported on Windows");
-        Ok(2)
-    };
-    if !parsed.value_of("ifdef").unwrap_or("").is_empty() {
-        return unsupported(io, "--ifdef/-D");
-    }
-    if parsed.has("merge") {
-        return unsupported(io, "--merge");
-    }
-    if !parsed.value_of("reject-format").unwrap_or("").is_empty() {
-        return unsupported(io, "--reject-format");
-    }
-    if parsed.has("set-time") {
-        return unsupported(io, "--set-time/-T");
-    }
-    if parsed.has("set-utc") {
-        return unsupported(io, "--set-utc");
-    }
-    if parsed.has("binary") {
-        return unsupported(io, "--binary");
-    }
-
-    // Read patch input (either from file or stdin; if from stdin, keep a
-    // buffered reader around only when needed? Here we read patch_content
-    // from stdin when patch_file is empty, matching C++ behavior).
-    let patch_content = if !patch_file.is_empty() {
+    let patch_content = if !patch_on_stdin {
         let Some(raw) = read_file_raw(ctx, &patch_file) else {
-            let _ = writeln!(
-                io.stderr,
-                "patch: cannot open patch file '{patch_file}': No such file or directory"
+            let msg = tr!(
+                ctx,
+                "command.patch.error.open_patch",
+                "Can't open patch file {file} : No such file or directory",
+                file = quoted(&patch_file)
             );
-            return Ok(2);
+            return Ok(cli::fatal(io, &msg));
         };
         raw
     } else {
-        if verbose {
-            let _ = writeln!(io.stdout, "patch: reading patch from standard input");
-        }
         let mut buf = Vec::new();
         let _ = io.stdin.read_to_end(&mut buf);
         String::from_utf8_lossy(&buf).into_owned()
     };
 
-    let force_unified = parsed.has("unified");
-    let force_other =
-        parsed.has("context") || parsed.has("normal") || parsed.has("ed");
-    if force_other && !force_unified {
-        let _ = writeln!(
-            io.stderr,
-            "patch: **** Only garbage was found in the patch input."
-        );
-        return Ok(2);
-    }
-
     // Parse into per-file hunk groups.
+    let crs: Vec<bool> = patch_content
+        .split('\n')
+        .map(|l| l.ends_with('\r'))
+        .collect();
+    // Only --binary keeps the patch's CRs on the lines it writes.
+    let keeps_cr = |at: usize| o.binary && crs.get(at).copied().unwrap_or(false);
+    let wants = |kind: DiffType| o.diff_type.is_none() || o.diff_type == Some(kind);
     let raw_lines: Vec<String> = patch_content
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
@@ -1467,7 +1502,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         macro_rules! close_group {
             () => {
                 close_hunk!();
-                if group_open && !cur.hunks.is_empty() {
+                if group_open && (!cur.hunks.is_empty() || !cur.ed.is_empty()) {
                     cur.format = cur_format;
                     groups.push(std::mem::take(&mut cur));
                     pending_lead_begin = group_end_li;
@@ -1515,7 +1550,13 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     if l.len() >= 2 && l.starts_with(prefix) && l.as_bytes()[1] == b' ' {
                         h_lines.push(HunkLine {
                             tag,
-                            text: l[2..].to_string(),
+                            text: {
+                                let mut text = l[2..].to_string();
+                                if keeps_cr(*i) {
+                                    text.push('\r');
+                                }
+                                text
+                            },
                         });
                     } else if l.len() == 1 && l.starts_with(prefix) {
                         h_lines.push(HunkLine {
@@ -1534,7 +1575,15 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
             };
 
-            read_side(old_count, '<', '-', &mut h.old_no_newline, &mut i, &mut h.lines, &mut malformed);
+            read_side(
+                old_count,
+                '<',
+                '-',
+                &mut h.old_no_newline,
+                &mut i,
+                &mut h.lines,
+                &mut malformed,
+            );
             if !malformed && nop == 'c' {
                 if i < total && raw_lines[i] == "---" {
                     i += 1;
@@ -1543,7 +1592,15 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
             }
             if !malformed {
-                read_side(new_count, '>', '+', &mut h.new_no_newline, &mut i, &mut h.lines, &mut malformed);
+                read_side(
+                    new_count,
+                    '>',
+                    '+',
+                    &mut h.new_no_newline,
+                    &mut i,
+                    &mut h.lines,
+                    &mut malformed,
+                );
             }
             if malformed {
                 return head_idx + 1;
@@ -1578,7 +1635,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             if group_open && cur_format == PatchFormat::Context {
                 if is_context_separator(line) {
-                    let next = parse_context_hunk(raw_lines, li, &mut cur);
+                    let next = parse_context_hunk(raw_lines, li, &mut cur, &keeps_cr);
                     group_end_li = next;
                     li = next;
                     continue;
@@ -1589,7 +1646,41 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
                 close_group!();
             }
-            if line.starts_with("*** ")
+            // An ed script carries no file names, so it is recognized
+            // only with -e or when ORIGFILE names the target.
+            let looks_ed = !group_open
+                && !in_hunk
+                && wants(DiffType::Ed)
+                && ed::is_command(line)
+                && (o.diff_type == Some(DiffType::Ed)
+                    || (!orig_file_arg.is_empty()
+                        && !raw_lines[li..].iter().take_while(|l| *l != ".").any(|l| {
+                            l.starts_with("@@ -")
+                                || l.starts_with("--- ")
+                                || l.starts_with("***************")
+                        })));
+            if looks_ed {
+                let (commands, next) = ed::parse_script(raw_lines, li, |at| {
+                    let mut text = raw_lines[at].clone();
+                    if keeps_cr(at) {
+                        text.push('\r');
+                    }
+                    text
+                });
+                cur.ed = commands;
+                cur.first_hunk_li = li;
+                cur.first_hunk_line = (li as i64) + 1;
+                cur.lead_begin = pending_lead_begin;
+                cur.index_name = std::mem::take(&mut pending_index);
+                cur_format = PatchFormat::Ed;
+                group_open = true;
+                group_end_li = next;
+                close_group!();
+                li = next;
+                continue;
+            }
+            if wants(DiffType::Context)
+                && line.starts_with("*** ")
                 && li + 1 < raw_lines.len()
                 && raw_lines[li + 1].starts_with("--- ")
             {
@@ -1605,7 +1696,10 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 li += 2;
                 continue;
             }
-            if let Some(rest) = line.strip_prefix("--- ") {
+            if let Some(rest) = line
+                .strip_prefix("--- ")
+                .filter(|_| wants(DiffType::Unified))
+            {
                 close_group!();
                 cur.old_name = header_name(rest);
                 cur.old_header_raw = rest.to_string();
@@ -1615,7 +1709,10 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 li += 1;
                 continue;
             }
-            if let Some(rest) = line.strip_prefix("+++ ") {
+            if let Some(rest) = line
+                .strip_prefix("+++ ")
+                .filter(|_| wants(DiffType::Unified))
+            {
                 if !group_open {
                     cur.lead_begin = pending_lead_begin;
                     cur.index_name = std::mem::take(&mut pending_index);
@@ -1632,7 +1729,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     li += 1;
                     continue;
                 }
-                if let Some((nof, nol, nop, nnf, nnl)) = parse_normal_head(line) {
+                let normal = parse_normal_head(line).filter(|_| wants(DiffType::Normal));
+                if let Some((nof, nol, nop, nnf, nnl)) = normal {
                     if !group_open || cur_format != PatchFormat::Normal {
                         close_group!();
                         group_open = true;
@@ -1641,23 +1739,18 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         cur.index_name = std::mem::take(&mut pending_index);
                         normal_delta = 0;
                     }
-                    let next = parse_normal_body(
-                        li,
-                        nof,
-                        nol,
-                        nop,
-                        nnf,
-                        nnl,
-                        &mut cur,
-                        &mut normal_delta,
-                    );
+                    let next =
+                        parse_normal_body(li, nof, nol, nop, nnf, nnl, &mut cur, &mut normal_delta);
                     group_end_li = next;
                     li = next;
                     continue;
                 }
             }
             let mut parsed_hunk = Hunk::default();
-            if line.starts_with("@@ -") && parse_hunk_header(line, &mut parsed_hunk) {
+            if wants(DiffType::Unified)
+                && line.starts_with("@@ -")
+                && parse_hunk_header(line, &mut parsed_hunk)
+            {
                 close_hunk!();
                 cur_hunk = parsed_hunk;
                 cur_hunk_li = li;
@@ -1687,11 +1780,14 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             if oc < cur_hunk.old_count || nc < cur_hunk.new_count {
                 let tag = line.chars().next().unwrap_or(' ');
-                let text = if line.is_empty() {
+                let mut text = if line.is_empty() {
                     String::new()
                 } else {
                     line[1..].to_string()
                 };
+                if keeps_cr(li) {
+                    text.push('\r');
+                }
                 match tag {
                     ' ' => {
                         cur_hunk.lines.push(HunkLine { tag: ' ', text });
@@ -1726,24 +1822,21 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if patch_content.is_empty() {
             return Ok(0);
         }
-        let _ = writeln!(
-            io.stderr,
-            "patch: **** Only garbage was found in the patch input."
+        let msg = tr!(
+            ctx,
+            "command.patch.error.garbage",
+            "Only garbage was found in the patch input."
         );
-        return Ok(2);
+        return Ok(cli::fatal(io, &msg));
     }
 
-    let anchor_plain = plain_absolute_form(&fsutil::resolve(
-        ctx,
-        if directory.is_empty() {
-            "."
-        } else {
-            &directory
-        },
-    ));
+    let anchor_plain = plain_absolute_form(&fsutil::resolve(ctx, "."));
 
     let mut failed_total = 0i64;
+    // Merge conflicts fail the run without producing rejects.
+    let mut conflicts = false;
     let mut combined_out = String::new();
+    let mut output_time: Option<u64> = None;
     let mut reject_out = String::new();
     let mut rej_files_created: BTreeSet<String> = BTreeSet::new();
 
@@ -1754,18 +1847,6 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             if total == 1 { "hunk" } else { "hunks" },
             if ignored { " ignored" } else { " FAILED" }
         )
-    };
-
-    let with_dir = |name: &str| -> String {
-        if directory.is_empty() || name.is_empty() {
-            return name.to_string();
-        }
-        let sep = if directory.ends_with(['/', '\\']) {
-            ""
-        } else {
-            "/"
-        };
-        format!("{directory}{sep}{name}").replace('\\', "/")
     };
 
     for mut group in groups {
@@ -1781,7 +1862,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let mut target = String::new();
         let mut target_from_argv = false;
         if !orig_file_arg.is_empty() {
-            target = with_dir(&orig_file_arg);
+            target = orig_file_arg.clone();
             target_from_argv = true;
         } else {
             #[derive(Clone)]
@@ -1847,24 +1928,23 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             };
 
             let mut refused_names: BTreeSet<String> = BTreeSet::new();
-            let refuse_candidate = |c: &Candidate,
-                                    refused: &mut BTreeSet<String>,
-                                    stdout: &mut dyn Write|
-             -> bool {
-                if !header_name_is_dangerous(ctx, &c.name, &with_dir(&c.name), &anchor_plain) {
-                    return false;
-                }
-                if refused.insert(c.name.clone()) && !silent {
-                    let qname = quote_name(&c.name, &quoting_style);
-                    let msg = winux_core::i18n::format_with_fallback(
-                        ctx.host.message("command.patch.warning.ignoring_dangerous_name"),
-                        format!("Ignoring potentially dangerous file name {qname}"),
-                        &[("0", &qname)],
-                    );
-                    let _ = writeln!(stdout, "{msg}");
-                }
-                true
-            };
+            let refuse_candidate =
+                |c: &Candidate, refused: &mut BTreeSet<String>, stdout: &mut dyn Write| -> bool {
+                    if !header_name_is_dangerous(ctx, &c.name, &c.name, &anchor_plain) {
+                        return false;
+                    }
+                    if refused.insert(c.name.clone()) && !silent {
+                        let qname = quoted(&c.name);
+                        let msg = winux_core::i18n::format_with_fallback(
+                            ctx.host
+                                .message("command.patch.warning.ignoring_dangerous_name"),
+                            format!("Ignoring potentially dangerous file name {qname}"),
+                            &[("0", &qname)],
+                        );
+                        let _ = writeln!(stdout, "{msg}");
+                    }
+                    true
+                };
             let best_safe_of = |mut pool: Vec<Candidate>,
                                 refused: &mut BTreeSet<String>,
                                 stdout: &mut dyn Write|
@@ -1883,11 +1963,12 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
             let existing: Vec<Candidate> = candidates
                 .iter()
-                .filter(|c| file_exists(ctx, &with_dir(&c.name)))
+                .filter(|c| file_exists(ctx, &c.name))
                 .cloned()
                 .collect();
             let mut chosen = String::new();
-            if !existing.is_empty() {
+            let had_existing = !existing.is_empty();
+            if had_existing {
                 if posix_mode {
                     for c in &existing {
                         if !refuse_candidate(c, &mut refused_names, &mut io.stdout) {
@@ -1897,6 +1978,34 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     }
                 } else {
                     chosen = best_safe_of(existing, &mut refused_names, &mut io.stdout);
+                }
+            }
+            if chosen.is_empty() && !had_existing && o.get != 0 && !posix_mode {
+                for c in &candidates {
+                    if refuse_candidate(c, &mut refused_names, &mut io.stdout) {
+                        continue;
+                    }
+                    let readonly = !output_file.is_empty() && output_file != c.name;
+                    let Some(controlled) = vcs::controller(ctx, &c.name, readonly) else {
+                        continue;
+                    };
+                    match version_get(
+                        o,
+                        ctx,
+                        io,
+                        patch_on_stdin,
+                        &c.name,
+                        &controlled,
+                        false,
+                        readonly,
+                    ) {
+                        Ok(true) => {
+                            chosen = c.name.clone();
+                            break;
+                        }
+                        Ok(false) => {}
+                        Err(rc) => return Ok(rc),
+                    }
                 }
             }
             if chosen.is_empty() && creation && !candidates.is_empty() {
@@ -1920,14 +2029,18 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             accum.push('/');
                         }
                         accum.push_str(&n[i..j]);
-                        if !file_exists(ctx, &with_dir(&accum)) {
+                        if !file_exists(ctx, &accum) {
                             missing += 1;
                         }
                         i = j + 1;
                     }
                     missing
                 };
-                let min_missing = candidates.iter().map(|c| new_dirs(&c.name)).min().unwrap_or(0);
+                let min_missing = candidates
+                    .iter()
+                    .map(|c| new_dirs(&c.name))
+                    .min()
+                    .unwrap_or(0);
                 let nearest: Vec<Candidate> = candidates
                     .into_iter()
                     .filter(|c| new_dirs(&c.name) == min_missing)
@@ -1935,11 +2048,12 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 chosen = best_safe_of(nearest, &mut refused_names, &mut io.stdout);
             }
             if !chosen.is_empty() {
-                target = with_dir(&chosen);
+                target = chosen;
             }
         }
 
         let mut argv_missing = false;
+        let n_hunks = group.hunks.len();
         if target.is_empty() {
             if !silent {
                 let _ = writeln!(
@@ -1947,7 +2061,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     "can't find file to patch at input line {}",
                     group.first_hunk_line
                 );
-                if group.format != PatchFormat::Normal {
+                if !matches!(group.format, PatchFormat::Normal | PatchFormat::Ed) {
                     let _ = writeln!(
                         io.stdout,
                         "{}",
@@ -1973,36 +2087,22 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
                 skip_group = true;
             } else {
-                let mut stdin_lines = if patch_file.is_empty() {
-                    None
-                } else {
-                    Some(BufReader::new(&mut io.stdin))
-                };
                 while target.is_empty() && !skip_group {
                     let _ = write!(io.stdout, "File to patch: ");
                     let _ = io.stdout.flush();
-                    let mut answer = String::new();
-                    let got = match stdin_lines.as_mut() {
-                        Some(r) => r.read_line(&mut answer).unwrap_or(0) > 0,
-                        None => false,
-                    };
-                    let answer = answer.trim_end_matches(['\r', '\n']);
-                    if got && !answer.is_empty() {
-                        let cand = with_dir(answer);
-                        if file_exists(ctx, &cand) {
-                            target = cand;
-                            break;
+                    if let Some(answer) = read_answer(io, patch_on_stdin) {
+                        if !answer.is_empty() {
+                            if file_exists(ctx, &answer) {
+                                target = answer;
+                                break;
+                            }
+                            let _ = writeln!(io.stderr, "{answer}: No such file or directory");
                         }
-                        let _ = writeln!(io.stderr, "{answer}: No such file or directory");
                     }
                     let _ = write!(io.stdout, "Skip this patch? [y] ");
                     let _ = io.stdout.flush();
-                    let mut again = String::new();
-                    let got2 = match stdin_lines.as_mut() {
-                        Some(r) => r.read_line(&mut again).unwrap_or(0) > 0,
-                        None => false,
-                    };
-                    if !got2 || again.trim_end_matches(['\r', '\n']).is_empty() || !again.starts_with('n') {
+                    let again = read_answer(io, patch_on_stdin);
+                    if !again.is_some_and(|a| a.starts_with('n')) {
                         if !silent {
                             let _ = writeln!(io.stdout, "Skipping patch.");
                         }
@@ -2011,10 +2111,9 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
             }
             if skip_group {
-                let n_hunks = group.hunks.len() as i64;
-                failed_total += n_hunks;
-                if !silent {
-                    let _ = writeln!(io.stdout, "{}", summary_text(n_hunks, group.hunks.len(), true));
+                failed_total += n_hunks.max(1) as i64;
+                if !silent && n_hunks > 0 {
+                    let _ = writeln!(io.stdout, "{}", summary_text(n_hunks as i64, n_hunks, true));
                 }
                 continue;
             }
@@ -2024,42 +2123,186 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             argv_missing = !dry_run;
         }
 
-        if !silent {
-            let _ = writeln!(
-                io.stdout,
-                "{}{}",
-                if dry_run { "checking file " } else { "patching file " },
-                quote_name(&target, &quoting_style)
+        let outname = if output_file.is_empty() {
+            target.clone()
+        } else {
+            output_file.clone()
+        };
+        let target_path = fsutil::resolve(ctx, &target);
+        let mut skip_rest = false;
+
+        let is_link = fs::symlink_metadata(&target_path).is_ok_and(|m| m.file_type().is_symlink());
+        if is_link && !o.follow_symlinks {
+            let msg = tr!(
+                ctx,
+                "command.patch.error.not_regular",
+                "File {file} is not a regular file -- refusing to patch",
+                file = quoted(&target)
             );
+            let _ = writeln!(io.stdout, "{msg}");
+            skip_rest = true;
+        }
+
+        // -g: check the file out of RCS/SCCS when it is missing or
+        // checked in read-only.
+        if !skip_rest && o.get != 0 {
+            let elsewhere = outname != target;
+            let readonly = fs::metadata(&target_path)
+                .ok()
+                .map(|m| m.permissions().readonly());
+            if readonly.is_none() || (!elsewhere && readonly == Some(true)) {
+                if let Some(controlled) = vcs::controller(ctx, &target, elsewhere) {
+                    let exists = readonly.is_some();
+                    let mut usable = true;
+                    if exists {
+                        if !vcs::matches_default(ctx, &controlled, &target) {
+                            let msg = tr!(
+                                ctx,
+                                "command.patch.warning.not_default_version",
+                                "warning: Patching file {file}, which does not match default {system} version",
+                                file = quoted(&target),
+                                system = controlled.system
+                            );
+                            let _ = writeln!(io.stdout, "{msg}");
+                            usable = false;
+                        }
+                        usable = usable && !dry_run;
+                    }
+                    if usable {
+                        match version_get(
+                            o,
+                            ctx,
+                            io,
+                            patch_on_stdin,
+                            &target,
+                            &controlled,
+                            exists,
+                            elsewhere,
+                        ) {
+                            Ok(true) => argv_missing = false,
+                            Ok(false) => {}
+                            Err(rc) => return Ok(rc),
+                        }
+                    }
+                }
+            }
+        }
+
+        if !skip_rest
+            && o.read_only != RoMode::Ignore
+            && fs::metadata(&target_path).is_ok_and(|m| !m.is_dir() && m.permissions().readonly())
+        {
+            let msg = if o.read_only == RoMode::Warn {
+                tr!(
+                    ctx,
+                    "command.patch.warning.read_only",
+                    "File {file} is read-only; trying to patch anyway",
+                    file = quoted(&target)
+                )
+            } else {
+                skip_rest = true;
+                tr!(
+                    ctx,
+                    "command.patch.error.read_only",
+                    "File {file} is read-only; refusing to patch",
+                    file = quoted(&target)
+                )
+            };
+            let _ = writeln!(io.stdout, "{msg}");
         }
 
         let mut st = FileState {
             exists: file_exists(ctx, &target),
             ..Default::default()
         };
-        if st.exists {
-            let Some(raw) = read_file_raw(ctx, &target) else {
-                let _ = writeln!(io.stderr, "patch: cannot open file '{target}'");
+        if !skip_rest {
+            if st.exists {
+                let Some(raw) = read_file_raw(ctx, &target) else {
+                    let _ = writeln!(io.stderr, "patch: cannot open file '{target}'");
+                    return Ok(2);
+                };
+                let (lines, crlf) = split_lines(&raw, o.binary);
+                st.input = lines;
+                st.crlf = crlf;
+            } else if !creation && !argv_missing {
+                let _ = writeln!(
+                    io.stderr,
+                    "patch: cannot open file '{target}': No such file or directory"
+                );
                 return Ok(2);
-            };
-            let (lines, crlf) = split_lines(&raw);
-            st.input = lines;
-            st.crlf = crlf;
-        } else if !creation && !argv_missing {
-            let _ = writeln!(
-                io.stderr,
-                "patch: cannot open file '{target}': No such file or directory"
-            );
-            return Ok(2);
+            }
         }
+        let old_mtime = stamp::modified(&target_path);
+        let cant_reopen = |io: &mut Io| {
+            let msg = tr!(
+                ctx,
+                "command.patch.error.reopen",
+                "Can't reopen file {file} : No such file or directory",
+                file = target
+            );
+            cli::fatal(io, &msg)
+        };
 
-        if read_only_mode == "fail" && st.exists {
-            if let Ok(meta) = fs::metadata(fsutil::resolve(ctx, &target)) {
-                if meta.permissions().readonly() {
-                    let _ = writeln!(io.stderr, "patch: file '{target}' is read-only");
+        // GNU runs an ed script silently: no banner, no rejects.
+        if group.format == PatchFormat::Ed {
+            if skip_rest {
+                failed_total += 1;
+                continue;
+            }
+            if dry_run {
+                continue;
+            }
+            if argv_missing {
+                return Ok(cant_reopen(io));
+            }
+            let Ok(lines) = ed::apply(&st.input, &group.ed) else {
+                let _ = writeln!(io.stdout, "?");
+                let msg = tr!(ctx, "command.patch.error.ed_failed", "ed FAILED");
+                return Ok(cli::fatal(io, &msg));
+            };
+            if make_backups && st.exists && output_file.is_empty() {
+                let backup_name = compute_backup_name(&target);
+                if !backup_file_to(ctx, &target, &backup_name) {
+                    let _ = writeln!(
+                        io.stderr,
+                        "patch: cannot create backup file '{backup_name}'"
+                    );
                     return Ok(2);
                 }
             }
+            let content = join_lines(&lines, st.crlf);
+            if !output_file.is_empty() {
+                combined_out.push_str(&content);
+            } else if lines.is_empty() && remove_empty_flag {
+                let _ = fs::remove_file(&target_path);
+            } else {
+                if is_link {
+                    let _ = fs::remove_file(&target_path);
+                }
+                if !write_file_raw(ctx, &target, &content) {
+                    let _ = writeln!(io.stderr, "patch: cannot write to file '{target}'");
+                    return Ok(2);
+                }
+            }
+            continue;
+        }
+
+        if !silent && !skip_rest {
+            let from = if outname == target {
+                String::new()
+            } else {
+                format!(" (read from {})", quoted(&target))
+            };
+            let _ = writeln!(
+                io.stdout,
+                "{}{}{from}",
+                if dry_run {
+                    "checking file "
+                } else {
+                    "patching file "
+                },
+                quoted(&outname)
+            );
         }
 
         struct RejectRec {
@@ -2070,7 +2313,6 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let mut failed = 0i64;
         let mut hunk_no = 0i64;
         let mut mismatch = false;
-        let mut skip_rest = false;
         let mut flipped = false;
         let mut dwim_decided = false;
 
@@ -2094,8 +2336,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             if h.exact_position {
                 let where0 = h.old_start - 1;
-                let mut ok = where0 >= st.copy_ptr
-                    && where0 + (pat.len() as i64) <= st.input.len() as i64;
+                let mut ok =
+                    where0 >= st.copy_ptr && where0 + (pat.len() as i64) <= st.input.len() as i64;
                 if ok {
                     for (k, p) in pat.iter().enumerate() {
                         if st.input[where0 as usize + k].text != *p {
@@ -2146,6 +2388,50 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             };
             let (mut att, mut pat) = attempt_locate(&st, &eff);
 
+            if let Some(style) = o.merge {
+                // Merging never tries the hunk reversed.
+                if att.ok {
+                    st.in_offset += att.offset;
+                }
+                if !att.ok || st.in_offset != 0 {
+                    mismatch = true;
+                }
+                let same = |a: &str, b: &str| lines_match(a, b, ignore_ws);
+                let request = merge::MergeRequest {
+                    hunk: &eff,
+                    number: hunk_no,
+                    exact: att.ok.then(|| att.where0 + 1),
+                    style,
+                    verbose,
+                    silent,
+                    same: &same,
+                };
+                match merge::merge_hunk(&request, &mut st) {
+                    Some(merged) => {
+                        if !merged.report.is_empty() {
+                            let _ = writeln!(io.stdout, "{}", merged.report);
+                        }
+                        conflicts |= merged.conflict;
+                    }
+                    None => {
+                        let msg = tr!(
+                            ctx,
+                            "command.patch.error.misordered",
+                            "misordered hunks! output would be garbled"
+                        );
+                        let _ = writeln!(io.stdout, "{msg}");
+                        failed += 1;
+                        failed_total += 1;
+                        skip_rest = true;
+                        rejects.push(RejectRec {
+                            hunk: eff,
+                            out_offset: st.out_offset,
+                        });
+                    }
+                }
+                continue;
+            }
+
             if !att.ok && hunk_no == 1 && !dwim_decided && !force {
                 dwim_decided = true;
                 let (sw, _) = attempt_locate(&st, &reversed_hunk(&eff));
@@ -2172,7 +2458,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         });
                         continue;
                     }
-                    if batch {
+                    let assume = if batch {
                         if !silent {
                             let _ = writeln!(
                                 io.stdout,
@@ -2184,15 +2470,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                                 }
                             );
                         }
-                        flipped = !flipped;
-                        eff = if flipped {
-                            reversed_hunk(stored_hunk)
-                        } else {
-                            stored_hunk.clone()
-                        };
-                        let res = attempt_locate(&st, &eff);
-                        att = res.0;
-                        pat = res.1;
+                        true
                     } else {
                         let _ = write!(
                             io.stdout,
@@ -2204,39 +2482,87 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             }
                         );
                         let _ = io.stdout.flush();
-                        let mut answer = String::new();
-                        let got = if patch_file.is_empty() {
-                            false
+                        read_answer(io, patch_on_stdin).is_some_and(|a| a.starts_with('y'))
+                    };
+                    if assume {
+                        flipped = !flipped;
+                        eff = if flipped {
+                            reversed_hunk(stored_hunk)
                         } else {
-                            BufReader::new(&mut io.stdin)
-                                .read_line(&mut answer)
-                                .unwrap_or(0)
-                                > 0
+                            stored_hunk.clone()
                         };
-                        if got && answer.starts_with('y') {
-                            flipped = !flipped;
-                            eff = if flipped {
-                                reversed_hunk(stored_hunk)
-                            } else {
-                                stored_hunk.clone()
-                            };
-                            let res = attempt_locate(&st, &eff);
-                            att = res.0;
-                            pat = res.1;
-                        }
+                        let res = attempt_locate(&st, &eff);
+                        att = res.0;
+                        pat = res.1;
                     }
                 }
             }
 
-            if !att.ok {
+            if att.ok && o.debug & 1 != 0 && att.offset != 0 {
+                let _ = writeln!(
+                    io.stdout,
+                    "Offset changing from {} to {}",
+                    st.in_offset,
+                    st.in_offset + att.offset
+                );
+            }
+            // `-D` can still refuse a hunk that was located.
+            let applied = att.ok
+                && match &o.ifdef {
+                    Some(name) => apply_ifdef(&mut st, &eff, att.where0.max(0), name).is_some(),
+                    None => {
+                        let where0 = att.where0.max(st.copy_ptr);
+                        let window_start = where0 + att.pf;
+                        let window_len = (pat.len() as i64) - att.pf - att.sf;
+                        for i in st.copy_ptr..window_start {
+                            st.out.push(st.input[i as usize].clone());
+                        }
+                        let mut win = 0i64;
+                        let mut pidx = 0i64;
+                        let pat_lines_total = pat.len() as i64;
+                        let mut last_out: Option<usize> = None;
+                        for pl in &eff.lines {
+                            if pl.tag == ' ' {
+                                if pidx < att.pf || pidx >= pat_lines_total - att.sf {
+                                    pidx += 1;
+                                    continue;
+                                }
+                                st.out.push(st.input[(window_start + win) as usize].clone());
+                                last_out = Some(st.out.len() - 1);
+                                pidx += 1;
+                                win += 1;
+                            } else if pl.tag == '-' {
+                                pidx += 1;
+                                win += 1;
+                            } else {
+                                st.out.push(TLine {
+                                    text: pl.text.clone(),
+                                    nl: true,
+                                });
+                                last_out = Some(st.out.len() - 1);
+                            }
+                        }
+                        if let Some(idx) = last_out {
+                            if eff.new_no_newline {
+                                st.out[idx].nl = false;
+                            }
+                        }
+                        st.copy_ptr = window_start + window_len;
+                        true
+                    }
+                };
+
+            if !applied {
                 failed += 1;
                 failed_total += 1;
                 if !silent {
-                    let _ = writeln!(
-                        io.stdout,
-                        "Hunk #{hunk_no} FAILED at {}.",
-                        eff.old_start + st.out_offset
-                    );
+                    let at = eff.old_start + st.out_offset;
+                    let endings = if o.binary && line_endings_differ(&st.input, &pat, at) {
+                        " (different line endings)"
+                    } else {
+                        ""
+                    };
+                    let _ = writeln!(io.stdout, "Hunk #{hunk_no} FAILED at {at}{endings}.");
                 }
                 rejects.push(RejectRec {
                     hunk: eff,
@@ -2245,201 +2571,77 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 continue;
             }
 
-            let where0 = att.where0.max(st.copy_ptr);
-            let window_start = where0 + att.pf;
-            let window_len = (pat.len() as i64) - att.pf - att.sf;
-            for i in st.copy_ptr..window_start {
-                st.out.push(st.input[i as usize].clone());
-            }
-            let mut win = 0i64;
-            let mut pidx = 0i64;
-            let pat_lines_total = pat.len() as i64;
-            let mut last_out: Option<usize> = None;
-            for pl in &eff.lines {
-                if pl.tag == ' ' {
-                    if pidx < att.pf || pidx >= pat_lines_total - att.sf {
-                        pidx += 1;
-                        continue;
-                    }
-                    st.out.push(st.input[(window_start + win) as usize].clone());
-                    last_out = Some(st.out.len() - 1);
-                    pidx += 1;
-                    win += 1;
-                } else if pl.tag == '-' {
-                    pidx += 1;
-                    win += 1;
-                } else {
-                    st.out.push(TLine {
-                        text: pl.text.clone(),
-                        nl: true,
-                    });
-                    last_out = Some(st.out.len() - 1);
-                }
-            }
-            if let Some(idx) = last_out {
-                if eff.new_no_newline {
-                    st.out[idx].nl = false;
-                }
-            }
-            st.copy_ptr = window_start + window_len;
-
             let out_before = st.out_offset;
             st.in_offset += att.offset;
             st.out_offset += eff.new_count - eff.old_count;
             if att.fuzz > 0 || st.in_offset != 0 {
                 mismatch = true;
-                if !silent {
-                    let mut msg =
-                        format!("Hunk #{hunk_no} succeeded at {}", att.where0 + 1 + out_before);
-                    if att.fuzz > 0 {
-                        msg.push_str(&format!(" with fuzz {}", att.fuzz));
-                    }
-                    if st.in_offset != 0 {
-                        msg.push_str(&format!(
-                            " (offset {} {})",
-                            st.in_offset,
-                            plural_lines(st.in_offset)
-                        ));
-                    }
-                    let _ = writeln!(io.stdout, "{msg}.");
+            }
+            if !silent && (verbose || att.fuzz > 0 || st.in_offset != 0) {
+                let mut msg = format!(
+                    "Hunk #{hunk_no} succeeded at {}",
+                    att.where0 + 1 + out_before
+                );
+                if att.fuzz > 0 {
+                    msg.push_str(&format!(" with fuzz {}", att.fuzz));
                 }
+                if st.in_offset != 0 {
+                    msg.push_str(&format!(
+                        " (offset {} {})",
+                        st.in_offset,
+                        plural_lines(st.in_offset)
+                    ));
+                }
+                let _ = writeln!(io.stdout, "{msg}.");
             }
         }
 
-        for i in st.copy_ptr..(st.input.len() as i64) {
-            st.out.push(st.input[i as usize].clone());
+        if !skip_rest {
+            let input = std::mem::take(&mut st.input);
+            if st.copy_ptr < input.len() as i64 {
+                let _ = copy_till(&mut st, &input, input.len() as i64);
+            }
+            st.input = input;
+            if argv_missing {
+                return Ok(cant_reopen(io));
+            }
         }
 
-        if argv_missing {
-            let _ = writeln!(
-                io.stderr,
-                "patch: **** Can't reopen file {target} : No such file or directory"
-            );
-            return Ok(2);
-        }
-
+        let (old_raw, new_raw) = if flipped {
+            (&group.new_header_raw, &group.old_header_raw)
+        } else {
+            (&group.old_header_raw, &group.new_header_raw)
+        };
+        let reject_format = o.reject_format.unwrap_or(match group.format {
+            PatchFormat::Unified => DiffType::Unified,
+            _ => DiffType::Context,
+        });
         let render_rejects = || -> String {
             let mut content = String::new();
-            let old_raw = if flipped {
-                &group.new_header_raw
-            } else {
-                &group.old_header_raw
-            };
-            let new_raw = if flipped {
-                &group.old_header_raw
-            } else {
-                &group.new_header_raw
-            };
-            let ctx_range = |first: i64, count: i64| -> String {
-                if count <= 0 {
-                    "0".to_string()
-                } else if count == 1 {
-                    first.to_string()
+            let header = |raw: &str| -> String {
+                if raw.is_empty() {
+                    "/dev/null".to_string()
                 } else {
-                    format!("{first},{}", first + count - 1)
+                    raw.to_string()
                 }
             };
             for (idx, rec) in rejects.iter().enumerate() {
-                let first = idx == 0;
-                let h = &rec.hunk;
-                if group.format == PatchFormat::Unified {
-                    if first {
-                        if !group.index_name.is_empty() {
-                            content.push_str(&format!("Index: {}\n", group.index_name));
-                        }
-                        content.push_str(&format!("--- {old_raw}\n"));
-                        content.push_str(&format!("+++ {new_raw}\n"));
+                if idx == 0 {
+                    if !group.index_name.is_empty() {
+                        content.push_str(&format!("Index: {}\n", group.index_name));
                     }
-                    content.push_str(&format!(
-                        "@@ -{} +{} @@{}\n",
-                        range_str(h.old_start + rec.out_offset, h.old_count),
-                        range_str(h.new_start + rec.out_offset, h.new_count),
-                        h.func_context
-                    ));
-                    let mut li2 = 0usize;
-                    while li2 < h.lines.len() {
-                        if h.lines[li2].tag == ' ' {
-                            content.push_str(&format!(" {}\n", h.lines[li2].text));
-                            li2 += 1;
-                            continue;
-                        }
-                        let mut minus_lines = String::new();
-                        let mut plus_lines = String::new();
-                        while li2 < h.lines.len() && h.lines[li2].tag != ' ' {
-                            if h.lines[li2].tag == '-' {
-                                minus_lines.push_str(&format!("-{}\n", h.lines[li2].text));
-                            } else {
-                                plus_lines.push_str(&format!("+{}\n", h.lines[li2].text));
-                            }
-                            li2 += 1;
-                        }
-                        content.push_str(&minus_lines);
-                        content.push_str(&plus_lines);
-                    }
-                    if h.old_no_newline || h.new_no_newline {
-                        content.push_str("\\ No newline at end of file\n");
-                    }
-                } else {
-                    if first {
-                        if !group.index_name.is_empty() {
-                            content.push_str(&format!("Index: {}\n", group.index_name));
-                        }
-                        content.push_str(&format!(
-                            "*** {}\n",
-                            if old_raw.is_empty() { &target } else { old_raw }
-                        ));
-                        content.push_str(&format!(
-                            "--- {}\n",
-                            if new_raw.is_empty() { &target } else { new_raw }
-                        ));
-                    }
-                    content.push_str(&format!("***************{}\n", h.func_context));
-                    let mut ofirst = h.ctx_old_first;
-                    let mut ocount = h.ctx_old_count;
-                    let mut nfirst = h.ctx_new_first;
-                    let mut ncount = h.ctx_new_count;
-                    let mut synth_old = Vec::new();
-                    let mut synth_new = Vec::new();
-                    let (osec, nsec) = if h.ctx_old.is_empty()
-                        && h.ctx_new.is_empty()
-                        && ocount == 0
-                        && ncount == 0
-                    {
-                        ofirst = h.old_start;
-                        ocount = h.old_count;
-                        nfirst = h.new_start;
-                        ncount = h.new_count;
-                        for l in &h.lines {
-                            if l.tag == '-' {
-                                synth_old.push(SecLine {
-                                    tag: '-',
-                                    text: l.text.clone(),
-                                });
-                            } else if l.tag == '+' {
-                                synth_new.push(SecLine {
-                                    tag: '+',
-                                    text: l.text.clone(),
-                                });
-                            }
-                        }
-                        (&synth_old, &synth_new)
+                    let (a, b) = if reject_format == DiffType::Unified {
+                        ("---", "+++")
                     } else {
-                        (&h.ctx_old, &h.ctx_new)
+                        ("***", "---")
                     };
-                    content.push_str(&format!(
-                        "*** {} ****\n",
-                        ctx_range(ofirst + rec.out_offset, ocount)
-                    ));
-                    for l in osec {
-                        content.push_str(&format!("{} {}\n", l.tag, l.text));
-                    }
-                    content.push_str(&format!(
-                        "--- {} ----\n",
-                        ctx_range(nfirst + rec.out_offset, ncount)
-                    ));
-                    for l in nsec {
-                        content.push_str(&format!("{} {}\n", l.tag, l.text));
-                    }
+                    content.push_str(&format!("{a} {}\n", header(old_raw)));
+                    content.push_str(&format!("{b} {}\n", header(new_raw)));
+                }
+                if reject_format == DiffType::Unified {
+                    unified_reject(&mut content, &rec.hunk, rec.out_offset);
+                } else {
+                    context_reject(&mut content, &rec.hunk, rec.out_offset, group.format);
                 }
             }
             content
@@ -2447,10 +2649,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
         let rej_path = if !reject_file_opt.is_empty() {
             reject_file_opt.clone()
-        } else if output_file.is_empty() {
-            format!("{target}.rej")
         } else {
-            format!("{output_file}.rej")
+            format!("{outname}.rej")
         };
         if !rejects.is_empty() {
             let write_rej = !dry_run && reject_file_opt != "-";
@@ -2466,7 +2666,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         write_file_raw(ctx, &rej_path, &content)
                     };
                     if !ok {
-                        let _ = writeln!(io.stderr, "patch: cannot create reject file '{rej_path}'");
+                        let _ =
+                            writeln!(io.stderr, "patch: cannot create reject file '{rej_path}'");
                         return Ok(2);
                     }
                     rej_files_created.insert(rej_path.clone());
@@ -2476,12 +2677,9 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 let _ = writeln!(
                     io.stdout,
                     "{}{}",
-                    summary_text(failed, group.hunks.len(), skip_rest),
+                    summary_text(failed, n_hunks, skip_rest),
                     if write_rej {
-                        format!(
-                            " -- saving rejects to file {}",
-                            quote_name(&rej_path, &quoting_style)
-                        )
+                        format!(" -- saving rejects to file {}", quoted(&rej_path))
                     } else {
                         String::new()
                     }
@@ -2506,27 +2704,70 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
 
         let content = join_lines(&st.out, st.crlf);
+        let mut removed = false;
         if !output_file.is_empty() {
             combined_out.push_str(&content);
         } else if !dry_run {
             let empty_out = st.out.is_empty();
             if empty_out && (remove_empty_output || deletion) {
+                removed = true;
                 if st.exists {
-                    let _ = fs::remove_file(fsutil::resolve(ctx, &target));
+                    let _ = fs::remove_file(&target_path);
                     if verbose && !silent {
                         let _ = writeln!(io.stdout, "patch: removed empty file '{target}'");
                     }
                 }
-            } else if !write_file_raw(ctx, &target, &content) {
-                let _ = writeln!(io.stderr, "patch: cannot write to file '{target}'");
-                return Ok(2);
+            } else {
+                // --follow-symlinks replaces the link with a file.
+                if is_link {
+                    let _ = fs::remove_file(&target_path);
+                }
+                if !write_file_raw(ctx, &target, &content) {
+                    let _ = writeln!(io.stderr, "patch: cannot write to file '{target}'");
+                    return Ok(2);
+                }
+            }
+        }
+
+        // -T / -Z: give the result the patch's "new" timestamp, but only
+        // when the file was the one the patch was made from.
+        if (o.set_time || o.set_utc) && !dry_run && !removed && failed < n_hunks as i64 {
+            if let Some(new_time) = stamp::header_time(new_raw, o.set_utc) {
+                let old_time = stamp::header_time(old_raw, o.set_utc);
+                if !force && st.exists && !creation && old_time.is_some() && old_time != old_mtime {
+                    let msg = tr!(
+                        ctx,
+                        "command.patch.warning.time_mismatch",
+                        "Not setting time of file {file} (time mismatch)",
+                        file = quoted(&outname)
+                    );
+                    let _ = writeln!(io.stdout, "{msg}");
+                } else if !force && (mismatch || failed > 0) {
+                    let msg = tr!(
+                        ctx,
+                        "command.patch.warning.contents_mismatch",
+                        "Not setting time of file {file} (contents mismatch)",
+                        file = quoted(&outname)
+                    );
+                    let _ = writeln!(io.stdout, "{msg}");
+                } else if output_file.is_empty() {
+                    set_times(ctx, &target, new_time);
+                } else {
+                    output_time = Some(new_time);
+                }
             }
         }
     }
 
-    if !output_file.is_empty() && !dry_run && !write_file_raw(ctx, &output_file, &combined_out) {
-        let _ = writeln!(io.stderr, "patch: cannot write to file '{output_file}'");
-        return Ok(2);
+    if !output_file.is_empty() && !dry_run {
+        if output_file == "-" {
+            stdout_content.extend_from_slice(combined_out.as_bytes());
+        } else if !write_file_raw(ctx, &output_file, &combined_out) {
+            let _ = writeln!(io.stderr, "patch: cannot write to file '{output_file}'");
+            return Ok(2);
+        } else if let Some(time) = output_time {
+            set_times(ctx, &output_file, time);
+        }
     }
     if !reject_out.is_empty()
         && !reject_file_opt.is_empty()
@@ -2541,7 +2782,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(2);
     }
 
-    Ok(if failed_total > 0 { 1 } else { 0 })
+    Ok(if failed_total > 0 || conflicts { 1 } else { 0 })
 }
 
 #[cfg(test)]
@@ -2566,8 +2807,14 @@ mod tests {
         assert_eq!(rc, 0, "stderr: {err}");
         assert!(out.contains("patching file a.txt"));
         assert!(out.contains("succeeded at 2 (offset 1 line)"));
-        assert_eq!(std::fs::read_to_string(sc.path("a.txt")).unwrap(), "zero\none\nTWO\nthree\n");
-        assert_eq!(std::fs::read_to_string(sc.path("a.txt.orig")).unwrap(), "zero\none\ntwo\nthree\n");
+        assert_eq!(
+            std::fs::read_to_string(sc.path("a.txt")).unwrap(),
+            "zero\none\nTWO\nthree\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(sc.path("a.txt.orig")).unwrap(),
+            "zero\none\ntwo\nthree\n"
+        );
     }
 
     #[test]
@@ -2577,12 +2824,18 @@ mod tests {
         let ctx_diff = "*** f.txt\n--- f.txt\n***************\n*** 1,3 ****\n  alpha\n! beta\n  gamma\n--- 1,3 ----\n  alpha\n! BETA\n  gamma\n";
         let (rc, _, err) = run_in(&sc, &[], ctx_diff);
         assert_eq!(rc, 0, "stderr: {err}");
-        assert_eq!(std::fs::read_to_string(sc.path("f.txt")).unwrap(), "alpha\nBETA\ngamma\n");
+        assert_eq!(
+            std::fs::read_to_string(sc.path("f.txt")).unwrap(),
+            "alpha\nBETA\ngamma\n"
+        );
 
         let norm_diff = "2c2\n< BETA\n---\n> beta2\n";
         let (rc2, _, err2) = run_in(&sc, &["f.txt"], norm_diff);
         assert_eq!(rc2, 0, "stderr: {err2}");
-        assert_eq!(std::fs::read_to_string(sc.path("f.txt")).unwrap(), "alpha\nbeta2\ngamma\n");
+        assert_eq!(
+            std::fs::read_to_string(sc.path("f.txt")).unwrap(),
+            "alpha\nbeta2\ngamma\n"
+        );
     }
 
     #[test]
@@ -2593,7 +2846,9 @@ mod tests {
         let (rc, out, _) = run_in(&sc, &[], bad);
         assert_eq!(rc, 1);
         assert!(out.contains("1 out of 1 hunk FAILED -- saving rejects to file r.txt.rej"));
-        assert!(std::fs::read_to_string(sc.path("r.txt.rej")).unwrap().contains("-NOPE"));
+        assert!(std::fs::read_to_string(sc.path("r.txt.rej"))
+            .unwrap()
+            .contains("-NOPE"));
     }
 
     #[test]
@@ -2603,5 +2858,254 @@ mod tests {
         let (rc, out, _) = run_in(&sc, &["-p0", "-f"], diff);
         assert_eq!(rc, 1);
         assert!(out.contains("Ignoring potentially dangerous file name ../escape.txt"));
+    }
+
+    fn put(sc: &ScratchCtx, name: &str, text: &str) {
+        std::fs::write(sc.path(name), text).unwrap();
+    }
+
+    fn get(sc: &ScratchCtx, name: &str) -> String {
+        std::fs::read_to_string(sc.path(name)).unwrap()
+    }
+
+    const ONE_LINE: &str = "--- f\n+++ f\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n";
+
+    #[test]
+    fn command_line_follows_getopt_long() {
+        let sc = ScratchCtx::new("patch-cli");
+        for (args, message) in [
+            (&["-q"][..], "patch: invalid option -- 'q'\n"),
+            (&["--nope"][..], "patch: unrecognized option '--nope'\n"),
+            (
+                &["--ver"][..],
+                "patch: option '--ver' is ambiguous; possibilities: '--version' '--version-control' '--verbose'\n",
+            ),
+            (&["a", "b", "c"][..], "patch: c: extra operand\n"),
+        ] {
+            let (rc, _, err) = run_in(&sc, args, "");
+            assert_eq!(rc, 2, "{args:?}");
+            assert_eq!(
+                err,
+                format!("{message}patch: Try 'patch --help' for more information.\n")
+            );
+        }
+        for (args, message) in [
+            (
+                &["-g", "abc"][..],
+                "patch: **** get option value abc is not a number\n",
+            ),
+            (
+                &["-xz"][..],
+                "patch: **** debugging option z is not a number\n",
+            ),
+            (&["-B", ""][..], "patch: **** backup prefix is empty\n"),
+        ] {
+            let (rc, _, err) = run_in(&sc, args, "");
+            assert_eq!((rc, err.as_str()), (2, message), "{args:?}");
+        }
+        let (rc, out, _) = run_in(&sc, &["-v"], "");
+        assert_eq!(rc, 0);
+        assert!(out.starts_with("GNU patch 2.7.6\nCopyright (C) 2003, 2009-2012"));
+        assert!(out.ends_with("Written by Larry Wall and Paul Eggert\n"));
+        let (rc, out, _) = run_in(&sc, &["--help"], "");
+        assert_eq!(rc, 0);
+        assert!(
+            out.starts_with("Usage: patch [OPTION]... [ORIGFILE [PATCHFILE]]\n\nInput options:\n")
+        );
+        assert!(out.ends_with("Report bugs to <bug-patch@gnu.org>.\n"));
+    }
+
+    #[test]
+    fn obsolete_b_suffix_form_and_prefix_options() {
+        let sc = ScratchCtx::new("patch-b-compat");
+        put(&sc, "f", "a\nb\nc\n");
+        put(&sc, "p.diff", ONE_LINE);
+        let (rc, out, err) = run_in(&sc, &["-b", ".bak", "f", "p.diff"], "");
+        assert_eq!(rc, 0, "stderr: {err}");
+        assert_eq!(
+            out,
+            "warning: the '-b .bak' option is obsolete; use '-b -z .bak' instead\npatching file f\n"
+        );
+        assert_eq!(get(&sc, "f.bak"), "a\nb\nc\n");
+
+        put(&sc, "f", "a\nb\nc\n");
+        let (rc, _, err) = run_in(&sc, &["-b", "-B", "old/", "-Y", "x-", "-i", "p.diff"], "");
+        assert_eq!(rc, 0, "stderr: {err}");
+        assert_eq!(get(&sc, "old/x-f"), "a\nb\nc\n");
+    }
+
+    #[test]
+    fn merge_writes_conflict_markers() {
+        let sc = ScratchCtx::new("patch-merge");
+        let input = "1\n2\n3\nX\n5\n6\n7\n8\n";
+        let diff = "--- m\n+++ m\n@@ -1,7 +1,7 @@\n 1\n 2\n 3\n-4\n+FOUR\n 5\n 6\n 7\n";
+        put(&sc, "m", input);
+        let (rc, out, err) = run_in(&sc, &["--merge", "-o", "-", "m"], diff);
+        assert_eq!(rc, 1);
+        assert_eq!(
+            out,
+            "1\n2\n3\n<<<<<<<\nX\n=======\nFOUR\n>>>>>>>\n5\n6\n7\n8\n"
+        );
+        assert_eq!(
+            err,
+            "patching file - (read from m)\nHunk #1 NOT MERGED at 4-8.\n"
+        );
+
+        let (rc, out, _) = run_in(&sc, &["--merge=diff3", "-o", "-", "m"], diff);
+        assert_eq!(rc, 1);
+        assert_eq!(
+            out,
+            "1\n2\n3\n<<<<<<<\nX\n|||||||\n4\n=======\nFOUR\n>>>>>>>\n5\n6\n7\n8\n"
+        );
+
+        put(&sc, "m", "1\ntwo\n3\n");
+        let applied = "--- m\n+++ m\n@@ -1,3 +1,3 @@\n 1\n-2\n+two\n 3\n";
+        let (rc, out, _) = run_in(&sc, &["-m", "m"], applied);
+        assert_eq!(rc, 0);
+        assert_eq!(out, "patching file m\nHunk #1 already applied at 2.\n");
+        assert_eq!(get(&sc, "m"), "1\ntwo\n3\n");
+    }
+
+    #[test]
+    fn ifdef_keeps_both_versions() {
+        let sc = ScratchCtx::new("patch-ifdef");
+        put(&sc, "i", "a\nb\nc\nd\ne\nf\ng\n");
+        let diff = "*** i\n--- i\n***************\n*** 1,4 ****\n  a\n! b\n! c\n  d\n--- 1,3 ----\n  a\n! BC\n  d\n";
+        let (rc, out, _) = run_in(&sc, &["-D", "FOO", "-o", "-", "i"], diff);
+        assert_eq!(rc, 0);
+        assert_eq!(out, "a\n#ifndef FOO\nb\nc\n#else\nBC\n#endif\nd\ne\nf\ng\n");
+    }
+
+    #[test]
+    fn reject_format_converts_both_ways() {
+        let sc = ScratchCtx::new("patch-reject-format");
+        put(&sc, "rj", "a\nb\nc\n");
+        let unified = "--- rj\n+++ rj\n@@ -1,3 +1,4 @@ func\n a\n-zz\n+B\n+C\n c\n";
+        let context = "*** rj\n--- rj\n*************** func\n*** 1,3 ****\n  a\n! zz\n  c\n--- 1,4 ----\n  a\n! B\n! C\n  c\n";
+        let (rc, _, _) = run_in(&sc, &["--reject-format=context"], unified);
+        assert_eq!(rc, 1);
+        assert_eq!(get(&sc, "rj.rej"), context);
+        let (rc, _, _) = run_in(&sc, &["--reject-format=unified"], context);
+        assert_eq!(rc, 1);
+        assert_eq!(get(&sc, "rj.rej"), unified);
+        let (rc, _, _) = run_in(&sc, &["rj"], "2c2\n< zz\n---\n> B\n");
+        assert_eq!(rc, 1);
+        assert_eq!(
+            get(&sc, "rj.rej"),
+            "*** /dev/null\n--- /dev/null\n***************\n*** 2\n- zz\n--- 2 -----\n+ B\n"
+        );
+    }
+
+    #[test]
+    fn ed_scripts_apply_silently() {
+        let sc = ScratchCtx::new("patch-ed");
+        let before = "one\ntwo\nthree\nfour\nfive\n";
+        let after = "one\nTWO\nthree\nfive\nsix\n.\n";
+        let script = "5a\nsix\n..\n.\ns/.//\n4d\n2c\nTWO\n.\n";
+        for args in [&["e"][..], &["-e", "e"][..], &["-R", "e"][..]] {
+            put(&sc, "e", before);
+            let (rc, out, err) = run_in(&sc, args, script);
+            assert_eq!((rc, out.as_str()), (0, ""), "{args:?} {err}");
+            assert_eq!(get(&sc, "e"), after);
+        }
+        put(&sc, "e", before);
+        let (rc, out, err) = run_in(&sc, &["-e", "e"], "99d\n");
+        assert_eq!(rc, 2);
+        assert_eq!(
+            (out.as_str(), err.as_str()),
+            ("?\n", "patch: **** ed FAILED\n")
+        );
+        assert_eq!(get(&sc, "e"), before);
+        // Without ORIGFILE an ed script is not recognized.
+        let (rc, _, err) = run_in(&sc, &[], script);
+        assert_eq!(rc, 2);
+        assert_eq!(
+            err,
+            "patch: **** Only garbage was found in the patch input.\n"
+        );
+    }
+
+    #[test]
+    fn binary_mode_compares_carriage_returns() {
+        let sc = ScratchCtx::new("patch-binary");
+        let crlf_diff = "--- w\r\n+++ w\r\n@@ -1,3 +1,3 @@\r\n a\r\n-b\r\n+B\r\n c\r\n";
+        put(&sc, "w", "a\r\nb\r\nc\r\n");
+        let (rc, _, err) = run_in(&sc, &["--binary", "w"], crlf_diff);
+        assert_eq!(rc, 0, "stderr: {err}");
+        assert_eq!(get(&sc, "w"), "a\r\nB\r\nc\r\n");
+        put(&sc, "w", "a\nb\nc\n");
+        let (rc, out, _) = run_in(&sc, &["--binary", "w"], crlf_diff);
+        assert_eq!(rc, 1);
+        assert!(
+            out.contains("Hunk #1 FAILED at 1 (different line endings)."),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn set_utc_stamps_matching_files_only() {
+        let sc = ScratchCtx::new("patch-times");
+        let diff = "--- t\t2020-01-01 00:00:00.000000000 +0000\n+++ t\t2021-06-07 08:09:10.000000000 +0200\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n";
+        put(&sc, "t", "a\nb\n");
+        let (rc, out, _) = run_in(&sc, &["-Z", "t"], diff);
+        assert_eq!(rc, 0);
+        assert!(
+            out.contains("Not setting time of file t (time mismatch)"),
+            "{out}"
+        );
+        put(&sc, "t", "a\nb\n");
+        let (rc, _, _) = run_in(&sc, &["-f", "-T", "t"], diff);
+        assert_eq!(rc, 0);
+        let modified = std::fs::metadata(sc.path("t")).unwrap().modified().unwrap();
+        assert_eq!(
+            modified
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+            1_623_046_150
+        );
+    }
+
+    #[test]
+    fn get_looks_for_a_version_control_master() {
+        let sc = ScratchCtx::new("patch-get");
+        std::fs::create_dir(sc.path("RCS")).unwrap();
+        put(&sc, "RCS/v.c,v", "");
+        let diff = "--- v.c\n+++ v.c\n@@ -1 +1 @@\n-a\n+b\n";
+        let (rc, _, err) = run_in(&sc, &["-g1", "--dry-run", "v.c"], diff);
+        assert_eq!(rc, 2);
+        assert_eq!(
+            err,
+            "patch: **** can't do dry run on nonexistent version-controlled file v.c; invoke 'co -l v.c' and try again\n"
+        );
+        // No PATH, so there is no `co` to run.
+        let (rc, _, err) = run_in(&sc, &["-g1", "v.c"], diff);
+        assert_eq!(rc, 2);
+        assert!(err.contains("Can't get file v.c from RCS"), "{err}");
+    }
+
+    #[test]
+    fn directory_output_debug_and_read_only() {
+        let sc = ScratchCtx::new("patch-dir");
+        std::fs::create_dir(sc.path("sub")).unwrap();
+        put(&sc, "sub/f", "z\na\nb\nc\n");
+        put(&sc, "sub/p.diff", ONE_LINE);
+        let (rc, out, err) = run_in(
+            &sc,
+            &["-d", "sub", "-i", "p.diff", "-x1", "-o", "new file"],
+            "",
+        );
+        assert_eq!(rc, 0, "stderr: {err}");
+        assert_eq!(
+            out,
+            "patching file 'new file' (read from f)\nOffset changing from 0 to 1\nHunk #1 succeeded at 2 (offset 1 line).\n"
+        );
+        assert_eq!(get(&sc, "sub/new file"), "z\na\nB\nc\n");
+        let (rc, _, err) = run_in(&sc, &["-d", "nodir"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(
+            err,
+            "patch: **** Can't change to directory nodir : No such file or directory\n"
+        );
     }
 }
