@@ -6,6 +6,10 @@
     "zh-CN": {
       "missing": [
         "command.chgrp.report.retained_as",
+        "command.dircolors.error.missing_second_token",
+        "command.dircolors.error.no_shell",
+        "command.dircolors.error.read_error",
+        "command.dircolors.error.unrecognized_keyword",
         "command.env.error.chdir_failed",
         "command.env.error.exec_failed",
         "command.env.error.shebang_hint",
