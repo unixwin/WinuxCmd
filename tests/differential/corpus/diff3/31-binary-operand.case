@@ -1,0 +1,11 @@
+cmd: diff3
+args: bin1 bin2 f1
+timeout: 10
+setup: |
+  printf 'x@y\n' | tr '@' '\\000' > bin1
+  printf 'x@z\n' | tr '@' '\\000' > bin2
+  printf 'a\nb\nc\n' > f1
+  printf 'a\nB\nc\n' > f2
+  printf 'a\nb\nC\n' > f3
+source: github.com/unixwin/WinuxCmd/issues/2000
+tags: binary

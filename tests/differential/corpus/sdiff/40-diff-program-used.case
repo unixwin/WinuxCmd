@@ -1,0 +1,9 @@
+cmd: sdiff
+args: --diff-program=no-such-diff-program f1 f2
+timeout: 10
+setup: |
+  printf 'a\nb\nc\n' > f1
+  printf 'a\nB\nc\n' > f2
+  printf 'a\nb\nC\n' > f3
+source: github.com/unixwin/WinuxCmd/issues/2001
+tags: issue-2001-1

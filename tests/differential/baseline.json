@@ -583,6 +583,178 @@
       "command": "df",
       "bucket": "PASS"
     },
+    "corpus/diff/01-normal.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/02-diff-program-unrecognized.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/03-exclude-dir-unrecognized.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/04-binary-files-differ.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/05-binary-brief.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/06-binary-text-flag.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/07-nul-after-first-block.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/08-binary-identical-report.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/09-expand-tabs.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/10-initial-tab.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/11-initial-tab-unified.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/12-suppress-blank-empty-unified.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/13-suppress-blank-empty-context.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/14-minimal.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/15-minimal-default-contrast.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/16-speed-large-files.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/17-horizon-lines.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/18-horizon-default-contrast.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/19-ignore-file-name-case.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/20-exclude-bracket-class.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/21-exclude-from-file.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/22-from-file-and-to-file.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/23-invalid-regex.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/24-invalid-regex-group.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/25-missing-operand-no-args.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/26-missing-operand-after-option.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/27-invalid-tabsize.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/28-invalid-width.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/29-invalid-horizon.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/30-conflicting-width.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/31-palette-unparsable.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/32-palette-unrecognized-prefix.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/33-palette-valid.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/34-palette-without-color.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/35-no-newline-normal.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/36-no-newline-ed.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/37-recursive-header.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/38-directory-nonrecursive.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/39-ifdef.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/40-line-formats.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/41-side-by-side-stdin-twice.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/42-ambiguous-option.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
+    "corpus/diff/43-context-digits.case": {
+      "command": "diff",
+      "bucket": "PASS"
+    },
     "corpus/diff3/01-identical.case": {
       "command": "diff3",
       "bucket": "PASS"
@@ -688,6 +860,46 @@
       "bucket": "PASS"
     },
     "corpus/diff3/27-show-all-labels.case": {
+      "command": "diff3",
+      "bucket": "PASS"
+    },
+    "corpus/diff3/28-directory-mine.case": {
+      "command": "diff3",
+      "bucket": "PASS"
+    },
+    "corpus/diff3/29-directory-yours.case": {
+      "command": "diff3",
+      "bucket": "PASS"
+    },
+    "corpus/diff3/30-directory-merge.case": {
+      "command": "diff3",
+      "bucket": "PASS"
+    },
+    "corpus/diff3/31-binary-operand.case": {
+      "command": "diff3",
+      "bucket": "PASS"
+    },
+    "corpus/diff3/32-binary-text-flag.case": {
+      "command": "diff3",
+      "bucket": "PASS"
+    },
+    "corpus/diff3/33-missing-newline.case": {
+      "command": "diff3",
+      "bucket": "PASS"
+    },
+    "corpus/diff3/34-missing-newline-merge.case": {
+      "command": "diff3",
+      "bucket": "PASS"
+    },
+    "corpus/diff3/35-missing-newline-ed.case": {
+      "command": "diff3",
+      "bucket": "PASS"
+    },
+    "corpus/diff3/36-version.case": {
+      "command": "diff3",
+      "bucket": "PASS"
+    },
+    "corpus/diff3/37-missing-file.case": {
       "command": "diff3",
       "bucket": "PASS"
     },
@@ -1668,6 +1880,50 @@
       "bucket": "PASS"
     },
     "corpus/sdiff/29-strip-cr-merge-output.case": {
+      "command": "sdiff",
+      "bucket": "PASS"
+    },
+    "corpus/sdiff/30-directory-operand-left.case": {
+      "command": "sdiff",
+      "bucket": "PASS"
+    },
+    "corpus/sdiff/31-directory-operand-right.case": {
+      "command": "sdiff",
+      "bucket": "PASS"
+    },
+    "corpus/sdiff/32-binary-files.case": {
+      "command": "sdiff",
+      "bucket": "PASS"
+    },
+    "corpus/sdiff/33-binary-text-flag.case": {
+      "command": "sdiff",
+      "bucket": "PASS"
+    },
+    "corpus/sdiff/34-stdin-twice.case": {
+      "command": "sdiff",
+      "bucket": "PASS"
+    },
+    "corpus/sdiff/35-width-zero.case": {
+      "command": "sdiff",
+      "bucket": "PASS"
+    },
+    "corpus/sdiff/36-width-negative.case": {
+      "command": "sdiff",
+      "bucket": "PASS"
+    },
+    "corpus/sdiff/37-tabsize-zero.case": {
+      "command": "sdiff",
+      "bucket": "PASS"
+    },
+    "corpus/sdiff/38-minimal.case": {
+      "command": "sdiff",
+      "bucket": "PASS"
+    },
+    "corpus/sdiff/39-speed-large-files.case": {
+      "command": "sdiff",
+      "bucket": "PASS"
+    },
+    "corpus/sdiff/40-diff-program-used.case": {
       "command": "sdiff",
       "bucket": "PASS"
     },

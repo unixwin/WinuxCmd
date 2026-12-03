@@ -1,0 +1,8 @@
+cmd: diff
+args: m1 m2
+timeout: 10
+setup: |
+  printf 'g\nb\nd\nf\nd\ng\nc\nc\nc\nc\nb\nb\na\nh\nb\nb\ne\na\na\na\nh\nd\n' > m1
+  printf 'g\nb\nd\nf\nd\nc\nc\nc\nc\nc\nz\nb\nb\na\nh\nz\nd\na\na\nc\nd\n' > m2
+source: github.com/unixwin/WinuxCmd/issues/2004
+tags: issue-2004-4

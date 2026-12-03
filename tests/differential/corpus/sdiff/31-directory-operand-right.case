@@ -1,0 +1,9 @@
+cmd: sdiff
+args: f1 d1
+timeout: 10
+setup: |
+  mkdir d1
+  printf 'a\nb\nc\n' > d1/f1
+  printf 'a\nb\nc\n' > f1
+source: github.com/unixwin/WinuxCmd/issues/2001
+tags: issue-2001-3

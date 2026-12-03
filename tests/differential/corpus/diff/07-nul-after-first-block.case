@@ -1,0 +1,10 @@
+cmd: diff
+args: big1 big2
+timeout: 10
+setup: |
+  head -c 5000 /dev/zero | tr '\\000' a > big1
+  printf 'x@1\n' | tr '@' '\\000' >> big1
+  head -c 5000 /dev/zero | tr '\\000' a > big2
+  printf 'x@2\n' | tr '@' '\\000' >> big2
+source: github.com/unixwin/WinuxCmd/issues/2004
+tags: issue-2004-3

@@ -1,0 +1,14 @@
+cmd: diff
+args: A B
+timeout: 10
+setup: |
+  mkdir -p A/sub B/sub
+  printf 'a\n' > A/f
+  printf 'b\n' > B/f
+  printf 'x\n' > A/sub/s
+  printf 'y\n' > B/sub/s
+  printf 'q\n' > A/z.txt
+  printf 'q\n' > B/z.txt
+  printf 'only\n' > A/onlyA
+source: github.com/unixwin/WinuxCmd/issues/2004
+tags: directories

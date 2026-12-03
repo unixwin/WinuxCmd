@@ -1,0 +1,8 @@
+cmd: diff
+args: -T -u --label A --label B t1 t2
+timeout: 10
+setup: |
+  printf 'a\tb\n\nc\n' > t1
+  printf 'a\tB\n\nC\n' > t2
+source: github.com/unixwin/WinuxCmd/issues/2004
+tags: issue-2004-4

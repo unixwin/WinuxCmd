@@ -1,0 +1,9 @@
+cmd: diff
+args: --ignore-file-name-case A B
+timeout: 10
+setup: |
+  mkdir A B
+  printf 'same\n' > A/File.txt
+  printf 'same\n' > B/file.txt
+source: github.com/unixwin/WinuxCmd/issues/2004
+tags: issue-2004-4

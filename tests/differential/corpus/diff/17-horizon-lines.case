@@ -1,0 +1,8 @@
+cmd: diff
+args: --horizon-lines=20 h1 h2
+timeout: 10
+setup: |
+  printf 'c\ne\nb\ng\nb\nc\ng\nd\nf\na\nd\nb\nh\nd\nc\ne\ng\nc\na\nc\ne\na\nc\nd\nf\nf\nc\ng\nf\na\na\na\nh\nb\ng\nc\na\nf\nd\nb\n' > h1
+  printf 'z\nc\ne\nb\ng\nh\nb\nc\ng\na\nd\nx\nh\nd\nc\ne\ng\nc\na\ne\na\nc\nd\nf\nf\nc\ng\nf\na\na\na\nh\nb\ng\nc\na\nf\ng\nd\nb\nb\n' > h2
+source: github.com/unixwin/WinuxCmd/issues/2004
+tags: issue-2004-4

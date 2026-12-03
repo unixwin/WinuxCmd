@@ -1,0 +1,5 @@
+cmd: diff
+args:
+timeout: 10
+source: github.com/unixwin/WinuxCmd/issues/2004
+tags: issue-2004-6

@@ -1,0 +1,8 @@
+cmd: diff
+args: nn1 nn2
+timeout: 10
+setup: |
+  printf 'a\nb' > nn1
+  printf 'a\nc' > nn2
+source: github.com/unixwin/WinuxCmd/issues/2004
+tags: no-newline

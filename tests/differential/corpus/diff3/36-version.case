@@ -1,0 +1,5 @@
+cmd: diff3
+args: --version
+timeout: 10
+source: github.com/unixwin/WinuxCmd/issues/2000
+tags: issue-2000-2

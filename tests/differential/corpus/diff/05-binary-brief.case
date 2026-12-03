@@ -1,0 +1,8 @@
+cmd: diff
+args: -q bin1 bin2
+timeout: 10
+setup: |
+  printf 'x@y\n' | tr '@' '\\000' > bin1
+  printf 'x@z\n' | tr '@' '\\000' > bin2
+source: github.com/unixwin/WinuxCmd/issues/2004
+tags: issue-2004-3

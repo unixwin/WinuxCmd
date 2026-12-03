@@ -1,0 +1,8 @@
+cmd: diff
+args: -y - -
+timeout: 10
+stdin: |
+  p
+  q
+source: github.com/unixwin/WinuxCmd/issues/2004
+tags: issue-2001-5

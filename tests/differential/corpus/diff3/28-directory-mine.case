@@ -1,0 +1,10 @@
+cmd: diff3
+args: d1 f2 f3
+timeout: 10
+setup: |
+  printf 'a\nb\nc\n' > f1
+  printf 'a\nB\nc\n' > f2
+  printf 'a\nb\nC\n' > f3
+  mkdir d1
+source: github.com/unixwin/WinuxCmd/issues/2000
+tags: issue-2000-1
