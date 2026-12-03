@@ -1,0 +1,42 @@
+# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+# dircolors gate cases (#1488 port, #1971 coreutils 9.4 compat) - TAB-separated
+# strict rows gate rc + stdout against WSL dircolors (GNU coreutils) 9.4. Every
+# row that reads a database pins SHELL/TERM/COLORTERM: the Windows sides and
+# the WSL side inherit different environments. The stdin column is literal
+# bytes, so multi-line databases are written by the setup snippet instead.
+dc01-default-bourne	strict		SHELL=/bin/sh,TERM=xterm,COLORTERM=	
+dc02-default-tcsh	strict		SHELL=/bin/tcsh,TERM=xterm,COLORTERM=	
+dc03-sh-long	strict		SHELL=/bin/tcsh,TERM=xterm,COLORTERM=		--sh
+dc04-bourne-shell-long	strict		SHELL=/bin/tcsh,TERM=xterm,COLORTERM=		--bourne-shell
+dc05-csh	strict		SHELL=/bin/sh,TERM=xterm,COLORTERM=		-c
+dc06-c-shell-long	strict		SHELL=/bin/sh,TERM=xterm,COLORTERM=		--c-shell
+dc07-c-abbrev-is-csh	strict		SHELL=/bin/sh,TERM=xterm,COLORTERM=		--c
+dc08-last-syntax-wins	strict		SHELL=/bin/sh,TERM=xterm,COLORTERM=		-b	-c
+dc09-no-shell	strict		SHELL=,TERM=xterm,COLORTERM=	
+dc10-no-shell-with-b	strict		SHELL=,TERM=xterm,COLORTERM=		-b
+dc11-print-db	strict				-p
+dc12-print-db-long	strict				--print-database
+dc13-print-ls-colors	strict	printf 'DIR 01;33\n.rs 00;32\n' > db	SHELL=,TERM=xterm,COLORTERM=		--print-ls-colors	db
+dc14-file	strict	printf 'DIR 01;33\n.rs 00;32\n' > db	SHELL=/bin/sh,TERM=xterm,COLORTERM=		db
+dc15-stdin	strict		SHELL=/bin/sh,TERM=xterm,COLORTERM=	DIR 01;33	-
+dc16-missing-second-token	strict	printf 'DIR\n' > db	SHELL=/bin/sh,TERM=xterm		db
+dc17-unrecognized-keyword	strict	printf 'TERM xterm\nBOGUS 1\n' > db	SHELL=/bin/sh,TERM=xterm		db
+dc18-global-unknown-is-silent	strict	printf 'BOGUS 1\nDIR 01\n' > db	SHELL=/bin/sh,TERM=xterm		db
+dc19-nosuch	strict		SHELL=/bin/sh		-b	nosuch
+dc20-directory-read-error	strict	mkdir adir	SHELL=/bin/sh		-b	adir
+dc21-latin1-database	strict	printf 'DIR 01;33\n# caf\351\n.x 01\n' > db	TERM=xterm,COLORTERM=		-b	db
+dc22-term-escaped-star	strict	printf 'TERM xterm\\*\nDIR 01;33\n' > db	TERM=xterm*,COLORTERM=		-b	db
+dc23-term-escaped-star-miss	strict	printf 'TERM xterm\\*\nDIR 01;33\n' > db	TERM=xterm-256color,COLORTERM=		-b	db
+dc24-term-unterminated-bracket	strict	printf 'TERM xterm[\nDIR 01;33\n' > db	TERM=xterm[,COLORTERM=		-b	db
+dc25-term-char-class	strict	printf 'TERM xterm[[:digit:]]\nDIR 01;33\n' > db	TERM=xterm1,COLORTERM=		-b	db
+dc26-colorterm-match	strict		SHELL=/bin/sh,TERM=dumb,COLORTERM=truecolor	
+dc27-colorterm-empty	strict		SHELL=/bin/sh,TERM=dumb,COLORTERM=	
+dc28-help	strict		LC_ALL=C		--help
+dc29-version	strict				--version
+dc30-print-db-operand	strict				-p	x
+dc31-extra-operand	strict				-b	x	y
+dc32-print-db-with-syntax	strict				-p	-b
+dc33-print-db-with-ls-colors	strict				-p	--print-ls-colors
+dc34-ambiguous-p	strict				--p
+dc35-colon-equals-quoting	strict	printf '*a:b=c 01\n' > db	SHELL=/bin/sh,TERM=xterm		db
+dc36-invalid-option	strict				-x
