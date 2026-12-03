@@ -569,7 +569,8 @@ jobs:
           - runner: windows-2025
             shard: fs-meta
             commands: "stat df du pathchk basename dirname tree"
-            # tree is not in the base Ubuntu image (#1952, 72 rows ~36 s)
+            # tree is not in the base Ubuntu image (#1952; 72 rows, 45 s
+            # measured on the reference host)
             oracle_packages: "tree"
           - runner: windows-2025
             shard: fs-owner
