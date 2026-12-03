@@ -8,6 +8,7 @@ import std;
 import core;
 import utils;
 import container;
+import rust2_bridge;
 
 auto constexpr SHRED_OPTIONS = std::array{
     // [GNU] -f, --force
