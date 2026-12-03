@@ -214,6 +214,9 @@ TEST(install, install_no_target_directory) {
   EXPECT_TRUE(std::filesystem::exists(tmp.path / "dest.txt"));
 }
 
+// #1987: -C compares the full requested mode with the destination's mode
+// (the shared mode model: a plain writable file is 0644), not just the
+// owner-write bit, so the identical-destination skip needs -m 644 here.
 TEST(install, install_compare_skips_identical_destination) {
   TempDir tmp;
   tmp.write("source.txt", "hello\n");
@@ -221,13 +224,68 @@ TEST(install, install_compare_skips_identical_destination) {
 
   Pipeline p;
   p.set_cwd(tmp.wpath());
-  p.add(L"install.exe", {L"-C", L"-b", L"source.txt", L"dest.txt"});
+  p.add(L"install.exe",
+        {L"-C", L"-b", L"-m", L"644", L"source.txt", L"dest.txt"});
 
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_FALSE(std::filesystem::exists(tmp.path / "dest.txt~"));
   EXPECT_EQ(tmp.read("dest.txt"), "hello\n");
+}
+
+// #1987: GNU 9.4 copies when the modes differ (0644 file vs the default
+// 0755): install -C -v prints the unlink and the copy, -b backs up.
+TEST(install, install_compare_copies_when_mode_differs) {
+  TempDir tmp;
+  tmp.write("source.txt", "hello\n");
+  tmp.write("dest.txt", "hello\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"install.exe", {L"-C", L"-v", L"source.txt", L"dest.txt"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text,
+                 "removed 'dest.txt'\n'source.txt' -> 'dest.txt'\n");
+}
+
+// #1987: install unlinks the destination first, so a read-only target is
+// replaced (GNU rc 0) instead of failing like CopyFileW did.
+TEST(install, install_replaces_readonly_destination) {
+  TempDir tmp;
+  tmp.write("source.txt", "new\n");
+  tmp.write("dest.txt", "old\n");
+  EXPECT_TRUE(install_set_readonly(tmp.path / "dest.txt", true));
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"install.exe", {L"source.txt", L"dest.txt"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(tmp.read("dest.txt"), "new\n");
+  EXPECT_FALSE(install_is_readonly(tmp.path / "dest.txt"));
+}
+
+// #1987: --backup= (empty CONTROL) is accepted and makes the default
+// "existing" backup.
+TEST(install, install_backup_empty_control_backs_up) {
+  TempDir tmp;
+  tmp.write("f", "new\n");
+  tmp.write("bk", "old\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"install.exe", {L"--backup=", L"f", L"bk"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(tmp.read("bk~"), "old\n");
+  EXPECT_EQ_TEXT(tmp.read("bk"), "new\n");
 }
 
 TEST(install, install_preserve_timestamps) {
@@ -432,14 +490,16 @@ TEST(install, issue_1288_compare_skips_identical_past_max_path) {
       std::filesystem::path(extended_1288(deep)) / L"dest.txt", "same\n", 5);
   const std::wstring dest = deep + L"\\dest.txt";
 
+  // #1987: GNU skips silently even under -v, and the skip needs the
+  // destination's mode (0644 model) to equal the requested one.
   Pipeline p;
   p.set_cwd(tmp.wpath());
-  p.add(L"install.exe", {L"-C", L"-v", L"src.txt", dest});
+  p.add(L"install.exe", {L"-C", L"-v", L"-m", L"644", L"src.txt", dest});
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_NE(r.stderr_text.find("skipping identical destination"),
-            std::string::npos);
+  EXPECT_EQ_TEXT(r.stdout_text, "");
+  EXPECT_EQ_TEXT(r.stderr_text, "");
 }
 
 // [#1357] --backup=numbered names the backup "<dest>.~1~"; the CONTROL
