@@ -18,6 +18,7 @@ pub mod chgrp;
 pub mod childproc;
 pub mod chmod;
 pub mod chown;
+pub mod chroot;
 pub mod cksum;
 pub mod cp;
 pub mod csplit;
@@ -133,6 +134,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("realpath", realpath::realpath_cmd),
         ("chmod", chmod::chmod_cmd),
         ("chown", chown::chown_cmd),
+        ("chroot", chroot::chroot_cmd),
         ("cp", cp::cp_cmd),
         ("mv", mv::mv_cmd),
         ("df", df::df_cmd),

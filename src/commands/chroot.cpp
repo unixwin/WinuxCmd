@@ -7,6 +7,7 @@
 import std;
 import core;
 import utils;
+import rust2_bridge;
 
 using cmd::meta::OptionMeta;
 using cmd::meta::OptionType;
@@ -79,18 +80,5 @@ REGISTER_COMMAND(
     "  chroot --userspec=user:group C:\\jail cmd.exe /c echo hi\n"
     "  chroot --skip-chdir C:\\jail cmd.exe /c echo hi",
     "runcon(1)", "WinuxCmd", "Copyright © 2026 WinuxCmd", CHROOT_OPTIONS) {
-  using namespace chroot_pipeline;
-
-  auto cfg_result = build_config(ctx);
-  if (!cfg_result) {
-    safeErrorPrint("chroot: ");
-    safeErrorPrint(cfg_result.error());
-    safeErrorPrint("\n");
-    if (cfg_result.error().starts_with("missing operand")) {
-      safeErrorPrint("Try 'chroot --help' for more information.\n");
-    }
-    return 125;
-  }
-
-  return run(*cfg_result);
+  return winux::rust2::run_command("chroot", ctx.raw_args);
 }
