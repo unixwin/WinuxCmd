@@ -187,7 +187,7 @@ fn format_pretty(uptime_secs: u64) -> String {
     let mut rem = uptime_secs;
     let original = uptime_secs;
     let mut take = |unit: u64| -> u64 {
-        if rem > unit {
+        if rem >= unit {
             let v = rem / unit;
             rem -= v * unit;
             v
