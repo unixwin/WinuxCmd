@@ -21,8 +21,8 @@ Print PE import dependencies for Windows executables.
   -n, --name             print only imported DLL names
   -u, --unused           print unused direct dependencies
   -v, --verbose          print all information
-  -h, --help             display this help and exit
-  -V, --version          output version information and exit
+      --help             display this help and exit
+      --version          output version information and exit
 ";
 
 struct Section {
@@ -213,11 +213,17 @@ pub fn ldd_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             no_more_opts = true;
             continue;
         }
-        if s == "-h" || s == "--help" {
+        // GNU glibc ldd registers only the long spellings: its option loop
+        // matches `--h|--he|--hel|--help` and `--vers|--versi|--versio|
+        // --version`, and anything else that starts with '-' is
+        // "unrecognized option" (ldd: "ldd -V" and "ldd -h" both exit 1,
+        // probed glibc 2.39). The dispatcher's branded surface matches this:
+        // ldd's table declares no -V/-h, so the generic parser rejects them.
+        if s == "--help" {
             io.stdout.write_all(LDD_HELP.as_bytes())?;
             return Ok(0);
         }
-        if s == "-V" || s == "--version" {
+        if s == "--version" {
             write!(
                 io.stdout,
                 "{}",
