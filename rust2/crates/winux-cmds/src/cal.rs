@@ -1,4 +1,12 @@
-//! `cal` — util-linux cal.c semantics, ported for WinuxCmd 2.0 (#1488).
+//! `cal` — follows the calendar Ubuntu ships, ported for WinuxCmd 2.0 (#1488).
+//!
+//! Ubuntu 24.04 has no util-linux `cal`; the installable program is BSD
+//! ncal 12.1.8 (`/usr/bin/cal -> ncal`), and that is the reference here:
+//! usage errors such as an out-of-range month or a non-numeric `-n` exit 64
+//! (EX_USAGE). util-linux `cal` exits 1 for the same inputs (`errx` with
+//! EXIT_FAILURE) and uses different wording, so this is a recorded
+//! divergence from `cal.c`, not an accident - see also
+//! `tests/differential/oracle-host-allowlist.txt` ("cal: BSD ncal on Ubuntu").
 //!
 //! Pure std-only Gregorian calendar rendering with `-1`/`-3`/`-s`/`-m`/`-j`/
 //! `-n`/`-S`/`-y`/`-Y`/`-V`/`-h`, explicit `Io`/`Ctx`, and zero globals.
@@ -369,7 +377,7 @@ pub fn cal_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             Ok(v) if v >= 0 => num_months = v,
             _ => {
                 writeln!(io.stderr, "cal: invalid month argument: '{nt}'")?;
-                return Ok(1);
+                return Ok(64);
             }
         }
     }
@@ -438,7 +446,7 @@ pub fn cal_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             if !(1..=12).contains(&month) {
                 writeln!(io.stderr, "cal: illegal month value: use 1-12")?;
-                return Ok(1);
+                return Ok(64);
             }
             idx += 1;
         }
@@ -577,11 +585,13 @@ mod tests {
         assert!(out.contains("December"));
 
         let (rc, _, err) = run_cal(&["13", "2026"]);
-        assert_eq!(rc, 1);
+        // Ubuntu 24.04's cal (ncal 12.1.8) exits 64: `cal 13 2024` -> 64.
+        assert_eq!(rc, 64);
         assert!(err.contains("illegal month value"));
 
         let (rc, _, err) = run_cal(&["-n", "bogus"]);
-        assert_eq!(rc, 1);
+        // Ubuntu 24.04's cal (ncal 12.1.8) exits 64: `cal -n abc` -> 64.
+        assert_eq!(rc, 64);
         assert!(err.contains("invalid month argument"));
     }
 }
