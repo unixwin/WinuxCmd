@@ -41,5 +41,11 @@ REGISTER_COMMAND(
     "  cmp file1 file2\n"
     "  cmp -l file1 file2",
     "diff(1), comm(1)", "WinuxCmd", "Copyright © 2026 WinuxCmd", CMP_OPTIONS) {
-  return winux::rust2::run_command("cmp", ctx.raw_args);
+  // #1488 mechanical replacement: the semantics live in the rust2 library
+  // (rust2/crates/winux-cmds/src/cmp.rs); the C++ side keeps only this
+  // registration. stdin goes through the streaming ABI: GNU cmp reads fd 0
+  // only for a "-" operand, and the host pull path switches stdin to binary
+  // before the first read, so 0x1A is data and CRLF is not translated
+  // (#1212: `cmp - FILE` compared an empty text-mode stdin and reported EOF).
+  return winux::rust2::run_command_with_stdin_streaming("cmp", ctx.raw_args);
 }

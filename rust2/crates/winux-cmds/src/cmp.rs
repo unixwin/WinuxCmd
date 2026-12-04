@@ -371,12 +371,40 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(RC_TROUBLE);
     }
 
-    let file1 = p.positionals[0].to_string_lossy().into_owned();
-    let file2 = if p.positionals.len() >= 2 {
-        p.positionals[1].to_string_lossy().into_owned()
-    } else {
-        "-".to_string()
-    };
+    // Direct-invocation glob contract (1.x utils/wildcard.cppm glob_expand,
+    // shell_owns_glob_expansion): a Windows shell does not expand `*.txt`
+    // before the applet sees it, so the two FILE operands are expanded when
+    // WINUX_SHELL_GLOB=native opts into the native fallback; an unmatched
+    // pattern stays literal so the open diagnostic names what the user
+    // typed. A FILE1 pattern that expands past FILE2 is the same "extra
+    // operand" error the pre-port C++ body reported (`cmp *.txt c.txt` with
+    // three matches). SKIP1/SKIP2 are never globbed: cmp.c reads them as
+    // counts, never as file operands.
+    let native_glob = winux_core::win32_env_get(ctx.env, "WINUX_SHELL_GLOB")
+        .map(|v| v.to_string_lossy() == "native")
+        .unwrap_or(false);
+    let mut files: Vec<String> = Vec::new();
+    for arg in p.positionals.iter().take(2) {
+        let s = arg.to_string_lossy().into_owned();
+        if native_glob && crate::glob::contains_wildcard(&s) {
+            if let Some(matches) = crate::glob::glob_expand_in(ctx, &s) {
+                files.extend(matches);
+                continue;
+            }
+        }
+        files.push(s);
+    }
+    if files.len() > 2 {
+        let extra = &files[2];
+        let _ = writeln!(io.stderr, "cmp: extra operand '{extra}'");
+        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+        return Ok(RC_TROUBLE);
+    }
+    if files.len() == 1 {
+        files.push("-".to_string());
+    }
+    let file1 = files[0].clone();
+    let file2 = files[1].clone();
 
     if file1 == "-" && file2 == "-" && skip1 == skip2 {
         return Ok(0);
@@ -607,6 +635,24 @@ mod tests {
         let (r, _, err) = run_in(&sc, &["a", "c"], "");
         assert_eq!(r, 1);
         assert_eq!(err, "cmp: EOF on c after byte 6, line 1\n");
+    }
+
+    #[test]
+    fn wildcard_expansion_reports_extra_operand() {
+        let mut sc = ScratchCtx::new("cmp-glob");
+        std::fs::write(sc.path("a.txt"), "a").unwrap();
+        std::fs::write(sc.path("b.txt"), "b").unwrap();
+        std::fs::write(sc.path("c.txt"), "c").unwrap();
+
+        // WINUX_SHELL_GLOB=native is the direct-invocation contract the
+        // pipeline harness opts into: `*.txt` expands to three files, so the
+        // second operand is a surplus file and cmp.c's extra-operand
+        // diagnostic (not an open failure on a literal `*.txt`) is due.
+        sc.env.set("WINUX_SHELL_GLOB", "native");
+        let (r, out, err) = run_in(&sc, &["*.txt", "c.txt"], "");
+        assert_eq!(r, 2);
+        assert!(out.is_empty());
+        assert!(err.contains("extra operand"));
     }
 
     #[test]
