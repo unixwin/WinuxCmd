@@ -50,5 +50,21 @@ REGISTER_COMMAND(
     "  nl file.txt\n"
     "  nl -b a file.txt",
     "cat(1)", "WinuxCmd", "Copyright © 2026 WinuxCmd", NL_OPTIONS) {
+  // #1488 mechanical replacement: the semantics live in the rust2 library
+  // (rust2/crates/winux-cmds/src/nl.rs). The bridge forwards fd 0 only for
+  // the declared whole-buffer readers, so the handler picks the streaming
+  // entry for the shapes where GNU nl.c reads standard input - no FILE
+  // operand, or a "-" operand anywhere in the list - and the plain entry
+  // otherwise, so `nl file` never blocks on an interactive slurp. This is
+  // the tac precedent (src/commands/tac.cpp); the v2 callback reads fd 0 in
+  // binary mode, which keeps 0x1A and CRLF bytes identical to the
+  // file-operand face (#1204, #1212).
+  bool stdin_is_input = ctx.positionals.empty();
+  for (auto arg : ctx.positionals) {
+    if (arg == "-") stdin_is_input = true;
+  }
+  if (stdin_is_input) {
+    return winux::rust2::run_command_with_stdin_streaming("nl", ctx.raw_args);
+  }
   return winux::rust2::run_command("nl", ctx.raw_args);
 }

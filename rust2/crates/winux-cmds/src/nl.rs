@@ -574,15 +574,14 @@ pub fn nl_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 all_ok = false;
                 continue;
             }
-            match std::fs::read(&path) {
+            match crate::fsutil::read_operand_all(ctx, file) {
                 Ok(buf) => process_bytes(&buf, &cfg, &mut state, io)?,
                 Err(e) => {
-                    let reason = if e.kind() == std::io::ErrorKind::PermissionDenied {
-                        "Permission denied"
-                    } else {
-                        "No such file or directory"
-                    };
-                    let _ = writeln!(io.stderr, "nl: {file}: {reason}");
+                    let _ = writeln!(
+                        io.stderr,
+                        "nl: {file}: {}",
+                        crate::fsutil::reason(&e)
+                    );
                     all_ok = false;
                 }
             }
