@@ -21,8 +21,11 @@
 //! Capture spans are not computed here: `Regex::find_at_bytes_with` asks
 //! the backtracker for the captures of the (already located) match only.
 
-use crate::ast::Node;
-use crate::matcher::{chars_equal, class_matches};
+use crate::ast::{ClassAtom, Node};
+use crate::matcher::{
+    chars_equal, class_matches, decode_char_at, decode_unit, fold_stays_ascii, unit_width,
+    ASCII_FOLD_OUTSIDERS,
+};
 use crate::Regex;
 
 const MAX_INSTS: usize = 20_000;
@@ -45,6 +48,12 @@ enum Assert {
 enum Inst {
     /// Consume one byte in set `.0`, continue at `.1`.
     Set(u32, u32),
+    /// Consume one whole CHARACTER satisfying predicate `.0` (the
+    /// character-level predicates a 256-bit byte set cannot express:
+    /// multibyte literals, negated classes, classes with multibyte
+    /// members, and -i folds whose fold class leaves ASCII), continue
+    /// at `.1`. Steps by the decoded character width, like `Dot`.
+    Char(u32, u32),
     /// `.` (codepoint width), optional newline / invalid-byte exclusion.
     Dot {
         exclude_newline: bool,
@@ -56,17 +65,53 @@ enum Inst {
     Match,
 }
 
+/// A character predicate for [`Inst::Char`]: the interpreter's own
+/// `chars_equal` / `class_matches` over the decoded character.
+#[derive(Debug, Clone)]
+enum CharPred {
+    Literal(char),
+    Class {
+        negated: bool,
+        atoms: Vec<ClassAtom>,
+    },
+}
+
+/// Can this class be decided byte-by-byte with the interpreter's exact
+/// answer? Only a non-negated, ASCII-only class: a negated class can
+/// consume a multibyte character, a multibyte member is not a byte, and
+/// under -i `i`/`k`/`s` also match dotless i / Kelvin sign / long s,
+/// which are multibyte characters.
+fn byte_representable_class(ignore_case: bool, negated: bool, atoms: &[ClassAtom]) -> bool {
+    if negated {
+        return false;
+    }
+    let ascii = atoms.iter().all(|a| match a {
+        ClassAtom::Literal(c) => c.is_ascii(),
+        ClassAtom::Range(_, hi) => hi.is_ascii(),
+        ClassAtom::Posix(_) => true,
+    });
+    ascii
+        && !(ignore_case
+            && ASCII_FOLD_OUTSIDERS
+                .iter()
+                .any(|&c| class_matches(true, false, false, atoms, c)))
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Nfa {
     insts: Vec<Inst>,
     sets: Vec<[u64; 4]>,
+    preds: Vec<CharPred>,
+    ignore_case: bool,
     start: u32,
 }
 
 struct Builder {
     insts: Vec<Inst>,
     sets: Vec<[u64; 4]>,
+    preds: Vec<CharPred>,
     ignore_case: bool,
+    single_byte: bool,
 }
 
 impl Builder {
@@ -92,20 +137,51 @@ impl Builder {
         (self.sets.len() - 1) as u32
     }
 
+    fn pred(&mut self, p: CharPred) -> u32 {
+        self.preds.push(p);
+        (self.preds.len() - 1) as u32
+    }
+
     /// Continuation-passing emit: returns the entry instruction of `node`
     /// that continues at `next`.
     fn emit(&mut self, node: &Node, next: u32) -> Option<u32> {
         let ic = self.ignore_case;
+        let single_byte = self.single_byte;
+        let unit = |b: u8| decode_unit(true, &[b], 0).0;
         Some(match node {
             Node::Empty => next,
             Node::Literal(c) => {
                 let c = *c;
-                let s = self.set_of(|b| chars_equal(ic, b, c));
-                self.push(Inst::Set(s, next))?
+                // Byte set only when every matching character is one
+                // ASCII byte: a multibyte literal, and the -i fold
+                // partners of i/k/s, need the character predicate.
+                if single_byte {
+                    let s = self.set_of(|b| chars_equal(ic, unit(b), c));
+                    self.push(Inst::Set(s, next))?
+                } else if c.is_ascii() && (!ic || fold_stays_ascii(c)) {
+                    let s = self.set_of(|b| b < 0x80 && chars_equal(ic, b as char, c));
+                    self.push(Inst::Set(s, next))?
+                } else {
+                    let pr = self.pred(CharPred::Literal(c));
+                    self.push(Inst::Char(pr, next))?
+                }
             }
             Node::CharClass { negated, atoms } => {
-                let s = self.set_of(|b| class_matches(ic, *negated, atoms, b));
-                self.push(Inst::Set(s, next))?
+                if single_byte {
+                    let s = self.set_of(|b| class_matches(ic, true, *negated, atoms, unit(b)));
+                    self.push(Inst::Set(s, next))?
+                } else if byte_representable_class(ic, *negated, atoms) {
+                    let s = self.set_of(|b| {
+                        b < 0x80 && class_matches(ic, false, *negated, atoms, b as char)
+                    });
+                    self.push(Inst::Set(s, next))?
+                } else {
+                    let pr = self.pred(CharPred::Class {
+                        negated: *negated,
+                        atoms: atoms.clone(),
+                    });
+                    self.push(Inst::Char(pr, next))?
+                }
             }
             Node::Dot => self.push(Inst::Dot {
                 exclude_newline: false,
@@ -176,17 +252,21 @@ impl Builder {
 }
 
 impl Nfa {
-    pub(crate) fn build(root: &Node, ignore_case: bool) -> Option<Nfa> {
+    pub(crate) fn build(root: &Node, ignore_case: bool, single_byte: bool) -> Option<Nfa> {
         let mut b = Builder {
             insts: Vec::new(),
             sets: Vec::new(),
+            preds: Vec::new(),
             ignore_case,
+            single_byte,
         };
         let m = b.push(Inst::Match)?;
         let start = b.emit(root, m)?;
         Some(Nfa {
             insts: b.insts,
             sets: b.sets,
+            preds: b.preds,
+            ignore_case,
             start,
         })
     }
@@ -244,17 +324,19 @@ impl MatchCache {
     }
 }
 
-fn check_assert(a: Assert, text: &[u8], pos: usize) -> bool {
+fn check_assert(a: Assert, single_byte: bool, text: &[u8], pos: usize) -> bool {
     use crate::matcher::{is_word_cp_at, is_word_cp_before};
+    let at = || is_word_cp_at(single_byte, text, pos);
+    let before = || is_word_cp_before(single_byte, text, pos);
     match a {
         Assert::Start => pos == 0,
         Assert::End => pos == text.len(),
         Assert::LineStart(d) => pos == 0 || text[pos - 1] == d,
         Assert::LineEnd(d) => pos == text.len() || text[pos] == d,
-        Assert::WordStart => is_word_cp_at(text, pos) && !is_word_cp_before(text, pos),
-        Assert::WordEnd => is_word_cp_before(text, pos) && !is_word_cp_at(text, pos),
-        Assert::WordBoundary => is_word_cp_before(text, pos) != is_word_cp_at(text, pos),
-        Assert::NotWordBoundary => is_word_cp_before(text, pos) == is_word_cp_at(text, pos),
+        Assert::WordStart => at() && !before(),
+        Assert::WordEnd => before() && !at(),
+        Assert::WordBoundary => before() != at(),
+        Assert::NotWordBoundary => before() == at(),
     }
 }
 
@@ -321,13 +403,29 @@ impl Regex {
                                 self.add_thread(nfa, cache, g, text, p + 1, next, s);
                             }
                         }
+                        Inst::Char(pred, next) => {
+                            if p < len {
+                                let (c, w) = decode_char_at(text, p);
+                                let ok = match &nfa.preds[pred as usize] {
+                                    CharPred::Literal(l) => chars_equal(nfa.ignore_case, c, *l),
+                                    CharPred::Class { negated, atoms } => {
+                                        class_matches(nfa.ignore_case, false, *negated, atoms, c)
+                                    }
+                                };
+                                if ok {
+                                    self.slot_for(cache, p + w);
+                                    let g = cache.slots[(p + w) % SLOTS].gen;
+                                    self.add_thread(nfa, cache, g, text, p + w, next, s);
+                                }
+                            }
+                        }
                         Inst::Dot {
                             exclude_newline,
                             reject_invalid,
                             next,
                         } => {
                             if p < len && !(exclude_newline && text[p] == b'\n') {
-                                let w = crate::matcher::utf8_char_width_at(text, p);
+                                let w = unit_width(self.single_byte, text, p);
                                 if !(reject_invalid && w == 1 && text[p] >= 0x80) {
                                     self.slot_for(cache, p + w);
                                     let g = cache.slots[(p + w) % SLOTS].gen;
@@ -415,11 +513,11 @@ impl Regex {
                     stack.push(a);
                 }
                 Inst::Assert(a, next) => {
-                    if check_assert(a, text, pos) {
+                    if check_assert(a, self.single_byte, text, pos) {
                         stack.push(next);
                     }
                 }
-                Inst::Set(..) | Inst::Dot { .. } | Inst::Match => {
+                Inst::Set(..) | Inst::Char(..) | Inst::Dot { .. } | Inst::Match => {
                     let slot = &mut cache.slots[si];
                     let d = slot.sparse[iu] as usize;
                     if d < slot.dense.len() && slot.dense[d] == i {
@@ -443,7 +541,7 @@ impl Regex {
         if p > text.len() {
             return false;
         }
-        if p != start && p < text.len() && (0x80..0xC0).contains(&text[p]) {
+        if !self.single_byte && p != start && p < text.len() && (0x80..0xC0).contains(&text[p]) {
             return false;
         }
         if self.fast.anchored && p != 0 {
