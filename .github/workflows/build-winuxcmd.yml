@@ -574,7 +574,7 @@ jobs:
             commands: "mknod mkfifo chmod chgrp chown chcon runcon"
           - runner: windows-2025
             shard: text-lines
-            commands: "head tail cut tr od paste"
+            commands: "cat head tail cut tr od paste uniq"
           - runner: windows-2025
             shard: text-fields
             commands: "expand unexpand fold fmt tac rev seq csplit ptx"
@@ -592,7 +592,7 @@ jobs:
             commands: "uname hostname whoami nproc arch hostid tty"
           - runner: windows-2025
             shard: system-accounts
-            commands: "sync users groups id who pinky getconf date"
+            commands: "cal date getconf groups id pinky sync users who"
           # The content engines had no shard until 2026-11-16, so cp, egrep,
           # fgrep, find, grep, ls, mv and sed never ran in CI. Sizes are the
           # same full-corpus run as the job header: each of these four stays

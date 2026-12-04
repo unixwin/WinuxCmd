@@ -166,6 +166,20 @@ fn type_size(t: OdType) -> usize {
     }
 }
 
+fn gcd(a: usize, b: usize) -> usize {
+    let (mut a, mut b) = (a, b);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// Least common multiple (od.c `get_lcm`); the checked multiply keeps the
+/// fold total even for hypothetical large sizes.
+fn lcm(a: usize, b: usize) -> usize {
+    a.checked_mul(b / gcd(a, b)).unwrap_or(usize::MAX)
+}
+
 /// Parse a -t TYPE string (possibly comma-separated, 'z' ascii suffix).
 fn parse_type_spec(spec: &str, ctx: &Ctx) -> Result<(Vec<(OdType, bool)>, bool), String> {
     let mut types = Vec::new();
@@ -363,6 +377,7 @@ fn parse_bytes_arg(text: &str) -> Option<u64> {
 
 /// The od -a named characters, 3 letters each.
 fn named_char(b: u8) -> String {
+    let b = b & 0x7f;
     const NAMES: [&str; 32] = [
         "nul", "soh", "stx", "etx", "eot", "enq", "ack", "bel", "bs", "ht", "nl", "vt", "ff", "cr",
         "so", "si", "dle", "dc1", "dc2", "dc3", "dc4", "nak", "syn", "etb", "can", "em", "sub",
@@ -1239,7 +1254,8 @@ pub fn od_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
         },
     };
-    let width = match p.value_of("width") {
+    let width_specified = p.value_of("width").is_some();
+    let mut width = match p.value_of("width") {
         None => 16,
         Some("") => 32,
         Some(v) => match parse_bytes_arg(v) {
@@ -1523,6 +1539,27 @@ pub fn od_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Some(n) => &window[..n.min(window.len() as u64) as usize],
         None => window,
     };
+
+    // GNU od.c main(): a specified width must be a multiple of the LCM of
+    // the format sizes; otherwise warn and use the LCM itself as the width.
+    // Bare -w was normalized to --width=32 above, which every LCM here
+    // divides, so it never warns (od.c:1758 has the same shape). width == 0
+    // cannot reach here: the parse above already rejected it.
+    let width_lcm = types.iter().map(|&(t, _)| type_size(t)).fold(1usize, lcm);
+    if width_specified && width % width_lcm != 0 {
+        let _ = writeln!(
+            io.stderr,
+            "od: {}",
+            tr!(
+                ctx,
+                "command.od.error.invalid_width_fallback",
+                "warning: invalid width {width}; using {fallback} instead",
+                width = width,
+                fallback = width_lcm
+            )
+        );
+        width = width_lcm;
+    }
 
     let cfg = OdConfig {
         types,
@@ -1874,5 +1911,60 @@ mod tests {
         // od.c dump(): current_offset starts at n_bytes_to_skip
         assert_eq!(run(&["-j2", "-c"], "abcd").1, "0000002   c   d\n0000004\n");
         assert_eq!(run(&["-N2", "-c"], "abcd").1, "0000000   a   b\n0000002\n");
+    }
+
+    #[test]
+    fn named_char_ignores_high_order_bit() {
+        assert_eq!(
+            run_bytes(&["-An", "-a"], b"\x80\xa0\xc1\xff").1,
+            " nul  sp   A del\n"
+        );
+        assert_eq!(run_bytes(&["-An", "-ta"], b"\x89\x8a").1, "  ht  nl\n");
+    }
+
+    #[test]
+    fn invalid_width_warns_and_falls_back_to_lcm() {
+        // GNU od.c main(): a specified width that is not a multiple of the
+        // format-size LCM warns and falls back to the LCM itself; rc stays 0.
+        let input: Vec<u8> = (0..32).collect();
+        let (r, out, err) = run_bytes(&["-A", "d", "-w5"], &input);
+        assert_eq!(r, 0);
+        assert_eq!(err, "od: warning: invalid width 5; using 2 instead\n");
+        // effective width 2 -> the second data line starts at offset 2
+        assert!(out.lines().nth(1).unwrap().starts_with("0000002"));
+    }
+
+    #[test]
+    fn invalid_width_seven_same_lcm() {
+        let input: Vec<u8> = (0..32).collect();
+        let (r, _out, err) = run_bytes(&["-A", "d", "-w7"], &input);
+        assert_eq!(r, 0);
+        assert_eq!(err, "od: warning: invalid width 7; using 2 instead\n");
+    }
+
+    #[test]
+    fn invalid_width_fallback_can_exceed_request() {
+        // the fallback is the LCM itself, not the largest valid width not
+        // exceeding the request: -t d8 -w5 warns and uses 8
+        let input: Vec<u8> = (0..32).collect();
+        let (r, _out, err) = run_bytes(&["-A", "d", "-w5", "-td8"], &input);
+        assert_eq!(r, 0);
+        assert_eq!(err, "od: warning: invalid width 5; using 8 instead\n");
+    }
+
+    #[test]
+    fn valid_widths_do_not_warn() {
+        // control faces: widths that are multiples of the format LCM stay
+        // silent (lcm(x1)=1, lcm(o2)=2, lcm(x2)=2)
+        let input: Vec<u8> = (0..32).collect();
+        for args in [
+            vec!["-A", "d", "-w5", "-tx1"],
+            vec!["-A", "d", "-w6"],
+            vec!["-A", "d", "-w4", "-tx2"],
+        ] {
+            let (r, _out, err) = run_bytes(&args, &input);
+            assert_eq!(r, 0);
+            assert_eq!(err, "", "args {args:?} must not warn");
+        }
     }
 }
