@@ -331,7 +331,7 @@ fn check_name(name: &str, check_basic: bool, check_extra: bool, ctx: &Ctx) -> Op
         match probe {
             ProbeOutcome::Exists => file_exists = true,
             ProbeOutcome::Error(text) => {
-                return Some(format!("pathchk: '{name}': {text}"));
+                return Some(format!("pathchk: {}: {text}", crate::fsutil::quotef(name)));
             }
             ProbeOutcome::NotThere if name.is_empty() => {
                 return Some(format!("pathchk: '{name}': No such file or directory"));
