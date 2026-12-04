@@ -123,3 +123,42 @@ class Pipeline {
   std::optional<std::wstring> exe_dir_;       ///< Optional executable directory
   std::map<std::wstring, std::wstring> env_;  ///< Environment variables
 };
+
+/**
+ * @brief RAII guard serializing access to the machine-global user PATH.
+ *
+ * CTest runs each TEST() as its own process, and the user PATH
+ * (HKCU\Environment\Path) is shared by all of them. Since #2013, wpm
+ * install/expose/restore write that value through the ensure, so any
+ * test asserting the exact value (the wpm_user_path pins) needs its
+ * whole set -> command -> read window to be exclusive against every
+ * other PATH writer.
+ *
+ * A named Windows mutex is the implementable form of CTest
+ * RESOURCE_LOCK here: gtest_discover_tests creates the tests at build
+ * time, so set_tests_properties cannot target them at configure time,
+ * and the lock has to cover writers the pins never see (every
+ * pre-existing install/expose test). The mutex is session-local and
+ * recursive for the owning thread, so a test that already holds it
+ * (through UserPathFixture) can still run a PATH-writing pipeline;
+ * a killed holder leaves the mutex abandoned, which the next waiter
+ * still acquires. If creation fails the guard is a no-op.
+ *
+ * Held by: UserPathFixture, for a pin's whole body; Pipeline::run(),
+ * for a PATH-writing wpm invocation (install/expose/restore, and
+ * links rebuild --path; --dry-run and --no-path write nothing and
+ * take no lock). The wpm binary itself never takes it: the child
+ * runs in another process, so a pin holding it while its own install
+ * tried to take it would deadlock.
+ */
+class UserPathLock {
+ public:
+  UserPathLock();
+  ~UserPathLock();
+  UserPathLock(const UserPathLock &) = delete;
+  UserPathLock &operator=(const UserPathLock &) = delete;
+
+ private:
+  void *handle_ = nullptr;  ///< HANDLE to the named mutex (void* keeps
+                            ///< this header free of <windows.h>)
+};
