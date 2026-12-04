@@ -37,11 +37,11 @@
 //!   stderr to stdout" / "ignoring input and redirecting stderr to
 //!   stdout" — GNU's exact inner wording, program prefix `nohup: `.
 //!
-//! Console facts arrive injected through [`StdioMeta`] — the CLI driver
-//! composes them from the process handles (GetConsoleMode), the ABI /
-//! library default [`nohup_cmd`] sees [`StdioMeta::pipe`], honestly all
-//! non-tty (the wiring contract from #1487 / the tty_with_meta lane).
-//! The library never probes process stdio itself.
+//! Console facts arrive injected through [`StdioMeta`], the host's answer
+//! through `ctx.host` — the CLI driver composes them from its process
+//! handles (GetConsoleMode); the default host (the C shell's) answers
+//! [`StdioMeta::pipe`], honestly all non-tty (the wiring contract from
+//! #1487). The library never probes process stdio itself.
 //!
 //! Documented boundary vs GNU: `isatty` cannot distinguish a CLOSED fd
 //! from a redirected one, so GNU's `stdout_is_closed` open-for-stderr
@@ -110,14 +110,17 @@ fn io_reason(e: &std::io::Error) -> &'static str {
         .unwrap_or("Invalid argument")
 }
 
-/// The registry/ABI entry: with no terminal facts injected, all three
-/// faces stay off — the captured ABI streams are pipes, so GNU takes the
-/// same no-redirect path (honest metadata, matching tty_cmd).
+/// The registry entry: the terminal faces follow the host's fd classes
+/// (`ctx.host`). Under the default host all three faces stay off — the
+/// captured ABI streams are pipes, so GNU takes the same no-redirect path
+/// (honest metadata, matching tty_cmd).
 pub fn nohup_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    nohup_with_meta(args, io, ctx, &StdioMeta::pipe())
+    nohup_with_meta(args, io, ctx, &ctx.host.stdio())
 }
 
-pub fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) -> CmdResult {
+/// `nohup_cmd` with the fd classes explicit (unit tests pin each terminal
+/// face here without building a host).
+fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) -> CmdResult {
     // GNU nohup.c compiles getopt with optstring "+" — NO permutation: only
     // LEADING options are parsed, and the first operand ends option
     // processing (probed: `nohup true --bogus` runs true rc 0, while

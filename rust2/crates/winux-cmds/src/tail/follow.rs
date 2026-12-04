@@ -86,9 +86,10 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
-use super::sys::{self, StdinKind};
+use super::sys;
 use super::{epipe_like, write_failure};
 use crate::fsutil::{gnu_open_reason, quotef, reason};
+use winux_core::StdinKind;
 use winux_core::{CmdResult, Ctx, Io};
 
 const ENOENT: &str = "No such file or directory";

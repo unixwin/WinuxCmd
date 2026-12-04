@@ -95,15 +95,12 @@ use crate::modemap;
 
 use opts::{q, Backup, Interactive, Options, UsageError};
 
-/// `mv` entry point. The driver's stdin is never a terminal, so the
-/// library face composes with `StdioMeta::pipe()` (the test_cmd.rs
-/// precedent); `mv_with_meta` is the seam the wired dispatcher uses.
+/// `mv` entry point. GNU's write-protect prompt (copy.c overwrite_ok
+/// under the default interactive mode) needs `isatty(STDIN_FILENO)`: the
+/// host's fd-0 class through `ctx.host` (the CLI driver's process handle;
+/// the default host's captured stdin is never a terminal).
 pub fn mv_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    run(args, io, ctx, &StdioMeta::pipe())
-}
-
-pub fn mv_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) -> CmdResult {
-    run(args, io, ctx, stdio)
+    run(args, io, ctx, &ctx.host.stdio())
 }
 
 /// Win32/GNU errno classes the move ladder distinguishes. `reason` is
