@@ -124,15 +124,305 @@ fn utf8_prev_char_start(text: &[u8], pos: usize) -> usize {
     }
 }
 
+/// Base of the stand-in characters for ill-formed bytes: byte `b >= 0x80`
+/// that is not part of a well-formed UTF-8 sequence is the character
+/// `U+10FF00 + b` (the private-use tail of plane 16). It must not be
+/// `U+0080..=U+00FF`: a lone byte E9 is not `é`.
+const RAW_BYTE_BASE: u32 = 0x10_FF00;
+
+/// The stand-in character of a byte that is not well-formed UTF-8.
+fn raw_byte_char(b: u8) -> char {
+    if b < 0x80 {
+        return b as char;
+    }
+    char::from_u32(RAW_BYTE_BASE + u32::from(b)).expect("plane-16 scalar")
+}
+
+/// The byte a raw-byte stand-in character stands for, if `c` is one.
+pub fn raw_byte_of(c: char) -> Option<u8> {
+    let v = (c as u32).checked_sub(RAW_BYTE_BASE)?;
+    u8::try_from(v).ok().filter(|b| *b >= 0x80)
+}
+
+/// The first byte of the text a character decodes from.
+pub fn first_byte(c: char) -> u8 {
+    raw_byte_of(c).unwrap_or_else(|| c.encode_utf8(&mut [0u8; 4]).as_bytes()[0])
+}
+
+/// Decode the character at `pos`: the scalar of the well-formed UTF-8
+/// sequence starting there, the ASCII byte itself, or — for an ill-formed
+/// byte (bad lead, bad continuation, overlong/surrogate form) — the
+/// raw-byte stand-in character, width 1. This is THE decode
+/// rule of the engine (WinuxCmd #1907/#1910): pattern parsing and every
+/// matcher decode through here, so a character is one atom on both sides
+/// and an ill-formed byte stays one unit, mirroring `utf8_char_width_at`.
+pub fn decode_char_at(text: &[u8], pos: usize) -> (char, usize) {
+    if pos >= text.len() {
+        return ('\0', 0);
+    }
+    let w = utf8_char_width_at(text, pos);
+    if w > 1 {
+        if let Ok(s) = std::str::from_utf8(&text[pos..pos + w]) {
+            if let Some(c) = s.chars().next() {
+                return (c, w);
+            }
+        }
+    }
+    (raw_byte_char(text[pos]), 1)
+}
+
+/// The engine's case fold (WinuxCmd #1909): the canonical Unicode simple
+/// case fold of one character — uppercase first, then lowercase, each
+/// step kept only when it maps to exactly one character. Routing through
+/// uppercase is what puts the Greek final sigma in the sigma class
+/// (`ς -> Σ -> σ`), and the single-character rule keeps characters whose
+/// full fold expands (`İ`) unfolded, like glibc's simple towupper/towlower
+/// tables. ASCII folds exactly like `to_ascii_lowercase`.
+pub fn fold_char(c: char) -> char {
+    fn single(mut it: impl Iterator<Item = char>) -> Option<char> {
+        let first = it.next()?;
+        if it.next().is_some() {
+            None
+        } else {
+            Some(first)
+        }
+    }
+    let up = single(c.to_uppercase()).unwrap_or(c);
+    single(up.to_lowercase()).unwrap_or(up)
+}
+
+/// Characters that share a [`fold_char`] result without being its
+/// uppercase or lowercase form (final sigma, micro sign, Kelvin sign,
+/// titlecase digraphs, ...), each with that result. Completeness is pinned
+/// against all of Unicode by `fold_variants_is_the_exact_fold_class`.
+#[rustfmt::skip]
+const FOLD_STRAGGLERS: &[(char, char)] = &[
+    ('\u{B5}', '\u{3BC}'), ('\u{131}', 'i'), ('\u{17F}', 's'), ('\u{1C5}', '\u{1C6}'),
+    ('\u{1C8}', '\u{1C9}'), ('\u{1CB}', '\u{1CC}'), ('\u{1F2}', '\u{1F3}'), ('\u{345}', '\u{3B9}'),
+    ('\u{3C2}', '\u{3C3}'), ('\u{3D0}', '\u{3B2}'), ('\u{3D1}', '\u{3B8}'), ('\u{3D5}', '\u{3C6}'),
+    ('\u{3D6}', '\u{3C0}'), ('\u{3F0}', '\u{3BA}'), ('\u{3F1}', '\u{3C1}'), ('\u{3F4}', '\u{3B8}'),
+    ('\u{3F5}', '\u{3B5}'), ('\u{1C80}', '\u{432}'), ('\u{1C81}', '\u{434}'), ('\u{1C82}', '\u{43E}'),
+    ('\u{1C83}', '\u{441}'), ('\u{1C84}', '\u{442}'), ('\u{1C85}', '\u{442}'), ('\u{1C86}', '\u{44A}'),
+    ('\u{1C87}', '\u{463}'), ('\u{1C88}', '\u{A64B}'), ('\u{1E9B}', '\u{1E61}'), ('\u{1E9E}', '\u{DF}'),
+    ('\u{1F88}', '\u{1F80}'), ('\u{1F89}', '\u{1F81}'), ('\u{1F8A}', '\u{1F82}'), ('\u{1F8B}', '\u{1F83}'),
+    ('\u{1F8C}', '\u{1F84}'), ('\u{1F8D}', '\u{1F85}'), ('\u{1F8E}', '\u{1F86}'), ('\u{1F8F}', '\u{1F87}'),
+    ('\u{1F98}', '\u{1F90}'), ('\u{1F99}', '\u{1F91}'), ('\u{1F9A}', '\u{1F92}'), ('\u{1F9B}', '\u{1F93}'),
+    ('\u{1F9C}', '\u{1F94}'), ('\u{1F9D}', '\u{1F95}'), ('\u{1F9E}', '\u{1F96}'), ('\u{1F9F}', '\u{1F97}'),
+    ('\u{1FA8}', '\u{1FA0}'), ('\u{1FA9}', '\u{1FA1}'), ('\u{1FAA}', '\u{1FA2}'), ('\u{1FAB}', '\u{1FA3}'),
+    ('\u{1FAC}', '\u{1FA4}'), ('\u{1FAD}', '\u{1FA5}'), ('\u{1FAE}', '\u{1FA6}'), ('\u{1FAF}', '\u{1FA7}'),
+    ('\u{1FBC}', '\u{1FB3}'), ('\u{1FBE}', '\u{3B9}'), ('\u{1FCC}', '\u{1FC3}'), ('\u{1FFC}', '\u{1FF3}'),
+    ('\u{2126}', '\u{3C9}'), ('\u{212A}', 'k'), ('\u{212B}', '\u{E5}'),
+];
+
+/// The non-ASCII characters whose fold is ASCII: dotless i, long s and the
+/// Kelvin sign.
+pub(crate) const ASCII_FOLD_OUTSIDERS: [char; 3] = ['\u{131}', '\u{17F}', '\u{212A}'];
+
+/// Exactly the characters whose fold equals `fold_char(c)`. The byte-level
+/// engines (line DFA, pre-filters, literal sets) enumerate this class, so
+/// it must be neither short (a missed match) nor wide (`ß` upper-cases to
+/// "SS", which must not make `-i ß` match `S`).
+pub fn fold_variants(c: char) -> Vec<char> {
+    let f = fold_char(c);
+    let mut out = vec![c];
+    let partners = std::iter::once(f)
+        .chain(f.to_uppercase())
+        .chain(f.to_lowercase())
+        .chain(
+            FOLD_STRAGGLERS
+                .iter()
+                .filter(|(_, to)| *to == f)
+                .map(|(from, _)| *from),
+        );
+    for x in partners {
+        if fold_char(x) == f && !out.contains(&x) {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// Is every character that folds with `c` (itself included) ASCII?
+pub(crate) fn fold_stays_ascii(c: char) -> bool {
+    c.is_ascii() && fold_variants(c).iter().all(char::is_ascii)
+}
+
+/// [`decode_char_at`] under the compile locale: in a single-byte locale
+/// every byte is one character (ASCII itself, else its raw-byte stand-in,
+/// which keeps byte order for ranges).
+pub fn decode_unit(single_byte: bool, text: &[u8], pos: usize) -> (char, usize) {
+    match text.get(pos) {
+        Some(&b) if single_byte => (raw_byte_char(b), 1),
+        _ => decode_char_at(text, pos),
+    }
+}
+
+/// Bytes `.` consumes at `pos`.
+pub(crate) fn unit_width(single_byte: bool, text: &[u8], pos: usize) -> usize {
+    if single_byte {
+        usize::from(pos < text.len())
+    } else {
+        utf8_char_width_at(text, pos)
+    }
+}
+
+/// The character set of a bracket expression's atoms as sorted, disjoint
+/// codepoint intervals (before negation and before the `-i` closure):
+/// literal/range atoms contribute directly (literals are stored case-folded
+/// under `ignore_case`), POSIX atoms contribute their C-locale ASCII set
+/// with the same -i cross-fold `class_matches` applies. Shared by the
+/// auxiliary engines so the sets cannot drift.
+pub(crate) fn class_char_intervals(ignore_case: bool, atoms: &[ClassAtom]) -> Vec<(u32, u32)> {
+    let mut iv: Vec<(u32, u32)> = Vec::new();
+    for atom in atoms {
+        match atom {
+            ClassAtom::Literal(c) => iv.push((*c as u32, *c as u32)),
+            ClassAtom::Range(lo, hi) => iv.push((*lo as u32, *hi as u32)),
+            ClassAtom::Posix(class) => {
+                for b in 0..=0x7Fu32 {
+                    let c = char::from_u32(b).expect("ASCII");
+                    if posix_matches(ignore_case, *class, c) {
+                        iv.push((b, b));
+                    }
+                }
+            }
+        }
+    }
+    iv.sort_unstable();
+    let mut out: Vec<(u32, u32)> = Vec::with_capacity(iv.len());
+    for (lo, hi) in iv {
+        match out.last_mut() {
+            Some((_, phi)) if lo <= phi.saturating_add(1) => {
+                if hi > *phi {
+                    *phi = hi;
+                }
+            }
+            _ => out.push((lo, hi)),
+        }
+    }
+    out
+}
+
+/// The effective character set of a bracket expression under the compile
+/// flags: `class_char_intervals` closed under the fold preimage (a
+/// character matches iff its fold lands in the stored set) and, for a
+/// negated class, complemented over the Unicode scalar range. `None`
+/// when the fold closure would need an unbounded enumeration (huge
+/// stored ranges under -i): the caller must decline to the interpreter
+/// (exact engines) or over-approximate (necessary-condition filters).
+pub(crate) fn class_effective_intervals(
+    ignore_case: bool,
+    negated: bool,
+    atoms: &[ClassAtom],
+) -> Option<Vec<(u32, u32)>> {
+    let mut set = class_char_intervals(ignore_case, atoms);
+    if ignore_case {
+        // Case closure: variants of stored characters that the interpreter
+        // accepts. Enumerating the stored set is bounded by its size; past
+        // the cap the caller declines/over-approximates.
+        let total: u64 = set.iter().map(|(lo, hi)| u64::from(hi - lo + 1)).sum();
+        if total > 200_000 {
+            return None;
+        }
+        let contains = |set: &[(u32, u32)], v: u32| set.iter().any(|(lo, hi)| v >= *lo && v <= *hi);
+        let mut extra: Vec<(u32, u32)> = Vec::new();
+        for (lo, hi) in &set {
+            let mut v = *lo;
+            loop {
+                // a range may span the surrogate gap
+                if let Some(c) = char::from_u32(v) {
+                    for w in fold_variants(c) {
+                        if !contains(&set, w as u32) && class_matches(true, false, false, atoms, w)
+                        {
+                            extra.push((w as u32, w as u32));
+                        }
+                    }
+                }
+                if v == *hi {
+                    break;
+                }
+                v += 1;
+            }
+        }
+        if !extra.is_empty() {
+            set.extend(extra);
+            set = merge_intervals(set);
+        }
+    }
+    if negated {
+        let mut out: Vec<(u32, u32)> = Vec::new();
+        let mut next = 0u32;
+        for (lo, hi) in &set {
+            if *lo > next {
+                push_scalar_range(&mut out, next, lo - 1);
+            }
+            next = next.max(hi + 1);
+        }
+        if next <= 0x10FFFF {
+            push_scalar_range(&mut out, next, 0x10FFFF);
+        }
+        set = out;
+    }
+    Some(set)
+}
+
+fn merge_intervals(mut iv: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    iv.sort_unstable();
+    let mut out: Vec<(u32, u32)> = Vec::with_capacity(iv.len());
+    for (lo, hi) in iv {
+        match out.last_mut() {
+            Some((_, phi)) if lo <= phi.saturating_add(1) => {
+                if hi > *phi {
+                    *phi = hi;
+                }
+            }
+            _ => out.push((lo, hi)),
+        }
+    }
+    out
+}
+
+/// Append `lo..=hi` skipping the surrogate gap (not scalar values).
+fn push_scalar_range(out: &mut Vec<(u32, u32)>, lo: u32, hi: u32) {
+    if lo > hi {
+        return;
+    }
+    if lo < 0xD800 {
+        out.push((lo, hi.min(0xD7FF)));
+    }
+    if hi > 0xDFFF {
+        out.push((lo.max(0xE000), hi));
+    }
+}
+
+/// POSIX-class membership of one character: C-locale ASCII table, plus
+/// the -i cross-fold between the case classes (GNU grep -i [[:upper:]]
+/// matches lowercase and vice versa). Non-ASCII characters are in no
+/// C-locale class.
+fn posix_matches(ignore_case: bool, class: PosixClass, c: char) -> bool {
+    let mut hit = c.is_ascii() && class.matches(c as u8);
+    if !hit && ignore_case {
+        hit = match class {
+            PosixClass::Lower => c.is_ascii_uppercase(),
+            PosixClass::Upper => c.is_ascii_lowercase(),
+            _ => false,
+        };
+    }
+    hit
+}
+
 fn is_word_char(b: u8) -> bool {
     (b as char).is_ascii_alphanumeric() || b == b'_'
 }
 
 /// Word character at a boundary: multi-byte codepoints count as word
 /// characters (regex.cppm:109-118).
-pub(crate) fn is_word_cp_at(text: &[u8], pos: usize) -> bool {
+pub(crate) fn is_word_cp_at(single_byte: bool, text: &[u8], pos: usize) -> bool {
     if pos >= text.len() {
         return false;
+    }
+    if single_byte {
+        return is_word_char(text[pos]);
     }
     let mut start = pos;
     if utf8_continuation(text[pos]) {
@@ -146,51 +436,63 @@ pub(crate) fn is_word_cp_at(text: &[u8], pos: usize) -> bool {
     }
 }
 
-pub(crate) fn is_word_cp_before(text: &[u8], pos: usize) -> bool {
+pub(crate) fn is_word_cp_before(single_byte: bool, text: &[u8], pos: usize) -> bool {
     if pos == 0 {
         return false;
     }
-    is_word_cp_at(text, utf8_prev_char_start(text, pos))
+    if single_byte {
+        return is_word_char(text[pos - 1]);
+    }
+    is_word_cp_at(false, text, utf8_prev_char_start(text, pos))
 }
 
-fn fold_ascii(b: u8) -> u8 {
-    b.to_ascii_lowercase()
-}
-
-/// The engine's literal comparison rule (`chars_equal`): folds ASCII under
-/// ignore_case. Free function so the fast-path analysis in `fastpath.rs`
-/// reuses the single copy of the rule.
-pub(crate) fn chars_equal(ignore_case: bool, lhs: u8, rhs: u8) -> bool {
+/// The engine's literal comparison rule (`chars_equal`): Unicode case
+/// fold under ignore_case ([`fold_char`]). Free function so the fast-path
+/// analysis in `fastpath.rs` reuses the single copy of the rule.
+pub(crate) fn chars_equal(ignore_case: bool, lhs: char, rhs: char) -> bool {
     if !ignore_case {
         lhs == rhs
     } else {
-        fold_ascii(lhs) == fold_ascii(rhs)
+        fold_char(lhs) == fold_char(rhs)
     }
 }
 
-/// The engine's bracket-expression rule (`class_matches`): folds the byte
-/// under ignore_case, tests atoms in order, negates at the end. POSIX
-/// classes test the ORIGINAL byte and only the case classes cross-fold
-/// under -i (GNU grep -i [[:upper:]] matches lowercase and vice versa).
-/// Free function so the fast-path analysis reuses the single copy.
-pub(crate) fn class_matches(ignore_case: bool, negated: bool, atoms: &[ClassAtom], b: u8) -> bool {
-    let folded = if ignore_case { fold_ascii(b) } else { b };
+/// The engine's bracket-expression rule (`class_matches`): tests atoms in
+/// order, negates at the end. Under ignore_case a literal compares folds
+/// and a range accepts a character when any of its case variants is inside
+/// (folding the endpoints would turn `[a-ſ]` into `[a-s]`).
+/// POSIX classes test the ORIGINAL character and only the case classes
+/// cross-fold under -i (GNU grep -i [[:upper:]] matches lowercase and
+/// vice versa). Free function so the fast-path analysis reuses the
+/// single copy.
+pub(crate) fn class_matches(
+    ignore_case: bool,
+    single_byte: bool,
+    negated: bool,
+    atoms: &[ClassAtom],
+    c: char,
+) -> bool {
+    let folded = if ignore_case { fold_char(c) } else { c };
     let mut matched = false;
     for atom in atoms {
         matched = match atom {
-            ClassAtom::Literal(c) => folded == *c,
-            ClassAtom::Range(lo, hi) => folded >= *lo && folded <= *hi,
-            ClassAtom::Posix(class) => {
-                let mut hit = class.matches(b);
-                if !hit && ignore_case {
-                    hit = match class {
-                        PosixClass::Lower => (b as char).is_ascii_uppercase(),
-                        PosixClass::Upper => (b as char).is_ascii_lowercase(),
-                        _ => false,
-                    };
-                }
-                hit
+            ClassAtom::Literal(l) => folded == *l,
+            ClassAtom::Range(lo, hi) => {
+                let inside = |x: char| x >= *lo && x <= *hi;
+                // ASCII non-letters have no case variants
+                inside(c)
+                    || (ignore_case
+                        && !(c.is_ascii() && !c.is_ascii_alphabetic())
+                        // the ASCII other case first: no allocation
+                        && ((c.is_ascii()
+                            && (inside(c.to_ascii_lowercase())
+                                || inside(c.to_ascii_uppercase())))
+                            || fold_variants(c)
+                                .into_iter()
+                                // a byte only ever partners with ASCII
+                                .any(|v| (!single_byte || v.is_ascii()) && inside(v))))
             }
+            ClassAtom::Posix(class) => posix_matches(ignore_case, *class, c),
         };
         if matched {
             break;
@@ -212,8 +514,13 @@ fn work_limit() -> Error {
 }
 
 /// Scan positions from `start`, skipping UTF-8 continuation bytes after each
-/// attempted position (the C++ legacy traversal's advance rule).
-fn scan_positions(text: &[u8], start: usize) -> impl Iterator<Item = usize> + '_ {
+/// attempted position (the C++ legacy traversal's advance rule); every
+/// position in a single-byte locale.
+fn scan_positions(
+    single_byte: bool,
+    text: &[u8],
+    start: usize,
+) -> impl Iterator<Item = usize> + '_ {
     let mut cursor = start;
     std::iter::from_fn(move || {
         if cursor > text.len() {
@@ -221,7 +528,7 @@ fn scan_positions(text: &[u8], start: usize) -> impl Iterator<Item = usize> + '_
         }
         let current = cursor;
         cursor += 1;
-        while cursor < text.len() && utf8_continuation(text[cursor]) {
+        while !single_byte && cursor < text.len() && utf8_continuation(text[cursor]) {
             cursor += 1;
         }
         Some(current)
@@ -377,7 +684,7 @@ impl Regex {
             // runs only where the first consumed byte may satisfy the
             // pattern (regex.cppm first branch). scan_positions keeps the
             // legacy advance rule; only the (futile) attempts are skipped.
-            for cursor in scan_positions(text, start) {
+            for cursor in scan_positions(self.single_byte, text, start) {
                 if cursor < text.len() && !self.fast.first[text[cursor] as usize] {
                     continue;
                 }
@@ -392,7 +699,7 @@ impl Regex {
             return Ok(None);
         }
 
-        for cursor in scan_positions(text, start) {
+        for cursor in scan_positions(self.single_byte, text, start) {
             let states = self.match_node(&self.root, text, self.initial_state(cursor), &mut budget);
             if budget.exceeded {
                 return Err(work_limit());
@@ -574,16 +881,21 @@ impl Regex {
         }
         match node {
             Node::Empty => vec![state],
-            Node::Literal(b) => {
-                if state.pos < text.len() && chars_equal(self.ignore_case, text[state.pos], *b) {
-                    vec![advance(state, 1)]
+            Node::Literal(l) => {
+                if state.pos < text.len() {
+                    let (c, w) = decode_unit(self.single_byte, text, state.pos);
+                    if chars_equal(self.ignore_case, c, *l) {
+                        vec![advance(state, w)]
+                    } else {
+                        Vec::new()
+                    }
                 } else {
                     Vec::new()
                 }
             }
             Node::Dot => {
                 if state.pos < text.len() {
-                    let w = utf8_char_width_at(text, state.pos);
+                    let w = unit_width(self.single_byte, text, state.pos);
                     vec![advance(state, w)]
                 } else {
                     Vec::new()
@@ -604,28 +916,36 @@ impl Regex {
                 }
             }
             Node::WordStart => {
-                if !is_word_cp_at(text, state.pos) || is_word_cp_before(text, state.pos) {
+                if !is_word_cp_at(self.single_byte, text, state.pos)
+                    || is_word_cp_before(self.single_byte, text, state.pos)
+                {
                     Vec::new()
                 } else {
                     vec![state]
                 }
             }
             Node::WordEnd => {
-                if !is_word_cp_before(text, state.pos) || is_word_cp_at(text, state.pos) {
+                if !is_word_cp_before(self.single_byte, text, state.pos)
+                    || is_word_cp_at(self.single_byte, text, state.pos)
+                {
                     Vec::new()
                 } else {
                     vec![state]
                 }
             }
             Node::WordBoundary => {
-                if is_word_cp_before(text, state.pos) != is_word_cp_at(text, state.pos) {
+                if is_word_cp_before(self.single_byte, text, state.pos)
+                    != is_word_cp_at(self.single_byte, text, state.pos)
+                {
                     vec![state]
                 } else {
                     Vec::new()
                 }
             }
             Node::NotWordBoundary => {
-                if is_word_cp_before(text, state.pos) == is_word_cp_at(text, state.pos) {
+                if is_word_cp_before(self.single_byte, text, state.pos)
+                    == is_word_cp_at(self.single_byte, text, state.pos)
+                {
                     vec![state]
                 } else {
                     Vec::new()
@@ -666,17 +986,20 @@ impl Regex {
                 if state.pos >= text.len() || (*exclude_newline && text[state.pos] == b'\n') {
                     return Vec::new();
                 }
-                let w = utf8_char_width_at(text, state.pos);
+                let w = unit_width(self.single_byte, text, state.pos);
                 if *reject_invalid_utf8 && w == 1 && text[state.pos] >= 0x80 {
                     return Vec::new();
                 }
                 vec![advance(state, w)]
             }
             Node::CharClass { negated, atoms } => {
-                if state.pos < text.len()
-                    && class_matches(self.ignore_case, *negated, atoms, text[state.pos])
-                {
-                    vec![advance(state, 1)]
+                if state.pos < text.len() {
+                    let (c, w) = decode_unit(self.single_byte, text, state.pos);
+                    if class_matches(self.ignore_case, self.single_byte, *negated, atoms, c) {
+                        vec![advance(state, w)]
+                    } else {
+                        Vec::new()
+                    }
                 } else {
                     Vec::new()
                 }
@@ -743,21 +1066,26 @@ impl Regex {
         if !capture.matched {
             return Vec::new();
         }
-        let len = capture.end - capture.begin;
-        if state.pos + len > text.len() {
-            return Vec::new();
-        }
-        for i in 0..len {
-            if !chars_equal(
-                self.ignore_case,
-                text[state.pos + i],
-                text[capture.begin + i],
-            ) {
+        // Character-wise comparison (the capture and the text at the
+        // cursor must decode to the same characters with the same
+        // widths, so the consumed byte counts agree exactly).
+        let span = &text[capture.begin..capture.end];
+        let mut i = 0usize;
+        let mut p = state.pos;
+        while i < span.len() {
+            if p >= text.len() {
                 return Vec::new();
             }
+            let (a, wa) = decode_unit(self.single_byte, span, i);
+            let (b, wb) = decode_unit(self.single_byte, text, p);
+            if wa != wb || !chars_equal(self.ignore_case, a, b) {
+                return Vec::new();
+            }
+            i += wa;
+            p += wb;
         }
         vec![State {
-            pos: state.pos + len,
+            pos: p,
             captures: state.captures,
         }]
     }
