@@ -574,7 +574,7 @@ jobs:
             commands: "mknod mkfifo chmod chgrp chown chcon runcon"
           - runner: windows-2025
             shard: text-lines
-            commands: "head tail cut tr od paste"
+            commands: "cat head tail cut tr od paste uniq"
           - runner: windows-2025
             shard: text-fields
             commands: "expand unexpand fold fmt tac rev seq csplit ptx"
@@ -583,7 +583,7 @@ jobs:
             commands: "sort join tsort shuf factor numfmt"
           - runner: windows-2025
             shard: digest
-            commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum"
+            commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum cpio"
           - runner: windows-2025
             shard: process
             commands: "xargs timeout nice nohup sleep tee"
