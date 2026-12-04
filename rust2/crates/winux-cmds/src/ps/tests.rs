@@ -239,6 +239,20 @@ fn dash_ax_retries_as_bsd() {
 }
 
 #[test]
+fn bsd_pid_operand_accepts_following_options() {
+    // getopt permutes options around operands: a bare PID list followed by
+    // a long option must not parse the option as another PID (the C++
+    // ps_bsd_pid_operand test uses exactly this order).
+    let (rc, out, err) = run(&["2000", "--no-headers"]);
+    assert_eq!(rc, 0, "{err}");
+    assert!(out.contains("2000"), "{out}");
+    assert!(!out.contains("PID"), "{out}");
+    // A -PGRP operand still takes its digits, not the option parser.
+    let (rc, _, err) = run(&["-2000", "--no-headers"]);
+    assert_eq!(rc, 0, "{err}");
+}
+
+#[test]
 fn deselect_negates() {
     let (_, out, _) = run(&["-N", "-o", "pid="]);
     assert_eq!(

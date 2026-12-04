@@ -1113,21 +1113,32 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// parse_trailing_pids(): every remaining operand is a PID, -PGRP or +SID.
+    /// parse_trailing_pids(): a run of PID, -PGRP or +SID operands.
+    ///
+    /// procps parses options with getopt, which permutes them around
+    /// operands, so `ps 1234 --no-headers` still sees the long option.
+    /// Consume only the contiguous PID run and let `parse_all` handle the
+    /// following tokens; treating them all as PIDs failed with "process ID
+    /// list syntax error" (ps_bsd_pid_operand).
     fn parse_trailing(&mut self) -> R {
         let mut pids = Vec::new();
         let mut pgrps = Vec::new();
         let mut sids = Vec::new();
-        for data in &self.argv[self.thisarg..] {
-            if let Some(rest) = data.strip_prefix('-') {
-                pgrps.push(SelVal::Num(parse_pid(rest)?));
-            } else if let Some(rest) = data.strip_prefix('+') {
-                sids.push(SelVal::Num(parse_pid(rest)?));
-            } else {
-                pids.push(SelVal::Num(parse_pid(data)?));
+        let start = self.thisarg;
+        while self.thisarg < self.argv.len() {
+            let data = &self.argv[self.thisarg];
+            match arg_type(data) {
+                ARG_PID => pids.push(SelVal::Num(parse_pid(data)?)),
+                ARG_PGRP => pgrps.push(SelVal::Num(parse_pid(&data[1..])?)),
+                ARG_SESS => sids.push(SelVal::Num(parse_pid(&data[1..])?)),
+                _ => break,
             }
+            self.thisarg += 1;
         }
-        self.thisarg = self.argv.len() - 1;
+        if self.thisarg > start {
+            // parse_all increments once after the call.
+            self.thisarg -= 1;
+        }
         if !pids.is_empty() {
             self.st.selection.insert(
                 0,
