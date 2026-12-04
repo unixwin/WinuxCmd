@@ -641,4 +641,19 @@ mod tests {
         let (rc, _out, err) = run(&sc, &["-B", "a.txt", "b.txt"], "");
         assert_eq!(rc, 0, "err={err}");
     }
+
+    // GNU diffutils compiles -I as a basic regular expression
+    // (RE_SYNTAX_GREP): `\+` repeats, a bare `+` is a literal (#1449).
+    #[test]
+    fn ignore_matching_lines_uses_the_bre_dialect() {
+        let sc = ScratchCtx::new("sdiff_ignore_bre");
+        fs::write(sc.path("a.txt"), b"keep\nab-1\nend\n").unwrap();
+        fs::write(sc.path("b.txt"), b"keep\nab-2\nend\n").unwrap();
+
+        let (rc, _out, err) = run(&sc, &["-I", r"^ab\+", "a.txt", "b.txt"], "");
+        assert_eq!(rc, 0, "escaped plus: err={err}");
+
+        let (rc, _out, err) = run(&sc, &["-I", "^ab+", "a.txt", "b.txt"], "");
+        assert_eq!(rc, 1, "bare plus must stay literal: err={err}");
+    }
 }

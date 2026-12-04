@@ -6,8 +6,8 @@ use std::fs::{self, File};
 use std::io::Read;
 
 use winux_core::{Ctx, Io};
+use winux_regex::{Regex, Syntax};
 
-use crate::bre::Regex;
 use crate::fsutil;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -184,7 +184,7 @@ impl IgnoreMatchingPatterns {
 
     pub fn matches_line(&self, line: &str) -> bool {
         let bytes = line.as_bytes();
-        self.patterns.iter().any(|p| p.matches_anywhere(bytes))
+        self.patterns.iter().any(|p| p.find_at_bytes(bytes, 0).is_some())
     }
 }
 
@@ -193,7 +193,13 @@ pub fn compile_ignore_matching_patterns(
 ) -> Result<IgnoreMatchingPatterns, String> {
     let mut compiled = IgnoreMatchingPatterns::default();
     for text in texts {
-        match Regex::compile(text) {
+        // GNU diffutils compiles every -I argument with re_compile_pattern
+        // under RE_SYNTAX_GREP, i.e. grep's BRE: `\+`, `\?`, `\|` and
+        // `\{m,n\}` are the operators, while a bare `+`, `?`, `|` or
+        // `{m,n}` is literal.  The tac/csplit engine (`crate::bre`) instead
+        // follows the glibc quirk that makes bare `+`/`?` operators, so it
+        // is the wrong dialect here (GNU diffutils 3.10 WSL oracle, #1449).
+        match Regex::compile(Syntax::Basic, text) {
             Ok(pat) => compiled.patterns.push(pat),
             Err(_) => return Err(text.clone()),
         }
