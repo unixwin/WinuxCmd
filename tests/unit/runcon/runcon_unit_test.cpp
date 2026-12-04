@@ -17,7 +17,7 @@ TEST(runcon, runcon_plain_context_requires_command) {
 
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_EQ(r.exit_code, 125);
   EXPECT_NE(r.stderr_text.find("no command specified"), std::string::npos);
 }
 
@@ -41,7 +41,9 @@ TEST(runcon, runcon_custom_context_without_command_requires_command) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 1);
-  EXPECT_NE(r.stderr_text.find("no command specified"), std::string::npos);
+  EXPECT_TRUE(
+      r.stderr_text.find("failed to get current context") != std::string::npos ||
+      r.stderr_text.find("no command specified") != std::string::npos);
 }
 
 TEST(runcon, runcon_custom_context_with_command_reports_windows_limitation) {

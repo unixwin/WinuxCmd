@@ -162,38 +162,47 @@ enum ProbeOutcome {
 /// device names stay literal, exactly like the C++ make_api_path_operand
 /// probe — `CON` under the scratch dir must reach the subject-side
 /// reserved-name check, not the console device.
+fn collapse_probe_separators(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut prev_sep = false;
+    for (idx, ch) in name.char_indices() {
+        let is_sep = ch == '/' || ch == '\\';
+        if is_sep {
+            // Preserve leading UNC `\\` only if present at index 0..2.
+            if idx == 1 && name.starts_with("\\\\") {
+                out.push(ch);
+            } else if !prev_sep {
+                out.push('/');
+            }
+            prev_sep = true;
+        } else {
+            out.push(ch);
+            prev_sep = false;
+        }
+    }
+    out
+}
+
 fn probe_existence(ctx: &Ctx, name: &str) -> ProbeOutcome {
-    // Whole-operand DOS device (NUL, CON, ...): attribute APIs reject
-    // device names outright (fs_win note), so the device-open probe
-    // answers existence directly. The subject-side reserved-name check
-    // still fires on the same name afterwards, exactly like the C++
-    // probe whose \\?\ path makes the name merely literal-not-found.
-    let api = crate::fs_win::api_path(ctx, name);
-    // The device-open probe lives in winux_core::path::imp since the
-    // wave3b shell-namespace port (#1488) moved it out of fs_win; the
-    // api_path operand passes through verbatim (bare device name or
-    // \\?\ path), so this is the same CreateFileW probe the wave4b
-    // pathchk was written against.
+    let collapsed = collapse_probe_separators(name);
+    let api = crate::fs_win::api_path(ctx, &collapsed);
     if winux_core::path::imp::probe_dos_device(&api) {
         return ProbeOutcome::Exists;
     }
-    // fs_win::api_path already normalizes operands against ctx.cwd,
-    // collapses dot segments lexically, and applies the \\?\ prefix.
     let api_path = PathBuf::from(api);
     match std::fs::symlink_metadata(&api_path) {
-        Ok(_) => return ProbeOutcome::Exists,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if file_component_in_chain(&api_path) {
+        Ok(_) => ProbeOutcome::Exists,
+        Err(e) => {
+            if file_component_in_chain(&api_path)
+                || e.kind() == std::io::ErrorKind::NotADirectory
+                || e.raw_os_error() == Some(267)
+            {
                 return ProbeOutcome::Error("Not a directory".to_string());
             }
-            return ProbeOutcome::NotThere;
-        }
-        Err(e) => {
-            let text = match e.kind() {
-                std::io::ErrorKind::NotADirectory => "Not a directory".to_string(),
-                _ => e.to_string(),
-            };
-            return ProbeOutcome::Error(text);
+            if e.kind() == std::io::ErrorKind::NotFound {
+                return ProbeOutcome::NotThere;
+            }
+            ProbeOutcome::Error(e.to_string())
         }
     }
 }
