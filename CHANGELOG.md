@@ -6,6 +6,67 @@ repository release tags.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Multibyte characters in the shared regex (#1907, #1909, #1910, PR #1921)**: grep, sed and find treat a multibyte character as one unit — bracket expressions match whole characters (`[^：]`, `[一-龥]`), `-i` / sed `I` folds non-ASCII letters (`É`/`é`, `ς`/`Σ`), and a quantifier repeats the character instead of its last byte (`é+`). A byte that is not valid UTF-8 matches only that byte, never the Latin-1 character with the same value. Under `LC_ALL=C` and other non-UTF-8 locales, grep and sed treat every byte as one character like GNU, so `sed 's/[\x80-\xff]//g'` strips non-ASCII text and `.` matches a single byte.
+
+## [1.2.4] - 2026-12-02
+
+### Added
+
+- **wpm expose / unexpose (#1835, PR #2012)**: wpm gains the post-hoc exposure switch — `wpm expose` (re)builds an installed package's entry links in `winuxcmd\bin` and `wpm unexpose` withdraws them, so a package installed without exposure can be exposed later, and an exposed one withdrawn, without a reinstall. This is the A side of #1844, split off and landed on its own.
+- **wpm keeps `winuxcmd\bin` on the user PATH (#2013, PR #2014)**: install and expose now ensure the entry bin directory is on the user PATH by default (`--no-path` opts out; `links rebuild` joins only through its explicit `--path` flag, so the niubash installer's unconditional rebuild call can never write the PATH against a declined installer task). The write side the niubash#313 record assumed had in fact never existed; the uninstaller already swept both entries.
+
+### Fixed
+
+- **cp -n diagnostic (#1879, PR #1978)**: `cp -n` now prints GNU's "not replacing" diagnostic and returns GNU's exit status instead of silently skipping with rc 0 (I_ALWAYS_NO per pristine GNU coreutils 9.4).
+- **cp --parents drive designator (#1980, PR #1992)**: `cp --parents` with a backslash drive-absolute destination no longer leaves a bare `C:` directory in the current directory.
+- **Path layer: drive-absolute, `..` and colon operands (#1870, #1872, #1874; PRs #1875, #1873, #1876)**: `mkdir -p` anchors drive-absolute operands at the drive root instead of resolving them drive-relatively; `..` operand components are collapsed at the api_path boundary so the fs applets (stat/touch/fmt family) accept them; literal-colon operand components are carrier-encoded in the canon layer instead of failing.
+- **ls Unicode output and quoting (#1883, #1890; PRs #1887, #1893)**: printable Unicode is no longer shown as escape sequences when no POSIX locale is in play, and shell-escape quoting merges adjacent $'...' segments into one segment in the C locale like GNU instead of segmenting per character.
+- **realpath -m / readlink -m relative `..` (#1908, PR #1918)**: a relative `..` under `-m` ascends from the current directory again instead of never going above it.
+- **Bracket ranges in the shared regex (#1911, PR #1919)**: ranges after the first in a character class are ranges again — `[A-Za-z]` matches `b` — across grep, sed and find.
+- **od -w non-multiple width (#1943, PR #1951)**: a `-w` width that is not a multiple of the format unit size now warns and falls back to the format-size LCM like GNU instead of being silently accepted.
+
+### Changed
+
+- **cat and uniq run on the rust2 library (#1488; PRs #1882, #1877)**: both commands are wired to their Rust library ports through the bridge. The uniq wiring also fixes `+NUM` after `--` being taken as a skip-chars count instead of a file operand (PR #2009; the Rust face of #1878 — that issue stays open on its C++ face).
+
+### Full list
+
+All 12 issues closed in the window (2026-11-25 – 12-01) that are new to this release (two further in-window closures are not listed: #1869, whose fix PR #1871 is the v1.2.3 tag target and so already shipped in 1.2.3, and #1953, closed as not planned — a tracking note with no fix shipped), grouped by command/theme (mechanical classification, one group per issue; titles verbatim):
+
+#### cp (2)
+
+- #1879 [bug] cp -n: skips without GNU's "not replacing" diagnostic and returns 0
+- #1980 cp --parents with a backslash drive-absolute destination leaves a `C:` directory in the current directory
+
+#### ls (2)
+
+- #1883 ls 中文显示成了转义字符
+- #1890 [bug] ls shell-escape quoting segments $'...' per character in C locale (GNU merges one segment)
+
+#### mkdir (1)
+
+- #1870 [mkdir] -p 接盘符绝对路径：同盘 cwd 下「D:/…」按盘符相对落盘（目标不建、cwd 长树），反斜杠写法又不建父级
+
+#### od (1)
+
+- #1943 [bug] od: -w width not a multiple of the format unit size gets no GNU warning or fallback
+
+#### realpath (1)
+
+- #1908 realpath -m / readlink -m: a relative `..` never goes above the current directory
+
+#### wpm (2)
+
+- #1835 wpm 需要事后暴露/收回开关：已装包命令在 winuxcmd\bin 的补建与撤销（install -g 的正身）
+- #2013 wpm: ensure winuxcmd\bin is on the user PATH (the niubash#313 write side does not exist)
+
+#### Cross-cutting & other (3)
+
+- #1872 [bug] operands with a `..` component fail across fs applets (stat/touch/fmt family) — split from #1869
+- #1874 [bug] applets fail on literal-colon operands: canon layer does not carrier-encode operand path components
+- #1911 grep/sed/find: only the first range in a bracket is a range; `[A-Za-z]` does not match `b`
 ## [1.2.3] - 2026-11-24
 
 ### Fixed
