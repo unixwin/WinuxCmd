@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-11-30T12:26:37.077600+00:00",
+  "recorded_at": "2026-12-01T17:29:08.543790+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here.",
   "locales": {
     "zh-CN": {
@@ -44,6 +44,8 @@
         "command.rm.prompt.remove_directory",
         "command.rm.prompt.remove_typed",
         "command.rm.prompt.remove_write_protected",
+        "command.wpm.option.no-path",
+        "command.wpm.option.path",
         "legacy.019787e58ffdeabe",
         "legacy.02199664f8be17bb",
         "legacy.024353e70c17335f",
