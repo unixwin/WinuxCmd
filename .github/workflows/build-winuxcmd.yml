@@ -568,13 +568,13 @@ jobs:
             commands: "mkdir rmdir touch truncate mktemp ln unlink readlink realpath"
           - runner: windows-2025
             shard: fs-meta
-            commands: "stat df du pathchk basename dirname"
+            commands: "stat df du pathchk basename dirname ldd"
           - runner: windows-2025
             shard: fs-owner
             commands: "mknod mkfifo chmod chgrp chown chcon runcon"
           - runner: windows-2025
             shard: text-lines
-            commands: "head tail cut tr od paste"
+            commands: "cat head tail cut tr od paste uniq"
           - runner: windows-2025
             shard: text-fields
             commands: "expand unexpand fold fmt tac rev seq csplit ptx"
