@@ -320,9 +320,23 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         None
     };
 
+    // #1374: GNU tree never globs its own operands - the surrounding shell
+    // does - so under the direct-invocation contract WINUX_SHELL_GLOB=native
+    // the applet expands wildcard operands itself (crate::glob carries the
+    // shared bash/FNM_PERIOD rules, unmatched patterns stay literal).
+    let native_glob = winux_core::win32_env_get(ctx.env, "WINUX_SHELL_GLOB")
+        .map(|v| v.to_string_lossy() == "native")
+        .unwrap_or(false);
     let mut targets: Vec<String> = Vec::new();
     for pos in &p.positionals {
-        targets.push(pos.to_string_lossy().into_owned());
+        let arg = pos.to_string_lossy().into_owned();
+        if native_glob && crate::glob::contains_wildcard(&arg) {
+            if let Some(matches) = crate::glob::glob_expand_in(ctx, &arg) {
+                targets.extend(matches);
+                continue;
+            }
+        }
+        targets.push(arg);
     }
     if targets.is_empty() {
         targets.push(".".to_string());
