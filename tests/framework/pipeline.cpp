@@ -128,6 +128,56 @@ static std::wstring build_cmd(const std::wstring &exe,
   return cmd;
 }
 
+// ---------------- User PATH serialization (#2013) ----------------
+
+UserPathLock::UserPathLock() {
+  HANDLE handle = CreateMutexW(nullptr, FALSE, L"WinuxCmdTestUserPath");
+  if (handle != nullptr) {
+    // Same-thread re-acquire is counted, so a test holding the lock
+    // through its fixture can still run a PATH-writing pipeline; a
+    // killed holder leaves the mutex abandoned, which still grants
+    // ownership here (WAIT_ABANDONED_0).
+    WaitForSingleObject(handle, INFINITE);
+  }
+  handle_ = handle;
+}
+
+UserPathLock::~UserPathLock() {
+  HANDLE handle = static_cast<HANDLE>(handle_);
+  if (handle != nullptr) {
+    ReleaseMutex(handle);
+    CloseHandle(handle);
+  }
+}
+
+// Does this pipeline invoke a wpm verb that can write the user PATH
+// through the #2013 ensure? install/expose/restore (also reached via
+// install --from), and links rebuild only with the --path opt-in.
+// --dry-run plans instead of writing and --no-path declines, so neither
+// takes the lock; every other verb leaves PATH alone.
+static bool pipeline_writes_user_path(
+    const std::vector<PipelineCommand> &cmds) {
+  for (const auto &cmd : cmds) {
+    if (cmd.args.size() < 2 || cmd.args[0] != L"wpm") continue;
+    bool dry_run = false;
+    bool no_path = false;
+    bool path = false;
+    for (size_t i = 2; i < cmd.args.size(); ++i) {
+      if (cmd.args[i] == L"--dry-run") dry_run = true;
+      if (cmd.args[i] == L"--no-path") no_path = true;
+      if (cmd.args[i] == L"--path") path = true;
+    }
+    if (dry_run || no_path) continue;
+    const std::wstring &verb = cmd.args[1];
+    if (verb == L"install" || verb == L"expose" || verb == L"restore")
+      return true;
+    if (verb == L"links" && cmd.args.size() >= 3 &&
+        cmd.args[2] == L"rebuild" && path)
+      return true;
+  }
+  return false;
+}
+
 // ---------------- Pipeline Execution Implementation ----------------
 
 /**
@@ -146,6 +196,14 @@ static std::wstring build_cmd(const std::wstring &exe,
 CommandResult Pipeline::run() {
   // Validate pipeline has commands
   if (cmds_.empty()) throw std::runtime_error("Pipeline: no commands");
+
+  // Serialize PATH-writing wpm invocations against the wpm_user_path
+  // pins (whose fixtures hold the same mutex for the whole test body)
+  // and against each other: the user PATH is one machine-global value
+  // shared by every CTest worker process. Held only for this run();
+  // a pin's fixture-held lock re-acquires cleanly on this thread.
+  std::optional<UserPathLock> user_path_lock;
+  if (pipeline_writes_user_path(cmds_)) user_path_lock.emplace();
 
   // Set default executable directory if not specified
   if (!exe_dir_) {
