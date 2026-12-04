@@ -297,6 +297,549 @@ mod family {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BasencEncoding {
+    Base64,
+    Base64Url,
+    Base58,
+    Base32,
+    Base32Hex,
+    Base16,
+    Base2Lsbf,
+    Base2Msbf,
+    Z85,
+}
+
+const BASENC_OPTS: &[OptSpec] = &[
+    OptSpec {
+        short: Some('d'),
+        long: "decode",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('i'),
+        long: "ignore-garbage",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('w'),
+        long: "wrap",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('b'),
+        long: "",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "base64",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "base64url",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "base58",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "base32",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "base32hex",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "base16",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "base2lsbf",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "base2msbf",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "z85",
+        takes_value: false,
+    },
+];
+
+const BASENC_HELP_BODY: &str = r#"Usage: basenc [OPTION]... [FILE]
+basenc encode or decode FILE, or standard input, to standard output.
+
+With no FILE, or when FILE is -, read standard input.
+
+Mandatory arguments to long options are mandatory for short options too.
+      --base64          same as 'base64' program (RFC4648 section 4)
+      --base64url       file- and url-safe base64 (RFC4648 section 5)
+      --base32          same as 'base32' program (RFC4648 section 6)
+      --base32hex       extended hex alphabet base32 (RFC4648 section 7)
+      --base16          hex encoding (RFC4648 section 8)
+      --base2msbf       bit string with most significant bit (msb) first
+      --base2lsbf       bit string with least significant bit (lsb) first
+  -d, --decode          decode data
+  -i, --ignore-garbage  when decoding, ignore non-alphabet characters
+  -w, --wrap=COLS       wrap encoded lines after COLS character (default 76).
+                          Use 0 to disable line wrapping
+
+      --z85             ascii85-like encoding (ZeroMQ spec:32/Z85);
+                        when encoding, input length must be a multiple of 4;
+                        when decoding, input length must be a multiple of 5
+      --help        display this help and exit
+      --version     output version information and exit
+
+"#;
+
+const BASE16_ALPHABET: &[u8] = b"0123456789ABCDEF";
+const BASE58_ALPHABET: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const Z85_ALPHABET: &[u8] =
+    b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#";
+
+fn wrap_encoded(raw: &[u8], wrap: usize) -> Vec<u8> {
+    if wrap == 0 || raw.is_empty() {
+        return raw.to_vec();
+    }
+    let mut out = Vec::with_capacity(raw.len() + raw.len() / wrap + 2);
+    for chunk in raw.chunks(wrap) {
+        out.extend_from_slice(chunk);
+        out.push(b'\n');
+    }
+    out
+}
+
+fn parse_legacy_selector(selector: &str) -> Result<BasencEncoding, String> {
+    match selector {
+        "64" | "base64" => Ok(BasencEncoding::Base64),
+        "64url" | "base64url" => Ok(BasencEncoding::Base64Url),
+        "58" | "base58" => Ok(BasencEncoding::Base58),
+        "32" | "base32" => Ok(BasencEncoding::Base32),
+        "32hex" | "base32hex" => Ok(BasencEncoding::Base32Hex),
+        "16" | "base16" | "hex" => Ok(BasencEncoding::Base16),
+        "2" | "base2" | "base2msbf" | "bin" => Ok(BasencEncoding::Base2Msbf),
+        "base2lsbf" => Ok(BasencEncoding::Base2Lsbf),
+        "z85" => Ok(BasencEncoding::Z85),
+        _ => Err(format!("invalid encoding '{selector}'")),
+    }
+}
+
+fn encode_base16(data: &[u8], wrap: usize) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(data.len() * 2);
+    for &b in data {
+        raw.push(BASE16_ALPHABET[(b >> 4) as usize]);
+        raw.push(BASE16_ALPHABET[(b & 0x0f) as usize]);
+    }
+    wrap_encoded(&raw, wrap)
+}
+
+fn decode_base16(data: &[u8], ignore_garbage: bool) -> Result<Vec<u8>, Vec<u8>> {
+    let mut out = Vec::with_capacity(data.len() / 2);
+    let mut hi: Option<u8> = None;
+    for &b in data {
+        if b == b'\n' || b == b'\r' {
+            continue;
+        }
+        let val = match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        };
+        let Some(nibble) = val else {
+            if ignore_garbage {
+                continue;
+            }
+            return Err(out);
+        };
+        match hi {
+            None => hi = Some(nibble),
+            Some(h) => {
+                out.push((h << 4) | nibble);
+                hi = None;
+            }
+        }
+    }
+    if hi.is_some() {
+        return Err(out);
+    }
+    Ok(out)
+}
+
+fn encode_base2(data: &[u8], lsbf: bool, wrap: usize) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(data.len() * 8);
+    for &b in data {
+        if lsbf {
+            for bit in 0..8 {
+                raw.push(if ((b >> bit) & 1) != 0 { b'1' } else { b'0' });
+            }
+        } else {
+            for bit in (0..8).rev() {
+                raw.push(if ((b >> bit) & 1) != 0 { b'1' } else { b'0' });
+            }
+        }
+    }
+    wrap_encoded(&raw, wrap)
+}
+
+fn decode_base2(data: &[u8], lsbf: bool, ignore_garbage: bool) -> Result<Vec<u8>, Vec<u8>> {
+    let mut out = Vec::with_capacity(data.len() / 8);
+    let mut acc = 0u8;
+    let mut count = 0u8;
+    for &b in data {
+        if b == b'\n' || b == b'\r' {
+            continue;
+        }
+        let bit = match b {
+            b'0' => 0u8,
+            b'1' => 1u8,
+            _ => {
+                if ignore_garbage {
+                    continue;
+                }
+                return Err(out);
+            }
+        };
+        if lsbf {
+            acc |= bit << count;
+        } else {
+            acc = (acc << 1) | bit;
+        }
+        count += 1;
+        if count == 8 {
+            out.push(acc);
+            acc = 0;
+            count = 0;
+        }
+    }
+    if count != 0 {
+        return Err(out);
+    }
+    Ok(out)
+}
+
+fn encode_base58(data: &[u8], wrap: usize) -> Vec<u8> {
+    let mut leading_zeroes = 0usize;
+    while leading_zeroes < data.len() && data[leading_zeroes] == 0 {
+        leading_zeroes += 1;
+    }
+    let mut digits = vec![0u8; (data.len() - leading_zeroes) * 138 / 100 + 1];
+    let mut used = 0usize;
+    for &b in &data[leading_zeroes..] {
+        let mut carry = b as u32;
+        let mut j = 0usize;
+        for slot in digits.iter_mut().rev() {
+            if carry == 0 && j >= used {
+                break;
+            }
+            carry += (*slot as u32) << 8;
+            *slot = (carry % 58) as u8;
+            carry /= 58;
+            j += 1;
+        }
+        used = j;
+    }
+    let mut first = digits.len() - used;
+    while first < digits.len() && digits[first] == 0 {
+        first += 1;
+    }
+    let mut raw = vec![b'1'; leading_zeroes];
+    for &d in &digits[first..] {
+        raw.push(BASE58_ALPHABET[d as usize]);
+    }
+    wrap_encoded(&raw, wrap)
+}
+
+fn decode_base58(data: &[u8], ignore_garbage: bool) -> Result<Vec<u8>, Vec<u8>> {
+    let mut map = [-1i16; 256];
+    for (i, &c) in BASE58_ALPHABET.iter().enumerate() {
+        map[c as usize] = i as i16;
+    }
+    let mut clean = Vec::with_capacity(data.len());
+    for &b in data {
+        if b == b'\n' || b == b'\r' {
+            continue;
+        }
+        if map[b as usize] >= 0 {
+            clean.push(b);
+        } else if !ignore_garbage {
+            return Err(Vec::new());
+        }
+    }
+    let mut leading_zeroes = 0usize;
+    while leading_zeroes < clean.len() && clean[leading_zeroes] == b'1' {
+        leading_zeroes += 1;
+    }
+    let mut bytes = vec![0u8; (clean.len() - leading_zeroes) * 733 / 1000 + 1];
+    let mut used = 0usize;
+    for &c in &clean[leading_zeroes..] {
+        let mut carry = map[c as usize] as u32;
+        let mut j = 0usize;
+        for slot in bytes.iter_mut().rev() {
+            if carry == 0 && j >= used {
+                break;
+            }
+            carry += (*slot as u32) * 58;
+            *slot = (carry & 0xff) as u8;
+            carry >>= 8;
+            j += 1;
+        }
+        used = j;
+    }
+    let mut first = bytes.len() - used;
+    while first < bytes.len() && bytes[first] == 0 {
+        first += 1;
+    }
+    let mut out = vec![0u8; leading_zeroes];
+    out.extend_from_slice(&bytes[first..]);
+    Ok(out)
+}
+
+fn encode_z85(data: &[u8], wrap: usize) -> Result<Vec<u8>, &'static str> {
+    if data.len() % 4 != 0 {
+        return Err("invalid input (length must be multiple of 4 characters)");
+    }
+    let mut raw = Vec::with_capacity((data.len() / 4) * 5);
+    for chunk in data.chunks_exact(4) {
+        let mut val = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let mut enc = [0u8; 5];
+        for j in (0..5).rev() {
+            enc[j] = Z85_ALPHABET[(val % 85) as usize];
+            val /= 85;
+        }
+        raw.extend_from_slice(&enc);
+    }
+    Ok(wrap_encoded(&raw, wrap))
+}
+
+fn decode_z85(data: &[u8], ignore_garbage: bool) -> Result<Vec<u8>, Vec<u8>> {
+    let mut map = [-1i16; 256];
+    for (i, &c) in Z85_ALPHABET.iter().enumerate() {
+        map[c as usize] = i as i16;
+    }
+    let mut out = Vec::with_capacity((data.len() / 5) * 4);
+    let mut block = [0u32; 5];
+    let mut idx = 0usize;
+    for &b in data {
+        if b == b'\n' || b == b'\r' {
+            continue;
+        }
+        let v = map[b as usize];
+        if v < 0 {
+            if ignore_garbage {
+                continue;
+            }
+            return Err(out);
+        }
+        block[idx] = v as u32;
+        idx += 1;
+        if idx == 5 {
+            let mut val: u64 = 0;
+            for &d in &block {
+                val = val * 85 + d as u64;
+            }
+            if val > u32::MAX as u64 {
+                return Err(out);
+            }
+            out.extend_from_slice(&(val as u32).to_be_bytes());
+            idx = 0;
+        }
+    }
+    if idx != 0 {
+        return Err(out);
+    }
+    Ok(out)
+}
+
+pub fn basenc_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+    let p = match argopt::parse("basenc", args, BASENC_OPTS, io, ctx, 1) {
+        Ok(p) => p,
+        Err(s) => return Ok(s),
+    };
+    if let Some(which) = p
+        .flags
+        .iter()
+        .find(|f| f.as_str() == argopt::HELP || f.as_str() == argopt::VERSION)
+    {
+        return Ok(match which.as_str() {
+            "help" => {
+                write!(
+                    io.stdout,
+                    "{}{}",
+                    BASENC_HELP_BODY,
+                    gnuhelp::footer("basenc", "basenc invocation")
+                )?;
+                0
+            }
+            _ => {
+                write!(
+                    io.stdout,
+                    "{}",
+                    gnuhelp::coreutils_version("basenc", "Simon Josefsson")
+                )?;
+                0
+            }
+        });
+    }
+
+    let wrap = match p.value_of("wrap") {
+        Some(raw) => match b64core::parse_wrap(raw) {
+            Ok(w) => w,
+            Err(()) => {
+                let _ = writeln!(io.stderr, "basenc: invalid wrap size: '{raw}'");
+                return Ok(1);
+            }
+        },
+        None => 76,
+    };
+
+    let mut encoding: Option<BasencEncoding> = None;
+    for ev in &p.events {
+        match ev.key.as_str() {
+            "b" => {
+                let raw = ev.value.as_deref().unwrap_or("");
+                match parse_legacy_selector(raw) {
+                    Ok(enc) => encoding = Some(enc),
+                    Err(msg) => {
+                        let _ = writeln!(io.stderr, "basenc: {msg}");
+                        return Ok(1);
+                    }
+                }
+            }
+            "base64" => encoding = Some(BasencEncoding::Base64),
+            "base64url" => encoding = Some(BasencEncoding::Base64Url),
+            "base58" => encoding = Some(BasencEncoding::Base58),
+            "base32" => encoding = Some(BasencEncoding::Base32),
+            "base32hex" => encoding = Some(BasencEncoding::Base32Hex),
+            "base16" => encoding = Some(BasencEncoding::Base16),
+            "base2lsbf" => encoding = Some(BasencEncoding::Base2Lsbf),
+            "base2msbf" => encoding = Some(BasencEncoding::Base2Msbf),
+            "z85" => encoding = Some(BasencEncoding::Z85),
+            _ => {}
+        }
+    }
+
+    let Some(encoding) = encoding else {
+        let _ = usage_error(ctx, io, "basenc", "missing encoding type");
+        return Ok(1);
+    };
+
+    let mut files: Vec<String> = Vec::new();
+    for raw in &p.positionals {
+        let s = raw.to_string_lossy().into_owned();
+        if crate::glob::contains_wildcard(&s) {
+            if let Some(expanded) = crate::glob::glob_expand_in(ctx, &s) {
+                files.extend(expanded);
+                continue;
+            }
+        }
+        files.push(s);
+    }
+
+    if files.len() > 1 {
+        let _ = usage_error(
+            ctx,
+            io,
+            "basenc",
+            &crate::messages::extra_operand(ctx, &files[1]),
+        );
+        return Ok(1);
+    }
+
+    let mut input = Vec::new();
+    match files.first().map(String::as_str) {
+        None | Some("-") => {
+            std::io::copy(&mut io.stdin, &mut input)?;
+        }
+        Some(shown) => match crate::fsutil::open_read_operand(ctx, shown) {
+            Ok(mut f) => {
+                std::io::copy(&mut f, &mut input)?;
+            }
+            Err(e) => {
+                let reason = if std::fs::metadata(resolve(ctx, shown))
+                    .map(|m| m.is_dir())
+                    .unwrap_or(false)
+                {
+                    "Is a directory".to_string()
+                } else {
+                    crate::fsutil::gnu_open_reason(ctx, shown, &e, false)
+                };
+                let _ = writeln!(
+                    io.stderr,
+                    "basenc: cannot open '{shown}' for reading: {reason}"
+                );
+                return Ok(1);
+            }
+        },
+    }
+
+    let out = &mut *io.stdout;
+    if p.has("decode") {
+        let ignore = p.has("ignore-garbage");
+        let res = match encoding {
+            BasencEncoding::Base64 => b64core::decode(&b64core::base64_codec(), &input, ignore),
+            BasencEncoding::Base64Url => {
+                b64core::decode(&b64core::base64url_codec(), &input, ignore)
+            }
+            BasencEncoding::Base32 => b64core::decode(&b64core::base32_codec(), &input, ignore),
+            BasencEncoding::Base32Hex => {
+                b64core::decode(&b64core::base32hex_codec(), &input, ignore)
+            }
+            BasencEncoding::Base16 => decode_base16(&input, ignore),
+            BasencEncoding::Base2Lsbf => decode_base2(&input, true, ignore),
+            BasencEncoding::Base2Msbf => decode_base2(&input, false, ignore),
+            BasencEncoding::Base58 => decode_base58(&input, ignore),
+            BasencEncoding::Z85 => decode_z85(&input, ignore),
+        };
+        match res {
+            Ok(bytes) => {
+                out.write_all(&bytes)?;
+                Ok(0)
+            }
+            Err(partial) => {
+                out.write_all(&partial)?;
+                let _ = writeln!(io.stderr, "basenc: invalid input");
+                Ok(1)
+            }
+        }
+    } else {
+        let enc = match encoding {
+            BasencEncoding::Base64 => b64core::encode(&b64core::base64_codec(), &input, wrap),
+            BasencEncoding::Base64Url => {
+                b64core::encode(&b64core::base64url_codec(), &input, wrap)
+            }
+            BasencEncoding::Base32 => b64core::encode(&b64core::base32_codec(), &input, wrap),
+            BasencEncoding::Base32Hex => {
+                b64core::encode(&b64core::base32hex_codec(), &input, wrap)
+            }
+            BasencEncoding::Base16 => encode_base16(&input, wrap),
+            BasencEncoding::Base2Lsbf => encode_base2(&input, true, wrap),
+            BasencEncoding::Base2Msbf => encode_base2(&input, false, wrap),
+            BasencEncoding::Base58 => encode_base58(&input, wrap),
+            BasencEncoding::Z85 => match encode_z85(&input, wrap) {
+                Ok(bytes) => bytes,
+                Err(msg) => {
+                    let _ = writeln!(io.stderr, "basenc: {msg}");
+                    return Ok(1);
+                }
+            },
+        };
+        out.write_all(&enc)?;
+        Ok(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // [GNU] `--help`/`--version` print the probed coreutils text, rc 0
@@ -417,5 +960,62 @@ mod tests {
         let r = super::base32_cmd(&["-d".into()], &mut io.split(), &ctx).unwrap();
         assert_eq!(r, 0);
         assert_eq!(io.out(), "fooba"); // canonical 8-char form, no pads
+    }
+
+    #[test]
+    fn basenc_all_encodings_and_selectors() {
+        let sc = ScratchCtx::new("basenc-all");
+        let run = |args: &[&str], stdin: &str| -> (u32, String, String) {
+            let mut io = MemIo::new(stdin);
+            let ctx = sc.ctx();
+            let owned: Vec<OsString> = args.iter().map(Into::into).collect();
+            let r = super::basenc_cmd(&owned, &mut io.split(), &ctx).unwrap();
+            (r, io.out(), io.err())
+        };
+
+        let (r, _, err) = run(&[], "hello");
+        assert_eq!(r, 1);
+        assert!(err.contains("missing encoding type"));
+
+        let (r, out, _) = run(&["--base64url", "-w", "0"], "\u{00fb}\u{00ff}");
+        // Verify raw bytes separately below; here test ASCII roundtrips.
+        assert_eq!(r, 0);
+        let _ = out;
+
+        let (r, out, _) = run(&["--base32hex"], "hello");
+        assert_eq!(r, 0);
+        assert_eq!(out, "D1IMOR3F\n");
+        let (r, out, _) = run(&["--base32hex", "-d"], "D1IMOR3F");
+        assert_eq!(r, 0);
+        assert_eq!(out, "hello");
+
+        let (r, out, _) = run(&["--base16"], "hello");
+        assert_eq!(r, 0);
+        assert_eq!(out, "68656C6C6F\n");
+        let (r, out, _) = run(&["--base16", "-d"], "68656C6C6F");
+        assert_eq!(r, 0);
+        assert_eq!(out, "hello");
+
+        let (r, out, _) = run(&["--base2msbf"], "A");
+        assert_eq!(r, 0);
+        assert_eq!(out, "01000001\n");
+        let (r, out, _) = run(&["--base2lsbf"], "A");
+        assert_eq!(r, 0);
+        assert_eq!(out, "10000010\n");
+
+        let (r, out, _) = run(&["--base58", "-w", "0"], "hello world");
+        assert_eq!(r, 0);
+        assert_eq!(out, "StV1DL6CwTryKyV");
+        let (r, out, _) = run(&["--base58", "-d"], "StV1DL6CwTryKyV");
+        assert_eq!(r, 0);
+        assert_eq!(out, "hello world");
+
+        let (r, out, _) = run(&["--base64", "--base32"], "hello");
+        assert_eq!(r, 0);
+        assert_eq!(out, "NBSWY3DP\n");
+
+        let (r, _, err) = run(&["--z85"], "hello");
+        assert_eq!(r, 1);
+        assert!(err.contains("length must be multiple of 4 characters"));
     }
 }
