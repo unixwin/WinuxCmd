@@ -572,9 +572,16 @@ jobs:
           - runner: windows-2025
             shard: fs-owner
             commands: "mknod mkfifo chmod chgrp chown chcon runcon"
+          # cat.tsv landed with #1882 after this matrix was sized and no
+          # shard claimed it, so the aggregate below reds every branch with
+          # "1 case table(s) not run by any shard: cat". cat is a text
+          # producer with 18 small rows (934 B table); it joins text-lines,
+          # the shortest member of its family, so the shard stays bounded.
+          # Corpus at this commit: 4283 regular rows in 91 tables + 30
+          # posix-mode rows.
           - runner: windows-2025
             shard: text-lines
-            commands: "head tail cut tr od paste"
+            commands: "cat head tail cut tr od paste"
           - runner: windows-2025
             shard: text-fields
             commands: "expand unexpand fold fmt tac rev seq csplit ptx"
