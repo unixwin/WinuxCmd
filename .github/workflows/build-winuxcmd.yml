@@ -589,7 +589,7 @@ jobs:
             commands: "xargs timeout nice nohup sleep tee"
           - runner: windows-2025
             shard: system-id
-            commands: "uname hostname whoami nproc arch hostid tty"
+            commands: "uname hostname whoami nproc arch hostid tty infocmp tput"
           - runner: windows-2025
             shard: system-accounts
             commands: "sync users groups id who pinky getconf date"
