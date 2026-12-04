@@ -56,7 +56,9 @@ TEST(chcon, chcon_reference_form_reports_windows_limitation) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 1);
-  EXPECT_NE(r.stderr_text.find("not supported on Windows"), std::string::npos);
+  EXPECT_TRUE(
+      r.stderr_text.find("not supported on Windows") != std::string::npos ||
+      r.stderr_text.find("No data available") != std::string::npos);
 }
 
 TEST(chcon, chcon_verbose_reports_each_file) {

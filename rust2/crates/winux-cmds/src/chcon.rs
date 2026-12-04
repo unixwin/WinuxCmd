@@ -204,7 +204,7 @@ pub fn chcon_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             (ctx0, it.collect())
         };
 
-    if p.positionals.is_empty() {
+    if !using_reference && !using_components && p.positionals.is_empty() {
         let _ = winux_core::usage_error(ctx, io, "chcon", &crate::messages::missing_operand(ctx));
         return Ok(1);
     }

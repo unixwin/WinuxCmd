@@ -177,18 +177,9 @@ fn probe_existence(ctx: &Ctx, name: &str) -> ProbeOutcome {
     if winux_core::path::imp::probe_dos_device(&api) {
         return ProbeOutcome::Exists;
     }
-    // \\?\-prefixed paths get no loader normalization: trailing separators
-    // and "." / ".." components must be collapsed lexically before the
-    // probe (normalize_lex absolutizes against ctx.cwd and drops them).
-    let lex = if Path::new(name).is_absolute() {
-        api
-    } else {
-        format!(
-            r"\\?\{}",
-            crate::fsutil::normalize_lex(ctx, name).replace('/', "\\")
-        )
-    };
-    let api_path = PathBuf::from(lex);
+    // fs_win::api_path already normalizes operands against ctx.cwd,
+    // collapses dot segments lexically, and applies the \\?\ prefix.
+    let api_path = PathBuf::from(api);
     match std::fs::symlink_metadata(&api_path) {
         Ok(_) => return ProbeOutcome::Exists,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
