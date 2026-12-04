@@ -316,7 +316,10 @@ pub fn comm_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     let mut output_delimiter: Option<Vec<u8>> = None;
-    for v in p.values_of("output-delimiter") {
+    for (k, v) in &p.values {
+        if k != "output-delimiter" {
+            continue;
+        }
         let normalized = if v.is_empty() {
             vec![0u8]
         } else {
@@ -527,14 +530,20 @@ pub fn comm_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{os_args, ScratchCtx, TestIo};
+    use std::ffi::OsString;
+    use std::io::Cursor;
+    use winux_core::test_support::{MemIo, ScratchCtx};
 
     fn run_in(sc: &ScratchCtx, args: &[&str], stdin: &[u8]) -> (u32, Vec<u8>, String) {
-        let mut io = TestIo::with_stdin(stdin);
+        let mut io = MemIo {
+            input: Cursor::new(stdin.to_vec()),
+            output: Vec::new(),
+            errout: Vec::new(),
+        };
         let ctx = sc.ctx();
-        let owned = os_args(args);
+        let owned: Vec<OsString> = args.iter().map(Into::into).collect();
         let r = comm_cmd(&owned, &mut io.split(), &ctx).unwrap();
-        (r, io.stdout_bytes(), io.err())
+        (r, io.output.clone(), io.err())
     }
 
     #[test]
