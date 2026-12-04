@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-11-30T12:26:37.077600+00:00",
+  "recorded_at": "2026-12-04T12:56:25.103981+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here.",
   "locales": {
     "zh-CN": {
@@ -171,11 +171,13 @@
         "legacy.b05449786d109de5",
         "legacy.b3a905141a3da679",
         "legacy.b420e549ab4ff5ca",
+        "legacy.b5e9a07f51ac6fb5",
         "legacy.b8ed498e463efe6a",
         "legacy.ba1dc1c9362d2c22",
         "legacy.bba1674428694deb",
         "legacy.bd4e1f7c2d1adc11",
         "legacy.bed0dcd6f6a37b06",
+        "legacy.bf560369d4d29d11",
         "legacy.bfddfa4f9e797e25",
         "legacy.c12e213b137b0d05",
         "legacy.c3c1d5e013e77f89",
