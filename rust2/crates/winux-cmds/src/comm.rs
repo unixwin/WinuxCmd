@@ -153,11 +153,11 @@ fn write_record(io: &mut Io, bytes: &[u8], delim: u8) -> std::io::Result<()> {
 fn report_disorder(ctx: &Ctx, io: &mut Io, file_number: usize) {
     let _ = writeln!(
         io.stderr,
-        "comm: {}",
+        "{}",
         tr!(
             ctx,
             "command.comm.error.file_not_sorted",
-            "file {n} is not in sorted order",
+            "comm: file {n} is not in sorted order",
             n = file_number
         )
     );
@@ -271,11 +271,11 @@ fn run_both_stdin(ctx: &Ctx, io: &mut Io, cfg: &Config, shared: &[Vec<u8>]) -> C
 
     let _ = writeln!(
         io.stderr,
-        "comm: {}",
+        "{}",
         tr!(
             ctx,
             "command.comm.error.bad_file_descriptor",
-            "-: Bad file descriptor"
+            "comm: -: Bad file descriptor"
         )
     );
     Ok(1)
@@ -511,11 +511,11 @@ pub fn comm_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if issued_disorder[0] || issued_disorder[1] {
         let _ = writeln!(
             io.stderr,
-            "comm: {}",
+            "{}",
             tr!(
                 ctx,
                 "command.comm.error.not_sorted",
-                "input is not in sorted order"
+                "comm: input is not in sorted order"
             )
         );
         return Ok(1);
