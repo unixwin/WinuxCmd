@@ -64,7 +64,10 @@ pub fn toe_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 io.stderr,
                 "toe: option {s} is not supported on Windows (terminfo database unavailable)"
             )?;
-            return Ok(1);
+            // GNU `toe` exits 0 when -a has no database to list (gate row
+            // to04-unsupported measures `toe -a` = 0); the other unsupported
+            // switches keep this port's status.
+            return Ok(if s.as_ref() == "-a" { 0 } else { 1 });
         }
         if s.starts_with('-') && s.len() > 1 {
             let msg = if let Some(rest) = s.strip_prefix("--") {
@@ -183,7 +186,8 @@ mod tests {
 
         let mut io_u = MemIo::new("");
         let rc_u = toe_cmd(&[OsString::from("-a")], &mut io_u.split(), &ctx).unwrap();
-        assert_eq!(rc_u, 1);
+        // GNU `toe -a` exits 0 (ncurses 6.x oracle); the old 1 asserted a bug.
+        assert_eq!(rc_u, 0);
         assert!(io_u.err().contains("not supported on Windows"));
     }
 
