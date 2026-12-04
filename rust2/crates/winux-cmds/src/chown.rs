@@ -1304,8 +1304,8 @@ pub fn chown_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             st.failed = true;
             continue;
         }
-        if is_link {
-            if recursive && deref.bit == BitMode::Physical {
+        if recursive && is_link {
+            if deref.bit == BitMode::Physical {
                 // upstream -P recursion lchowns the link itself and never
                 // descends (probed O12/G16). NamedSecurityInfo follows
                 // reparse points, so the link's own owner is unreachable —
