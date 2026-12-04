@@ -843,6 +843,7 @@ struct ChState<'i, 'o, 'c, 'e> {
     verbose: bool,
     changes_only: bool,
     quiet: bool,
+    no_dereference: bool,
     from: Option<Spec>,
     /// I18N lookup host (error() wording); stdout change lines stay strict.
     ctx: &'c Ctx<'e>,
@@ -1134,6 +1135,7 @@ pub fn chown_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(1);
     }
     let recursive = deref.recursive;
+    let no_dereference = !deref.affect_symlink_referent();
     // GNU getopt assignment order: the LAST of --preserve-root /
     // --no-preserve-root wins (probed P15/P16).
     let preserve_root =
@@ -1269,6 +1271,7 @@ pub fn chown_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         verbose,
         changes_only,
         quiet,
+        no_dereference,
         from,
         ctx,
         io,
