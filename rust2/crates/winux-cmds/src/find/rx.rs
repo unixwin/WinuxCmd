@@ -13,6 +13,7 @@
 //! `\>`), and the path holds no newline. Otherwise the full regex runs.
 
 use winux_regex::dialect::{self, Dialect, DialectError};
+use winux_regex::matcher::decode_char_at;
 use winux_regex::{Regex, Syntax};
 
 pub struct FindRegex {
@@ -92,15 +93,17 @@ fn tail_ok(syntax: Syntax, t: &[u8]) -> Option<Option<u8>> {
             _ => i += 1,
         }
     }
-    // first literal byte of TAIL (followed by no quantifier)
+    // first literal byte of TAIL (its character followed by no quantifier:
+    // a quantifier binds the whole, possibly multibyte, character)
     let first = match t.first() {
         Some(&c) if !b".[\\()*+?{|^$".contains(&c) => {
-            let q = t.get(1).copied();
+            let w = decode_char_at(t, 0).1;
+            let q = t.get(w).copied();
             let quantified = match syntax {
                 Syntax::Extended => matches!(q, Some(b'*' | b'+' | b'?' | b'{')),
                 Syntax::Basic => {
                     q == Some(b'*')
-                        || (q == Some(b'\\') && matches!(t.get(2), Some(b'{' | b'+' | b'?')))
+                        || (q == Some(b'\\') && matches!(t.get(w + 1), Some(b'{' | b'+' | b'?')))
                 }
             };
             if quantified {
@@ -121,6 +124,13 @@ impl FindRegex {
         if let Ok((syntax, native)) = dialect::translate(d, pattern) {
             if let Some(rest) = native.strip_prefix(b".*") {
                 if let Some(first) = tail_ok(syntax, rest) {
+                    // The byte filter folds ASCII only: drop it when -i
+                    // partners can start with another byte (р/Р, s/ſ).
+                    let first = first.filter(|&b| {
+                        !icase
+                            || (b.is_ascii()
+                                && !matches!(b.to_ascii_lowercase(), b'i' | b'k' | b's'))
+                    });
                     if let Ok(re) = Regex::compile_bytes_ignore_case(syntax, rest, icase) {
                         tail = Some((re, first));
                     }
@@ -165,6 +175,19 @@ mod tests {
             .matches_entire(text);
         assert_eq!(r.is_match(text.as_bytes()), slow, "{pat:?} on {text:?}");
         slow
+    }
+
+    #[test]
+    fn split_agrees_on_multibyte_tails() {
+        for p in [".*é*x", ".*é?x", ".*é+x", ".*é"] {
+            for t in ["./ax", "./éx", "./ééx", "./é", "./x"] {
+                both(Dialect::PosixEgrep, p, t);
+            }
+        }
+        for (p, t) in [(".*р", "./Р"), (".*s", "./ſ"), (".*É.txt", "./é.txt")] {
+            let r = FindRegex::compile(Dialect::Emacs, p.as_bytes(), true).unwrap();
+            assert!(r.is_match(t.as_bytes()), "{p:?} on {t:?}");
+        }
     }
 
     #[test]
