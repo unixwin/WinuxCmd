@@ -266,10 +266,11 @@ fn interactive_and_no_clobber_are_last_wins() {
     let sc = ScratchCtx::new("cp-i-n-order");
     fs::write(sc.path("a"), b"A").unwrap();
     fs::write(sc.path("b"), b"B").unwrap();
-    // -i -n: skip, no prompt, rc 0
+    // -i -n: -n wins — no prompt, the skip is reported, rc 1
     let (rc, _, err) = run_stdin(&sc, &["-i", "-n", "a", "b"], "y\n");
-    assert_eq!(rc, 0);
+    assert_eq!(rc, 1);
     assert!(!err.contains("overwrite"));
+    assert_eq!(err, "cp: not replacing 'b'\n");
     assert_eq!(fs::read(sc.path("b")).unwrap(), b"B");
     // -n -i: prompt, accept
     let (rc, _, err) = run_stdin(&sc, &["-n", "-i", "a", "b"], "y\n");
@@ -279,22 +280,18 @@ fn interactive_and_no_clobber_are_last_wins() {
 }
 
 #[test]
-fn no_clobber_emits_gnu_deprecation_warning() {
-    // niubash#993 S10 ruling (#1788): the audit expected `cp -n` to be
-    // silent, but the real oracle — probed WSL Ubuntu
-    // `cp (GNU coreutils) 9.4` — prints this deprecation warning
-    // (added in coreutils 9.2). Pin the warning so it can't be dropped.
-    let sc = ScratchCtx::new("cp-n-warn");
+fn no_clobber_skip_reports_not_replacing() {
+    // #1879: pristine GNU coreutils 9.4 — `-n` is I_ALWAYS_NO
+    // (cp.c:1070): a skip prints `not replacing` and the run fails.
+    // There is no deprecation warning: that text is the Ubuntu build's
+    // patch and does not occur in the pristine 9.4 tree (the earlier
+    // pin of the warning followed the .deb oracle).
+    let sc = ScratchCtx::new("cp-n-report");
     fs::write(sc.path("a"), b"A").unwrap();
     fs::write(sc.path("b"), b"B").unwrap();
     let (rc, _, err) = run(&sc, &["-n", "a", "b"]);
-    assert_eq!(rc, 0);
-    assert_eq!(
-        err,
-        "cp: warning: behavior of -n is non-portable and may change in \
-         future; use --update=none instead\n"
-    );
-    // ... and -n still skips the existing destination, GNU-style.
+    assert_eq!(rc, 1);
+    assert_eq!(err, "cp: not replacing 'b'\n");
     assert_eq!(fs::read(sc.path("b")).unwrap(), b"B");
 }
 
@@ -303,11 +300,14 @@ fn no_clobber_skips_existing_and_copies_new() {
     let sc = ScratchCtx::new("cp-n");
     fs::write(sc.path("a"), b"A").unwrap();
     fs::write(sc.path("b"), b"B").unwrap();
-    let (rc, _, _) = run(&sc, &["-n", "a", "b"]);
-    assert_eq!(rc, 0);
+    let (rc, _, err) = run(&sc, &["-n", "a", "b"]);
+    assert_eq!(rc, 1);
+    assert_eq!(err, "cp: not replacing 'b'\n");
     assert_eq!(fs::read(sc.path("b")).unwrap(), b"B");
-    let (rc, _, _) = run(&sc, &["-n", "a", "c"]);
+    // A fresh destination copies silently — no warning under -n.
+    let (rc, _, err) = run(&sc, &["-n", "a", "c"]);
     assert_eq!(rc, 0);
+    assert!(err.is_empty());
     assert_eq!(fs::read(sc.path("c")).unwrap(), b"A");
 }
 
@@ -429,13 +429,92 @@ fn update_none_fail_is_not_a_9_4_value() {
 }
 
 #[test]
-fn update_all_after_no_clobber_restores_copying() {
+fn update_all_after_no_clobber_does_not_restore_copying() {
+    // cp.c:1136: while -n (I_ALWAYS_NO) is active an explicit
+    // --update=WHEN is not even argmatched — -n takes precedence in
+    // both orders (probed on the pristine 9.4 oracle).
     let sc = ScratchCtx::new("cp-n-update-all");
     fs::write(sc.path("a"), b"A").unwrap();
     fs::write(sc.path("b"), b"B").unwrap();
-    let (rc, _, _) = run(&sc, &["-n", "--update=all", "a", "b"]);
+    let (rc, _, err) = run(&sc, &["-n", "--update=all", "a", "b"]);
+    assert_eq!(rc, 1);
+    assert_eq!(err, "cp: not replacing 'b'\n");
+    assert_eq!(fs::read(sc.path("b")).unwrap(), b"B");
+    let (rc, _, err) = run(&sc, &["--update=all", "-n", "a", "b"]);
+    assert_eq!(rc, 1);
+    assert_eq!(err, "cp: not replacing 'b'\n");
+    assert_eq!(fs::read(sc.path("b")).unwrap(), b"B");
+}
+
+#[test]
+fn update_none_skips_silently() {
+    // --update=none is I_ALWAYS_SKIP: the silent form — rc 0, no
+    // diagnostic, and even the same-file face is a silent skip
+    // (copy.c:2344 guards the same-file check with both states).
+    let sc = ScratchCtx::new("cp-update-none");
+    fs::write(sc.path("a"), b"A").unwrap();
+    fs::write(sc.path("b"), b"B").unwrap();
+    let (rc, _, err) = run(&sc, &["--update=none", "a", "b"]);
     assert_eq!(rc, 0);
-    assert_eq!(fs::read(sc.path("b")).unwrap(), b"A");
+    assert!(err.is_empty());
+    assert_eq!(fs::read(sc.path("b")).unwrap(), b"B");
+    let (rc, _, err) = run(&sc, &["--update=none", "a", "a"]);
+    assert_eq!(rc, 0);
+    assert!(err.is_empty());
+}
+
+#[test]
+fn no_clobber_same_file_reports_not_replacing() {
+    let sc = ScratchCtx::new("cp-n-same");
+    fs::write(sc.path("a"), b"A").unwrap();
+    let (rc, _, err) = run(&sc, &["-n", "a", "a"]);
+    assert_eq!(rc, 1);
+    assert_eq!(err, "cp: not replacing 'a'\n");
+}
+
+#[test]
+fn no_clobber_and_backup_are_mutually_exclusive() {
+    // cp.c:1220: make_backups (-b/--backup, and -S via cp.c:1191) with
+    // I_ALWAYS_NO is a usage error, whatever the backup control is and
+    // whether or not any destination exists yet.
+    let sc = ScratchCtx::new("cp-n-b-conflict");
+    fs::write(sc.path("a"), b"A").unwrap();
+    fs::write(sc.path("b"), b"B").unwrap();
+    for args in [
+        vec!["-n", "-b", "a", "b"],
+        vec!["-nb", "a", "b"],
+        vec!["-n", "--backup=none", "a", "b"],
+        vec!["-n", "-S", ".bak", "a", "b"],
+        vec!["-n", "-b", "a", "fresh"],
+    ] {
+        let (rc, _, err) = run(&sc, &args);
+        assert_eq!(rc, 1, "{args:?}");
+        assert!(
+            err.contains("options --backup and --no-clobber are mutually exclusive"),
+            "{args:?} => {err}"
+        );
+        assert!(!sc.path("fresh").exists(), "{args:?}");
+    }
+    assert_eq!(fs::read(sc.path("b")).unwrap(), b"B");
+    // --update=none (I_ALWAYS_SKIP) does not conflict with -b.
+    let (rc, _, err) = run(&sc, &["--update=none", "-b", "a", "b"]);
+    assert_eq!(rc, 0);
+    assert!(err.is_empty());
+    assert_eq!(fs::read(sc.path("b")).unwrap(), b"B");
+}
+
+#[test]
+fn no_clobber_skip_inside_directory_target_reports_joined_path() {
+    let sc = ScratchCtx::new("cp-n-dir");
+    fs::write(sc.path("a"), b"A").unwrap();
+    fs::write(sc.path("b"), b"B").unwrap();
+    fs::create_dir(sc.path("d")).unwrap();
+    fs::write(sc.path("d/a"), b"OLD").unwrap();
+    let (rc, _, err) = run(&sc, &["-n", "a", "b", "d"]);
+    assert_eq!(rc, 1);
+    assert_eq!(err, "cp: not replacing 'd/a'\n");
+    assert_eq!(fs::read(sc.path("d/a")).unwrap(), b"OLD");
+    assert_eq!(fs::read(sc.path("d/b")).unwrap(), b"B");
 }
 
 #[test]
