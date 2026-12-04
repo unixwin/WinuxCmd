@@ -1,4 +1,4 @@
-name: CMake Windows Multi-Arch CI
+﻿name: CMake Windows Multi-Arch CI
 
 on:
   push:
@@ -430,8 +430,7 @@ jobs:
 
   # Rust unit tests (#1602): no workflow ever ran `cargo test`, so the
   # winux-cmds suite (529 tests, verified on X299) and the #1597
-  # short_h_is_rejected_like_gnu nails once re-added had no CI guard —
-  # ctest only ever ran the C++ gtest names. This job runs alongside the
+  # short_h_is_rejected_like_gnu nails once re-added had no CI guard 鈥?  # ctest only ever ran the C++ gtest names. This job runs alongside the
   # ctest leg; its failure name-set is adjudicated separately from the
   # ctest baseline cluster.
   rust-tests:
@@ -477,11 +476,11 @@ jobs:
           "%USERPROFILE%\.cargo\bin\cargo.exe" test --locked --no-fail-fast -p winux-cmds
 
   # Differential gate execution, full corpus (#1616, WP-N): no workflow ever
-  # ran rust2/gate/run-gate.sh, so the gate TSV rows — notably the
-  # csplit/pathchk/ptx corpus PR #1613 left out of the ctest port — had no CI
+  # ran rust2/gate/run-gate.sh, so the gate TSV rows 鈥?notably the
+  # csplit/pathchk/ptx corpus PR #1613 left out of the ctest port 鈥?had no CI
   # execution path at all. #1616 wired a 93-row slice on a single job; this
-  # job runs the WHOLE corpus — 4110 rows in 90 tables plus 30 posix-mode
-  # rows — as a matrix sharded by command family, so one slow or hung family
+  # job runs the WHOLE corpus 鈥?4110 rows in 90 tables plus 30 posix-mode
+  # rows 鈥?as a matrix sharded by command family, so one slow or hung family
   # cannot consume the workflow's budget:
   #   * every shard is sized from MEASURED wall clock, not guesswork:
   #     `bash rust2/gate/run-gate.sh` (full corpus, Xeon w5-3433 host,
@@ -498,8 +497,8 @@ jobs:
   #     the four new shards measured 207/182/85/220 s, so plan on ~200 s
   #     each with host noise of roughly 10%;
   #   * the engines-* shards also close a real coverage hole: cp, egrep,
-  #     fgrep, find, grep, ls, mv and sed — 1269 rows, including the six
-  #     largest tables in the corpus — were claimed by no shard, so the
+  #     fgrep, find, grep, ls, mv and sed 鈥?1269 rows, including the six
+  #     largest tables in the corpus 鈥?were claimed by no shard, so the
   #     aggregate below reported them as "not run by any shard" and none had
   #     ever executed in CI;
   #   * find's 119 `sorted` rows are compared for real: run-gate.sh sorts the
@@ -512,7 +511,7 @@ jobs:
   #     missing, a shard job did not succeed, or a case table on disk is not
   #     claimed by any shard, so the shard list cannot silently rot when a
   #     new table lands;
-  #   * GNU leg: WSL Ubuntu installed here — the windows-2025 image only
+  #   * GNU leg: WSL Ubuntu installed here 鈥?the windows-2025 image only
   #     ENABLES the WSL feature but ships no distro
   #     (actions/runner-images#11265). `rust2/gate/preflight-gnu.sh` then
   #     proves every shard's programs resolve and that the oracle really is
@@ -522,20 +521,20 @@ jobs:
   #   * Rust leg: winuxcmd-driver built from the pinned toolchain
   #     (RUST_BIN default rust2/target/debug/winuxcmd-driver.exe).
   #   * CPP leg: the Release dispatcher extracted from the build-windows
-  #     x64 runtime package (job dependency below) — the same value model
+  #     x64 runtime package (job dependency below) 鈥?the same value model
   #     the local build-vs/usr/bin Debug exe serves; the edition split only
   #     materializes entry links, not the dispatcher, so the non-full
   #     package is used.
   #   * symlink rows: a Windows host without SeCreateSymbolicLinkPrivilege
   #     cannot build a `ln -s` fixture, so run-gate.sh probes the capability
   #     once and marks those rows `skipped(no-symlink-privilege)` instead of
-  #     scoring a host-dependent fail (or a vacuous pass) — the prompt-19
+  #     scoring a host-dependent fail (or a vacuous pass) 鈥?the prompt-19
   #     SKIP rule.
   # Sourcing: the corpus is VENDORED in this repo (rust2/gate/cases/*.tsv) and
   # the job fetches nothing from savannah, so a stale fetch can never shadow
   # a fresh run (the gate01 lesson). The three-source gnulib vendoring for
   # gnu-master-differential (prompt 6) is NOT in main yet; when it lands, this
-  # job needs no change — it has no network corpus path to swap.
+  # job needs no change 鈥?it has no network corpus path to swap.
   # Artifacts: each shard uploads ledger + summary + timing under
   # rust2-gate-<shard>; the `rust2-gate` job below merges them into the run
   # dashboard (step summary + gate-dashboard artifact). The dashboard name
@@ -574,7 +573,7 @@ jobs:
             commands: "mknod mkfifo chmod chgrp chown chcon runcon"
           - runner: windows-2025
             shard: text-lines
-            commands: "head tail cut tr od paste"
+            commands: "cat head tail cut tr od paste uniq"
           - runner: windows-2025
             shard: text-fields
             commands: "expand unexpand fold fmt tac rev seq csplit ptx"
@@ -586,7 +585,7 @@ jobs:
             commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum"
           - runner: windows-2025
             shard: process
-            commands: "xargs timeout nice nohup sleep tee"
+            commands: "nice nohup renice sleep tee timeout xargs"
           - runner: windows-2025
             shard: system-id
             commands: "uname hostname whoami nproc arch hostid tty"
@@ -682,7 +681,7 @@ jobs:
           # Pin 24.04: the gate oracle is the distro's coreutils, and the
           # attestation box is 24.04 / GNU coreutils 9.4 / C.UTF-8. The
           # rolling "Ubuntu" distro now ships uutils as the default
-          # coreutils — preflight caught `ls (uutils coreutils) 0.8.0` and
+          # coreutils 鈥?preflight caught `ls (uutils coreutils) 0.8.0` and
           # correctly refused to score rust2 against the wrong oracle.
           wsl --install -d Ubuntu-24.04 --no-launch
           if ($LASTEXITCODE -ne 0) { throw "wsl --install -d Ubuntu-24.04 failed ($LASTEXITCODE)" }
@@ -700,7 +699,7 @@ jobs:
           # not resolve via files and the DNS path can stall past the
           # gate's 10s timeout wrapper (run 43679496077: ho01/ho17
           # g_rc=124). Seed a fixed /etc/hostid so the oracle's success
-          # path is deterministic; non-fatal — a failed seed only loses
+          # path is deterministic; non-fatal 鈥?a failed seed only loses
           # the hostid GNU leg, which win-mode rows do not score anyway.
           wsl -d Ubuntu-24.04 -u root -- sh -c "printf 'G2H!' > /etc/hostid && chmod 0644 /etc/hostid"
           if ($LASTEXITCODE -ne 0) { Write-Host 'hostid /etc/hostid seed failed (non-fatal); continuing' }
@@ -1049,7 +1048,7 @@ jobs:
             - **ARM64**: Windows ARM64 (cross-compiled)
             
             ### Full-only commands (edition split, #1438):
-            The default edition does not create entry links for **`[`**, **`false`**, **`kill`**, **`test`**, **`time`**, **`true`** — these commands' user-facing semantics are defined by your host shell's builtins (`winuxcmd <name> ...` still works). `env` is **not** a builtin and keeps its entry in the default edition. The full edition materializes every entry and ships under the `-full` asset names; it is **not** distributed through wpm:
+            The default edition does not create entry links for **`[`**, **`false`**, **`kill`**, **`test`**, **`time`**, **`true`** 鈥?these commands' user-facing semantics are defined by your host shell's builtins (`winuxcmd <name> ...` still works). `env` is **not** a builtin and keeps its entry in the default edition. The full edition materializes every entry and ships under the `-full` asset names; it is **not** distributed through wpm:
             - WinuxCmd-${{ steps.final_version.outputs.version }}-win-x64-full.7z / .zip / .tar.gz
             - WinuxCmd-${{ steps.final_version.outputs.version }}-win-arm64-full.7z / .zip / .tar.gz
             

@@ -295,10 +295,24 @@ impl<'a, 'b, 'c> Copier<'a, 'b, 'c> {
             }
         }
 
-        // ---- skip / prompt (copy.c:2417-2436) ----
+        // ---- skip / prompt (copy.c:2417-2445) ----
         if dst_exists {
             match self.opts.interactive {
-                Interactive::AlwaysSkip | Interactive::AlwaysNo => {
+                // copy.c:2438: I_ALWAYS_NO (-n) reports the skip and
+                // fails the file; I_ALWAYS_SKIP (--update=none) is the
+                // silent form and succeeds.
+                Interactive::AlwaysNo => {
+                    self.remember_skipped(src, dst, &src_meta);
+                    let m = tr!(
+                        self.ctx,
+                        "command.cp.error.not_replacing",
+                        "not replacing {dst}",
+                        dst = q(dst)
+                    );
+                    self.fail(&m);
+                    return false;
+                }
+                Interactive::AlwaysSkip => {
                     self.remember_skipped(src, dst, &src_meta);
                     return true;
                 }
