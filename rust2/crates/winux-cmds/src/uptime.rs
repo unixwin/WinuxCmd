@@ -38,10 +38,34 @@ For more details see uptime(1).
 
 #[cfg(windows)]
 mod imp {
-    use crate::who::ffi::{
-        WTSEnumerateSessionsW, WTSFreeMemory, WTSQuerySessionInformationW, WtsSessionInfoW,
-        WTS_ACTIVE, WTS_USER_NAME,
-    };
+    const WTS_ACTIVE: i32 = 0;
+    const WTS_USER_NAME: u32 = 5;
+
+    #[repr(C)]
+    struct WtsSessionInfoW {
+        session_id: u32,
+        winstation_name: *mut u16,
+        state: i32,
+    }
+
+    #[link(name = "wtsapi32")]
+    extern "system" {
+        fn WTSEnumerateSessionsW(
+            server: isize,
+            reserved: u32,
+            version: u32,
+            sessions: *mut *mut WtsSessionInfoW,
+            count: *mut u32,
+        ) -> i32;
+        fn WTSQuerySessionInformationW(
+            server: isize,
+            session_id: u32,
+            class: u32,
+            buffer: *mut *mut u16,
+            bytes: *mut u32,
+        ) -> i32;
+        fn WTSFreeMemory(memory: *mut u8);
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
@@ -288,7 +312,8 @@ pub fn uptime_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{os_args, ScratchCtx, TestIo};
+    use std::ffi::OsString;
+    use winux_core::test_support::{MemIo, ScratchCtx};
 
     #[test]
     fn format_pretty_cases() {
@@ -314,8 +339,9 @@ mod tests {
     fn rejects_extra_operand() {
         let sc = ScratchCtx::new("uptime-extra");
         let ctx = sc.ctx();
-        let mut io = TestIo::new();
-        let r = uptime_cmd(&os_args(&["foo"]), &mut io.split(), &ctx).unwrap();
+        let mut io = MemIo::new("");
+        let owned: Vec<OsString> = ["foo"].iter().map(Into::into).collect();
+        let r = uptime_cmd(&owned, &mut io.split(), &ctx).unwrap();
         assert_eq!(r, 1);
         assert!(io.err().contains("extra operand 'foo'"));
     }
