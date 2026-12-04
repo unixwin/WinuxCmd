@@ -52,7 +52,13 @@ auto constexpr WPM_OPTIONS = std::array{
            STRING_TYPE),
     // [EXT] option
     OPTION("", "--from", "install packages from a manifest file or URL",
-           STRING_TYPE)};
+           STRING_TYPE),
+    // [EXT] option
+    OPTION("", "--path",
+           "add the root's bin directory to the user PATH (links rebuild)"),
+    // [EXT] option
+    OPTION("", "--no-path",
+           "do not add the root's bin directory to the user PATH")};
 
 namespace wpm {
 namespace fs = std::filesystem;
@@ -138,6 +144,8 @@ struct Options {
   bool json = false;
   bool plain = false;
   bool yes = false;
+  bool path = false;
+  bool no_path = false;
 };
 
 struct FileId {
@@ -377,13 +385,26 @@ auto write_bytes(const fs::path& path, std::span<const std::byte> data)
 }
 
 auto parse_json_text(std::string_view text) -> std::optional<nlohmann::json> {
-  try {
-    return nlohmann::json::parse(text.begin(), text.end());
-  } catch (const std::exception& e) {
+  // The winuxcmd binary is built without /EHsc (the top-level CMakeLists
+  // strips it): a throw cannot unwind to a catch here - it terminates the
+  // process with 0xc0000409 (see tests/CMakeLists.txt). Parse without
+  // exceptions so a malformed document fails cleanly (nullopt, which every
+  // caller already treats as "invalid/absent") instead of killing the
+  // process. A malformed index fetched during `wpm install` used to do
+  // exactly that: the fetch path is the only one that can meet a
+  // never-before-parsed document, and no pin had fed it one until #2013's
+  // expose pin (whose fixture JSON was missing a brace).
+  const nlohmann::json parsed =
+      nlohmann::json::parse(text.begin(), text.end(), nullptr, false);
+  if (parsed.is_discarded()) {
+    // Keep the one {} argument the catalog strings carry (every locale
+    // spells this key with a placeholder); the non-throwing parse gives
+    // no error detail, so the detail is the fact itself.
     safeErrorPrintLn(wpm_text("command.wpm.error.invalid_json",
-                              "wpm: invalid JSON: {}", e.what()));
+                              "wpm: invalid JSON: {}", "malformed document"));
     return std::nullopt;
   }
+  return parsed;
 }
 
 auto load_config(const fs::path& root) -> nlohmann::json {
@@ -3010,6 +3031,254 @@ auto create_package_entry_links(const fs::path& root, const nlohmann::json& pkg,
   return true;
 }
 
+/// The user-PATH ensure (unixwin/WinuxCmd#2013). `wpm install` drops entry
+/// links into <root>/bin (see entry_dir), but nothing ever put that
+/// directory on the user PATH: the niubash installer adds only the niu
+/// root, and a zip/portable install runs no installer at all, so wpm's
+/// commands stayed unreachable from a plain cmd/PowerShell. This block is
+/// the single mechanism that closes the gap - given the root, it makes
+/// entry_dir(root) a member of HKCU\Environment\Path (REG_EXPAND_SZ),
+/// writing and broadcasting WM_SETTINGCHANGE only when the value actually
+/// changes. Call sites: `install` and `expose` completion (direct user
+/// moments; on by default, --no-path suppresses) and the `links rebuild`
+/// dispatch (opt-in via --path only - see dispatch for the consent gate).
+enum class UserPathAction {
+  Added,
+  AlreadyPresent,
+  SkippedDeclined,
+  SkippedDryRun,
+  Failed,
+};
+
+struct UserPathOutcome {
+  UserPathAction action = UserPathAction::Failed;
+  fs::path entry;
+  bool changed = false;  // a write happened, or (dry-run) would happen
+  bool hint = false;     // print the "pass --path" hint with a decline
+  std::string error;
+};
+
+auto user_path_action_name(UserPathAction action) -> std::string_view {
+  switch (action) {
+    case UserPathAction::Added:
+      return "added";
+    case UserPathAction::AlreadyPresent:
+      return "already_present";
+    case UserPathAction::SkippedDeclined:
+      return "skipped_declined";
+    case UserPathAction::SkippedDryRun:
+      return "skipped_dry_run";
+    case UserPathAction::Failed:
+      return "failed";
+  }
+  return "failed";
+}
+
+/// Comparison form of one PATH segment (or of the entry itself):
+/// surrounding whitespace and trailing backslashes are spelling, not
+/// identity (a drive root keeps its one backslash), slashes fold to
+/// backslashes, and the comparison is case-insensitive - the same
+/// discipline the standalone installer's ModifyUserPath applies with
+/// CompareText.
+auto normalize_user_path_segment(std::wstring_view segment) -> std::wstring {
+  while (!segment.empty() &&
+         (segment.front() == L' ' || segment.front() == L'\t'))
+    segment.remove_prefix(1);
+  while (!segment.empty() &&
+         (segment.back() == L' ' || segment.back() == L'\t'))
+    segment.remove_suffix(1);
+  std::wstring normalized(segment);
+  for (auto& c : normalized) {
+    if (c == L'/') c = L'\\';
+    c = static_cast<wchar_t>(std::towlower(c));
+  }
+  while (normalized.size() > 1 && normalized.back() == L'\\' &&
+         !(normalized.size() == 3 && normalized[1] == L':'))
+    normalized.pop_back();
+  return normalized;
+}
+
+auto user_path_contains(std::wstring_view current, std::wstring_view entry)
+    -> bool {
+  const std::wstring wanted = normalize_user_path_segment(entry);
+  size_t start = 0;
+  while (start <= current.size()) {
+    const size_t end = current.find(L';', start);
+    const auto segment = current.substr(
+        start, end == std::wstring_view::npos ? end : end - start);
+    if (!segment.empty() && normalize_user_path_segment(segment) == wanted)
+      return true;
+    if (end == std::wstring_view::npos) break;
+    start = end + 1;
+  }
+  return false;
+}
+
+/// Pure: the PATH value with `entry` added, or nullopt when it is already
+/// there. The existing value is preserved byte-for-byte; the entry is
+/// appended with exactly one separator.
+auto user_path_with_entry(std::wstring_view current, std::wstring_view entry)
+    -> std::optional<std::wstring> {
+  if (user_path_contains(current, entry)) return std::nullopt;
+  std::wstring next(current);
+  if (!next.empty() && next.back() != L';') next += L';';
+  next += entry;
+  return next;
+}
+
+/// Seam: read HKCU\Environment\Path raw (never expanded - entries may
+/// spell %VAR% and must round-trip untouched). An absent key or value
+/// reads as empty; nullopt is a real read failure.
+auto read_user_path_value() -> std::optional<std::wstring> {
+  HKEY key = nullptr;
+  const LONG open_status = RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment",
+                                         0, KEY_QUERY_VALUE, &key);
+  if (open_status == ERROR_FILE_NOT_FOUND) return std::wstring{};
+  if (open_status != ERROR_SUCCESS) return std::nullopt;
+  DWORD type = 0;
+  DWORD bytes = 0;
+  LONG status =
+      RegQueryValueExW(key, L"Path", nullptr, &type, nullptr, &bytes);
+  if (status == ERROR_FILE_NOT_FOUND) {
+    RegCloseKey(key);
+    return std::wstring{};
+  }
+  if (status != ERROR_SUCCESS || (type != REG_EXPAND_SZ && type != REG_SZ)) {
+    RegCloseKey(key);
+    return std::nullopt;
+  }
+  std::wstring value(bytes / sizeof(wchar_t), L'\0');
+  status = RegQueryValueExW(key, L"Path", nullptr, nullptr,
+                            reinterpret_cast<LPBYTE>(value.data()), &bytes);
+  RegCloseKey(key);
+  if (status != ERROR_SUCCESS) return std::nullopt;
+  value.resize(bytes / sizeof(wchar_t));
+  if (!value.empty() && value.back() == L'\0') value.pop_back();
+  return value;
+}
+
+/// Seam: write HKCU\Environment\Path as REG_EXPAND_SZ and let running
+/// shells know. The installer gets the same effect from
+/// ChangesEnvironment=yes; a runtime write must broadcast itself.
+/// Returns the registry status (ERROR_SUCCESS on success).
+auto write_user_path_value(const std::wstring& value) -> LONG {
+  HKEY key = nullptr;
+  LONG status = RegCreateKeyExW(HKEY_CURRENT_USER, L"Environment", 0,
+                                nullptr, REG_OPTION_NON_VOLATILE,
+                                KEY_SET_VALUE, nullptr, &key, nullptr);
+  if (status != ERROR_SUCCESS) return status;
+  const DWORD bytes =
+      static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t));
+  status = RegSetValueExW(key, L"Path", 0, REG_EXPAND_SZ,
+                          reinterpret_cast<const BYTE*>(value.c_str()),
+                          bytes);
+  RegCloseKey(key);
+  if (status != ERROR_SUCCESS) return status;
+  DWORD_PTR result = 0;
+  SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+                      reinterpret_cast<LPARAM>(L"Environment"),
+                      SMTO_ABORTIFHUNG, 5000, &result);
+  return ERROR_SUCCESS;
+}
+
+/// The one ensure every call site shares. `requested` is the call site's
+/// consent decision; the helper never writes when it is false, and never
+/// writes under --dry-run. A failure is reported in the outcome, never
+/// thrown: a PATH hiccup must not fail a package operation.
+auto ensure_user_path_entry(const Options& opts, bool requested)
+    -> UserPathOutcome {
+  UserPathOutcome outcome;
+  outcome.entry = entry_dir(opts.root);
+  if (!requested) {
+    outcome.action = UserPathAction::SkippedDeclined;
+    return outcome;
+  }
+  const auto current = read_user_path_value();
+  if (!current) {
+    outcome.action = UserPathAction::Failed;
+    outcome.error = "failed to read the user PATH";
+    return outcome;
+  }
+  const auto next = user_path_with_entry(*current, outcome.entry.wstring());
+  if (!next) {
+    outcome.action = UserPathAction::AlreadyPresent;
+    return outcome;
+  }
+  outcome.changed = true;
+  if (opts.dry_run) {
+    outcome.action = UserPathAction::SkippedDryRun;
+    return outcome;
+  }
+  const LONG status = write_user_path_value(*next);
+  if (status != ERROR_SUCCESS) {
+    outcome.action = UserPathAction::Failed;
+    outcome.error = win32_error_text(static_cast<DWORD>(status));
+    return outcome;
+  }
+  outcome.action = UserPathAction::Added;
+  return outcome;
+}
+
+/// Report an ensure outcome: a `user_path` object on the JSON payload
+/// when one is being built, plus the human line (stderr under --json, so
+/// stdout stays pure). Already-present and an explicit --no-path decline
+/// are verbose-only; an add, a dry-run plan, a rebuild decline carrying
+/// the --path hint, and a failure are always visible.
+auto report_user_path(const Options& opts, const UserPathOutcome& outcome,
+                      nlohmann::json* payload) -> void {
+  if (payload != nullptr) {
+    nlohmann::json info = {
+        {"entry", outcome.entry.string()},
+        {"action", std::string(user_path_action_name(outcome.action))},
+        {"changed", outcome.changed}};
+    if (!outcome.error.empty()) info["error"] = outcome.error;
+    (*payload)["user_path"] = std::move(info);
+  }
+  const std::string entry = outcome.entry.string();
+  auto emit = [&](const std::string& line) {
+    if (opts.json) {
+      safeErrorPrintLn(line);
+    } else {
+      safePrintLn(line);
+    }
+  };
+  switch (outcome.action) {
+    case UserPathAction::Added:
+      emit(wpm_text("command.wpm.status.user_path_added",
+                    "wpm: added {} to the user PATH", entry));
+      break;
+    case UserPathAction::AlreadyPresent:
+      if (opts.verbose)
+        emit(wpm_text("command.wpm.status.user_path_present",
+                      "wpm: user PATH already contains {}", entry));
+      break;
+    case UserPathAction::SkippedDryRun:
+      if (outcome.changed) {
+        emit(wpm_text("command.wpm.status.user_path_would_add",
+                      "wpm: would add {} to the user PATH", entry));
+      } else if (opts.verbose) {
+        emit(wpm_text("command.wpm.status.user_path_present",
+                      "wpm: user PATH already contains {}", entry));
+      }
+      break;
+    case UserPathAction::SkippedDeclined:
+      if (outcome.hint) {
+        emit(wpm_text("command.wpm.status.user_path_not_updated",
+                      "wpm: user PATH not updated (pass --path to add {})",
+                      entry));
+      } else if (opts.verbose) {
+        emit(wpm_text("command.wpm.status.user_path_skipped",
+                      "wpm: user PATH update skipped for {}", entry));
+      }
+      break;
+    case UserPathAction::Failed:
+      safeErrorPrintLn(wpm_text("command.wpm.warn.user_path_failed",
+                                "wpm: failed to update the user PATH: {}",
+                                outcome.error));
+      break;
+  }
+}
+
 /// The main image of every process running from `target` (the usual holder of a
 /// payload file, and the one a user can actually close).
 auto processes_running_from(const fs::path& target) -> std::vector<std::string> {
@@ -4401,12 +4670,22 @@ auto install_packages(const Options& opts,
       results.push_back(std::move(result));
     }
   }
+  // The portable-install moment (#2013): the packages are on disk and
+  // their entry links are in <root>/bin - make sure that directory is on
+  // the user PATH, or the commands stay unreachable outside a niu session.
+  // (install_from_manifest and restore funnel through here as well.)
+  const bool any_installed = failed < static_cast<int>(packages.size());
+  std::optional<UserPathOutcome> path_outcome;
+  if (any_installed)
+    path_outcome = ensure_user_path_entry(opts, !opts.no_path);
   if (opts.json) {
     nlohmann::json payload = {
         {"schema", 1}, {"results", std::move(results)}, {"failed", failed}};
+    if (path_outcome) report_user_path(opts, *path_outcome, &payload);
     safePrintLn(payload.dump(2));
     return failed == 0 ? 0 : 1;
   }
+  if (path_outcome) report_user_path(opts, *path_outcome, nullptr);
   if (packages.size() > 1) {
     safePrintLn(wpm_text("command.wpm.status.install_summary",
                          "wpm: install summary: requested={} failed={}",
@@ -5857,6 +6136,388 @@ auto uninstall_packages(const Options& opts,
   return failed == 0 ? 0 : 1;
 }
 
+/// The normalized destination keys one package's install receipt records.
+/// Unexpose accepts a bin path the receipt recorded as this package's entry
+/// link when the payload it pointed at has gone missing and identity can no
+/// longer be checked against it, so the link can still be revoked
+/// (unixwin/WinuxCmd#1835). A bundled package carries no receipt and yields
+/// an empty set - only the payload-identity prong applies there.
+auto receipt_destination_keys(const fs::path& root, std::string_view package)
+    -> std::set<std::wstring> {
+  std::set<std::wstring> keys;
+  auto text = read_text(receipt_path(root, package));
+  if (!text) return keys;
+  auto receipt = parse_json_text(*text);
+  if (!receipt || !receipt->contains("destinations") ||
+      !(*receipt)["destinations"].is_array())
+    return keys;
+  for (const auto& dest : (*receipt)["destinations"]) {
+    if (dest.is_string())
+      keys.insert(normalized_path_key(fs::path(dest.get<std::string>())));
+  }
+  return keys;
+}
+
+/// Keep an install receipt's `destinations` in step with the exposure change
+/// an expose/unexpose switch made: entry links that exist are recorded, entry
+/// links that were revoked are dropped. Without the drop, the
+/// receipt-records check ("every recorded destination still exists") would
+/// read a revoked package as uninstalled (unixwin/WinuxCmd#1835). A bundled
+/// package carries no receipt at all and is left that way - only wpm-managed
+/// state is touched. For unexpose, only destinations whose links the pass
+/// actually removed (or found already gone) are dropped: a link skipped as
+/// not-this-package's keeps its record, so the receipt never reports a
+/// removal that did not happen.
+auto sync_receipt_entry_links(const fs::path& root, const nlohmann::json& pkg,
+                              const nlohmann::json& artifact, bool exposed,
+                              const std::set<std::wstring>& removed_link_keys =
+                                  {}) -> void {
+  const std::string name = pkg.value("name", "");
+  if (name.empty()) return;
+  auto text = read_text(receipt_path(root, name));
+  if (!text) return;
+  auto receipt = parse_json_text(*text);
+  if (!receipt || !receipt->contains("destinations") ||
+      !(*receipt)["destinations"].is_array())
+    return;
+
+  std::set<std::wstring> link_keys;
+  for (const auto& [payload, link] :
+       package_entry_links(root, pkg, artifact)) {
+    (void)payload;
+    link_keys.insert(normalized_path_key(link));
+  }
+
+  auto& destinations = (*receipt)["destinations"];
+  bool changed = false;
+  if (!exposed) {
+    nlohmann::json kept = nlohmann::json::array();
+    for (const auto& dest : destinations) {
+      if (!dest.is_string()) {
+        kept.push_back(dest);
+        continue;
+      }
+      const std::wstring key =
+          normalized_path_key(fs::path(dest.get<std::string>()));
+      if (link_keys.contains(key) && removed_link_keys.contains(key)) {
+        changed = true;
+        continue;
+      }
+      kept.push_back(dest);
+    }
+    if (changed) destinations = std::move(kept);
+  } else {
+    std::set<std::wstring> recorded;
+    for (const auto& dest : destinations) {
+      if (dest.is_string())
+        recorded.insert(
+            normalized_path_key(fs::path(dest.get<std::string>())));
+    }
+    for (const auto& [payload, link] :
+         package_entry_links(root, pkg, artifact)) {
+      (void)payload;
+      std::error_code exists_ec;
+      // Only links that actually materialized are recorded, or the receipt
+      // existence check would read the package as uninstalled.
+      if (!fs::exists(link, exists_ec)) continue;
+      if (recorded.contains(normalized_path_key(link))) continue;
+      destinations.push_back(link.string());
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  write_text(receipt_path(root, name), receipt->dump(2) + "\n");
+}
+
+/// The post-install expose/revoke switch (unixwin/WinuxCmd#1835): `wpm
+/// expose` materializes an installed package's declared commands as entry
+/// links in <root>/bin - the same hardlink-or-copy materialization install
+/// uses, idempotent like `links rebuild`. `wpm unexpose` removes those
+/// entry links, but only ones verifiably this package's (payload identity,
+/// or - when the payload itself is gone - the install receipt's destination
+/// record); a same-named foreign file is skipped and reported, never
+/// deleted. The payload, the shims and the rest of .wpm stay, so the
+/// package remains installed.
+auto expose_package(const Options& opts, const nlohmann::json& index,
+                    std::string_view requested, bool expose,
+                    nlohmann::json* json_result) -> int {
+  const bool json = json_result != nullptr;
+  std::vector<std::string> errors;
+  const std::string name(requested);
+  auto finish = [&](bool ok, const std::string& status,
+                    nlohmann::json extra = nlohmann::json::object()) -> int {
+    if (json_result != nullptr) {
+      nlohmann::json result = {{"name", name},
+                               {"status", status},
+                               {"errors", errors},
+                               {"dry_run", opts.dry_run}};
+      result.update(extra);
+      *json_result = std::move(result);
+    }
+    return ok ? 0 : 1;
+  };
+
+  auto pkg = find_package(index, name);
+  if (!pkg) return finish(false, "not_found");
+
+  // Alias entries (git -> niugit) expose the provider's commands.
+  if (const auto resolved = resolve_package_alias(index, name);
+      resolved.name != name) {
+    if (resolved.cycle) {
+      errors.push_back(
+          wpm_text("command.wpm.error.alias_cycle",
+                   "wpm: '{}' is part of an alias cycle: {}", name,
+                   format_package_alias_chain(resolved.chain)));
+      safeErrorPrintLn(errors.back());
+      return finish(false, "alias_cycle");
+    }
+    pkg = find_package(index, resolved.name);
+    if (!pkg) {
+      errors.push_back(
+          wpm_text("command.wpm.error.alias_target",
+                   "wpm: '{}' is an alias for '{}', which is not in the index",
+                   name, resolved.name));
+      safeErrorPrintLn(errors.back());
+      return finish(false, "alias_target_missing");
+    }
+  }
+
+  const std::string package = pkg->value("name", "");
+  auto artifact = artifact_for_current_arch(*pkg);
+  if (!artifact) {
+    errors.push_back(wpm_text("command.wpm.error.expose_not_installable",
+                              "wpm: package '{}' has no {} artifact", package,
+                              detect_arch_key()));
+    safeErrorPrintLn(errors.back());
+    return finish(false, "not_installable");
+  }
+
+  // Expose only works on packages already on disk - including bundled ones,
+  // which have payload destinations but no receipt (.wpm is not shipped with
+  // the bundle, niubash#1052).
+  if (!package_has_receipt(opts.root, package) &&
+      !package_is_installed(opts.root, *pkg)) {
+    errors.push_back(
+        wpm_text("command.wpm.error.expose_not_installed",
+                 "wpm: package '{}' is not installed", package));
+    safeErrorPrintLn(errors.back());
+    return finish(false, "not_installed");
+  }
+
+  nlohmann::json paths = nlohmann::json::array();
+  nlohmann::json skipped = nlohmann::json::array();
+  bool ok = true;
+  const fs::path current = current_exe_path();
+  if (expose) {
+    for (const auto& [payload, link] :
+         package_entry_links(opts.root, *pkg, *artifact)) {
+      std::error_code ec;
+      if (!fs::exists(payload, ec)) {
+        errors.push_back(
+            wpm_text("command.wpm.error.expose_payload_missing",
+                     "wpm: cannot expose '{}': payload not found: {}", link
+                         .filename()
+                         .string(),
+                     payload.string()));
+        safeErrorPrintLn(errors.back());
+        ok = false;
+        continue;
+      }
+      if (same_path_name(current, link)) continue;
+      if ((fs::exists(link, ec) &&
+           (same_file(payload, link) || files_equal(payload, link)))) {
+        paths.push_back(link.string());
+        continue;
+      }
+      if (fs::exists(link, ec) && !opts.force) {
+        errors.push_back(
+            wpm_text("command.wpm.error.destination_exists",
+                     "wpm: destination exists; use --force: {}",
+                     link.string()));
+        safeErrorPrintLn(errors.back());
+        ok = false;
+        continue;
+      }
+      if (opts.dry_run) {
+        safePrintLn(wpm_text("command.wpm.status.link", "link {} -> {}",
+                             link.string(), payload.string()));
+        paths.push_back(link.string());
+        continue;
+      }
+      if (!materialize_file(payload, link, true, ec)) {
+        errors.push_back(wpm_text("command.wpm.error.create_link",
+                                  "wpm: failed to create hard link '{}': {}",
+                                  link.string(), ec.message()));
+        safeErrorPrintLn(errors.back());
+        ok = false;
+        continue;
+      }
+      paths.push_back(link.string());
+      if (opts.verbose)
+        safePrintLn(wpm_text("command.wpm.status.linked", "linked {}",
+                             link.string()));
+    }
+    if (!opts.dry_run)
+      sync_receipt_entry_links(opts.root, *pkg, *artifact, true);
+  } else {
+    // Unexpose removes this package's entry links from <root>/bin, but a
+    // name is deleted only when it is verifiably this package's link. When
+    // the payload package_entry_links resolves for the command is present,
+    // file identity with it decides (same_file for a hardlink, files_equal
+    // for a physical copy; a forwarder-routed command resolves to the shim
+    // source). When the payload itself is gone, identity cannot be checked
+    // and the install receipt's destination record is the proof instead. A
+    // same-named file that meets neither test belongs to someone else: it
+    // is skipped and reported, never deleted.
+    std::map<std::wstring, fs::path> payload_by_link;
+    for (const auto& [payload, link] :
+         package_entry_links(opts.root, *pkg, *artifact)) {
+      payload_by_link[normalized_path_key(link)] = payload;
+    }
+    const auto recorded = receipt_destination_keys(opts.root, package);
+    std::set<std::wstring> removed_link_keys;
+    for (const auto& item : package_commands_json(*pkg)) {
+      if (!item.is_string()) continue;
+      const std::string command = item.get<std::string>();
+      const fs::path link = entry_dir(opts.root) / exe_suffix(command);
+      const std::wstring link_key = normalized_path_key(link);
+      std::error_code ec;
+      if (!fs::exists(link, ec)) {
+        // Already gone: the receipt sync below drops its destination
+        // record, so the package still reads as installed.
+        removed_link_keys.insert(link_key);
+        continue;
+      }
+      if (same_path_name(current, link)) continue;
+      if (fs::is_directory(link, ec)) {
+        errors.push_back(
+            wpm_text("command.wpm.error.refuse_directory",
+                     "wpm: refusing to replace directory: {}",
+                     link.string()));
+        safeErrorPrintLn(errors.back());
+        ok = false;
+        continue;
+      }
+      const auto payload_it = payload_by_link.find(link_key);
+      const bool payload_missing =
+          payload_it == payload_by_link.end() ||
+          !fs::exists(payload_it->second, ec);
+      bool ours;
+      if (!payload_missing) {
+        ours = same_file(payload_it->second, link) ||
+               files_equal(payload_it->second, link);
+      } else {
+        ours = recorded.contains(link_key);
+      }
+      if (!ours) {
+        skipped.push_back({{"command", command},
+                           {"path", link.string()},
+                           {"status", "skipped_not_package_link"}});
+        safeErrorPrintLn(wpm_text(
+            "command.wpm.warn.unexpose_foreign_link",
+            "wpm: skipping '{}': not this package's entry link",
+            link.string()));
+        continue;
+      }
+      paths.push_back(link.string());
+      if (opts.dry_run) {
+        safePrintLn(wpm_text("command.wpm.status.remove", "remove {}",
+                             link.string()));
+        continue;
+      }
+      if (!delete_file_name(link)) {
+        errors.push_back(
+            wpm_text("command.wpm.error.remove",
+                     "wpm: failed to remove '{}': {}", link.string(),
+                     win32_error_text(GetLastError())));
+        safeErrorPrintLn(errors.back());
+        ok = false;
+        continue;
+      }
+      removed_link_keys.insert(link_key);
+    }
+    if (!opts.dry_run)
+      sync_receipt_entry_links(opts.root, *pkg, *artifact, false,
+                               removed_link_keys);
+  }
+
+  if (!opts.dry_run) {
+    auto line = wpm_text(
+        expose ? "command.wpm.status.exposed" : "command.wpm.status.unexposed",
+        expose ? "wpm: exposed {}" : "wpm: unexposed {}", package);
+    if (json) {
+      safeErrorPrintLn(line);
+    } else {
+      safePrintLn(line);
+    }
+  }
+  return finish(ok,
+                !ok                              ? "error"
+                : opts.dry_run                   ? (expose ? "would_expose"
+                                                         : "would_unexpose")
+                : (expose ? "exposed" : "unexposed"),
+                {{"links", std::move(paths)},
+                 {"skipped", std::move(skipped)}});
+}
+
+auto expose_packages(const Options& opts,
+                     std::span<const std::string_view> names, bool expose)
+    -> int {
+  auto index = load_index(opts.root);
+  nlohmann::json results = nlohmann::json::array();
+  int failed = 0;
+  int changed = 0;
+  bool refreshed = false;
+
+  for (const auto& name_view : names) {
+    const std::string name(name_view);
+    if (!find_package(index, name) && !refreshed) {
+      // The package list can be newer than the local index (a bundled root
+      // carries no .wpm at all until something fetches one).
+      refreshed = refresh_index_once(opts,
+                                     "package not found in local index");
+      if (refreshed) index = load_index(opts.root);
+    }
+    nlohmann::json result;
+    const int rc =
+        expose_package(opts, index, name, expose,
+                       opts.json ? &result : nullptr);
+    if (!opts.json) result = {{"name", name}};
+    if (rc != 0) {
+      ++failed;
+    } else {
+      ++changed;
+    }
+    if (opts.json) results.push_back(std::move(result));
+    if (!find_package(index, name)) {
+      safeErrorPrintLn(
+          wpm_text("command.wpm.error.uninstall_not_found",
+                   "wpm: package not found in index: {}", name));
+    }
+  }
+
+  // Expose is the other direct user moment that puts commands into
+  // <root>/bin (#2013); unexpose never adds PATH.
+  std::optional<UserPathOutcome> path_outcome;
+  if (expose && changed > 0)
+    path_outcome = ensure_user_path_entry(opts, !opts.no_path);
+  if (opts.json) {
+    nlohmann::json payload = {
+        {"schema", 1}, {"results", std::move(results)}, {"failed", failed}};
+    if (path_outcome) report_user_path(opts, *path_outcome, &payload);
+    safePrintLn(payload.dump(2));
+    return failed == 0 ? 0 : 1;
+  }
+  if (path_outcome) report_user_path(opts, *path_outcome, nullptr);
+  safePrintLn(wpm_text(
+      expose ? "command.wpm.status.expose_summary"
+             : "command.wpm.status.unexpose_summary",
+      expose ? "wpm: expose complete changed={} failed={}"
+             : "wpm: unexpose complete changed={} failed={}",
+      changed, failed));
+  return failed == 0 ? 0 : 1;
+}
+
 auto package_list_entry(std::string line) -> std::optional<std::string> {
   line = trim_ascii(std::move(line));
   if (line.empty() || line.starts_with('#')) return std::nullopt;
@@ -6104,6 +6765,12 @@ auto print_usage() -> int {
       "  outdated                              list installed packages with "
       "updates\n"
       "  uninstall|remove|erase <package>...   uninstall one or more packages\n"
+      "  expose <package>...                   create bin\\ command links for "
+      "an\n"
+      "                                        installed package\n"
+      "  unexpose <package>...                 revoke a package's bin\\ "
+      "command\n"
+      "                                        links without uninstalling\n"
       "  update|upgrade winuxcmd               update WinuxCmd from local "
       "index\n"
       "\n"
@@ -6134,6 +6801,12 @@ auto print_usage() -> int {
       "manifest "
       "file or URL\n"
       "                                        (TOML, JSON, or plain list)\n"
+      "      --path                            (links rebuild) add the "
+      "root's bin\n"
+      "                                        directory to the user PATH\n"
+      "      --no-path                         do not add the root's bin "
+      "directory\n"
+      "                                        to the user PATH\n"
       "      --help                            display this help and exit\n"
       "  -V, --version                         output version information and "
       "exit\n";
@@ -6159,6 +6832,8 @@ auto build_options(const CommandContext<WPM_OPTIONS.size()>& ctx) -> Options {
   opts.verbose =
       ctx.get<bool>("--verbose", false) || ctx.get<bool>("-v", false);
   opts.yes = ctx.get<bool>("--yes", false) || ctx.get<bool>("-y", false);
+  opts.path = ctx.get<bool>("--path", false);
+  opts.no_path = ctx.get<bool>("--no-path", false);
   opts.category = ctx.get<std::string>("--category", "");
   opts.proxy = ctx.get<std::string>("--proxy", "");
   opts.from = ctx.get<std::string>("--from", "");
@@ -6186,7 +6861,30 @@ auto dispatch(const Options& opts, std::span<const std::string_view> args)
   if (args[0] == "links") {
     if (args.size() == 1 || args[1] == "list") return list_links(opts);
     if (args[1] == "rebuild") {
-      return rebuild_links(opts.root, opts.force, opts.dry_run, opts.verbose);
+      const int rc =
+          rebuild_links(opts.root, opts.force, opts.dry_run, opts.verbose);
+      if (rc == 0) {
+        // #2013 consent gate: the niubash installer's [Run] step invokes
+        // exactly this command line, and a user who declined the
+        // installer's `path` task must not have PATH written behind that
+        // decision - so the rebuild ensure is opt-in via --path, a flag
+        // the installer's shipped command line does not pass. An
+        // installer that wants wpm to own the write adds --path to its
+        // [Run] line for users who did consent; the installer's own PATH
+        // code covers the rest. __apply-update reaches rebuild_links
+        // directly, never through here, so updates stay PATH-free too.
+        auto outcome =
+            ensure_user_path_entry(opts, opts.path && !opts.no_path);
+        outcome.hint = !opts.path && !opts.no_path;
+        if (opts.json) {
+          nlohmann::json payload = {{"schema", 1}};
+          report_user_path(opts, outcome, &payload);
+          safePrintLn(payload.dump(2));
+        } else {
+          report_user_path(opts, outcome, nullptr);
+        }
+      }
+      return rc;
     }
     if (args[1] == "remove") {
       return remove_links(opts.root, opts.dry_run);
@@ -6298,6 +6996,21 @@ auto dispatch(const Options& opts, std::span<const std::string_view> args)
                                "[--from <manifest>]"));
     return 1;
   }
+  if (args[0] == "expose" || args[0] == "unexpose") {
+    const bool expose = args[0] == "expose";
+    if (args.size() >= 2) {
+      std::vector<std::string_view> packages;
+      packages.reserve(args.size() - 1);
+      for (size_t i = 1; i < args.size(); ++i) packages.push_back(args[i]);
+      return expose_packages(opts, packages, expose);
+    }
+    safeErrorPrintLn(wpm_text(
+        expose ? "command.wpm.error.usage.expose"
+               : "command.wpm.error.usage.unexpose",
+        expose ? "wpm: usage: wpm expose <package>... [--force] [--dry-run]"
+               : "wpm: usage: wpm unexpose <package>... [--dry-run]"));
+    return 1;
+  }
   if (args[0] == "update" || args[0] == "upgrade") {
     if (args.size() >= 2 && (args[1] == "winuxcmd" || args[1] == "coreutils")) {
       return update_winuxcmd(opts);
@@ -6331,6 +7044,8 @@ REGISTER_COMMAND(
     "  wpm source region auto|global|cn\n"
     "  wpm outdated\n"
     "  wpm uninstall <package>\n"
+    "  wpm expose <package>\n"
+    "  wpm unexpose <package>\n"
     "  wpm update winuxcmd",
     "winuxcmd(1), ln(1)", "WinuxCmd Project", "Copyright (c) 2026 WinuxCmd",
     WPM_OPTIONS) {
