@@ -9,27 +9,81 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{BufReader, Read, Write};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt as _;
 use std::process::{Command, Stdio};
 
 use winux_core::{CmdResult, Ctx, Io};
 
 use crate::argopt::{self, OptSpec};
-use crate::{fsutil, glob, gnuhelp};
+use crate::{childproc, fsutil, glob, gnuhelp};
 
 const OPTS: &[OptSpec] = &[
-    OptSpec { short: Some('b'), long: "bytes", takes_value: true },
-    OptSpec { short: Some('C'), long: "line-bytes", takes_value: true },
-    OptSpec { short: Some('l'), long: "lines", takes_value: true },
-    OptSpec { short: Some('n'), long: "number", takes_value: true },
-    OptSpec { short: Some('d'), long: "numeric-suffixes", takes_value: false },
-    OptSpec { short: Some('x'), long: "hex-suffixes", takes_value: false },
-    OptSpec { short: Some('a'), long: "suffix-length", takes_value: true },
-    OptSpec { short: None, long: "additional-suffix", takes_value: true },
-    OptSpec { short: None, long: "filter", takes_value: true },
-    OptSpec { short: Some('e'), long: "elide-empty-files", takes_value: false },
-    OptSpec { short: None, long: "verbose", takes_value: false },
-    OptSpec { short: Some('t'), long: "separator", takes_value: true },
-    OptSpec { short: Some('u'), long: "unbuffered", takes_value: false },
+    OptSpec {
+        short: Some('b'),
+        long: "bytes",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('C'),
+        long: "line-bytes",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('l'),
+        long: "lines",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('n'),
+        long: "number",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('d'),
+        long: "numeric-suffixes",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('x'),
+        long: "hex-suffixes",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('a'),
+        long: "suffix-length",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "additional-suffix",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "filter",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('e'),
+        long: "elide-empty-files",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "verbose",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('t'),
+        long: "separator",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('u'),
+        long: "unbuffered",
+        takes_value: false,
+    },
 ];
 
 const HELP: &str = "\
@@ -407,15 +461,22 @@ fn write_chunk(
     }
 
     if !cfg.filter_command.is_empty() {
-        let cmd_str = cfg.filter_command.replace("$FILE", &filename);
-        let mut cmd = if cfg!(windows) {
-            let mut c = Command::new("cmd.exe");
-            c.arg("/c").arg(&cmd_str);
-            c
-        } else {
-            let mut c = Command::new("sh");
-            c.arg("-c").arg(&cmd_str);
-            c
+        let resolved_command =
+            childproc::resolve_shell_command_first_word(&cfg.filter_command, ctx);
+        let cmd_str = resolved_command.replace("$FILE", &filename);
+        let mut cmd = {
+            #[cfg(windows)]
+            {
+                let mut c = Command::new("cmd.exe");
+                c.raw_arg("/c").raw_arg(&cmd_str);
+                c
+            }
+            #[cfg(not(windows))]
+            {
+                let mut c = Command::new("sh");
+                c.arg("-c").arg(&cmd_str);
+                c
+            }
         };
         cmd.current_dir(&ctx.cwd)
             .env("FILE", &filename)
@@ -458,6 +519,33 @@ fn collect_record_spans(input: &[u8], sep: u8) -> Vec<(usize, usize)> {
     records
 }
 
+fn split_long_option(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        return None;
+    }
+    if let Some(spec) = OPTS.iter().find(|o| o.long == name) {
+        return Some(spec.long);
+    }
+    if name == "help" {
+        return Some("help");
+    }
+    if name == "version" {
+        return Some("version");
+    }
+    let mut candidates: Vec<&'static str> = OPTS
+        .iter()
+        .filter(|o| o.long.starts_with(name))
+        .map(|o| o.long)
+        .collect();
+    if "help".starts_with(name) {
+        candidates.push("help");
+    }
+    if "version".starts_with(name) {
+        candidates.push("version");
+    }
+    (candidates.len() == 1).then(|| candidates[0])
+}
+
 pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // Pre-extract ---io-blksize, -NUM, and --numeric-suffixes[=]/--hex-suffixes[=]
     let mut io_blksize_vals: Vec<String> = Vec::new();
@@ -466,73 +554,129 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut cleaned: Vec<OsString> = Vec::with_capacity(args.len());
     let mut after_dd = false;
 
-    let mut expect_value = false;
-    for arg in args {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
         let s = arg.to_string_lossy();
-        if expect_value {
-            expect_value = false;
+        if after_dd {
             cleaned.push(arg.clone());
+            i += 1;
             continue;
         }
-        if !after_dd && s == "--" {
+        if s == "--" {
             after_dd = true;
             cleaned.push(arg.clone());
+            i += 1;
             continue;
         }
-        if !after_dd {
-            if let Some(v) = s.strip_prefix("---io-blksize=") {
-                io_blksize_vals.push(v.to_string());
-                continue;
-            }
-            if let Some(v) = s.strip_prefix("--numeric-suffixes=") {
-                suffix_events.push((SuffixKind::Numeric, true, v.to_string()));
-                continue;
-            }
-            if s == "--numeric-suffixes" || s == "-d" {
-                suffix_events.push((SuffixKind::Numeric, false, String::new()));
-                cleaned.push(arg.clone());
-                continue;
-            }
-            if let Some(v) = s.strip_prefix("--hex-suffixes=") {
-                suffix_events.push((SuffixKind::Hex, true, v.to_string()));
-                continue;
-            }
-            if s == "--hex-suffixes" || s == "-x" {
-                suffix_events.push((SuffixKind::Hex, false, String::new()));
-                cleaned.push(arg.clone());
-                continue;
-            }
-            if s.starts_with('-')
-                && s.len() >= 2
-                && s[1..].bytes().all(|b| b.is_ascii_digit())
-            {
-                if let Ok(v) = s[1..].parse::<i64>() {
-                    numeric_lines_vals.push(v);
+        if let Some(v) = s.strip_prefix("---io-blksize=") {
+            io_blksize_vals.push(v.to_string());
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = s.strip_prefix("--") {
+            let (name, inline_val) = match rest.split_once('=') {
+                Some((n, v)) => (n, Some(v)),
+                None => (rest, None),
+            };
+            let resolved = split_long_option(name);
+            if matches!(resolved, Some("numeric-suffixes") | Some("hex-suffixes")) {
+                let kind = if resolved == Some("numeric-suffixes") {
+                    SuffixKind::Numeric
+                } else {
+                    SuffixKind::Hex
+                };
+                if let Some(v) = inline_val {
+                    suffix_events.push((kind, true, v.to_string()));
+                    i += 1;
                     continue;
                 }
+                suffix_events.push((kind, false, String::new()));
             }
+            cleaned.push(arg.clone());
+            if inline_val.is_none()
+                && matches!(
+                    resolved,
+                    Some("bytes")
+                        | Some("line-bytes")
+                        | Some("lines")
+                        | Some("number")
+                        | Some("suffix-length")
+                        | Some("additional-suffix")
+                        | Some("filter")
+                        | Some("separator")
+                )
+            {
+                if let Some(next) = args.get(i + 1) {
+                    cleaned.push(next.clone());
+                    i += 1;
+                }
+            }
+            i += 1;
+            continue;
         }
-        if !after_dd
-            && (matches!(
-                s.as_ref(),
-                "-b" | "--bytes"
-                    | "-C"
-                    | "--line-bytes"
-                    | "-l"
-                    | "--lines"
-                    | "-n"
-                    | "--number"
-                    | "-a"
-                    | "--suffix-length"
-                    | "--additional-suffix"
-                    | "--filter"
-                    | "-t"
-                    | "--separator"
-            ))
-        {
-            expect_value = true;
+        if s.len() > 1 && s.starts_with('-') {
+            let chars: Vec<char> = s.chars().skip(1).collect();
+            let mut out = String::from("-");
+            let mut digit_text = String::new();
+            let mut consume_next = false;
+            let mut ci = 0usize;
+            while ci < chars.len() {
+                let c = chars[ci];
+                if c.is_ascii_digit() {
+                    digit_text.push(c);
+                    ci += 1;
+                    continue;
+                }
+                out.push(c);
+                match c {
+                    'C' | 'a' | 'b' | 'l' | 'n' | 't' => {
+                        let rest: String = chars[ci + 1..].iter().collect();
+                        out.push_str(&rest);
+                        consume_next = rest.is_empty();
+                        break;
+                    }
+                    'd' => {
+                        suffix_events.push((SuffixKind::Numeric, false, String::new()));
+                        ci += 1;
+                    }
+                    'x' => {
+                        suffix_events.push((SuffixKind::Hex, false, String::new()));
+                        ci += 1;
+                    }
+                    'e' | 'u' => {
+                        ci += 1;
+                    }
+                    _ => {
+                        out.extend(chars[ci + 1..].iter());
+                        break;
+                    }
+                }
+            }
+            if !digit_text.is_empty() {
+                let mut value = 0i64;
+                for digit in digit_text.bytes() {
+                    value = value
+                        .checked_mul(10)
+                        .and_then(|v| v.checked_add((digit - b'0') as i64))
+                        .unwrap_or(i64::MAX);
+                }
+                numeric_lines_vals.push(value);
+            }
+            if out != "-" {
+                cleaned.push(OsString::from(out));
+            }
+            if consume_next {
+                if let Some(next) = args.get(i + 1) {
+                    cleaned.push(next.clone());
+                    i += 1;
+                }
+            }
+            i += 1;
+            continue;
         }
         cleaned.push(arg.clone());
+        i += 1;
     }
 
     let parsed = match argopt::parse("split", &cleaned, OPTS, io, ctx, 1) {
@@ -560,11 +704,18 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     let bytes_count = parsed.events.iter().filter(|e| e.key == "bytes").count();
-    let line_bytes_count = parsed.events.iter().filter(|e| e.key == "line-bytes").count();
+    let line_bytes_count = parsed
+        .events
+        .iter()
+        .filter(|e| e.key == "line-bytes")
+        .count();
     let lines_count = parsed.events.iter().filter(|e| e.key == "lines").count();
     let number_count = parsed.events.iter().filter(|e| e.key == "number").count();
-    let total_modes =
-        bytes_count + line_bytes_count + lines_count + number_count + numeric_lines_vals.len();
+    let total_modes = bytes_count
+        + line_bytes_count
+        + lines_count
+        + number_count
+        + usize::from(!numeric_lines_vals.is_empty());
     if total_modes > 1 {
         let _ = writeln!(io.stderr, "split: cannot split in more than one way");
         let _ = writeln!(io.stderr, "Try 'split --help' for more information.");
@@ -649,7 +800,11 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             let _ = writeln!(
                 io.stderr,
                 "split: {}",
-                quoted_number_error("invalid number of lines", &nl.to_string(), NumberErrno::None)
+                quoted_number_error(
+                    "invalid number of lines",
+                    &nl.to_string(),
+                    NumberErrno::None
+                )
             );
             return Ok(1);
         }
@@ -668,9 +823,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             round_robin = true;
             val = rest;
         }
-        let fail_chunks = |arg: &str| {
-            quoted_number_error("invalid number of chunks", arg, strtoint_errno(arg))
-        };
+        let fail_chunks =
+            |arg: &str| quoted_number_error("invalid number of chunks", arg, strtoint_errno(arg));
         let head = scan_intmax(val);
         let rest = &val[head.consumed..];
         if head.any_digits && !head.overflow && rest.starts_with('/') {
@@ -785,7 +939,10 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
-    cfg.additional_suffix = parsed.value_of("additional-suffix").unwrap_or("").to_string();
+    cfg.additional_suffix = parsed
+        .value_of("additional-suffix")
+        .unwrap_or("")
+        .to_string();
     if cfg.additional_suffix.contains(['/', '\\']) {
         let _ = writeln!(io.stderr, "split: additional suffix must not contain slash");
         return Ok(1);
@@ -816,7 +973,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 let v = ev.value.as_deref().unwrap_or("");
                 if let Some(prev) = sep_opt {
                     if prev != v {
-                        let _ = writeln!(io.stderr, "split: multiple separator characters specified");
+                        let _ =
+                            writeln!(io.stderr, "split: multiple separator characters specified");
                         return Ok(1);
                     }
                 }
@@ -930,7 +1088,9 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         for &b in &buf[..n] {
                             chunk.push(b);
                             if chunk.len() == limit {
-                                if let Err(e) = flush(&mut chunk, &mut part_num, &mut records, stdout) {
+                                if let Err(e) =
+                                    flush(&mut chunk, &mut part_num, &mut records, stdout)
+                                {
                                     let _ = writeln!(stderr, "split: {e}");
                                     return Ok(1);
                                 }
@@ -997,9 +1157,13 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                                     }
                                 }
                             } else {
-                                if let Err(e) =
-                                    add_record(&record, &mut chunk, &mut part_num, &mut records, stdout)
-                                {
+                                if let Err(e) = add_record(
+                                    &record,
+                                    &mut chunk,
+                                    &mut part_num,
+                                    &mut records,
+                                    stdout,
+                                ) {
                                     let _ = writeln!(stderr, "split: {e}");
                                     return Ok(1);
                                 }
@@ -1193,7 +1357,13 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             lines_in_chunk += 1;
             pos = record_end;
             if lines_in_chunk == cfg.chunk_lines || pos == input.len() {
-                match write_chunk(&cfg, part_num, &input[start..record_end], &mut io.stdout, ctx) {
+                match write_chunk(
+                    &cfg,
+                    part_num,
+                    &input[start..record_end],
+                    &mut io.stdout,
+                    ctx,
+                ) {
                     Ok(true) => part_num += 1,
                     Ok(false) => {}
                     Err(e) => {
@@ -1209,7 +1379,13 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let mut pos = 0usize;
         while pos < input.len() {
             let chunk_size = (cfg.chunk_size as usize).min(input.len() - pos);
-            match write_chunk(&cfg, part_num, &input[pos..pos + chunk_size], &mut io.stdout, ctx) {
+            match write_chunk(
+                &cfg,
+                part_num,
+                &input[pos..pos + chunk_size],
+                &mut io.stdout,
+                ctx,
+            ) {
                 Ok(true) => part_num += 1,
                 Ok(false) => {}
                 Err(e) => {
@@ -1300,6 +1476,69 @@ mod tests {
             OsString::from("in.txt"),
         ];
         assert_eq!(split_cmd(&args2, &mut io2.split(), &ctx).unwrap(), 1);
-        assert!(io2.err().contains("invalid suffix length: '-1': Numerical result out of range"));
+        assert!(io2
+            .err()
+            .contains("invalid suffix length: '-1': Numerical result out of range"));
+    }
+
+    #[test]
+    fn clustered_digits_and_value_options() {
+        let sc = ScratchCtx::new("split-clusters");
+        let ctx = sc.ctx();
+        let input = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n";
+        std::fs::write(sc.path("input.txt"), input).unwrap();
+
+        let mut io = MemIo::new("");
+        let args = vec![OsString::from("-d5"), OsString::from("input.txt")];
+        assert_eq!(split_cmd(&args, &mut io.split(), &ctx).unwrap(), 0);
+        assert_eq!(
+            std::fs::read_to_string(sc.path("x00")).unwrap(),
+            "1\n2\n3\n4\n5\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(sc.path("x01")).unwrap(),
+            "6\n7\n8\n9\n10\n"
+        );
+        assert_eq!(std::fs::read_to_string(sc.path("x02")).unwrap(), "11\n12\n");
+
+        let mut io2 = MemIo::new("");
+        let args2 = vec![
+            OsString::from("-dl"),
+            OsString::from("5"),
+            OsString::from("input.txt"),
+            OsString::from("y"),
+        ];
+        assert_eq!(split_cmd(&args2, &mut io2.split(), &ctx).unwrap(), 0);
+        assert_eq!(
+            std::fs::read_to_string(sc.path("y00")).unwrap(),
+            "1\n2\n3\n4\n5\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(sc.path("y01")).unwrap(),
+            "6\n7\n8\n9\n10\n"
+        );
+        assert_eq!(std::fs::read_to_string(sc.path("y02")).unwrap(), "11\n12\n");
+    }
+
+    #[test]
+    fn filter_preserves_embedded_quotes_and_exports_file() {
+        let mut sc = ScratchCtx::new("split-filter-quotes");
+        if let Some(path) = std::env::var_os("PATH") {
+            sc.env.set("PATH", &path.to_string_lossy());
+        }
+        let ctx = sc.ctx();
+        std::fs::write(sc.path("input.txt"), "a\nb\n").unwrap();
+        let filter = "powershell -NoProfile -Command \"$out=[System.IO.File]::Open($env:FILE,[System.IO.FileMode]::Create,[System.IO.FileAccess]::Write);[Console]::OpenStandardInput().CopyTo($out);$out.Dispose()\"";
+        let args = vec![
+            OsString::from(format!("--filter={filter}")),
+            OsString::from("-l"),
+            OsString::from("1"),
+            OsString::from("input.txt"),
+            OsString::from("part"),
+        ];
+        let mut io = MemIo::new("");
+        assert_eq!(split_cmd(&args, &mut io.split(), &ctx).unwrap(), 0);
+        assert_eq!(std::fs::read(sc.path("partaa")).unwrap(), b"a\n");
+        assert_eq!(std::fs::read(sc.path("partab")).unwrap(), b"b\n");
     }
 }
