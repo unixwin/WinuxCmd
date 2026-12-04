@@ -157,8 +157,8 @@ fn report_disorder(ctx: &Ctx, io: &mut Io, file_number: usize) {
         tr!(
             ctx,
             "command.comm.error.file_not_sorted",
-            "comm: file {n} is not in sorted order",
-            n = file_number
+            "comm: file {} is not in sorted order",
+            file_number
         )
     );
 }
