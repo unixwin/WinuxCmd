@@ -423,7 +423,38 @@ fn drop_ignored_hunks(
     result
 }
 
+/// [GNU] diff.c prints each file header as the name followed by the
+/// file's mtime, unless --label replaced the name
+/// (print_context_label/print_context_header): local time, nanoseconds and
+/// the numeric zone as `%Y-%m-%d %H:%M:%S.%N %z` (3.10 probe). An
+/// unreadable path - the "-" stdin operand included - gets the bare name.
+fn diff_header_text(label: &DiffLabel, path: &str, ctx: &Ctx) -> String {
+    if label.custom || de::operand_is_stdin(path) {
+        return label.text.clone();
+    }
+    let Ok(md) = fs::metadata(fsutil::resolve(ctx, path)) else {
+        return label.text.clone();
+    };
+    let Ok(mtime) = md.modified() else {
+        return label.text.clone();
+    };
+    let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH) else {
+        return label.text.clone();
+    };
+    let epoch = dur.as_secs() as i64;
+    let zone = crate::date::effective_zone(false, ctx.env);
+    let (offset, name) = zone.at(epoch);
+    let dt = crate::date::DateTime::from_epoch_ns(epoch, offset, name, dur.subsec_nanos());
+    format!(
+        "{}\t{}",
+        label.text,
+        crate::date::strftime(&dt, "%Y-%m-%d %H:%M:%S.%N %z")
+    )
+}
+
 fn output_unified_diff(
+    path1: &str,
+    path2: &str,
     lines1: &[String],
     lines2: &[String],
     edits: &[de::Edit],
@@ -431,15 +462,24 @@ fn output_unified_diff(
     label1: &DiffLabel,
     label2: &DiffLabel,
     cfg: &PairConfig,
+    ctx: &Ctx,
     out: &mut String,
 ) {
     let hunks = build_diff_hunks(edits, lines1.len(), lines2.len(), context);
     if hunks.is_empty() {
         return;
     }
-    out.push_str(&cfg.colors.bold(&format!("--- {}", label1.text)));
+    out.push_str(
+        &cfg
+            .colors
+            .bold(&format!("--- {}", diff_header_text(label1, path1, ctx))),
+    );
     out.push('\n');
-    out.push_str(&cfg.colors.bold(&format!("+++ {}", label2.text)));
+    out.push_str(
+        &cfg
+            .colors
+            .bold(&format!("+++ {}", diff_header_text(label2, path2, ctx))),
+    );
     out.push('\n');
 
     for hunk in &hunks {
@@ -1120,6 +1160,8 @@ fn compare_file_pair(
 
     match cfg.output_mode {
         OutputMode::Unified => output_unified_diff(
+            file1,
+            file2,
             &in1.lines,
             &in2.lines,
             &final_edits,
@@ -1127,6 +1169,7 @@ fn compare_file_pair(
             label1,
             label2,
             cfg,
+            ctx,
             out,
         ),
         OutputMode::Context => output_context_diff(
@@ -1330,49 +1373,241 @@ fn compare_directory_pair(
     worst
 }
 
-fn normalize_diff_args(args: &[OsString]) -> Vec<OsString> {
-    let mut out = Vec::with_capacity(args.len() * 2);
+/// [GNU dir.c] A directory comparison's per-pair header is a rebuilt
+/// invocation - "diff <options> A/f B/f" - whose option tokens are echoed
+/// exactly as typed (cluster spelling preserved: -ru, -r -u, -Nr all come
+/// back unchanged), with the operands removed. Removing operands from the
+/// end keeps an option value spelled like an operand inside the prefix.
+fn directory_header_prefix(args: &[OsString], positionals: &[OsString]) -> String {
+    let mut tokens: Vec<String> = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    for operand in positionals.iter().rev() {
+        let operand = operand.to_string_lossy();
+        if let Some(i) = tokens.iter().rposition(|t| t.as_str() == operand) {
+            tokens.remove(i);
+        }
+    }
+    let mut prefix = String::from("diff");
+    for token in tokens {
+        prefix.push(' ');
+        prefix.push_str(&shell_quote_option_token(&token));
+    }
+    prefix
+}
+
+/// [GNU] An option token that is not shell-safe is single-quoted
+/// ('--unified=2' takes quotes) the way GNU renders it.
+fn shell_quote_option_token(token: &str) -> String {
+    let safe = |c: char| {
+        c.is_ascii_alphanumeric()
+            || matches!(c, '_' | '-' | '.' | '/' | ':' | ',' | '+' | '%' | '@')
+    };
+    if !token.is_empty() && token.chars().all(safe) {
+        return token.to_string();
+    }
+    let mut out = String::from("'");
+    for c in token.chars() {
+        if c == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// The short options of the diff option table that take a value. GNU's
+/// getopt hands such an option the rest of its cluster, or the next argv
+/// when the cluster ends there.
+fn diff_short_takes_value(c: char) -> bool {
+    OPTS.iter()
+        .any(|s| s.short == Some(c) && s.takes_value)
+}
+
+/// [GNU diff.c:247-266] The digits inside a short cluster (or alone) set
+/// the shared context length: -5c, -c5, -12u and a detached -5 all set
+/// the length a bare -c/-u then uses, because GNU keeps `context` in one
+/// variable that both forms read. A run of digits after another digit
+/// continues the number (diff -12), otherwise it restarts it (diff -c5).
+/// An explicit value on -C/-U/--context=/--unified= is also a context
+/// length, so a later bare style uses it too.
+fn diff_context_fill(args: &[OsString]) -> u64 {
+    let mut acc = String::from("3");
+    let mut prev_digit = false;
     let mut after_dd = false;
-    for arg in args {
-        let s = arg.to_string_lossy();
-        if after_dd {
-            out.push(arg.clone());
+    let mut i = 0usize;
+    while i < args.len() {
+        let s = args[i].to_string_lossy();
+        i += 1;
+        if after_dd || s.len() <= 1 || !s.starts_with('-') {
             continue;
         }
         if s == "--" {
             after_dd = true;
-            out.push(arg.clone());
             continue;
         }
-        if s == "-c" || s == "--context" {
-            out.push(OsString::from("--context=3"));
+        if s.starts_with("--") {
+            prev_digit = false;
+            // A long optional argument only takes an attached value.
+            for long in ["--context=", "--unified="] {
+                if let Some(v) = s.strip_prefix(long) {
+                    if v.parse::<u128>().is_ok() {
+                        acc = v.to_string();
+                    }
+                }
+            }
             continue;
         }
-        if s == "-u" || s == "--unified" {
-            out.push(OsString::from("--unified=3"));
+        let chars: Vec<char> = s.chars().skip(1).collect();
+        let mut ci = 0usize;
+        while ci < chars.len() {
+            let c = chars[ci];
+            if c.is_ascii_digit() {
+                if prev_digit {
+                    acc.push(c);
+                } else {
+                    acc.clear();
+                    acc.push(c);
+                }
+                prev_digit = true;
+                ci += 1;
+                continue;
+            }
+            prev_digit = false;
+            // GNU's short -c/-u take no argument, so the rest of the
+            // cluster stays another option character.
+            if c == 'c' || c == 'u' {
+                ci += 1;
+                continue;
+            }
+            if diff_short_takes_value(c) {
+                let rest: String = chars[ci + 1..].iter().collect();
+                let value = if rest.is_empty() {
+                    match args.get(i) {
+                        Some(v) => {
+                            i += 1;
+                            v.to_string_lossy().into_owned()
+                        }
+                        None => String::new(),
+                    }
+                } else {
+                    rest
+                };
+                if (c == 'C' || c == 'U') && value.parse::<u128>().is_ok() {
+                    acc = value;
+                }
+                break;
+            }
+            ci += 1;
+        }
+    }
+    // Past any real line count; GNU clamps the value the same way and the
+    // hunk builder saturates against the file's own length.
+    let n = acc.parse::<u128>().unwrap_or(u128::from(u64::MAX));
+    n.min(u128::from(u64::MAX)) as u64
+}
+
+/// [GNU getopt] Canonicalize the argv shapes diff itself understands
+/// before handing them to the shared parser: a short cluster is expanded
+/// into one token per option, digits in it are dropped (they already fed
+/// `diff_context_fill`), and the argument-less short styles -c/-u take the
+/// cluster's context length. Everything else keeps its argv spelling, so
+/// `-W80`, `-I^skip` and `--context=5` reach the parser unchanged.
+fn normalize_diff_args(args: &[OsString]) -> Vec<OsString> {
+    let fill = diff_context_fill(args);
+    let mut out = Vec::with_capacity(args.len() * 2);
+    let mut after_dd = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        let s = args[i].to_string_lossy();
+        i += 1;
+        if after_dd {
+            out.push(args[i - 1].clone());
+            continue;
+        }
+        if s == "--" {
+            after_dd = true;
+            out.push(args[i - 1].clone());
+            continue;
+        }
+        if s == "--context" {
+            out.push(OsString::from(format!("--context={fill}")));
+            continue;
+        }
+        if s == "--unified" {
+            out.push(OsString::from(format!("--unified={fill}")));
             continue;
         }
         if s == "--color" {
             out.push(OsString::from("--color=auto"));
             continue;
         }
-        if let Some(rest) = s.strip_prefix("-c") {
-            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-                out.push(OsString::from("-C"));
-                out.push(OsString::from(rest));
+        if s.len() <= 1 || !s.starts_with('-') {
+            out.push(args[i - 1].clone());
+            continue;
+        }
+        if s.len() > 2 && s.starts_with("--") {
+            out.push(args[i - 1].clone());
+            continue;
+        }
+        let chars: Vec<char> = s.chars().skip(1).collect();
+        let mut ci = 0usize;
+        let mut consumed_next = false;
+        while ci < chars.len() {
+            let c = chars[ci];
+            if c.is_ascii_digit() {
+                ci += 1;
                 continue;
             }
-        }
-        if let Some(rest) = s.strip_prefix("-u") {
-            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-                out.push(OsString::from("-U"));
-                out.push(OsString::from(rest));
+            if c == 'c' || c == 'u' {
+                let long = if c == 'c' { "--context" } else { "--unified" };
+                out.push(OsString::from(format!("{long}={fill}")));
+                ci += 1;
                 continue;
             }
+            if diff_short_takes_value(c) {
+                let rest: String = chars[ci + 1..].iter().collect();
+                if rest.is_empty() {
+                    out.push(OsString::from(format!("-{c}")));
+                    consumed_next = true;
+                } else {
+                    out.push(OsString::from(format!("-{c}{rest}")));
+                }
+                break;
+            }
+            out.push(OsString::from(format!("-{c}")));
+            ci += 1;
         }
-        out.push(arg.clone());
+        if consumed_next {
+            if let Some(v) = args.get(i) {
+                out.push(v.clone());
+                i += 1;
+            }
+        }
     }
     out
+}
+
+/// [GNU] diff.c (and diffutils system.h:135) parses a context length
+/// with xstrtoimax and clamps it at CONTEXT_MAX = (LIN_MAX - 1) / 2, so a
+/// value past the signed range runs at an effectively unlimited context
+/// (#1509, #1521, #1527 probes against 3.10) instead of erroring; only a
+/// negative or non-numeric value is a usage error.
+fn parse_context_len(v: &str) -> Option<usize> {
+    if v.is_empty() {
+        return Some(0);
+    }
+    let digits = v.strip_prefix('+').unwrap_or(v);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // u128 keeps a 23-digit probe from wrapping before the clamp.
+    const CONTEXT_MAX: u128 = ((i64::MAX as u128) - 1) / 2;
+    let n = digits.parse::<u128>().unwrap_or(u128::MAX);
+    Some(n.min(CONTEXT_MAX) as usize)
 }
 
 pub fn diff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
@@ -1413,31 +1648,25 @@ pub fn diff_with_meta(
             "normal" => Some(OutputMode::Normal),
             "unified" | "U" => {
                 if let Some(v) = ev.value.as_deref() {
-                    let n = if v.is_empty() { 0 } else {
-                        match v.parse::<i64>() {
-                            Ok(x) if x >= 0 => x as usize,
-                            _ => {
-                                let _ = writeln!(io.stderr, "diff: invalid context length '{v}'\ndiff: Try 'diff --help' for more information.");
-                                return Ok(2);
-                            }
+                    match parse_context_len(v) {
+                        Some(n) => context = n,
+                        None => {
+                            let _ = writeln!(io.stderr, "diff: invalid context length '{v}'\ndiff: Try 'diff --help' for more information.");
+                            return Ok(2);
                         }
-                    };
-                    context = n;
+                    }
                 }
                 Some(OutputMode::Unified)
             }
             "context" | "C" => {
                 if let Some(v) = ev.value.as_deref() {
-                    let n = if v.is_empty() { 0 } else {
-                        match v.parse::<i64>() {
-                            Ok(x) if x >= 0 => x as usize,
-                            _ => {
-                                let _ = writeln!(io.stderr, "diff: invalid context length '{v}'\ndiff: Try 'diff --help' for more information.");
-                                return Ok(2);
-                            }
+                    match parse_context_len(v) {
+                        Some(n) => context = n,
+                        None => {
+                            let _ = writeln!(io.stderr, "diff: invalid context length '{v}'\ndiff: Try 'diff --help' for more information.");
+                            return Ok(2);
                         }
-                    };
-                    context = n;
+                    }
                 }
                 Some(OutputMode::Context)
             }
@@ -1682,6 +1911,7 @@ pub fn diff_with_meta(
     let d2 = is_dir(&file2);
 
     if d1 && d2 {
+        let header_prefix = directory_header_prefix(args, &parsed.positionals);
         let st = compare_directory_pair(
             &file1,
             &file2,
@@ -1689,7 +1919,7 @@ pub fn diff_with_meta(
             parsed.has("recursive"),
             &exclude_pats,
             &exclude_dir_pats,
-            "diff",
+            &header_prefix,
             ctx,
             io,
             &mut out,
