@@ -714,7 +714,7 @@ jobs:
           # with such a table has a real oracle. Non-fatal on purpose: a shard
           # that does not need these names must not fail because of them, and
           # preflight still throws for whatever this shard actually drives.
-          wsl -d Ubuntu-24.04 -u root -- sh -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libgcrypt20-dev ncal ncurses-bin"
+          wsl -d Ubuntu-24.04 -u root -- sh -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libgcrypt20-dev ncal ncurses-bin cpio"
           if ($LASTEXITCODE -ne 0) { Write-Host 'gate oracle package install failed (non-fatal); preflight will report any missing program'; }
 
       # Fail loud BEFORE any row is scored: every program this shard drives
