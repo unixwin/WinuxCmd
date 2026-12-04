@@ -2259,8 +2259,16 @@ auto process_source_paths(
         // e.g., cp --parents a/b/c dest/ -> dest/a/b/c, and an absolute
         // source is grafted below its root (#1366).
         finalDestPath = destPath + "\\" + parents_graft_path(srcPath);
-        // Create intermediate directories
-        size_t pos = 0;
+        // Create intermediate directories strictly below the destination
+        // (GNU make_dir_parents_private creates only below the
+        // destination).  Scanning from the start of the path also walks
+        // the destination's own prefixes: for a backslash drive-absolute
+        // destination the first prefix is the bare drive designator
+        // ("C:"), which #1874 folds to a relative "C<U+F03A>" name and
+        // creates as a stray directory in the cwd (#1980).  The
+        // destination itself is required to exist (--parents, #1066), so
+        // none of its prefixes ever needs creating here.
+        size_t pos = destPath.size();
         while ((pos = finalDestPath.find('\\', pos)) != std::string::npos) {
           std::string partial = finalDestPath.substr(0, pos);
           if (!partial.empty() && partial != destPath) {
