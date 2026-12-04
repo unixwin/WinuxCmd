@@ -560,11 +560,6 @@ pub fn nl_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     for file in &cfg.files {
         if file == "-" {
-            if !crate::fs_win::stdin_is_open() {
-                let _ = writeln!(io.stderr, "nl: -: Bad file descriptor");
-                all_ok = false;
-                continue;
-            }
             let mut buf = Vec::new();
             if let Err(e) = io.stdin.read_to_end(&mut buf) {
                 let _ = writeln!(io.stderr, "nl: -: {e}");
@@ -579,7 +574,7 @@ pub fn nl_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 all_ok = false;
                 continue;
             }
-            match crate::fs_win::read_file_or_fifo(&path) {
+            match std::fs::read(&path) {
                 Ok(buf) => process_bytes(&buf, &cfg, &mut state, io)?,
                 Err(e) => {
                     let reason = if e.kind() == std::io::ErrorKind::PermissionDenied {
