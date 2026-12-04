@@ -15,6 +15,8 @@ import rust2_bridge;
 using cmd::meta::OptionMeta;
 using cmd::meta::OptionType;
 
+#include "commands/procps_select.h"
+
 auto constexpr PKILL_OPTIONS = std::array{
     OPTION("-A", "--ignore-ancestors",
            "ignore the ancestors of the pkill process"),
@@ -38,6 +40,10 @@ auto constexpr PKILL_OPTIONS = std::array{
     OPTION("-x", "--exact", "match the whole name or command line"),
     OPTION("", "--signal", "send the given signal instead of SIGTERM",
            STRING_TYPE),
+    // The generic parser runs before the handler, so the -NUM and -SIGNAL
+    // spellings pgrep.c accepts through its pre-scan must be declared here
+    // or `pkill -0 name` / `pkill -TERM name` never reach the Rust pre-scan.
+    OPTION("-NUM", "", "", INT_TYPE), PROCPS_SIGNAL_SPELLING_OPTIONS,
     OPTION("-V", "--version", "output version information and exit")};
 
 REGISTER_COMMAND(pkill, "pkill", "pkill [OPTION]... PATTERN",
