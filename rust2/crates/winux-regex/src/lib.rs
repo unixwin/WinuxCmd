@@ -12,10 +12,14 @@
 //! extensions, backreferences `\1..9`, capture groups, POSIX
 //! leftmost-longest matching (NOT leftmost-first), C-locale byte classes.
 //! Perl syntax is out of scope: `grep -P` keeps PCRE2 at the command layer.
-//! Byte-oriented throughout: `&[u8]` is the primary API; the `&str` forms
-//! are thin wrappers. `.` and the word boundaries advance whole UTF-8
-//! codepoints (the C++ engine's D7 rule, matching GNU grep under a UTF-8
-//! locale).
+//! `&[u8]` is the primary API; the `&str` forms are thin wrappers. The
+//! pattern and the text are processed CHARACTER-wise (WinuxCmd
+//! #1907/#1909/#1910): literals, bracket classes and quantifiers treat a
+//! multibyte character as one atom, `-i` folds with the Unicode case
+//! fold, and `.` and the word boundaries advance whole UTF-8 codepoints
+//! (the C++ engine's D7 rule, matching GNU grep under a UTF-8 locale).
+//! Ill-formed bytes decode as single-byte characters on both sides.
+//! Under [`CompileOptions::single_byte`] every byte is such a character.
 //!
 //! # Contract
 //!
@@ -92,6 +96,11 @@ pub struct CompileOptions {
     /// `--posix`): a stray ERE `)` / BRE `\)` is a literal `)` even under
     /// [`CompileOptions::posix_strict`].
     pub unmatched_right_paren_ord: bool,
+    /// Single-byte locale (`C`, `POSIX`, any non-UTF-8 codeset): every byte
+    /// of the pattern and of the text is one character, so `.`, brackets,
+    /// ranges and quantifiers work on raw bytes, `-i` folds ASCII only and
+    /// no byte >= 0x80 is a word constituent.
+    pub single_byte: bool,
 }
 
 impl Default for CompileOptions {
@@ -105,6 +114,7 @@ impl Default for CompileOptions {
             strict_utf8_dot: false,
             no_gnu_ops: false,
             unmatched_right_paren_ord: false,
+            single_byte: false,
         }
     }
 }
@@ -122,6 +132,7 @@ impl CompileOptions {
             strict_utf8_dot: true,
             no_gnu_ops: false,
             unmatched_right_paren_ord: false,
+            single_byte: false,
         }
     }
 }
@@ -238,6 +249,8 @@ pub struct Regex {
     root: ast::Node,
     capture_count: usize,
     ignore_case: bool,
+    /// See [`CompileOptions::single_byte`].
+    single_byte: bool,
     /// Compile-time literal pre-filters (see [`fastpath`]); a necessary
     /// condition only — every candidate still runs through the unmodified
     /// interpreter. Neutral under `disable_fast_path` / no-default-features.
@@ -258,7 +271,7 @@ impl Regex {
         Self::compile_bytes(syntax, pattern.as_bytes())
     }
 
-    /// Compile with GNU grep `-i` folding (ASCII case-fold; C locale).
+    /// Compile with GNU grep `-i` folding (Unicode case fold).
     pub fn compile_ignore_case(syntax: Syntax, pattern: &str) -> Result<Regex, Error> {
         Self::compile_bytes_ignore_case(syntax, pattern.as_bytes(), true)
     }
@@ -291,17 +304,18 @@ impl Regex {
         opts: CompileOptions,
     ) -> Result<Regex, Error> {
         let ignore_case = opts.ignore_case;
+        let single_byte = opts.single_byte;
         let p = parser::Parser::with_options(syntax, pattern, opts);
         let (root, capture_count) = p.parse()?;
         let fast = if cfg!(feature = "fast-path") {
-            FastPath::build(&root, capture_count, ignore_case)
+            FastPath::build(&root, capture_count, ignore_case, single_byte)
         } else {
             FastPath::disabled()
         };
-        let nfa = pike::Nfa::build(&root, ignore_case);
+        let nfa = pike::Nfa::build(&root, ignore_case, single_byte);
         let fixed_captures = if capture_count > 0 {
             let mut caps = vec![(0usize, 0usize); capture_count + 1];
-            fixed_width(&root, 0, &mut caps).map(|_| caps)
+            fixed_width(&root, ignore_case, single_byte, 0, &mut caps).map(|_| caps)
         } else {
             None
         };
@@ -309,6 +323,7 @@ impl Regex {
             root,
             capture_count,
             ignore_case,
+            single_byte,
             fast,
             nfa,
             fixed_captures,
@@ -338,6 +353,11 @@ impl Regex {
 
     pub fn ignore_case(&self) -> bool {
         self.ignore_case
+    }
+
+    /// See [`CompileOptions::single_byte`].
+    pub fn single_byte(&self) -> bool {
+        self.single_byte
     }
 
     /// Scratch for [`Regex::find_at_bytes_with`] / [`Regex::is_match_with`].
@@ -455,21 +475,51 @@ impl Regex {
 /// spans; `None` when any piece is variable-width (`.` is a codepoint),
 /// a group sits under an alternation / repetition, or a backreference
 /// appears.
-fn fixed_width(node: &ast::Node, at: usize, caps: &mut [(usize, usize)]) -> Option<usize> {
+fn fixed_width(
+    node: &ast::Node,
+    ic: bool,
+    single_byte: bool,
+    at: usize,
+    caps: &mut [(usize, usize)],
+) -> Option<usize> {
     use ast::Node::*;
     match node {
         Empty | AnchorStart | AnchorEnd | WordStart | WordEnd | WordBoundary | NotWordBoundary
         | LineStart(_) | LineEnd(_) | BufferStart | BufferEnd => Some(0),
-        Literal(_) | CharClass { .. } => Some(1),
+        Literal(_) | CharClass { .. } if single_byte => Some(1),
+        Literal(c) => {
+            // Under -i the fold partners may encode at other widths
+            // (`s` also matches the two-byte long s).
+            let w = c.len_utf8();
+            let stable = matcher::raw_byte_of(*c).is_none()
+                && (!ic || matcher::fold_variants(*c).iter().all(|v| v.len_utf8() == w));
+            stable.then_some(w)
+        }
+        CharClass { negated, atoms } => {
+            // A class consumes one character: fixed single-byte width
+            // only when it can match ASCII characters exclusively (a
+            // negated class can always consume a multibyte character).
+            let ascii_only = !negated
+                && atoms.iter().all(|a| match a {
+                    ast::ClassAtom::Literal(c) => c.is_ascii(),
+                    ast::ClassAtom::Range(_, hi) => hi.is_ascii(),
+                    ast::ClassAtom::Posix(_) => true,
+                })
+                && !(ic
+                    && matcher::ASCII_FOLD_OUTSIDERS
+                        .iter()
+                        .any(|&c| matcher::class_matches(true, false, false, atoms, c)));
+            ascii_only.then_some(1)
+        }
         Sequence(children) => {
             let mut w = 0;
             for c in children {
-                w += fixed_width(c, at + w, caps)?;
+                w += fixed_width(c, ic, single_byte, at + w, caps)?;
             }
             Some(w)
         }
         Capture { index, child } => {
-            let w = fixed_width(child, at, caps)?;
+            let w = fixed_width(child, ic, single_byte, at, caps)?;
             caps[*index] = (at, at + w);
             Some(w)
         }
@@ -477,7 +527,7 @@ fn fixed_width(node: &ast::Node, at: usize, caps: &mut [(usize, usize)]) -> Opti
             if max_back_reference(child).is_some() || has_capture(child) {
                 return None;
             }
-            let w = fixed_width(child, at, caps)?;
+            let w = fixed_width(child, ic, single_byte, at, caps)?;
             Some(w * (*min as usize))
         }
         _ => None,
