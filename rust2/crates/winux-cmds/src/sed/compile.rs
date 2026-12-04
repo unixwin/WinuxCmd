@@ -1317,6 +1317,7 @@ impl<'c> Compiler<'c> {
         let mut opts = CompileOptions::sed(icase, mline);
         opts.line_delimiter = self.delim;
         opts.strict_utf8_dot = self.utf8;
+        opts.single_byte = !self.utf8;
         // regexp.c compile_regex_1: POSIXLY_CORRECT / --posix add
         // RE_UNMATCHED_RIGHT_PAREN_ORD; --posix adds RE_NO_GNU_OPS (+
         // RE_LIMITED_OPS for BRE).
