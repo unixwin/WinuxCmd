@@ -631,3 +631,40 @@ fn saturating_before_context_terminates() {
     assert_eq!(out, "one\nneedle\ntwo\nthree\n");
     assert_eq!(err, "");
 }
+
+#[test]
+fn byte_ranges_follow_the_locale() {
+    // pattern bytes come from -f: [\x80-\xff] as raw bytes
+    let dir = std::env::temp_dir().join(format!("winux-grep-bytes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let pats = dir.join("range");
+    std::fs::write(&pats, b"[\x80-\xff]\n").expect("pattern file");
+    let pats = pats.to_str().expect("utf-8 temp path");
+    let input = "a\n中\né\n".as_bytes();
+    let c: &[(&str, &str)] = &[("LC_ALL", "C")];
+    let latin1: &[(&str, &str)] = &[("LANG", "en_US.ISO-8859-1")];
+    let utf8: &[(&str, &str)] = &[("LC_ALL", "C.UTF-8")];
+    for env in [c, latin1] {
+        assert_eq!(run_with(&["-a", "-c", "-f", pats], input, env).1, b"2\n");
+        // -o yields every byte, continuation bytes included
+        let out = run_with(&["-a", "-o", "-f", pats], "中\n".as_bytes(), env).1;
+        assert_eq!(out, b"\xe4\n\xb8\n\xad\n");
+        assert_eq!(run_with(&["-c", "^.$"], input, env).1, b"1\n");
+        assert_eq!(
+            run_with(&["-c", "-i", "é"], "É\n".as_bytes(), env).1,
+            b"0\n"
+        );
+        assert_eq!(
+            run_with(&["-c", "-i", "-F", "é"], "É\n".as_bytes(), env).1,
+            b"0\n"
+        );
+        assert_eq!(run_with(&["-c", "-i", "-F", "AB"], b"ab\n", env).1, b"1\n");
+    }
+    assert_eq!(run_with(&["-c", "-f", pats], input, utf8).1, b"0\n");
+    assert_eq!(run_with(&["-c", "^.$"], input, utf8).1, b"3\n");
+    assert_eq!(
+        run_with(&["-c", "-i", "é"], "É\n".as_bytes(), utf8).1,
+        b"1\n"
+    );
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
