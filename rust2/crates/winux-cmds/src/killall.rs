@@ -185,6 +185,7 @@ mod sys {
     const TOKEN_QUERY: u32 = 0x0008;
     const TOKEN_USER: u32 = 1;
     const ERROR_INVALID_PARAMETER: i32 = 87;
+    const WAIT_FAILED: u32 = 0xFFFF_FFFF;
 
     #[repr(C)]
     struct ProcessEntry32W {
@@ -439,27 +440,46 @@ mod sys {
     }
 
     pub fn terminate_process(pid: u32) -> Result<(), (i32, String)> {
-        let h = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+        // SYNCHRONIZE is required for the wait below: on a handle opened with
+        // only PROCESS_TERMINATE, WaitForSingleObject returns WAIT_FAILED
+        // (access denied) immediately, so the termination race stayed open.
+        let h = unsafe {
+            OpenProcess(
+                PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
         if h.is_null() {
             let err = (unsafe { GetLastError() }) as i32;
-            return Err((
-                err,
-                std::io::Error::from_raw_os_error(err).to_string(),
-            ));
+            return Err((err, std::io::Error::from_raw_os_error(err).to_string()));
         }
         let ok = unsafe { TerminateProcess(h, 1) };
-        let err = if ok == 0 {
+        if ok == 0 {
+            let err = (unsafe { GetLastError() }) as i32;
+            unsafe { CloseHandle(h) };
+            return if err == ERROR_INVALID_PARAMETER {
+                Ok(())
+            } else {
+                Err((err, std::io::Error::from_raw_os_error(err).to_string()))
+            };
+        }
+        // Wait for the kernel to finish the teardown; a caller that checks
+        // liveness right after killall returns must see the process gone.
+        let wait = unsafe { WaitForSingleObject(h, 5000) };
+        let wait_err = if wait == WAIT_FAILED {
             (unsafe { GetLastError() }) as i32
         } else {
-            unsafe { WaitForSingleObject(h, 5000) };
             0
         };
         unsafe { CloseHandle(h) };
-        if ok != 0 || err == ERROR_INVALID_PARAMETER {
-            Ok(())
-        } else {
-            Err((err, std::io::Error::from_raw_os_error(err).to_string()))
+        if wait_err != 0 {
+            return Err((
+                wait_err,
+                std::io::Error::from_raw_os_error(wait_err).to_string(),
+            ));
         }
+        Ok(())
     }
 }
 

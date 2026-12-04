@@ -15,8 +15,14 @@ import rust2_bridge;
 using cmd::meta::OptionMeta;
 using cmd::meta::OptionType;
 
+#include "commands/procps_select.h"
+
 auto constexpr KILLALL_OPTIONS = std::array{
     OPTION("-e", "--exact", "require an exact process-name match"),
+    // The generic parser runs before the handler, so the -NUM and -SIGNAL
+    // spellings psmisc accepts must be declared here or `killall -0 name`
+    // never reaches the Rust pre-scan.
+    OPTION("-NUM", "", "", INT_TYPE), PROCPS_SIGNAL_SPELLING_OPTIONS,
     OPTION("-I", "--ignore-case", "match case insensitively"),
     OPTION("-i", "--interactive",
            "ask for confirmation before killing each process"),
