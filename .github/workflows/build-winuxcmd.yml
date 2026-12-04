@@ -571,10 +571,10 @@ jobs:
             commands: "stat df du pathchk basename dirname"
           - runner: windows-2025
             shard: fs-owner
-            commands: "mknod mkfifo chmod chgrp chown chcon runcon"
+            commands: "mknod mkfifo chmod chgrp chown chcon runcon chattr lsattr"
           - runner: windows-2025
             shard: text-lines
-            commands: "head tail cut tr od paste"
+            commands: "cat head tail cut tr od paste uniq"
           - runner: windows-2025
             shard: text-fields
             commands: "expand unexpand fold fmt tac rev seq csplit ptx"
