@@ -716,7 +716,7 @@ jobs:
         if: matrix.shard == 'text-fields'
         shell: pwsh
         run: |
-          wsl -d Ubuntu-24.04 -u root -- sh -c 'set -e; apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential curl ca-certificates; curl -fsSL -o /tmp/dos2unix-7.5.4.tar.gz https://downloads.sourceforge.net/project/dos2unix/dos2unix/7.5.4/dos2unix-7.5.4.tar.gz; cd /tmp; tar xzf dos2unix-7.5.4.tar.gz; cd dos2unix-7.5.4; make -s; make -s install'
+          wsl -d Ubuntu-24.04 -u root -- sh -c 'set -e; apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential gettext curl ca-certificates; curl -fsSL -o /tmp/dos2unix-7.5.4.tar.gz https://downloads.sourceforge.net/project/dos2unix/dos2unix/7.5.4/dos2unix-7.5.4.tar.gz; cd /tmp; tar xzf dos2unix-7.5.4.tar.gz; cd dos2unix-7.5.4; make -s; make -s install'
           if ($LASTEXITCODE -ne 0) { throw "dos2unix 7.5.4 build failed ($LASTEXITCODE); the text-fields shard scores it as the oracle" }
           wsl -d Ubuntu-24.04 -- sh -c 'dos2unix --version | head -1; unix2dos --version | head -1'
           if ($LASTEXITCODE -ne 0) { throw 'dos2unix/unix2dos are not runnable after the build' }
