@@ -43,14 +43,19 @@ use crate::gnuhelp;
 use winux_core::{CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
+    // GNU pathchk has NO long form for -p/-P (pathchk.c's longopts holds
+    // only --portability/--help/--version). Registering invented names made
+    // `--posix-portable` succeed rc 0 where GNU 9.4 answers "unrecognized
+    // option"; the empty `long` keeps them short-only (see argopt's
+    // short-only convention), and `p.has("p")`/`p.has("P")` read them.
     OptSpec {
         short: Some('p'),
-        long: "posix-portable",
+        long: "",
         takes_value: false,
     },
     OptSpec {
         short: Some('P'),
-        long: "extra-portability",
+        long: "",
         takes_value: false,
     },
     OptSpec {
@@ -202,7 +207,15 @@ fn probe_existence(ctx: &Ctx, name: &str) -> ProbeOutcome {
             if e.kind() == std::io::ErrorKind::NotFound {
                 return ProbeOutcome::NotThere;
             }
-            ProbeOutcome::Error(e.to_string())
+            // R3: a generic probe failure must not leak the raw Win32 text
+            // ("... (os error 123)") into the diagnostic. When the name is
+            // one the subject-side rules already reject, report that
+            // documented reason instead; otherwise keep the errno wording
+            // GNU would print for an unexpected lstat failure.
+            match windows_path_error(name) {
+                Some(reason) => ProbeOutcome::Error(reason.to_string()),
+                None => ProbeOutcome::Error(e.to_string()),
+            }
         }
     }
 }
@@ -271,8 +284,8 @@ pub fn pathchk_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         });
     }
 
-    let check_basic = p.has("posix-portable") || p.has("portability");
-    let check_extra = p.has("extra-portability") || p.has("portability");
+    let check_basic = p.has("p") || p.has("portability");
+    let check_extra = p.has("P") || p.has("portability");
 
     if p.positionals.is_empty() {
         let _ = writeln!(io.stderr, "pathchk: missing operand");
