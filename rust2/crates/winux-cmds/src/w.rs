@@ -47,6 +47,28 @@ const OPTS: &[OptSpec] = &[
     },
 ];
 
+// `w --help` verbatim from `w --help` under WSL procps-ng 4.0.4
+// (Ubuntu 24.04, 2026-12-05), leading blank line included. `-h` is
+// `--no-header` in this command, so only the long option reaches this body.
+const W_HELP: &str = r#"
+Usage:
+ w [options] [user]
+
+Options:
+ -h, --no-header     do not print header
+ -u, --no-current    ignore current process username
+ -s, --short         short format
+ -f, --from          show remote hostname field
+ -o, --old-style     old style output
+ -i, --ip-addr       display IP address instead of hostname (if possible)
+ -p, --pids          show the PID(s) of processes in WHAT
+
+     --help     display this help and exit
+ -V, --version  output version information and exit
+
+For more details see w(1).
+"#;
+
 struct SessionRow {
     user: String,
     tty: String,
@@ -446,10 +468,7 @@ pub fn w_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         .find(|f| f.as_str() == argopt::HELP || f.as_str() == argopt::VERSION)
     {
         if which == argopt::HELP {
-            writeln!(
-                io.stdout,
-                "Usage: w [options] [user]\nShow who is logged on and what they are doing."
-            )?;
+            write!(io.stdout, "{W_HELP}")?;
         } else {
             writeln!(io.stdout, "w (WinuxCmd) 0.1.0")?;
         }
