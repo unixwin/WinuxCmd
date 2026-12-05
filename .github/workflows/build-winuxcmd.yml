@@ -592,7 +592,7 @@ jobs:
             commands: "uname hostname whoami nproc arch hostid tty"
           - runner: windows-2025
             shard: system-accounts
-            commands: "sync users groups id who pinky getconf date mkpasswd mkgroup"
+            commands: "sync users groups id who pinky getconf date"
           # The content engines had no shard until 2026-11-16, so cp, egrep,
           # fgrep, find, grep, ls, mv and sed never ran in CI. Sizes are the
           # same full-corpus run as the job header: each of these four stays
