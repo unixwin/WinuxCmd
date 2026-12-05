@@ -650,6 +650,89 @@ stdbuf_rows = [
     ("sb-note-eib-buffer", "note", "", "", "", ["-o", "1E", "echo", "hi"]),
 ]
 
+rm_rows = [
+    ("rm01-simple", "strict", "touch f", "", "", ["f"]),
+    ("rm02-multi", "strict", "touch f1; touch f2", "", "", ["f1", "f2"]),
+    ("rm03-f-missing", "strict", "", "", "", ["-f", "missing"]),
+    ("rm04-missing", "strict", "", "", "", ["missing"]),
+    # -f also silences a missing operand AFTER a real removal (rc stays 0),
+    # while the same operand pair without -f (rm04/rm35 style) keeps rc 1.
+    # -v makes the successful part visible.
+    ("rm05-f-then-missing", "strict", "touch f", "", "", ["-vf", "f", "missing"]),
+    # stdin answers the prompt. -v makes the removal itself visible on
+    # stdout, so the declined pair really gates survival: a port that ignored
+    # stdin would print "removed 'f'" here and fail, and the accepted twin
+    # below proves that -v does print on a real removal.
+    ("rm06-i-declined", "strict", "touch f", "", "n", ["-iv", "f"]),
+    ("rm07-i-accepted", "strict", "touch f", "", "y", ["-iv", "f"]),
+    ("rm08-i-accept-then-decline", "strict", "touch a; touch b", "", "yn",
+     ["-iv", "a", "b"]),
+    ("rm09-r-tree", "strict", "mkdir -p d/sub; touch d/sub/x", "", "", ["-r", "d"]),
+    ("rm10-R-tree", "strict", "mkdir -p d/sub; touch d/sub/x", "", "", ["-R", "d"]),
+    ("rm11-rv-tree", "strict", "mkdir -p d/sub; touch d/sub/x", "", "",
+     ["-rv", "d"]),
+    # -i on a recursive walk prompts for the descend and for every entry.
+    # 'n' at the first descend keeps the whole tree. -v makes the outcome
+    # observable: a port that ignored stdin would print the removed entries.
+    ("rm12-ri-descend-declined", "strict", "mkdir -p d/sub; touch d/sub/x", "",
+     "n", ["-rvi", "d"]),
+    ("rm13-d-empty", "strict", "mkdir e", "", "", ["-d", "e"]),
+    ("rm14-d-nonempty", "strict", "mkdir d; touch d/x", "", "", ["-d", "d"]),
+    ("rm15-isadir", "strict", "mkdir d", "", "", ["d"]),
+    ("rm16-isadir-slash", "strict", "mkdir d", "", "", ["d/"]),
+    ("rm17-dashdash", "strict", "touch f", "", "", ["--", "f"]),
+    ("rm18-dashdash-hyphen", "strict", "touch -- -foo", "", "", ["--", "-foo"]),
+    # without --, a dash-named operand is parsed as options: GNU echoes
+    # "invalid option -- 'o'" plus the `rm ./-foo` hint (stderr-check row).
+    ("rm19-hyphen-option", "strict", "touch -- -foo", "", "", ["-foo"]),
+    ("rm20-lone-hyphen", "strict", "", "", "", ["-"]),
+    ("rm21-verbose", "strict", "touch f", "", "", ["-v", "f"]),
+    ("rm22-verbose-multi", "strict", "touch f1; touch f2", "", "", ["-v", "f1", "f2"]),
+    ("rm23-verbose-dir", "strict", "mkdir e", "", "", ["-dv", "e"]),
+    ("rm24-no-operand", "strict", "", "", "", []),
+    ("rm25-f-no-operand", "strict", "", "", "", ["-f"]),
+    ("rm26-empty-operand", "strict", "", "", "", ["@EMPTY@"]),
+    ("rm27-f-empty-operand", "strict", "", "", "", ["-f", "@EMPTY@"]),
+    ("rm28-bogus-option", "strict", "", "", "", ["--bogus"]),
+    ("rm29-r-plain-file", "strict", "touch f", "", "", ["-r", "f"]),
+    ("rm30-rf-tree", "strict", "mkdir -p d/s; touch d/s/x", "", "", ["-rf", "d"]),
+    ("rm31-rv-empty-dir", "strict", "mkdir e", "", "", ["-rv", "e"]),
+    ("rm32-d-slash", "strict", "mkdir e", "", "", ["-d", "e/"]),
+    ("rm33-missing-parent", "strict", "", "", "", ["nodir/f"]),
+    ("rm34-dot-r", "strict", "", "", "", ["-r", "."]),
+    ("rm35-v-missing", "strict", "", "", "", ["-v", "ghost"]),
+    ("rm36-one-file-system", "strict", "mkdir -p d/s; touch d/s/x", "", "",
+     ["-rv", "--one-file-system", "d"]),
+    ("rm37-I-four-declined", "strict", "touch a; touch b; touch c; touch d", "",
+     "n", ["-vI", "a", "b", "c", "d"]),
+    ("rm38-I-four-accepted", "strict", "touch a; touch b; touch c; touch d", "",
+     "y", ["-vI", "a", "b", "c", "d"]),
+    # --interactive=WHEN overrides the short flags (last wins on the command
+    # line, argument form included).
+    ("rm39-interactive-never", "strict", "touch f", "", "",
+     ["--interactive=never", "-v", "f"]),
+    ("rm40-interactive-always", "strict", "touch f", "", "n",
+     ["--interactive=always", "-v", "f"]),
+    # -i cannot make rm remove a directory; it is still EISDIR without -r.
+    ("rm41-i-nonrec-dir", "strict", "mkdir d", "", "y", ["-i", "d"]),
+    ("rm42-space-name", "strict", "touch 'a b'", "", "", ["a b"]),
+    ("rm43-I-two-silent", "strict", "touch a; touch b", "", "", ["-I", "a", "b"]),
+    ("rm44-dotdot-r", "strict", "mkdir sub", "", "", ["-r", ".."]),
+    # last-wins prompt state machine: -f after -i silences the missing operand
+    # (rc 0), -i after -f does not (rc 1 + diagnostic). Both are rc-observable.
+    ("rm45-i-then-f-missing", "strict", "", "", "", ["-i", "-f", "missing"]),
+    ("rm46-f-then-i-missing", "strict", "", "", "", ["-f", "-i", "missing"]),
+    # The rust2 help/version surface is the probed GNU 9.4 text (gnuhelp),
+    # so both are strict like head/ls/sed. This row caught a real product
+    # bug: the constant was a `"..\`-continued literal, which strips the
+    # leading indent of every continued line (details in rm.rs).
+    ("rm47-help", "strict", "", "", "", ["--help"]),
+    ("rm48-version", "strict", "", "", "", ["--version"]),
+    ("rm49-help-before-bogus", "strict", "", "", "", ["--help", "--bogus"]),
+    ("rm50-interactive-bogus", "strict", "touch f", "", "",
+     ["--interactive=bogus", "f"]),
+]
+
 readlink_rows = [
     ("rl01-no-operand", "strict", "", "", "", []),
     ("rl02-regular-file", "strict", "printf x > f", "", "", ["f"]),
@@ -6517,6 +6600,7 @@ def collect():
         ("bracket", bracket_rows), ("basename", basename_rows),
         ("dirname", dirname_rows), ("printenv", printenv_rows),
         ("pwd", pwd_rows), ("mkdir", mkdir_rows), ("rmdir", rmdir_rows),
+        ("rm", rm_rows),
         ("readlink", readlink_rows), ("realpath", realpath_rows),
         ("chmod", chmod_rows), ("chown", chown_rows), ("df", df_rows),
         ("whoami", whoami_rows), ("nproc", nproc_rows), ("unlink", unlink_rows),
