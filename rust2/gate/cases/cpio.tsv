@@ -1,0 +1,19 @@
+# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+# Oracle: GNU cpio 2.15 (/usr/bin/cpio on WSL), LC_ALL=C. Gate table for the
+# rust2 cpio port (#1958, gap issue #1959).
+#
+# The gate's stdin column carries one literal token (no newlines), and a case
+# setup snippet runs under plain sh on every side (it cannot invoke the side's
+# own exe), so the archive-producing steps themselves are what each row runs.
+# Rows whose stdout is the raw archive image are `note` (GNU's default format
+# is `bin`, this port's is `newc`; see #1959 item 1).
+cp01-pass-quiet	strict	printf 'hello\n' > a.txt; mkdir pdst		a.txt	-p	--quiet	pdst
+cp02-pass-d	strict	printf 'hello\n' > a.txt		a.txt	-p	--quiet	-d	pdst
+cp03-help	win					--help
+cp04-no-mode	note					
+cp05-missing-input	note					nosuch	-o	--quiet
+cp06-create-newc-stdout	note	printf 'hello\n' > a.txt		a.txt	-o	--quiet
+cp07-create-crc-stdout	note	printf 'hello\n' > a.txt		a.txt	-o	-H	crc	--quiet
+cp08-pass-verbose	note	printf 'hello\n' > a.txt; mkdir pdst		a.txt	-p	-v	pdst
+cp09-list-garbage	note	printf 'garbage-not-cpio' > bad.bin			-t	bad.bin
+cp10-version	note					--version
