@@ -6198,8 +6198,12 @@ strings_rows = [
     ("sg17-t-oct", "strict", STRINGS_DATA2, "", "", ["-t", "o", "s2"]),
     ("sg18-o-alias", "strict", STRINGS_DATA2, "", "", ["-o", "s2"]),
     ("sg19-radix-long", "strict", STRINGS_DATA2, "", "", ["--radix=x", "s2"]),
-    ("sg20-t-bad", "win", STRINGS_DATA2, "", "", ["-t", "q", "s2"]),
-    ("sg21-t-two-chars", "win", STRINGS_DATA2, "", "", ["-t", "ox", "s2"]),
+    # sg20/sg21/sg26: an invalid -t operand / a `-` with no real file both
+    # print the usage block on STDERR and exit 1, stdout empty on both
+    # sides; strict also pins that the usage body does NOT leak to stdout
+    # (a win row would only compare rc). Probed byte-equal on the driver.
+    ("sg20-t-bad", "strict", STRINGS_DATA2, "", "", ["-t", "q", "s2"]),
+    ("sg21-t-two-chars", "strict", STRINGS_DATA2, "", "", ["-t", "ox", "s2"]),
     # strict: GNU and the rust2 body both stop at the invalid -t operand
     # before --help is reached (rc 1). The wired product's dispatcher still
     # answers the sole --help pre-pass (r=c:no, recorded for gate c): that
@@ -6210,7 +6214,7 @@ strings_rows = [
     ("sg23-f", "strict", STRINGS_FILENAME, "", "", ["-f", "names"]),
     ("sg24-f-t-stdin", "strict", "", "", "abcd\0efgh", ["-f", "-t", "x"]),
     ("sg25-stdin-default", "strict", "", "", "abc\0defg\0hi", []),
-    ("sg26-dash-usage", "win", "", "", "abcd", ["-"]),
+    ("sg26-dash-usage", "strict", "", "", "abcd", ["-"]),
     ("sg27-two-files", "strict",
      "printf 'aaaa\\0bbbb\\0' > f1; printf 'cccc\\0dddd\\0' > f2",
      "", "", ["f1", "f2"]),
@@ -6257,9 +6261,14 @@ strings_rows = [
     ("sg52-d-plain", "strict", STRINGS_DATA, "", "", ["-d", "s1"]),
     ("sg53-a-plain", "strict", STRINGS_DATA, "", "", ["-a", "s1"]),
     ("sg54-target-ignored", "strict", STRINGS_DATA, "", "", ["-T", "binary", "s1"]),
-    # ---- brand surface: the dispatcher keeps --help/--version ----
+    # ---- help/version surface ----
+    # sg55 stays win: GNU's --help prints a 232-byte "strings: supported
+    # targets: ..." line that is a property of GNU's linked BFD (this build
+    # links none, so the port omits it rather than fake a target table);
+    # verified GNU 1578 B vs port 1346 B. sg56 is strict: the driver prints
+    # the exact 288-byte GNU binutils 2.42 version block (probed byte-equal).
     ("sg55-help", "win", "", "", "", ["--help"]),
-    ("sg56-version", "win", "", "", "", ["--version"]),
+    ("sg56-version", "strict", "", "", "", ["--version"]),
 ]
 
 mv_rows = [

@@ -130,7 +130,7 @@ sort	2625	mixed(crt-stdio+iostream+win32-console)	locale/setmode,errno	none	audi
 split	1249	mixed(crt-stdio+iostream+win32-console)	locale/setmode	none	audited:notes	unit+differential:2	3	c++-only	deferred(#1488)	c++-1.x	#1488 (wave3)
 stat	1448	mixed(crt-stdio+win32-console+win32-direct)	none	none	audited:notes	unit+differential:8	3	wired	rust2-wired	rust2	#1652-#1655
 stdbuf	394	mixed(crt-stdio+win32-console)	none	none	unreviewed	unit+differential:5	3	c++-only	deferred(#1488)	c++-1.x	#1488 (wave3)
-strings	420	mixed(iostream+win32-console)	none	none	audited:notes	unit+differential:58	3	wired	rust2-wired	rust2	#1488 (strings port; GNU binutils 2.42 oracle, 53 GNU-gated + 5 win gate rows)
+strings	420	mixed(iostream+win32-console)	none	none	audited:notes	unit+differential:58	3	wired	rust2-wired	rust2	#1488 (strings port; GNU binutils 2.42 oracle, 57 GNU-gated + 1 win gate row)
 stty	901	mixed(win32-console+win32-direct)	none	none	audited:deviates	unit+differential:6	4	c++-only	deferred(#1488)	c++-1.x	#1488 (wave4)
 sum	227	mixed(crt-stdio+iostream+win32-console)	locale/setmode	none	audited:clean	unit+differential:1	W2	wired	rust2-wired	rust2	#1488 (wave-W2 wired; GATE-REPORT.md)
 sync	164	none	none	none	audited:clean	unit+differential:1	2	wired	rust2-wired	rust2	#1488 (wave1 wired; GATE-REPORT.md)

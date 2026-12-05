@@ -219,9 +219,9 @@ strings -t d big   # -> "2097155 BINGO"
 
 The radix argument must be exactly one character: `-t ox`, `-t q`, `-t ""`
 all print the full usage block on **stderr** with rc 1 (probed). stdout is
-empty and stderr is never gated, so an `exit` row scores these cleanly; they
-shipped as `win` out of caution, which measures less than the gate can (see
-the promotion table below).
+empty and stderr is never gated, so these rows gate as `strict` on stdout
+emptiness plus rc (they were originally `win`, then promoted — see the
+promotion table below).
 
 ### Encoding families (`-e`/`--encoding`) and the one-byte re-align
 
@@ -280,19 +280,23 @@ encountered`); a missing `@name` stays an operand and reports
 ### `win` rows that were stricter than they needed to be
 
 The ledger's `r=g` column (Rust stdout vs GNU stdout, compared on every row
-including `win`) shows four of the five `strings` `win` rows were already
-byte-identical to GNU:
+including `win`) showed four of the five `strings` `win` rows were already
+byte-identical to GNU. All four were promoted to **`strict`** — `strict` is
+stronger than `exit` here because it also pins that the usage body does not
+leak onto stdout, which `exit` would not check:
 
-| row | why it was `win` | ledger `r=g` | could it be `strict`/`exit`? |
+| row | why it was `win` | ledger `r=g` | disposition |
 |---|---|---|---|
-| `sg20-t-bad` | usage body on stderr | yes | **yes** — rc 1 == 1 and stdout both empty; promote to `exit` |
-| `sg21-t-two-chars` | usage body on stderr | yes | **yes** — same, promote to `exit` |
-| `sg26-dash-usage` | usage body on stderr | yes | **yes** — same, promote to `exit` |
-| `sg56-version` | the driver prints the real GNU version block | yes | **yes** — `--version` bytes are byte-identical through the driver; promote to `strict` |
-| `sg55-help` | BFD target list is linked-BFD-specific | **no** | no — genuinely `win` |
+| `sg20-t-bad` | usage body on stderr | yes | **promoted to `strict`** — rc 1, stdout empty on both sides |
+| `sg21-t-two-chars` | usage body on stderr | yes | **promoted to `strict`** — same |
+| `sg26-dash-usage` | usage body on stderr | yes | **promoted to `strict`** — same |
+| `sg56-version` | the driver prints the real GNU version block | yes | **promoted to `strict`** — the 288-byte block is byte-identical |
+| `sg55-help` | BFD target list is linked-BFD-specific | **no** | stays `win` — genuinely not comparable |
 
-The first four are promotion candidates for the command lane: the `win`
-class there measures Rust-vs-C++ only, which is less than the gate could
-score. `sg55` stays `win` because the `strings --help` body prints a
-`strings: supported targets: …` line that is a property of the BFD this
-build does not link, so the port omits it rather than faking a target list.
+After the promotion the table is **57 `strict`/`exit` + 1 `win`**, and
+`run-gate.sh strings` reports 57 GNU-gated pass + 1 win pass. `sg55` stays
+`win` because the `strings --help` body prints a `strings: supported
+targets: …` line that is a property of the BFD this build does not link
+(GNU stdout 1578 B vs the port's 1346 B — the 232-byte target line exactly),
+so the port omits it rather than faking a target list; that reason also lives
+in `gate/note-registry.tsv` under `sg55-help`.
