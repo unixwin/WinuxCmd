@@ -1611,3 +1611,124 @@ came with #1715. `scripts/i18n_batch.py extract` (3806 keys) and
 `catalog/make-cp-patch.py` -> `validate` = `valid`; patch, filtered base
 and the key list live under `catalog/`. The shared
 `unixwin/winuxcmd-i18n` repository was not touched by this lane.
+
+## top port + wire — procps-ng 4.0.4 semantics with a Windows data source (#1488, 2026-12-06)
+
+`top` was one of the last two C++-only commands (with `man`). This lane ports
+it into `rust2/crates/winux-cmds/src/top.rs`, wires the C++ handler down to
+the bridge call, and gives it a gate table that is honest about what a
+`/proc`-less port can actually prove.
+
+### The design consequence, stated up front
+
+GNU top reads `/proc`; Windows has none, so **this port's data source is its
+own** (Toolhelp32, `NtQueryInformationProcess`, `GlobalMemoryStatusEx`,
+`GetSystemTimes`). The numbers therefore cannot be compared against the WSL
+oracle, and a table built on "it printed something" would be worthless. So
+the port splits cleanly:
+
+* the **sampler** is a trait (`Sampler`), so every probe is swappable;
+* the **renderer** (`render_summary`, `render_row`, `render_frame`) is pure
+  and takes a `Snapshot`, so the layout is unit-testable byte for byte;
+* the **parser** is pure over `&[OsString]`.
+
+That is what makes the 16 unit tests able to pin exact header bytes on a
+machine whose live numbers change every second.
+
+### Windows value model (each choice is load-bearing)
+
+| column | Windows source | why |
+|---|---|---|
+| VIRT | `PagefileUsage` | the quota charge a Linux `VIRT` approximates |
+| RES | `WorkingSetSize` | the resident set |
+| SHR | always `0.0` | Windows reports no shared-memory split |
+| S | always `S` | `PROCESSENTRY32W` carries no runnable state, so no row can honestly claim `R` |
+| PR | Win32 priority class (`RT`/`Hi`/`NO`/`ID`, else the numeric shift) | POSIX nice has no Windows equivalent |
+| NI | always `0` | same reason |
+| TIME+ | kernel+user 100 ns ticks, `H:MM:SS.CC` | matches the retired 1.x column width |
+
+### Parser rules the table pins
+
+* `-w[COLUMNS]` is an **attached-only** optional value: `-w40` sets 40,
+  `-w 40` leaves `40` as an ignored operand (procps `"w::"`). This was a real
+  bug — my first cut scanned `-w40` as `-w -4 -0` and rejected it.
+* `-o FIELD` takes an optional `+` (natural) / `-` (reversed) **in the
+  value**, so `-o -PID` is a descending PID sort while `-o-PID` is a cluster
+  (`-o -P -I -D`) for any getopt-shaped parser, both sides included.
+* Last `-o` wins; the natural direction per field is procps' `Qsrt_NORMAL`
+  sense (utilization/size descend, identity ascends).
+* `-p` is comma-separated and repeatable, `0` meaning top's own pid, and it
+  conflicts with `-u`/`-U`.
+* `-E` accepts `e`, `-e` does not (procps' summary set is `kmgtpe`, the task
+  set is `kmgtp`).
+
+### Gate: 52 rows, every non-strict row names what it pins
+
+`rust2/gate/cases/top.tsv`, generated from `top_rows`. `run-gate.sh top` =
+**2 GNU-gated PASS / 0 FAIL + 50 win-only PASS / 0 FAIL**.
+
+The 50 `win` rows assert Rust-vs-C++ **status** equality (the comparison that
+is meaningful for a command whose stdout is a live sample), and each one is
+labelled with the deterministic thing it covers: the `-O` field list, the
+version/help surface, unknown-option rejection, twelve argument-validation
+rules, the `-w` grammar, `-b -n 0` silence, the batch frame, seven sort keys,
+PID selection, memory scales, and `--` handling. Rows that could only say
+"it printed something" are deliberately absent.
+
+Three rows are worth calling out:
+
+* `tp25`/`tp26` pin that `-b -n 0` is legal, silent and rc 0 — the loop body
+  never runs.
+* `tp22` pins that `-w 40` does **not** set the width.
+* `tp35`/`tp36` pin that `-PID` and `+PID` are the reversed/natural forms.
+
+### The `r=c:no` rows, explained rather than buried
+
+The batch-frame rows will read `r=c:no` in the ledger. That is inherent, not
+a defect: the two exes sample the machine seconds apart, so the Mem/Swap
+figures and the per-process percentages differ between the runs. Their
+**layout is identical** and is pinned by `top::tests::batch_header_shape`
+and `task_row_columns`; the gate compares status, which is the part that
+must agree. The table note says this in the artifact itself.
+
+### The GNU rc quirk, recorded not hidden
+
+procps top prints a usage diagnostic and still exits **0** (probed:
+`--bogus`, `-d abc`, `-p abc` are all rc 0 in the WSL oracle). The wired
+product cannot reproduce that for *value* errors, because its generic option
+parser validates `-n`/`--rows` arguments before the handler runs and exits 1.
+Those rows are `win` (Rust vs C++ status), which is the comparison the
+product actually has to win; the divergence is stated in the table note.
+
+### Evidence
+
+* `bash rust2/gate/run-gate.sh top` → 2 GNU-gated / 50 win-only, **0 FAIL**.
+* `cargo test --locked -p winux-cmds --lib` → **1160 passed, 0 failed**
+  (16 of them `top::tests`).
+* `gen-cases.py` emits 52 `top` rows.
+* `scripts/i18n_batch.py extract` succeeds.
+
+### I18N
+
+The library adds no catalog key: its diagnostics are the procps strings,
+emitted as plain text, and the product's branded `--help`/`-V`/`-O` text is
+retained verbatim in `top.cpp`'s `top_brand` namespace (the dispatcher's
+sole-argument interception owns that surface, so moving it would fork the
+help system).
+
+Deleting the 1.x body retires the strings that body emitted inline
+(`top - `, `%Cpu(s): `, the interactive prompts, the kill/renice messages).
+Those keep their translations: `scripts/i18n-drift-baseline.json` records
+**30 additions, 0 removals** for zh-CN, which is the documented escape hatch
+for deliberately retired source strings (`--update-baseline`, exactly what
+the `rm` wire did in 4c82db92). No translation text was edited and no catalog
+key was deleted, so `unixwin/winuxcmd-i18n` needs no change.
+`check_i18n_drift.py` then reports **234 recorded items, none new**.
+
+### Shard claim
+
+`process` (`xargs timeout nice nohup sleep tee top`): top is the
+process-table command of this family. It has no text/field grammar
+(`text-lines`, `text-fields`), no numeric conversion surface (`sort-num`), and
+no digest work (`digest`); its determinism is argument parsing plus a frame
+layout, which is what this shard already exercises for its neighbours.

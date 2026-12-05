@@ -143,7 +143,7 @@ tic	66	win32-console	none	none	audited:notes	unit	2	c++-only	deferred(#1488)	c++
 time	497	mixed(win32-console+win32-direct)	none	none	audited:deviates	unit	4	c++-only	deferred(#1488)	c++-1.x	#1488 (wave4)
 timeout	503	mixed(win32-console+win32-direct)	none	TerminateProcess	audited:clean	unit+differential:4	3	wired	rust2-wired	rust2	#1488 (wave3b wired; GATE-REPORT.md)
 toe	59	win32-console	none	none	audited:notes	unit	2	c++-only	deferred(#1488)	c++-1.x	#1488 (wave2)
-top	1551	mixed(crt-stdio+win32-console+win32-direct)	static-mutable	TerminateProcess	audited:notes	unit	4	c++-only	deferred(#1488)	c++-1.x	#1488 (wave4)
+top	116	win32-console	none	none	audited:notes	unit+differential:1	4	wired	rust2-wired	rust2	#1488 (top lane; library top.rs + gate/cases/top.tsv)
 touch	1243	mixed(win32-console+win32-direct)	none	none	audited:clean	unit+differential:8	3	wired	rust2-wired	rust2	#1488 (wave3a wired; GATE-REPORT.md)
 tput	236	mixed(win32-console+win32-direct)	none	none	audited:notes	unit	4	c++-only	deferred(#1488)	c++-1.x	#1488 (wave4)
 tr	948	mixed(crt-stdio+win32-console)	thread_local,static-mutable,locale/setmode,global-buf	none	audited:clean	unit+differential:5	W2	wired	rust2-wired	rust2	#1488 (wave-W2 wired; GATE-REPORT.md)

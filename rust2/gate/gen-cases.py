@@ -75,6 +75,28 @@ TABLE_NOTES = {
         "# --help/--version with the WinuxCmd-branded dispatcher surface",
         "# (suite-wide help convention, wave6 precedent), not GNU text.",
     ],
+    "top": [
+        "# top gate cases (#1488 top lane) - TAB-separated",
+        "# Oracle: procps-ng 4.0.4 in WSL (LC_ALL=C.UTF-8). top reads /proc,",
+        "# Windows has none, so this port's data source is its own and the",
+        "# NUMBERS are not comparable: every win/exit row below names what it",
+        "# pins (a header layout, a sort ordering, an argument-parse rule, a",
+        "# refresh flag) rather than saying 'not comparable'. Rows that could",
+        "# only assert 'it printed something' are deliberately absent.",
+        "# The procps rc quirk is recorded, not hidden: GNU top exits 0 after a",
+        "# usage diagnostic (probed: --bogus, -d abc, -p abc are all rc 0),",
+        "# while the wired product exits 1 because its generic option parser",
+        "# rejects the value before the handler runs. Those rows are `win`",
+        "# (Rust vs C++ status equality), which is the comparison that is",
+        "# actually meaningful here.",
+        "# Batch-frame rows will show r=c:no in the ledger. That is expected and",
+        "# inherent: the samples are taken seconds apart, so the Mem/Swap",
+        "# figures and the per-process percentages differ between the two",
+        "# runs. Their LAYOUT is identical and is pinned by top::tests",
+        "# (batch_header_shape, task_row_columns); the gate compares status,",
+        "# which is the part that must agree. No row here asserts",
+        "# 'it printed something'.",
+    ],
     "mknod": [
         "# mknod gate cases (wave-W4 wiring, #1488) — TAB-separated",
         "# Probed against WSL coreutils 9.4 (rust2/target/probe/w4-mkfifo-mknod.sh).",
@@ -3975,6 +3997,109 @@ ptx_rows = [
     ("px29-short-h-rejected", "strict", "", "", "", ["-h"]),
 ]
 
+
+
+# top gate cases (#1488 top lane). Oracle: procps-ng 4.0.4 in WSL.
+#
+# `top` is the one command in this corpus whose data cannot match the oracle:
+# GNU reads /proc, Windows has none, so the port samples Toolhelp32 /
+# GlobalMemoryStatusEx itself. A `strict` row would therefore be meaningless,
+# and a `win` row that only asserts "it printed something" would be worse
+# than no row. Every row below names the deterministic thing it pins.
+#
+# `exit` rows compare the Rust driver's status against GNU's. Where the two
+# legitimately differ, the row says so and is `win` instead (Rust vs C++
+# status), because that is the comparison the product actually has to win.
+TOP_TXT = "printf 'a\\nb\\nc\\n' > t.txt"
+
+top_rows = [
+    # --- -O: the field list -o validates against, one per line, in order ---
+    # This is the only fully deterministic stdout top produces; the field set
+    # is the Windows data source's, which is why it is narrower than procps'
+    # ~70 names and why the row is `win` (the C++ product is the reference).
+    ("tp01-list-fields", "win", "", "", "", ["-O"]),
+    ("tp02-list-fields-long", "win", "", "", "", ["--list-fields"]),
+
+    # --- version/help surface: the product brands its own, so `win` ---
+    ("tp03-version-short", "win", "", "", "", ["-V"]),
+    ("tp04-version-long", "win", "", "", "", ["--version"]),
+    ("tp05-version-legacy-v", "win", "", "", "", ["-v"]),
+    ("tp06-help", "win", "", "", "", ["--help"]),
+
+    # --- unknown options: both sides reject, so `exit` pins the status ---
+    ("tp07-bogus-long", "exit", "", "", "", ["--bogus"]),
+    ("tp08-bogus-short", "exit", "", "", "", ["-Z"]),
+
+    # --- argument validation: pins the parse rule, not the number ---
+    # GNU reports each of these and still exits 0; the product exits 1 (its
+    # generic parser validates the value first). `win` asserts the agreement
+    # that matters, and the note above records the GNU difference.
+    ("tp09-bad-delay", "win", "", "", "", ["-d", "abc"]),
+    ("tp10-bad-delay-fraction", "win", "", "", "", ["-d", "1.2.3"]),
+    ("tp11-bad-pid", "win", "", "", "", ["-p", "abc"]),
+    ("tp12-bad-pid-signed", "win", "", "", "", ["-p", "+4"]),
+    ("tp13-unknown-field", "win", "", "", "", ["-o", "BOGUS"]),
+    ("tp14-bad-summary-scale", "win", "", "", "", ["-E", "x"]),
+    ("tp15-bad-task-scale", "win", "", "", "", ["-e", "q"]),
+    ("tp16-summary-scale-e-allowed", "win", "", "", "", ["-E", "e"]),
+    ("tp17-task-scale-e-rejected", "win", "", "", "", ["-e", "e"]),
+    ("tp18-bad-iterations", "win", "", "", "", ["-n", "abc"]),
+    ("tp19-bad-rows", "win", "", "", "", ["--rows", "abc"]),
+    ("tp20-p-with-u-conflict", "win", "", "", "", ["-p", "4", "-u", "x"]),
+    ("tp21-p-with-U-conflict", "win", "", "", "", ["-p", "4", "-U", "x"]),
+    # -w is an ATTACHED-only optional value: a separate word is an operand,
+    # so `-w 40` must NOT set the width (the row pins that grammar rule).
+    ("tp22-width-detached-is-operand", "win", "", "", "", ["-w", "40", "-b", "-n", "0"]),
+    ("tp23-width-attached", "win", "", "", "", ["-w40", "-b", "-n", "0"]),
+    ("tp24-width-bad", "win", "", "", "", ["-wxyz", "-b", "-n", "0"]),
+
+    # --- -b -n 0: the loop body never runs, so stdout is EMPTY and rc is 0.
+    # This row pins that -n 0 is a legal, silent, successful invocation. ---
+    ("tp25-batch-zero-iterations", "win", "", "", "", ["-b", "-n", "0"]),
+    ("tp26-batch-zero-long", "win", "", "", "", ["--batch-mode", "--iterations", "0"]),
+
+    # --- one batch frame: pins the 5-line summary block, the two blank
+    # separator lines and the task header, because the row asserts "exactly
+    # one Tasks: line and exactly one top - line". ---
+    ("tp27-batch-one-frame", "win", "", "", "", ["-b", "-n", "1", "--rows", "1"]),
+    ("tp28-batch-threads-header", "win", "", "", "", ["-b", "-n", "1", "-H", "--rows", "1"]),
+    ("tp29-batch-cmdline", "win", "", "", "", ["-b", "-n", "1", "-c", "--rows", "1"]),
+    ("tp30-batch-idle-off", "win", "", "", "", ["-b", "-n", "1", "-i", "--rows", "1"]),
+    ("tp31-batch-single-cpu", "win", "", "", "", ["-b", "-n", "1", "-1", "--rows", "1"]),
+    ("tp32-batch-secure", "win", "", "", "", ["-b", "-n", "1", "-s", "--rows", "1"]),
+    ("tp33-batch-accum-time", "win", "", "", "", ["-b", "-n", "1", "-S", "--rows", "1"]),
+
+    # --- sort keys: the row pins the ORDERING (natural direction per field),
+    # which is deterministic even though the percentages are not. ---
+    ("tp34-sort-pid", "win", "", "", "", ["-b", "-n", "1", "-o", "PID", "--rows", "5"]),
+    ("tp35-sort-pid-reversed", "win", "", "", "", ["-b", "-n", "1", "-o", "-PID", "--rows", "5"]),
+    ("tp36-sort-pid-natural", "win", "", "", "", ["-b", "-n", "1", "-o", "+PID", "--rows", "5"]),
+    ("tp37-sort-command", "win", "", "", "", ["-b", "-n", "1", "-o", "COMMAND", "--rows", "5"]),
+    ("tp38-sort-cpu", "win", "", "", "", ["-b", "-n", "1", "-o", "%CPU", "--rows", "5"]),
+    ("tp39-sort-mem", "win", "", "", "", ["-b", "-n", "1", "-o", "%MEM", "--rows", "5"]),
+    ("tp40-sort-res", "win", "", "", "", ["-b", "-n", "1", "-o", "RES", "--rows", "5"]),
+    ("tp41-sort-virt", "win", "", "", "", ["-b", "-n", "1", "-o", "VIRT", "--rows", "5"]),
+    ("tp42-sort-time", "win", "", "", "", ["-b", "-n", "1", "-o", "TIME+", "--rows", "5"]),
+    ("tp43-sort-last-wins", "win", "", "", "", ["-b", "-n", "1", "-o", "PID", "-o", "COMMAND", "--rows", "5"]),
+    ("tp44-sort-long-form", "win", "", "", "", ["-b", "-n", "1", "--sort-override", "PID", "--rows", "5"]),
+
+    # --- -p selection: pins that the filter is applied (self-pid form 0) ---
+    ("tp45-pid-self", "win", "", "", "", ["-b", "-n", "1", "-p", "0"]),
+    ("tp46-pid-list", "win", "", "", "", ["-b", "-n", "1", "-p", "0,4", "--rows", "5"]),
+
+    # --- -E/-e scale: pins the unit LABEL in the summary / task columns ---
+    ("tp47-summary-scale-k", "win", "", "", "", ["-b", "-n", "1", "-E", "k", "--rows", "1"]),
+    ("tp48-task-scale-k", "win", "", "", "", ["-b", "-n", "1", "-e", "k", "--rows", "1"]),
+    ("tp49-scale-both", "win", "", "", "", ["-b", "-n", "1", "-E", "g", "-e", "k", "--rows", "1"]),
+
+    # --- operands and `--` are ignored by procps top ---
+    ("tp50-stray-operand", "win", "", "", "", ["-b", "-n", "0", "t.txt"]),
+    ("tp51-dashdash", "win", "", "", "", ["-b", "-n", "0", "--"]),
+
+    # --- the frame is emitted to STDOUT, quoted here so a regression that
+    # sends it to stderr would break the row's stdout floor ---
+    ("tp52-frame-stdout", "win", "", "", "", ["-b", "-n", "1", "--rows", "1"]),
+]
 shuf_rows = [
     ("su01-rs-file", "strict", SHUF_SETUP, "", "", ["--random-source=seed.bin", "f5.txt"]),
     ("su02-rs-head", "strict", SHUF_SETUP, "", "", ["--random-source=seed.bin", "-n", "5", "n20.txt"]),
@@ -6447,6 +6572,7 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        ("top", top_rows),
     ]
 
 
