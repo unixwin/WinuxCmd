@@ -249,8 +249,10 @@ TEST(env, env_null_with_command_reports_usage_error) {
 
   EXPECT_EQ(r.exit_code, 125);
   EXPECT_TRUE(r.stdout_text.empty());
+  // [GNU] usage (EXIT_CANCELED) appends the try-help line (probed 9.4).
   EXPECT_EQ_TEXT(r.stderr_text,
-                 "env: cannot specify --null (-0) with command\n");
+                 "env: cannot specify --null (-0) with command\n"
+                 "Try 'env --help' for more information.\n");
 }
 
 TEST(env, env_split_string_rejects_unterminated_quote) {
@@ -362,6 +364,9 @@ TEST(env, env_chdir_requires_command) {
 
   EXPECT_EQ(r.exit_code, 125);
   EXPECT_TRUE(r.stderr_text.find("must specify command with --chdir") !=
+              std::string::npos);
+  // [GNU] usage (EXIT_CANCELED) appends the try-help line (probed 9.4).
+  EXPECT_TRUE(r.stderr_text.find("Try 'env --help' for more information.") !=
               std::string::npos);
 }
 
@@ -481,14 +486,20 @@ TEST(env, env_argv0_last_occurrence_wins_across_aliases) {
   EXPECT_EQ(r.stdout_text, "final-name\r\n");
 }
 
+// [GNU] -S restarts the option scan after it expands, so a second -S token
+// is scanned as the COMMAND "-S" (probed 9.4: `env -S A=first -S A=second`
+// prints "env: '-S': No such file or directory", rc 127). The useful
+// last-wins shape is a plain assignment operand after the split string.
 TEST(env, env_split_string_last_occurrence_wins_across_aliases) {
   Pipeline p;
   p.set_env(L"A", L"old");
-  p.add(L"env.exe", {L"--split-string", L"A=first", L"-S", L"A=second"});
+  p.add(L"env.exe", {L"--split-string", L"A=first", L"A=second"});
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("A=second") != std::string::npos);
+  // The listing begins with the last assignment; the inherited block follows
+  // (this test does not clear it), so assert the order rather than the tail.
+  EXPECT_TRUE(r.stdout_text.starts_with("A=second\n"));
   EXPECT_TRUE(r.stdout_text.find("A=first") == std::string::npos);
 }
 
@@ -537,6 +548,10 @@ TEST(env, env_non_executable_command_returns_126) {
 
   EXPECT_EQ(r.exit_code, 126);
   EXPECT_TRUE(r.stdout_text.empty());
+  // The C++ string literal L".\\not-executable" is one backslash, which
+  // gnulib's quote() leaves as-is inside the single quotes (probed 9.4:
+  // `env .\\not-executable` -> "env: '.\\not-executable'" printed with a
+  // single backslash).
   EXPECT_EQ_TEXT(r.stderr_text,
                  "env: '.\\not-executable': Permission denied\n");
 }
