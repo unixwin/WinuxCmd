@@ -39,31 +39,32 @@ void print_usage_stdout() {
       "      setenv TZ `tzset`\n";
   safePrint(cmd::meta::format_custom_help(
       "tzset", winux::i18n::translate("command.tzset.custom_help", help)));
+  safePrint("\n");
 }
 
 void print_usage_stderr() {
-  safeErrorPrintLn("Usage: tzset [OPTION]");
-  safeErrorPrintLn("");
-  safeErrorPrintLn(
+  constexpr std::string_view help =
+      "Usage: tzset [OPTION]\n\n"
       "Print POSIX-compatible timezone ID from current Windows timezone "
-      "setting");
-}
-
-auto is_known_posix_timezone(std::string_view value) -> bool {
-  static constexpr std::array<std::string_view, 11> zones = {
-      "Asia/Shanghai",       "UTC",
-      "Europe/London",       "Europe/Berlin",
-      "Europe/Budapest",     "America/New_York",
-      "America/Chicago",     "America/Denver",
-      "America/Los_Angeles", "Asia/Tokyo",
-      "Asia/Seoul"};
-  return std::ranges::find(zones, value) != zones.end();
+      "setting\n\n"
+      "Options:\n"
+      "      --help               output usage information and exit.\n"
+      "  -V, --version            output version information and exit.\n\n"
+      "Use tzset to set your TZ variable. In POSIX-compatible shells like "
+      "bash,\n"
+      "dash, mksh, or zsh:\n\n"
+      "      export TZ=$(tzset)\n\n"
+      "In csh-compatible shells like tcsh:\n\n"
+      "      setenv TZ `tzset`\n";
+  safeErrorPrint(cmd::meta::format_custom_help(
+      "tzset", winux::i18n::translate("command.tzset.custom_help", help)));
+  safeErrorPrint("\n");
 }
 
 auto key_to_posix(std::wstring_view key) -> std::string {
   static const std::vector<std::pair<std::wstring_view, std::string_view>> map =
       {{L"China Standard Time", "Asia/Shanghai"},
-       {L"UTC", "UTC"},
+       {L"UTC", "Etc/UTC"},
        {L"GMT Standard Time", "Europe/London"},
        {L"W. Europe Standard Time", "Europe/Berlin"},
        {L"Central Europe Standard Time", "Europe/Budapest"},
@@ -119,16 +120,11 @@ REGISTER_COMMAND(
     return 0;
   }
   if (!ctx.positionals.empty()) {
-    std::string requested(ctx.positionals[0]);
-    if (!is_known_posix_timezone(requested)) {
-      print_usage_stderr();
-      return 1;
-    }
-    safePrintLn("TZ=" + requested);
-    return 0;
+    print_usage_stderr();
+    return 1;
   }
   auto tz = current_posix_timezone();
   if (!tz) return 1;
-  safePrintLn("TZ=" + *tz);
+  safePrintLn(*tz);
   return 0;
 }
