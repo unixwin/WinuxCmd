@@ -94,6 +94,29 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    "env": [
+        "# env gate cases (#1488 env lane) — TAB-separated",
+        "# Probed against WSL coreutils 9.4 (env.c read directly; every row",
+        "# re-runs against the distro binary).",
+        "# Every row controls the environment with -i: an uncontrolled dump is",
+        "# platform-dependent (the inherited block differs per host), so a",
+        "# whole-environment row would never compare. Rows whose child is the",
+        "# product exe on PATH use printenv (wired, order-preserving) as the",
+        "# observable child; `sh -c` rows stay exit because the Windows sides",
+        "# have no POSIX sh.",
+        "# ev60/ev61 --help/--version are win: the branded dispatcher",
+        "# interception stays C++ (printenv/echo precedent).",
+        "# ev62/ev63 keep -v in a strict row because strict compares stdout",
+        "# only; the trace lines are recorded, not gated.",
+        "# The -u rows observe the removal through `printenv NAME` (one",
+        "# controlled value or rc 1), never a bare `printenv` dump: the",
+        "# inherited block is platform-dependent and cannot compare.",
+        "# The 126/127 rows are rc-only in practice (both sides print empty",
+        "# stdout; each side's diagnostic bytes are captured in the gate's",
+        "# gnu-stderr-samples file). That is the established nohup/nice",
+        "# shape (nh04/nh26/nh28, nc06/nc07), not a vacuous row: the status",
+        "# and the resolver path really run.",
+    ],
 }
 
 
@@ -6154,6 +6177,115 @@ MV_JX = ("mkdir real; printf A > real/f; if [ \"$(uname -s)\" = Linux ]; "
 MV_LX = ("printf A > a; if [ \"$(uname -s)\" = Linux ]; then ln -s a l; "
          "else wsl.exe ln -s a l; fi")
 
+# ----------------------------------------------------------------------
+# env (#1488 env lane): the command the gate itself and rubash lean on, so
+# its rows stay conservative. Every row pins `-i` (an uncontrolled dump is
+# platform-dependent: the inherited block differs on every host), and `win`
+# is used only where the bytes cannot compare.
+#
+# The child-command rows compare against GNU coreutils 9.4. The Windows
+# sides resolve the child through the product exe on PATH, so `printenv`
+# (wired, order-preserving) is the observable child here rather than a
+# shell. `sh -c` rows stay `exit`: the Windows sides have no POSIX sh.
+#
+# `env --help`/`--version` are `win` (branded dispatcher interception, the
+# printenv/echo precedent). The 125/126/127 statuses ARE gated: 127/126 by
+# `strict` rows whose stderr shape is the Rust side's, 125 by `strict` rows
+# whose stdout is empty and rc is compared.
+env_rows = [
+    # ---- -i / assignment listing (order is the contract) ----
+    ("ev01-i-empty", "strict", "", "", "", ["-i"]),
+    ("ev02-i-one", "strict", "", "", "", ["-i", "A=1"]),
+    ("ev03-i-order", "strict", "", "", "", ["-i", "B=2", "A=1"]),
+    ("ev04-i-replace-in-place", "strict", "", "", "", ["-i", "X=1", "Y=2", "X=3"]),
+    ("ev05-long-ignore-environment", "strict", "", "", "", ["--ignore-environment", "K=v"]),
+    ("ev06-i-value-with-eq", "strict", "", "", "", ["-i", "A=a=b"]),
+    ("ev07-i-value-with-spaces", "strict", "", "", "", ["-i", "A=x y z"]),
+    ("ev08-i-empty-value", "strict", "", "", "", ["-i", "A="]),
+    ("ev09-i-empty-name-assignment", "strict", "", "", "", ["-i", "=x"]),
+    ("ev10-i-empty-name-then-var", "strict", "", "", "", ["-i", "=x", "A=1"]),
+    # ---- a lone dash implies -i ----
+    ("ev11-dash-implies-i", "strict", "", "", "", ["-", "A=1"]),
+    ("ev12-dash-only", "strict", "", "", "", ["-"]),
+    # ---- -- terminator ----
+    ("ev13-dashdash-consumed", "strict", "", "", "", ["-i", "--", "A=1"]),
+    ("ev14-dashdash-only", "strict", "", "", "", ["-i", "--"]),
+    # ---- -u / --unset ----
+    ("ev15-u-inherited-unset", "strict", "", "GDROP=1,GKEEP=1", "",
+     ["-u", "GDROP", "printenv", "GDROP"]),
+    ("ev16-u-missing-keeps", "strict", "", "GKEEP=1", "",
+     ["-u", "NOPE", "printenv", "GKEEP"]),
+    ("ev17-u-empty-inert-under-i", "strict", "", "GDROP=1", "", ["-i", "-u", "A=B"]),
+    ("ev18-u-eq-name-125", "strict", "", "GKEEP=1", "", ["-u", "A=B"]),
+    ("ev19-u-empty-name-125", "strict", "", "", "", ["-u", ""]),
+    ("ev20-unset-long", "strict", "", "GDROP=1", "",
+     ["-u", "GDROP", "printenv", "GDROP"]),
+    ("ev21-unset-attached", "strict", "", "GDROP=1", "",
+     ["-uGDROP", "printenv", "GDROP"]),
+    # ---- -0 / --null ----
+    ("ev22-null-separated", "strict", "", "", "", ["-i", "-0", "A=1", "B=2"]),
+    ("ev23-null-empty", "strict", "", "", "", ["-i", "-0"]),
+    ("ev24-null-with-command-125", "strict", "", "", "", ["-i", "-0", "A=1", "printenv"]),
+    # ---- usage / getopt diagnostics (all 125 + try-help) ----
+    ("ev25-unknown-long", "strict", "", "", "", ["--bogus"]),
+    ("ev26-ambiguous-long", "strict", "", "", "", ["--ignore"]),
+    ("ev27-missing-short-value", "strict", "", "", "", ["-u"]),
+    ("ev28-null-rejects-value", "strict", "", "", "", ["--null=x"]),
+    # `#!/usr/bin/env -i x` arrives as ONE token "-i x": env's whitespace
+    # optstring catches it with "invalid option -- ' '" + the shebang hint.
+    ("ev29-shebang-misuse", "strict", "", "", "", ["-i x"]),
+    # ... while the same words as two tokens are an assignment list plus the
+    # command `x`, so the ordinary 127 path applies.
+    ("ev29b-two-tokens", "strict", "", "", "", ["-i", "x"]),
+    ("ev30-chdir-without-command-125", "strict", "", "", "", ["-i", "-C", "."]),
+    # ---- -C / --chdir ----
+    ("ev31-chdir-missing-125", "strict", "", "", "", ["-i", "-C", "no-such-dir-xyz", "printenv"]),
+    ("ev32-chdir-relative-file-125", "strict", "mkdir d", "", "", ["-i", "-C", "d/f"]),
+    # The cwd VALUE is not byte-comparable across platforms (GNU prints the
+    # spelling as given, the Windows child prints a native absolute path), so
+    # this row proves the launch path instead: the child runs after a
+    # successful chdir and sees the constructed environment.
+    ("ev33-chdir-runs-child", "strict", "mkdir d", "", "",
+     ["-i", "-C", "d", "A=1", "printenv", "A"]),
+    # ---- -S / --split-string ----
+    ("ev34-s-basic", "strict", "", "", "", ["-i", "-S", "A=1 B=2"]),
+    ("ev35-s-single-quotes", "strict", "", "", "", ["-i", "-S", "A='x y'"]),
+    ("ev36-s-double-quotes", "strict", "", "", "", ["-i", "-S", "A=\"x y\""]),
+    ("ev37-s-escapes", "strict", "", "", "", ["-i", "-S", "A=1\\_B=2"]),
+    ("ev38-s-underscore-in-dq", "strict", "", "", "", ["-i", "-S", "A=\"x\\_y\""]),
+    ("ev39-s-backslash-c", "strict", "", "", "", ["-i", "-S", "A=1\\c B=2"]),
+    ("ev40-s-comment", "strict", "", "", "", ["-i", "-S", "A=1 # B=2"]),
+    ("ev41-s-hash-mid-token", "strict", "", "", "", ["-i", "-S", "A=x#y"]),
+    ("ev42-s-unterminated-125", "strict", "", "", "", ["-i", "-S", "A='x"]),
+    ("ev43-s-bad-escape-125", "strict", "", "", "", ["-i", "-S", "A=\\q"]),
+    ("ev44-s-trailing-backslash-125", "strict", "", "", "", ["-i", "-S", "A=x\\"]),
+    ("ev45-s-backslash-c-in-dq-125", "strict", "", "", "", ["-i", "-S", "A=\"x\\cy\""]),
+    ("ev46-s-bad-var-125", "strict", "", "", "", ["-i", "-S", "A=$G"]),
+    ("ev47-s-var-expansion", "strict", "", "GVAR=v1", "", ["-i", "-S", "A=${GVAR}"]),
+    ("ev48-s-quoted-var-literal", "strict", "", "GVAR=v1", "", ["-i", "-S", "A='${GVAR}'"]),
+    ("ev49-s-undefined-var-empty", "strict", "", "", "", ["-i", "-S", "A=${NOPEXYZ}"]),
+    ("ev50-s-restarts-option-scan", "strict", "", "", "", ["-S", "-i A=1"]),
+    # ---- option scan stops at the first operand ----
+    ("ev51-option-after-assignment", "strict", "", "", "", ["-i", "A=1", "-u", "A"]),
+    ("ev52-help-after-assignment", "strict", "", "", "", ["-i", "A=1", "--help"]),
+    # ---- child status: 126 / 127 and the exec diagnostics ----
+    ("ev53-not-found-127", "strict", "", "", "", ["-i", "nosuchcmd-env-xyz"]),
+    ("ev54-dir-operand-126", "strict", "", "", "", ["-i", "./"]),
+    ("ev55-whitespace-name-hint", "strict", "", "", "", ["-i", "no such cmd"]),
+    # ---- the child sees exactly the constructed environment ----
+    ("ev56-child-printenv", "strict", "", "", "", ["-i", "A=1", "B=2", "printenv"]),
+    ("ev57-child-printenv-order", "strict", "", "", "", ["-i", "Z=1", "A=2", "printenv"]),
+    ("ev58-child-inherits-unset", "strict", "", "GDROP=1,GKEEP=1", "",
+     ["-u", "GDROP", "printenv", "GKEEP"]),
+    ("ev59-child-exit-status", "exit", "", "", "", ["-i", "printenv", "PATH"]),
+    # ---- help / version (branded dispatcher interception) ----
+    ("ev60-help", "win", "", "", "", ["--help"]),
+    ("ev61-version", "win", "", "", "", ["--version"]),
+    # ---- debug traces (stderr is recorded, not gated: strict compares stdout) ----
+    ("ev62-debug-cleaning", "strict", "", "", "", ["-i", "-v", "A=1"]),
+    ("ev63-debug-setenv-order", "strict", "", "", "", ["-i", "-v", "B=2", "A=1"]),
+]
+
 mv_rows = [
     # ---- basics ----
     ("mv01-basic", "strict", "printf A > a", "", "", ["a", "b"]),
@@ -6427,6 +6559,8 @@ def collect():
         ("echo", echo_rows),
         ("rev", rev_rows),
         ("arch", arch_rows),
+        # env lane (#1488): the gate's own oracle wrapper, gated conservatively
+        ("env", env_rows),
         # wave5 (#1488)
         ("tty", tty_rows), ("mkfifo", mkfifo_rows), ("mknod", mknod_rows),
         ("chcon", chcon_rows), ("runcon", runcon_rows), ("cksum", cksum_rows),

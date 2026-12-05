@@ -30,6 +30,7 @@ pub mod digestsum;
 pub mod dirname;
 pub mod du;
 pub mod echo;
+pub mod env;
 pub mod expand;
 pub mod factor;
 pub mod find;
@@ -164,6 +165,9 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("sha512sum", digestsum::sha512sum_cmd),
         // wave6 (#1488): simple text/applet family
         ("echo", echo::echo_cmd),
+        // env lane (#1488): the command itself is the gate's oracle wrapper,
+        // so this one is wired and gated with extra care.
+        ("env", env::env_cmd),
         ("rev", rev::rev_cmd),
         ("factor", factor::factor_cmd),
         ("arch", arch::arch_cmd),
