@@ -84,6 +84,13 @@ TABLE_NOTES = {
         "# Rust-vs-C++ can be compared. mn20/mn21 are win for the sole",
         "# --help/--version branded product surface (mkfifo precedent).",
     ],
+    "cpio": [
+        "# cpio gate cases (#1958) — GNU cpio 2.15, LC_ALL=C",
+        "# strict rows are copy-pass (no archive bytes on stdout); stream",
+        "# rows are exit because a newc header embeds inode/mode, which are",
+        "# filesystem-derived and not byte-comparable across hosts.",
+        "# cp07-cp10 measure the fatal-error status (GNU 2), now matched.",
+    ],
     "mv": [
         "# mv gate cases (rust2 mv lane, WP-J) — TAB-separated",
         "# Probed against WSL coreutils 9.4 via rust2/target/probe/mv-probe*.sh.",
@@ -6303,6 +6310,55 @@ mv_rows = [
 ]
 
 
+# cpio gate cases (#1958) — GNU cpio 2.15 oracle, LC_ALL=C.
+#
+# Format, answered by measurement: GNU's default *write* format is `bin`
+# (070707) and this product writes `newc` (070701). That is a surface
+# choice, not an interop break — GNU cpio 2.15 extracts and lists the
+# product's newc archives correctly, and the product extracts GNU's
+# `-H newc` archives. The product does not read a raw `bin` stream (cp11).
+# Archive-image rows are `exit` because a newc header embeds the source
+# inode/mode, which differ per filesystem, so raw images are not
+# byte-comparable even between two GNU runs on different hosts.
+# cp01-cp03 are `strict`: copy-pass writes no archive, so its "N blocks"
+# report compares byte-for-byte.
+#
+# Fatal-error status: cpio 2.15 exits 2 for a fatal usage/format/archive
+# error (no -oipt mode, unknown -H, unreadable archive, zero --block-size).
+# The port did exit 1 at 13 such sites; it now exits 2 and cp07-cp10 are
+# measured as `exit`. The one status that stays different by design is a
+# known-but-unimplemented -H (bin/odc/tar): GNU succeeds there, this port
+# refuses, so no rc comparison is meaningful until a bin writer exists.
+#
+# Oracle probing note: cpio takes its member list from stdin and GNU's
+# getopt stops at the first non-option (leading '+'), so `cpio a.txt -o` is
+# a usage error upstream. Every row puts the mode option first. The stdin
+# column carries literal bytes only (no newlines).
+cpio_rows = [
+    ("cp01-pass-quiet", "strict",
+     "printf 'hello\\n' > a.txt; mkdir pdst", "", "", ["-p", "--quiet", "pdst"]),
+    ("cp02-pass-d", "strict",
+     "printf 'hello\\n' > a.txt", "", "", ["-p", "--quiet", "-d", "pdst"]),
+    ("cp03-pass-into-dot", "strict",
+     "printf 'hello\\n' > a.txt", "", "", ["-p", "--quiet", "."]),
+    ("cp04-create-newc", "exit",
+     "printf 'hello\\n' > a.txt", "", "a.txt", ["-o", "--quiet"]),
+    ("cp05-create-crc", "exit",
+     "printf 'hello\\n' > a.txt", "", "a.txt", ["-o", "-H", "crc", "--quiet"]),
+    ("cp06-create-newc-explicit", "exit",
+     "printf 'hello\\n' > a.txt", "", "a.txt", ["-o", "-H", "newc", "--quiet"]),
+    # fatal-error status, GNU 2 (the port now matches; see the header note)
+    ("cp07-list-garbage", "exit",
+     "printf 'garbage-not-cpio' > bad.bin", "", "", ["-t", "-F", "bad.bin"]),
+    ("cp08-list-missing", "exit", "", "", "", ["-t", "-F", "nosuch.bin"]),
+    ("cp09-no-mode", "exit", "", "", "", []),
+    ("cp10-bad-format", "exit", "", "", "", ["-o", "-H", "nosuch"]),
+    ("cp11-bin-refused", "win", "", "", "", ["-o", "-H", "bin", "--quiet"]),
+    ("cp12-version", "win", "", "", "", ["--version"]),
+    ("cp13-help", "win", "", "", "", ["--help"]),
+]
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6363,6 +6419,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # #1958: cpio (GNU cpio 2.15 oracle)
+        ("cpio", cpio_rows),
     ]
 
 
