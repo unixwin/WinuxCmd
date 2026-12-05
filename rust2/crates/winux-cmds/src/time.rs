@@ -21,11 +21,8 @@ const OPTS: &[OptSpec] = &[
         long: "portability",
         takes_value: false,
     },
-    OptSpec {
-        short: None,
-        long: "posix",
-        takes_value: false,
-    },
+    // GNU time 1.9's longopts table has no --posix (its optstring is
+    // "af:o:pqvV"), so `--posix` is "unrecognized option" (probed).
     OptSpec {
         short: Some('f'),
         long: "format",
@@ -49,6 +46,18 @@ const OPTS: &[OptSpec] = &[
     OptSpec {
         short: Some('q'),
         long: "quiet",
+        takes_value: false,
+    },
+    // GNU time has no -h: the help table lists it next to --help, but the
+    // optstring never declares it, so a bare `-h` is "invalid option -- 'h'"
+    // (probed; the same class argopt's H_REJECT_MARKER covers elsewhere).
+    argopt::H_REJECT_SPEC,
+    // -V is version, as the help table lists it (again absent from the long
+    // table; --version lives in the shared virtual option). Short-only so
+    // `--ver`/`--vers`/`--versio` keep abbreviating --version.
+    OptSpec {
+        short: Some('V'),
+        long: "",
         takes_value: false,
     },
 ];
@@ -102,6 +111,18 @@ for details about the options it supports.
 GNU Time website: <https://www.gnu.org/software/time/>
 Full documentation at: <https://www.gnu.org/software/time/manual>
 E-mail bug reports to: bug-time@gnu.org
+"#;
+
+/// `time --version` verbatim from GNU time 1.9 (probed: GNU prints the whole
+/// block to stdout, rc 0; the upstream release string really is `UNKNOWN`,
+/// the distro package builds without a VERSION stamp).
+const TIME_VERSION: &str = r#"time (GNU Time) UNKNOWN
+Copyright (C) 2018 Free Software Foundation, Inc.
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Written by David Keppel, David MacKenzie, and Assaf Gordon.
 "#;
 
 struct TimingData {
@@ -406,20 +427,62 @@ pub fn time_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if which == argopt::HELP {
             write!(io.stdout, "{TIME_HELP}")?;
         } else {
-            writeln!(io.stdout, "GNU time 1.9 (WinuxCmd)")?;
+            write!(io.stdout, "{TIME_VERSION}")?;
         }
         return Ok(0);
     }
+    if let Some(rc) = argopt::rejected_short_h(ctx, io, "time", &p, RC_TIME_FAIL) {
+        return Ok(rc);
+    }
+    if p.has("V") {
+        write!(io.stdout, "{TIME_VERSION}")?;
+        return Ok(0);
+    }
 
-    let posix = p.has("portability") || p.has("posix");
+    let posix = p.has("portability");
     let verbose = p.has("verbose");
     let quiet = p.has("quiet");
     let append = p.has("append");
-    let format = p.value_of("format");
     let output_path = p.value_of("output");
 
-    let Some(command) = p.positionals.first().map(|a| a.to_string_lossy().into_owned()) else {
-        writeln!(io.stderr, "time: missing operand")?;
+    // GNU time 1.9's report selector is last-wins over -p/-f/-v in argv order
+    // (probed: `-p -f X` prints X, `-f X -p` prints the POSIX body, and any
+    // -v anywhere prints the verbose block). `order` holds every option hit
+    // in argv order, so walk it and keep the last selector seen; -v wins
+    // outright because the verbose case is checked first in GNU's switch.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Report {
+        Default,
+        Posix,
+        Format,
+        Verbose,
+    }
+    let mut sel = Report::Default;
+    for key in &p.order {
+        match key.as_str() {
+            "portability" => sel = Report::Posix,
+            "format" => sel = Report::Format,
+            "verbose" => sel = Report::Verbose,
+            _ => {}
+        }
+    }
+    if verbose {
+        sel = Report::Verbose;
+    }
+    let format = if sel == Report::Format {
+        p.value_of("format")
+    } else {
+        None
+    };
+    let posix = sel == Report::Posix;
+    let verbose = sel == Report::Verbose;
+
+    let Some(command) = p
+        .positionals
+        .first()
+        .map(|a| a.to_string_lossy().into_owned())
+    else {
+        writeln!(io.stderr, "time: missing program to run")?;
         writeln!(io.stderr, "Try 'time --help' for more information.")?;
         return Ok(RC_TIME_FAIL);
     };
@@ -454,24 +517,33 @@ pub fn time_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut cmd = match resolve_child(&command, ctx) {
         ChildResolve::Found(launch) => build_child_command(&launch, &cmd_args, ctx),
         ChildResolve::NotFound => {
+            // GNU time 1.9 still prints the whole report after the diagnostic
+            // ("cannot run X: No such file or directory", the non-zero-status
+            // line, then the normal/report body) and exits 127 (probed; the
+            // C++ body said "failed to run command" and exited at once).
             writeln!(
                 io.stderr,
-                "time: failed to run command '{command}': No such file or directory"
+                "time: cannot run {command}: No such file or directory"
             )?;
+            let data = TimingData {
+                real_seconds: 0.0,
+                user_seconds: 0.0,
+                sys_seconds: 0.0,
+                max_rss_kb: 0,
+                minor_faults: 0,
+                page_size: 0,
+                exit_code: 127,
+                command_line: command.clone(),
+            };
+            emit_report(io, &data, format, verbose, posix, quiet, &mut out_file)?;
             return Ok(127);
         }
         ChildResolve::BadFormat => {
-            writeln!(
-                io.stderr,
-                "time: failed to run command '{command}': Exec format error"
-            )?;
+            writeln!(io.stderr, "time: cannot run {command}: Exec format error")?;
             return Ok(126);
         }
         ChildResolve::NotExecutable | ChildResolve::NotADirectory => {
-            writeln!(
-                io.stderr,
-                "time: failed to run command '{command}': Permission denied"
-            )?;
+            writeln!(io.stderr, "time: cannot run {command}: Permission denied")?;
             return Ok(126);
         }
     };
@@ -517,38 +589,67 @@ pub fn time_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         command_line,
     };
 
-    let mut report = if let Some(fmt) = format {
-        let mut s = expand_format(fmt, &data);
+    // Precedence probed on GNU time 1.9: -v beats -f and -p regardless of
+    // argv order (-v -f, -f -v, -p -v all print the verbose block), and -f
+    // beats -p. fmt is the last -f in argv (value_of returns the last one).
+    emit_report(io, &data, format, verbose, posix, quiet, &mut out_file)?;
+
+    Ok(exit_code)
+}
+
+/// Write the resource report the way GNU time does: the abnormal-termination
+/// line (if any) after a format report's body but before the default report,
+/// then either to `-o FILE` or to stderr. Shared by the normal path and the
+/// "cannot run" path so both print the same shape.
+fn emit_report(
+    io: &mut Io,
+    data: &TimingData,
+    format: Option<&str>,
+    verbose: bool,
+    posix: bool,
+    quiet: bool,
+    out_file: &mut Option<std::fs::File>,
+) -> CmdResult {
+    let mut report = if verbose {
+        verbose_report(data)
+    } else if let Some(fmt) = format {
+        let mut s = expand_format(fmt, data);
         s.push('\n');
         s
-    } else if verbose {
-        verbose_report(&data)
     } else {
-        default_report(&data, posix)
+        default_report(data, posix)
     };
 
-    if !quiet && (exit_code & 0xF000_0000) == 0xC000_0000 {
+    // GNU: "Command exited with non-zero status N" goes before the report
+    // body (it is the first line on stderr for the default format, and the
+    // first line of the -f output).
+    if !quiet && data.exit_code != 0 {
+        report = format!(
+            "Command exited with non-zero status {}\n{report}",
+            data.exit_code
+        );
+    }
+    if !quiet && (data.exit_code & 0xF000_0000) == 0xC000_0000 {
         report.push_str(&format!(
-            "Command terminated abnormally (status 0x{exit_code:08X})\n"
+            "Command terminated abnormally (status 0x{:08X})\n",
+            data.exit_code
         ));
     }
 
-    if let Some(ref mut f) = out_file {
+    if let Some(f) = out_file {
         if let Err(e) = f.write_all(report.as_bytes()) {
             writeln!(io.stderr, "time: failed to write the report file: {e}")?;
-            return Ok(RC_TIME_FAIL);
         }
     } else {
         write!(io.stderr, "{report}")?;
     }
-
-    Ok(exit_code)
+    Ok(0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winux_core::test_support::{MemIo, ScratchCtx};
+    use winux_core::test_support::{os, MemIo, ScratchCtx};
 
     #[test]
     fn missing_operand_and_format_expansion() {
@@ -556,7 +657,7 @@ mod tests {
         let mut io = MemIo::new("");
         let rc = time_cmd(&[], &mut io.split(), &sc.ctx()).unwrap();
         assert_eq!(rc, 125);
-        assert!(io.err().contains("missing operand"));
+        assert!(io.err().contains("missing program to run"));
 
         let data = TimingData {
             real_seconds: 1.25,
@@ -573,5 +674,41 @@ mod tests {
             "elapsed 1.25 status 7 cmd echo hi %"
         );
         assert_eq!(format_elapsed_hms(3661.5), "1:01:01.50");
+    }
+
+    #[test]
+    fn version_and_help_switches_match_gnu_time_1_9() {
+        // GNU time 1.9's optstring is "af:o:pqvV": --version/-V print the
+        // full block and --h/--hel abbreviate --help, but a bare -h is
+        // "invalid option -- 'h'" (it is only *documented* next to --help).
+        let sc = ScratchCtx::new("time-switches");
+        let mut h = MemIo::new("");
+        assert_eq!(
+            time_cmd(&os(&["--version"]), &mut h.split(), &sc.ctx()).unwrap(),
+            0
+        );
+        assert_eq!(h.out(), TIME_VERSION);
+
+        let mut s = MemIo::new("");
+        assert_eq!(
+            time_cmd(&os(&["-V"]), &mut s.split(), &sc.ctx()).unwrap(),
+            0
+        );
+        assert_eq!(s.out(), TIME_VERSION);
+
+        let mut bad = MemIo::new("");
+        assert_eq!(
+            time_cmd(&os(&["-h"]), &mut bad.split(), &sc.ctx()).unwrap(),
+            125
+        );
+        assert!(bad.err().contains("invalid option -- 'h'"));
+
+        // --posix is not in GNU's longopts table.
+        let mut posix = MemIo::new("");
+        assert_eq!(
+            time_cmd(&os(&["--posix"]), &mut posix.split(), &sc.ctx()).unwrap(),
+            125
+        );
+        assert!(posix.err().contains("unrecognized option '--posix'"));
     }
 }

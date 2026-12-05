@@ -94,6 +94,28 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    "time": [
+        "# time gate cases (#1488) - TAB-separated",
+        "# Oracle: WSL GNU time 1.9 (LC_ALL=C.UTF-8), probed 2026-12-05.",
+        "# time writes its resource report to STDERR, so a strict row compares",
+        "# the timed command's stdout PLUS the process status; the report body",
+        "# (user/system/elapsed seconds) is timing-varying and never enters the",
+        "# comparison. Rows whose child prints nothing still gate rc, which is",
+        "# what every diagnostic moves: -h and --posix are rejections (rc 125),",
+        "# a missing program / unrecognized option / missing option argument",
+        "# are rc 125, an unresolvable command is rc 127, and the child's own",
+        "# status propagates (1, 3, 7).",
+        "#",
+        "# -h is DOCUMENTED in time's --help table (`-h,  --help`) but absent",
+        "# from its optstring \"af:o:pqvV\", so GNU rejects a bare -h as",
+        "# \"invalid option -- 'h'\" while --help/--h work. That asymmetry is",
+        "# real and is gated (tm04 vs tm01/tm02). -V is version and --version's",
+        "# long form; -h is NOT --help.",
+        "#",
+        "# The report selector is last-wins over -p/-f in argv order and any -v",
+        "# prints the verbose block (tm18-tm20); the report is on stderr, so the",
+        "# row's stdout is still only the child's output.",
+    ],
 }
 
 
@@ -6303,6 +6325,62 @@ mv_rows = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# time (#1488 gate-unclaimed lane)
+#
+# GNU time 1.9. The resource report is written to stderr, so strict rows gate
+# the timed command's stdout and the process status; nothing here depends on
+# the wall-clock numbers. `exit` is used where the child's stdout is a shell
+# builtin artefact rather than a stable byte string.
+def _t(cid, mode, args, setup="", stdin=""):
+    return (cid, mode, setup, "", stdin, list(args))
+
+
+time_rows = [
+    # ---- --help / --version answered before any command runs ----
+    _t("tm01-help", "strict", ["--help"]),
+    _t("tm02-help-abbrev", "strict", ["--h"]),
+    _t("tm03-help-long-abbrev", "strict", ["--hel"]),
+    _t("tm04-short-h-invalid", "strict", ["-h"]),
+    _t("tm05-version", "strict", ["--version"]),
+    _t("tm06-version-short", "strict", ["-V"]),
+    _t("tm07-version-abbrev", "strict", ["--vers"]),
+    _t("tm08-help-extra", "strict", ["--help", "extra"]),
+    _t("tm09-version-extra", "strict", ["--version", "extra"]),
+    # ---- operand grammar: a program is mandatory ----
+    _t("tm10-no-program", "strict", []),
+    _t("tm11-dashdash-no-program", "strict", ["--"]),
+    _t("tm12-output-no-arg", "strict", ["-o"]),
+    _t("tm13-format-no-arg", "strict", ["-f"]),
+    # ---- invalid option diagnostics (rc 125) ----
+    _t("tm14-bogus-long", "strict", ["--bogus", "echo", "hi"]),
+    _t("tm15-bogus-short", "strict", ["-Z", "echo", "hi"]),
+    _t("tm16-posix-rejected", "strict", ["--posix", "echo", "hi"]),
+    # ---- unresolvable command: rc 127, empty stdout ----
+    _t("tm17-not-found", "strict", ["nosuchcmd123"]),
+    # ---- report-selector precedence (stderr only, child stdout gated) ----
+    _t("tm18-format", "strict", ["-f", "F%x", "echo", "hi"]),
+    _t("tm19-portability", "strict", ["-p", "echo", "hi"]),
+    _t("tm20-verbose", "strict", ["-v", "echo", "hi"]),
+    _t("tm21-format-then-portability", "strict", ["-f", "F%x", "-p", "echo", "hi"]),
+    _t("tm22-portability-then-format", "strict", ["-p", "-f", "F%x", "echo", "hi"]),
+    _t("tm23-verbose-beats-format", "strict", ["-v", "-f", "F%x", "echo", "hi"]),
+    # ---- -o FILE: the report leaves stderr, stdout is the child's ----
+    _t("tm24-output-file", "strict", ["-o", "out.txt", "-f", "F%x", "echo", "hi"]),
+    _t("tm25-append", "strict", ["-a", "-o", "out.txt", "-f", "F%x", "echo", "hi"]),
+    _t("tm26-quiet-clean", "strict", ["-q", "echo", "hi"]),
+    # ---- happy path: multi-arg command, child status propagation ----
+    _t("tm27-two-args", "strict", ["echo", "hi", "there"]),
+    _t("tm28-child-exit-one", "exit", ["sh", "-c", "exit 1"]),
+    _t("tm29-child-exit-three", "exit", ["sh", "-c", "exit 3"]),
+    _t("tm30-quiet-dirty", "exit", ["-q", "sh", "-c", "exit 1"]),
+    _t("tm31-format-child-dirty", "exit", ["-f", "F%x", "sh", "-c", "exit 7"]),
+    # ---- -- separates the options from the command ----
+    _t("tm32-dashdash-command", "strict", ["--", "echo", "hi"]),
+]
+
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6363,6 +6441,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # gate-unclaimed lanes (#1488): time rides the process family
+        ("time", time_rows),
     ]
 
 
