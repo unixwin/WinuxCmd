@@ -736,7 +736,7 @@ jobs:
           # each apt call under its own timeout.
           wsl -d Ubuntu-24.04 -- sh -c 'command -v locate >/dev/null 2>&1'
           if ($LASTEXITCODE -eq 0) { Write-Host 'locate is already present'; exit 0 }
-          wsl -d Ubuntu-24.04 -u root -- sh -c 'set -e; printf "PRUNE_BIND_MOUNTS=\"yes\"\nPRUNEFS=\"9p cifs nfs smbfs\"\nPRUNEPATHS=\"/mnt /media /proc /sys /dev /run /tmp\"\n" > /etc/updatedb.conf; DEBIAN_FRONTEND=noninteractive timeout 180 apt-get update -qq -o Acquire::Retries=2 -o Acquire::http::Timeout=15; DEBIAN_FRONTEND=noninteractive timeout 180 apt-get install -y -qq plocate'
+          wsl -d Ubuntu-24.04 -u root -- sh -c 'set -e; printf "PRUNE_BIND_MOUNTS=\"yes\"\nPRUNEFS=\"9p cifs nfs smbfs\"\nPRUNEPATHS=\"/mnt /media /proc /sys /dev /run /tmp\"\n" > /etc/updatedb.conf; DEBIAN_FRONTEND=noninteractive timeout 180 apt-get update -qq -o Acquire::Retries=2 -o Acquire::http::Timeout=15; DEBIAN_FRONTEND=noninteractive timeout 240 apt-get install -y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold plocate'
           if ($LASTEXITCODE -ne 0) { throw "plocate install failed ($LASTEXITCODE); the fs-meta shard scores locate as its oracle" }
           wsl -d Ubuntu-24.04 -- sh -c 'locate --version | head -1'
           if ($LASTEXITCODE -ne 0) { throw 'locate is not runnable after installing plocate' }
