@@ -55,6 +55,19 @@ const OPTS: &[OptSpec] = &[
         long: "silent",
         takes_value: false,
     },
+    // diffutils cmp's optstring is "bci:ln:sv": `-v` is --version, which the
+    // shared parser only reaches as `--version` unless a spec claims the
+    // letter. Registering it keeps `cmp -v` printing the version block
+    // (a script that passes -v expects a version string; probed 3.10).
+    OptSpec {
+        short: Some('v'),
+        long: "version",
+        takes_value: false,
+    },
+    // ...and the same optstring has no `-h`: getopt_long rejects a bare -h
+    // with "invalid option -- 'h'", which the argopt default would otherwise
+    // hijack into --help. The marker puts the rejection back in argv order.
+    argopt::H_REJECT_SPEC,
 ];
 
 const CMP_HELP_BODY: &str = "\
@@ -164,10 +177,17 @@ fn invalid_ignore_initial(ctx: &Ctx, io: &mut Io, value: &str) -> std::io::Resul
     winux_core::usage_error(ctx, io, "cmp", &msg)
 }
 
+/// The plain (`differ: …`) report. `-b` always speaks of "byte" because it
+/// goes on to print the byte values; without `-b` diffutils picks "byte"
+/// over "char" on `hard_locale (LC_CTYPE)` (cmp.c), so the caller passes the
+/// unit in. The number is the 1-based BYTE offset in every mode - the locale
+/// only changes the noun (probed diffutils 3.10: C says "char N", C.UTF-8
+/// says "byte N", both with the same N).
 fn print_diff(
     io: &mut Io,
     verbose: bool,
     print_bytes: bool,
+    unit: &str,
     file1: &str,
     file2: &str,
     pos: u64,
@@ -185,16 +205,16 @@ fn print_diff(
             writeln!(io.stdout, "{pos:>offset_width$} {c1:3o} {c2:3o}")
         }
     } else {
-        let unit = if print_bytes { "byte" } else { "char" };
+        let noun = if print_bytes { "byte" } else { unit };
         if print_bytes {
             let g1 = byte_glyph(c1);
             let g2 = byte_glyph(c2);
             writeln!(
                 io.stdout,
-                "{file1} {file2} differ: {unit} {pos}, line {line} is {c1:3o} {g1} {c2:3o} {g2}"
+                "{file1} {file2} differ: {noun} {pos}, line {line} is {c1:3o} {g1} {c2:3o} {g2}"
             )
         } else {
-            writeln!(io.stdout, "{file1} {file2} differ: {unit} {pos}, line {line}")
+            writeln!(io.stdout, "{file1} {file2} differ: {noun} {pos}, line {line}")
         }
     }
 }
@@ -290,6 +310,9 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Ok(p) => p,
         Err(s) => return Ok(s),
     };
+    if let Some(status) = argopt::rejected_short_h(ctx, io, "cmp", &p, RC_TROUBLE) {
+        return Ok(status);
+    }
     if let Some(which) = p
         .flags
         .iter()
@@ -301,7 +324,7 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     io.stdout,
                     "{}{}",
                     CMP_HELP_BODY,
-                    gnuhelp::footer("cmp", "cmp invocation")
+                    gnuhelp::diffutils_footer()
                 )?;
                 0
             }
@@ -309,7 +332,7 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 write!(
                     io.stdout,
                     "{}",
-                    gnuhelp::coreutils_version("cmp", "Torbjorn Granlund and David MacKenzie")
+                    gnuhelp::diffutils_version("cmp", "Torbj\u{f6}rn Granlund and David MacKenzie")
                 )?;
                 0
             }
@@ -323,6 +346,14 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut skip1: u64 = 0;
     let mut skip2: u64 = 0;
     let mut max_bytes: Option<u64> = None;
+    // The plain report's noun for "the Nth byte": "byte" on a hard LC_CTYPE,
+    // "char" under C/POSIX (diffutils 3.10's hard_locale check). `-b` ignores
+    // this and always says "byte" because it prints the values themselves.
+    let unit = if crate::fsutil::hard_locale(ctx) {
+        "byte"
+    } else {
+        "char"
+    };
 
     for ev in &p.events {
         match ev.key.as_str() {
@@ -470,20 +501,41 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(0);
     }
 
+    // cmp.c's same-file shortcut: when both operands resolve to the same
+    // device+inode it may return 0 without reading. GNU 3.10 does exactly
+    // that for two spells of one directory (`cmp dir dir`, `cmp dir ./dir`,
+    // `cmp dir dir/`) and for a symlink/hardlink to the same object, even
+    // though neither side could be OPENED as a file - so the check has to
+    // come before the open, and it is what turns `cmp dir dir` from the
+    // "Is a directory" trouble exit into a silent 0.
+    if file1 != "-" && file2 != "-" && skip1 == skip2 {
+        let l =
+            crate::cp::winfs::meta_follow(ctx, &resolve(ctx, Path::new(&file1)).to_string_lossy());
+        let r =
+            crate::cp::winfs::meta_follow(ctx, &resolve(ctx, Path::new(&file2)).to_string_lossy());
+        if let (Ok(a), Ok(b)) = (l, r) {
+            if a.id() == b.id() {
+                return Ok(0);
+            }
+        }
+    }
+
+    // A directory operand is diagnosed even under -s: diffutils silences the
+    // open() failure text with -s but keeps "Is a directory" (probed 3.10:
+    // `cmp -s dir file` prints it and exits 2). Only the same-object case
+    // above escapes, because it never reaches this open.
     let mut src1 = if file1 == "-" {
         InputSource::Stdin
     } else {
         let r1 = resolve(ctx, Path::new(&file1));
         if std::fs::metadata(&r1).is_ok_and(|m| m.is_dir()) {
-            if !quiet {
-                let msg = tr!(
-                    ctx,
-                    "command.cmp.error.is_a_directory",
-                    "{file}: Is a directory",
-                    file = file1
-                );
-                let _ = writeln!(io.stderr, "cmp: {msg}");
-            }
+            let msg = tr!(
+                ctx,
+                "command.cmp.error.is_a_directory",
+                "{file}: Is a directory",
+                file = file1
+            );
+            let _ = writeln!(io.stderr, "cmp: {msg}");
             return Ok(RC_TROUBLE);
         }
         match std::fs::File::open(&r1) {
@@ -516,15 +568,13 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     } else {
         let r2 = resolve(ctx, Path::new(&file2));
         if std::fs::metadata(&r2).is_ok_and(|m| m.is_dir()) {
-            if !quiet {
-                let msg = tr!(
-                    ctx,
-                    "command.cmp.error.is_a_directory",
-                    "{file}: Is a directory",
-                    file = file2
-                );
-                let _ = writeln!(io.stderr, "cmp: {msg}");
-            }
+            let msg = tr!(
+                ctx,
+                "command.cmp.error.is_a_directory",
+                "{file}: Is a directory",
+                file = file2
+            );
+            let _ = writeln!(io.stderr, "cmp: {msg}");
             return Ok(RC_TROUBLE);
         }
         match std::fs::File::open(&r2) {
@@ -616,6 +666,7 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     io,
                     false,
                     print_bytes,
+                    unit,
                     &file1,
                     &file2,
                     compared + diff as u64 + 1,
@@ -633,6 +684,7 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         io,
                         true,
                         print_bytes,
+                        unit,
                         &file1,
                         &file2,
                         compared + i as u64 + 1,
@@ -868,5 +920,154 @@ mod tests {
             io.err(),
             "cmp: options -l and -s are incompatible\nTry 'cmp --help' for more information.\n"
         );
+    }
+
+    /// #2030 (1): diffutils' optstring is "bci:ln:sv", so `-v` is
+    /// --version and a bare `-h` is rejected. Both were swapped in the port
+    /// (argopt claimed -h for help and had no -v spec). Probed 3.10:
+    /// `cmp -v` -> version block rc 0, `cmp -h` -> "invalid option -- 'h'"
+    /// rc 2. cmp is a DIFFUTILS program, so its banner is
+    /// "cmp (GNU diffutils) 3.10", not the coreutils one.
+    #[test]
+    fn short_v_is_version_and_short_h_is_rejected() {
+        let sc = ScratchCtx::new("cmp-short-vh");
+        std::fs::write(sc.path("a"), "abc\n").unwrap();
+        std::fs::write(sc.path("b"), "abX\n").unwrap();
+
+        let (r, out, err) = run_in(&sc, &["-v"], "");
+        assert_eq!(r, 0);
+        assert!(
+            out.starts_with("cmp (GNU diffutils) 3.10\n"),
+            "diffutils banner, got {out:?}"
+        );
+        assert!(
+            out.contains("Written by Torbj\u{f6}rn Granlund and David MacKenzie.\n"),
+            "author line, got {out:?}"
+        );
+        assert!(err.is_empty());
+
+        // -v short-circuits operands exactly like --version (GNU exit 0
+        // before any comparison), and renders the same bytes.
+        let (r, out_v, _) = run_in(&sc, &["-v", "a", "b"], "");
+        let (r2, out_long, _) = run_in(&sc, &["--version"], "");
+        assert_eq!((r, r2), (0, 0));
+        assert_eq!(out_v, out_long);
+
+        let (r, out, err) = run_in(&sc, &["-h"], "");
+        assert_eq!(r, 2);
+        assert!(out.is_empty());
+        assert_eq!(
+            err,
+            "cmp: invalid option -- 'h'\nTry 'cmp --help' for more information.\n"
+        );
+
+        // --help is the diffutils block, and still works.
+        let (r, out, _) = run_in(&sc, &["--help"], "");
+        assert_eq!(r, 0);
+        assert!(out.starts_with("Usage: cmp"));
+        assert!(
+            out.ends_with(
+                "Report bugs to: bug-diffutils@gnu.org\n\
+                 GNU diffutils home page: <https://www.gnu.org/software/diffutils/>\n\
+                 General help using GNU software: <https://www.gnu.org/gethelp/>\n"
+            ),
+            "diffutils footer, got tail {out:?}"
+        );
+    }
+
+    fn run_in_env(sc: &ScratchCtx, envs: &[(&str, &str)], args: &[&str]) -> (u32, String) {
+        let mut env = winux_core::MapEnv::new();
+        for (k, v) in envs {
+            env.set(k, *v);
+        }
+        let mut io = MemIo::new("");
+        let ctx = Ctx::new(sc.dir.clone(), &env);
+        let owned: Vec<OsString> = args.iter().map(Into::into).collect();
+        let r = cmp_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        (r, io.out())
+    }
+
+    /// #2030 (2): the plain report's noun is `hard_locale (LC_CTYPE)`'s,
+    /// not the data's. Probed diffutils 3.10: identical ASCII and multibyte
+    /// pairs both say "byte N" under C.UTF-8 and "char N" under C, with the
+    /// SAME 1-based byte offset N. `-b` always says "byte".
+    #[test]
+    fn differ_noun_follows_the_locale_not_the_data() {
+        let sc = ScratchCtx::new("cmp-noun");
+        // ASCII, difference at byte 3.
+        std::fs::write(sc.path("a_ascii"), "abc\n").unwrap();
+        std::fs::write(sc.path("b_ascii"), "abX\n").unwrap();
+        // Multibyte: U+00E9 U+00E9 'a' vs ... 'b' -> difference at byte 5.
+        std::fs::write(sc.path("a_mb"), b"\xc3\xa9\xc3\xa9a\n").unwrap();
+        std::fs::write(sc.path("b_mb"), b"\xc3\xa9\xc3\xa9b\n").unwrap();
+
+        let (r, out) = run_in_env(&sc, &[("LC_ALL", "C.UTF-8")], &["a_ascii", "b_ascii"]);
+        assert_eq!(r, 1);
+        assert_eq!(out, "a_ascii b_ascii differ: byte 3, line 1\n");
+
+        let (r, out) = run_in_env(&sc, &[("LC_ALL", "C")], &["a_ascii", "b_ascii"]);
+        assert_eq!(r, 1);
+        assert_eq!(out, "a_ascii b_ascii differ: char 3, line 1\n");
+
+        let (r, out) = run_in_env(&sc, &[("LC_ALL", "C.UTF-8")], &["a_mb", "b_mb"]);
+        assert_eq!(r, 1);
+        assert_eq!(out, "a_mb b_mb differ: byte 5, line 1\n");
+
+        let (r, out) = run_in_env(&sc, &[("LC_ALL", "C")], &["a_mb", "b_mb"]);
+        assert_eq!(r, 1);
+        assert_eq!(out, "a_mb b_mb differ: char 5, line 1\n");
+
+        // -b keeps "byte" regardless of the locale.
+        let (r, out) = run_in_env(&sc, &[("LC_ALL", "C")], &["-b", "a_mb", "b_mb"]);
+        assert_eq!(r, 1);
+        assert_eq!(out, "a_mb b_mb differ: byte 5, line 1 is 141 a 142 b\n");
+    }
+
+    /// #2030 (3): diffutils keeps the directory diagnostic under -s (it
+    /// silences only the open() failure text) and returns 0 without reading
+    /// when both operands are the same device+inode - including two spells
+    /// of one directory.
+    #[test]
+    fn directory_operand_is_diagnosed_even_under_s_and_same_dir_is_zero() {
+        let sc = ScratchCtx::new("cmp-dir-s");
+        std::fs::create_dir(sc.path("dirA")).unwrap();
+        std::fs::create_dir(sc.path("dirB")).unwrap();
+        std::fs::write(sc.path("f"), "abc\n").unwrap();
+
+        // A directory operand is reported under -s, rc 2.
+        let (r, out, err) = run_in(&sc, &["-s", "dirA", "f"], "");
+        assert_eq!(r, 2);
+        assert!(out.is_empty());
+        assert_eq!(err, "cmp: dirA: Is a directory\n");
+
+        // ...and the same one the other way round names it too.
+        let (r, _, err) = run_in(&sc, &["-s", "f", "dirA"], "");
+        assert_eq!(r, 2);
+        assert_eq!(err, "cmp: dirA: Is a directory\n");
+
+        // Two different directories: one diagnostic, rc 2.
+        let (r, _, err) = run_in(&sc, &["-s", "dirA", "dirB"], "");
+        assert_eq!(r, 2);
+        assert_eq!(err, "cmp: dirA: Is a directory\n");
+
+        // The SAME object is GNU's rc-0 shortcut, every mode, every skip.
+        for argv in [
+            vec!["dirA", "dirA"],
+            vec!["-s", "dirA", "dirA"],
+            vec!["-l", "dirA", "dirA"],
+            vec!["-b", "dirA", "dirA"],
+            vec!["-i", "5", "dirA", "dirA"],
+            vec![".", "."],
+        ] {
+            let (r, out, err) = run_in(&sc, &argv, "");
+            assert_eq!(r, 0, "{argv:?} should be the same-object shortcut");
+            assert!(out.is_empty(), "{argv:?} out={out:?}");
+            assert!(err.is_empty(), "{argv:?} err={err:?}");
+        }
+
+        // The missing-file text stays silenced under -s (GNU contract).
+        let (r, _, err) = run_in(&sc, &["-s", "nosuch", "f"], "");
+        assert_eq!(r, 2);
+        assert!(err.is_empty());
     }
 }

@@ -23,6 +23,43 @@ pub fn reason(e: &io::Error) -> &'static str {
     }
 }
 
+/// gnulib's `hard_locale (LC_CTYPE)` as the commands actually observe it on
+/// this host: `false` under the C/POSIX locale (byte-wise, single-byte
+/// semantics) and `true` for any other effective locale.
+///
+/// Probed against WSL diffutils 3.10 `cmp` (2026-12-06), which selects the
+/// `differ: byte` vs `differ: char` wording on exactly this predicate:
+///
+/// | env                                  | wording |
+/// |--------------------------------------|---------|
+/// | (all unset) / `LC_ALL=C` / `POSIX`   | char    |
+/// | `LC_ALL=C.UTF-8` / `en_US.UTF-8`     | byte    |
+/// | `LANG=C.UTF-8` (LC_ALL unset)        | byte    |
+/// | `LC_CTYPE=C.UTF-8` alone (LC_ALL/LANG unset) | char |
+/// | `LC_ALL=C` + `LC_CTYPE=UTF-8`        | char    |
+///
+/// So `LC_ALL` wins, then `LANG`; a lone `LC_CTYPE` does not promote the
+/// locale on this build (it is ignored, and the missing LANG leaves the C
+/// default). An empty assignment counts as unset, the shell convention.
+pub fn hard_locale(ctx: &Ctx) -> bool {
+    let val = |key: &str| {
+        ctx.env
+            .get(key)
+            .map(|v| v.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let lc_all = val("LC_ALL");
+    if !lc_all.is_empty() {
+        return !matches!(lc_all.as_str(), "C" | "POSIX");
+    }
+    let lang = val("LANG");
+    if !lang.is_empty() {
+        return !matches!(lang.as_str(), "C" | "POSIX");
+    }
+    // No LC_ALL, no LANG: the process would fall back to the C locale.
+    false
+}
+
 /// Lexically split a path operand into components on `/` only (GNU
 /// semantics; backslash is NOT a separator in GNU string processing).
 pub fn split_slashes(p: &str) -> Vec<&str> {
@@ -910,5 +947,38 @@ mod tests {
         assert!(guard(&ctx3, "/", r"\\srv\share\payload"));
         assert!(guard(&ctx3, ".", r"\\srv\share\payload"));
         assert!(!guard(&ctx3, "d", r"\\srv\share\payload\d"));
+    }
+
+    #[test]
+    fn hard_locale_matches_the_diffutils_probe_table() {
+        // #2030: the exact table probed from WSL diffutils 3.10 cmp
+        // (2026-12-06) - cmp picks "differ: byte" over "differ: char" on
+        // exactly hard_locale(LC_CTYPE). LC_ALL wins over LANG, and a lone
+        // LC_CTYPE does not promote the locale on this build.
+        let probe = |pairs: &[(&str, &str)]| {
+            let mut env = MapEnv::new();
+            for (k, v) in pairs {
+                env.set(k, *v);
+            }
+            super::hard_locale(&Ctx::new(PathBuf::from("wd"), &env))
+        };
+        // C / POSIX / nothing -> soft (char)
+        assert!(!probe(&[]));
+        assert!(!probe(&[("LC_ALL", "C")]));
+        assert!(!probe(&[("LC_ALL", "POSIX")]));
+        assert!(!probe(&[("LANG", "C")]));
+        // a hard locale -> (byte)
+        assert!(probe(&[("LC_ALL", "C.UTF-8")]));
+        assert!(probe(&[("LC_ALL", "en_US.UTF-8")]));
+        assert!(probe(&[("LANG", "C.UTF-8")]));
+        // LC_ALL wins over LANG, both directions
+        assert!(probe(&[("LC_ALL", "C.UTF-8"), ("LANG", "C")]));
+        assert!(!probe(&[("LC_ALL", "C"), ("LANG", "C.UTF-8")]));
+        // a lone LC_CTYPE is ignored; no LANG leaves the C default
+        assert!(!probe(&[("LC_CTYPE", "C.UTF-8")]));
+        assert!(probe(&[("LANG", "C.UTF-8"), ("LC_CTYPE", "C")]));
+        // empty assignments count as unset
+        assert!(!probe(&[("LC_ALL", ""), ("LANG", "")]));
+        assert!(probe(&[("LC_ALL", ""), ("LANG", "C.UTF-8")]));
     }
 }

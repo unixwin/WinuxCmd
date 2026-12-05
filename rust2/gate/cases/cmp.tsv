@@ -2,20 +2,27 @@
 # id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
 # cmp gate cases (rust2 cmp lane, #2030) — TAB-separated
 # Oracle: WSL diffutils 3.10 (Ubuntu 24.04), probed 2026-12-06.
-# Every row pins the C locale: GNU cmp's plain report says
-# "differ: byte N" under a hard locale (C.UTF-8) but "differ: char N"
-# under C (cmp.c selects on hard_locale (LC_CTYPE)). The port prints
-# "char" unconditionally, so the C-locale shape is the gated contract
-# and the UTF-8 wording is recorded in cmp79.
-# cm110/cm111 are win: the dispatcher's WinuxCmd-branded --help/
-# --version interception (cut/tr/rev precedent), not the GNU text.
+# GNU cmp's plain report says "differ: byte N" under a hard locale
+# (C.UTF-8) and "differ: char N" under C (cmp.c: hard_locale
+# (LC_CTYPE)); N is the BYTE offset either way. cm79-cm83 gate both
+# nouns and both offsets; the rest of the plain rows pin LC_ALL=C.
+# cm102/cm103 gate -v (--version) and the rejected bare -h, which
+# diffutils' "bci:ln:sv" optstring defines. cm35-cm40 gate the -s
+# directory diagnostic and GNU's same-object rc-0 shortcut.
+# cm110/cm111 gate the diffutils --help/--version text (cmp is a
+# diffutils program, not coreutils: the banner reads "(GNU diffutils)
+# 3.10" and the footer points at bug-diffutils@gnu.org).
 cm01-identical	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw	LC_ALL=C		a	a2
 cm02-same-file	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw	LC_ALL=C		a	a
 cm03-empty-equal	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw	LC_ALL=C		e	e
 cm04-differ-first-byte	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw	LC_ALL=C		x1	x2
 cm05-differ-line2	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw	LC_ALL=C		a	b
 cm06-differ-line3	strict	printf 'aaa\nbbb\nccc\n' > l1; printf 'aaa\nbXb\ncYc\n' > l2	LC_ALL=C		l1	l2
-cm79-utf8-report-wording	note	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			a	b
+cm79-utf8-report-wording	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw	LC_ALL=C.UTF-8		a	b
+cm80-c-report-wording	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw	LC_ALL=C		a	b
+cm81-utf8-multibyte-byte	strict	printf '\303\251\303\251a\n' > mb1; printf '\303\251\303\251b\n' > mb2	LC_ALL=C.UTF-8		mb1	mb2
+cm82-c-multibyte-char	strict	printf '\303\251\303\251a\n' > mb1; printf '\303\251\303\251b\n' > mb2	LC_ALL=C		mb1	mb2
+cm83-c-multibyte-b-stays-byte	strict	printf '\303\251\303\251a\n' > mb1; printf '\303\251\303\251b\n' > mb2	LC_ALL=C		-b	mb1	mb2
 cm10-b-first	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			-b	x1	x2
 cm11-b-line2	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			-b	a	b
 cm12-b-control	strict	printf 'A\001Z\n' > c1; printf 'A\002Z\n' > c2; printf '\200\n' > h1; printf '\377\n' > h2			-b	c1	c2
@@ -35,6 +42,12 @@ cm31-s-equal	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; p
 cm32-s-eof	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			-s	a	c
 cm33-s-missing-quiet	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			-s	nosuch	a
 cm34-s-directory	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			-s	.	a
+cm35-s-directory-first	strict	mkdir d1 d2; printf 'abc\n' > df			-s	d1	df
+cm36-s-directory-second	strict	mkdir d1 d2; printf 'abc\n' > df			-s	df	d1
+cm37-s-two-directories	strict	mkdir d1 d2; printf 'abc\n' > df			-s	d1	d2
+cm38-same-dir	strict	mkdir d1 d2; printf 'abc\n' > df			d1	d1
+cm39-same-dir-s	strict	mkdir d1 d2; printf 'abc\n' > df			-s	d1	d1
+cm40-same-dir-l	strict	mkdir d1 d2; printf 'abc\n' > df			-l	d1	d1
 cm40-n-prefix-equal	strict	printf 'abcdef\n' > p1; printf 'abcdeX\n' > p2			-n	5	p1	p2
 cm41-n-at-difference	strict	printf 'abcdef\n' > p1; printf 'abcdeX\n' > p2	LC_ALL=C		-n	6	p1	p2
 cm42-n-zero	strict	printf 'abcdef\n' > p1; printf 'abcdeX\n' > p2			-n	0	p1	p2
@@ -78,7 +91,7 @@ cm98-dashdash-two	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > 
 cm99-bad-long-option	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			--bogus	a	b
 cm100-long-abbrev-verbose	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			--verb	a	b
 cm101-long-abbrev-ambiguous	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			--ver	a	b
-cm102-short-h-diverges	note	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			-h	a	b
-cm103-short-v-diverges	note	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			-v	a	b
-cm110-help	win	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			--help
-cm111-version	win	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			--version
+cm102-short-h	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			-h	a	b
+cm103-short-v	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			-v	a	b
+cm110-help	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			--help
+cm111-version	strict	printf 'hello\nworld\n' > a; printf 'hello\nworld\n' > a2; printf 'hello\nworxd\n' > b; printf 'hello\n' > c; : > e; printf 'abc' > nonl; printf 'abcdef\n' > six; printf 'Xbc\n' > x1; printf 'Ybc\n' > x2; printf 'helloworld' > sw			--version

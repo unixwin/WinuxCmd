@@ -97,13 +97,16 @@ TABLE_NOTES = {
     "cmp": [
         "# cmp gate cases (rust2 cmp lane, #2030) — TAB-separated",
         "# Oracle: WSL diffutils 3.10 (Ubuntu 24.04), probed 2026-12-06.",
-        "# Every row pins the C locale: GNU cmp's plain report says",
-        "# \"differ: byte N\" under a hard locale (C.UTF-8) but \"differ: char N\"",
-        "# under C (cmp.c selects on hard_locale (LC_CTYPE)). The port prints",
-        "# \"char\" unconditionally, so the C-locale shape is the gated contract",
-        "# and the UTF-8 wording is recorded in cmp79.",
-        "# cm110/cm111 are win: the dispatcher's WinuxCmd-branded --help/",
-        "# --version interception (cut/tr/rev precedent), not the GNU text.",
+        "# GNU cmp's plain report says \"differ: byte N\" under a hard locale",
+        "# (C.UTF-8) and \"differ: char N\" under C (cmp.c: hard_locale",
+        "# (LC_CTYPE)); N is the BYTE offset either way. cm79-cm83 gate both",
+        "# nouns and both offsets; the rest of the plain rows pin LC_ALL=C.",
+        "# cm102/cm103 gate -v (--version) and the rejected bare -h, which",
+        "# diffutils' \"bci:ln:sv\" optstring defines. cm35-cm40 gate the -s",
+        "# directory diagnostic and GNU's same-object rc-0 shortcut.",
+        "# cm110/cm111 gate the diffutils --help/--version text (cmp is a",
+        "# diffutils program, not coreutils: the banner reads \"(GNU diffutils)",
+        "# 3.10\" and the footer points at bug-diffutils@gnu.org).",
     ],
 }
 
@@ -6316,10 +6319,10 @@ mv_rows = [
 
 # cmp — GNU diffutils 3.10 oracle (WSL Ubuntu 24.04, probed 2026-12-06).
 # Modes are the run-gate.sh set; every row was replayed against the oracle
-# before it was written down. `strict` is used wherever the port's bytes are
-# meant to equal GNU's; the two `note` rows pin behaviour the port gets
-# WRONG against diffutils 3.10 (recorded, not fixed: #2030 is a measurement
-# lane) and `cmp79` pins the locale-dependent plain-report wording.
+# before it was written down. `strict` means the port's bytes AND rc must
+# equal GNU's. The three divergences the first #2030 pass recorded as notes
+# (`-v`/`-h`, the byte/char noun, the `-s` directory diagnostic) are fixed
+# and gated strictly here; the rows that pin them say so inline.
 CMP_FX = (
     "printf 'hello\\nworld\\n' > a; printf 'hello\\nworld\\n' > a2; "
     "printf 'hello\\nworxd\\n' > b; printf 'hello\\n' > c; : > e; "
@@ -6327,6 +6330,17 @@ CMP_FX = (
     "printf 'Xbc\\n' > x1; printf 'Ybc\\n' > x2; "
     "printf 'helloworld' > sw"
 )
+# The multibyte pair is ASCII-vs-multibyte identical in both locales: the
+# difference lands at BYTE 5 either way (two U+00E9 = 4 bytes, then a/b),
+# which is what proves the locale changes only the noun, not the offset.
+CMP_MB = (
+    "printf '\\303\\251\\303\\251a\\n' > mb1; "
+    "printf '\\303\\251\\303\\251b\\n' > mb2"
+)
+# Directories for the same-object shortcut and the -s diagnostic: two
+# distinct dirs plus one spelled two ways.
+CMP_DIR = "mkdir d1 d2; printf 'abc\\n' > df"
+
 CMP_G = "printf '0123456789\\n' > g1; printf '9876543210\\n' > g2"
 CMP_P = "printf 'abcdef\\n' > p1; printf 'abcdeX\\n' > p2"
 CMP_S = "printf 'abcdefghij\\n' > s1; printf 'abcdXfghij\\n' > s2"
@@ -6349,12 +6363,20 @@ cmp_rows = [
      ["x1", "x2"]),
     ("cm05-differ-line2", "strict", CMP_FX, "LC_ALL=C", "", ["a", "b"]),
     ("cm06-differ-line3", "strict", CMP_L, "LC_ALL=C", "", ["l1", "l2"]),
-    # [DIFFERS] GNU's plain report says "differ: byte N" whenever LC_CTYPE is
-    # a hard locale (C.UTF-8, en_US.UTF-8) and "char N" only under C
-    # (cmp.c: hard_locale (LC_CTYPE)). The port prints "char" unconditionally,
-    # so this row RECORDS the UTF-8 wording instead of gating it; every other
-    # plain-report row pins LC_ALL=C, the shape the port matches.
-    ("cm79-utf8-report-wording", "note", CMP_FX, "", "", ["a", "b"]),
+    # cm79/cm80 pin the plain report's noun: diffutils picks "byte" over
+    # "char" on hard_locale (LC_CTYPE), independent of the data. The ASCII
+    # row at line 2 says "byte N" under C.UTF-8; cm80 is the same pair under
+    # C, which says "char N" at the SAME byte offset.
+    ("cm79-utf8-report-wording", "strict", CMP_FX, "LC_ALL=C.UTF-8", "",
+     ["a", "b"]),
+    ("cm80-c-report-wording", "strict", CMP_FX, "LC_ALL=C", "", ["a", "b"]),
+    # The multibyte fixtures prove the offset is bytes in both locales and
+    # that the noun still follows the locale (not the encoding).
+    ("cm81-utf8-multibyte-byte", "strict", CMP_MB, "LC_ALL=C.UTF-8", "",
+     ["mb1", "mb2"]),
+    ("cm82-c-multibyte-char", "strict", CMP_MB, "LC_ALL=C", "", ["mb1", "mb2"]),
+    ("cm83-c-multibyte-b-stays-byte", "strict", CMP_MB, "LC_ALL=C", "",
+     ["-b", "mb1", "mb2"]),
     # ---- -b / -c: first difference plus both octal values and glyphs ----
     ("cm10-b-first", "strict", CMP_FX, "", "", ["-b", "x1", "x2"]),
     ("cm11-b-line2", "strict", CMP_FX, "", "", ["-b", "a", "b"]),
@@ -6376,10 +6398,17 @@ cmp_rows = [
     ("cm31-s-equal", "strict", CMP_FX, "", "", ["-s", "a", "a2"]),
     ("cm32-s-eof", "strict", CMP_FX, "", "", ["-s", "a", "c"]),
     ("cm33-s-missing-quiet", "strict", CMP_FX, "", "", ["-s", "nosuch", "a"]),
-    # [DIFFERS/stderr] GNU still prints "cmp: .: Is a directory" under -s
-    # (only the open-failure diagnostic is silenced); the port silences both.
-    # stdout and rc are equal, so the row gates; stderr-check reports it.
+    # The directory diagnostic survives -s (diffutils silences only the
+    # open() failure text), and two spells of one directory are GNU's rc-0
+    # same-object shortcut. cm34 keeps the plain -s case; cm35-cm40 pin the
+    # -s directory shapes and the shortcut in every mode.
     ("cm34-s-directory", "strict", CMP_FX, "", "", ["-s", ".", "a"]),
+    ("cm35-s-directory-first", "strict", CMP_DIR, "", "", ["-s", "d1", "df"]),
+    ("cm36-s-directory-second", "strict", CMP_DIR, "", "", ["-s", "df", "d1"]),
+    ("cm37-s-two-directories", "strict", CMP_DIR, "", "", ["-s", "d1", "d2"]),
+    ("cm38-same-dir", "strict", CMP_DIR, "", "", ["d1", "d1"]),
+    ("cm39-same-dir-s", "strict", CMP_DIR, "", "", ["-s", "d1", "d1"]),
+    ("cm40-same-dir-l", "strict", CMP_DIR, "", "", ["-l", "d1", "d1"]),
     # ---- -n: compare at most LIMIT bytes ----
     ("cm40-n-prefix-equal", "strict", CMP_P, "", "", ["-n", "5", "p1", "p2"]),
     ("cm41-n-at-difference", "strict", CMP_P, "LC_ALL=C", "",
@@ -6437,16 +6466,17 @@ cmp_rows = [
     ("cm99-bad-long-option", "strict", CMP_FX, "", "", ["--bogus", "a", "b"]),
     ("cm100-long-abbrev-verbose", "strict", CMP_FX, "", "", ["--verb", "a", "b"]),
     ("cm101-long-abbrev-ambiguous", "strict", CMP_FX, "", "", ["--ver", "a", "b"]),
-    # ---- [DIFFERS] short options diffutils has but the OPTION table lacks:
-    # GNU's optstring is "bci:ln:sv", so `-v` is --version and a bare `-h` is
-    # "invalid option -- 'h'". The port does the opposite for both (argopt
-    # maps -h to help and has no -v). Recorded for a follow-up lane; fixing
-    # them here would change behaviour, which #2030 must not do.
-    ("cm102-short-h-diverges", "note", CMP_FX, "", "", ["-h", "a", "b"]),
-    ("cm103-short-v-diverges", "note", CMP_FX, "", "", ["-v", "a", "b"]),
-    # ---- --help / --version: dispatcher-branded surface (win, not GNU) ----
-    ("cm110-help", "win", CMP_FX, "", "", ["--help"]),
-    ("cm111-version", "win", CMP_FX, "", "", ["--version"]),
+    # diffutils' optstring is "bci:ln:sv": `-v` IS --version and a bare `-h`
+    # is "invalid option -- 'h'". Both were swapped in the port and are fixed
+    # now, so these are gated strictly (the win rows below stay win because
+    # the DISPATCHER still intercepts the long spellings with brand text).
+    ("cm102-short-h", "strict", CMP_FX, "", "", ["-h", "a", "b"]),
+    ("cm103-short-v", "strict", CMP_FX, "", "", ["-v", "a", "b"]),
+    # The long help/version spellings used to be `win` because the port
+    # printed a coreutils banner; cmp is a diffutils program, so the port now
+    # carries the diffutils block and these gate strictly too.
+    ("cm110-help", "strict", CMP_FX, "", "", ["--help"]),
+    ("cm111-version", "strict", CMP_FX, "", "", ["--version"]),
 ]
 
 
