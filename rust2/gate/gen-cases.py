@@ -94,6 +94,40 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    "tree": [
+        "# tree gate cases (#1949) — TAB-separated",
+        "# `tree` is Steve Baker's Linux tree, NOT a coreutils applet: there is",
+        "# no coreutils equivalent. Two oracles were probed for this table:",
+        "#   * the distro's tree 2.1.1-2ubuntu3.24.04.2 (WSL Ubuntu 24.04). CI",
+        "#     must install it: it is universe/optional and the base image does",
+        "#     not ship it, so preflight would report MISSING without the apt",
+        "#     step in the gate shard job.",
+        "#   * the C++ body this port replaced (main's src/commands/tree.cpp,",
+        "#     rebuilt as build-vs) for the Rust-vs-predecessor status.",
+        "# No row is `strict`: the two sides cannot agree byte-for-byte, for two",
+        "# structural reasons that are not port defects:",
+        "#   * the root header echoes a different spelling — upstream repeats the",
+        "#     operand as typed, the Windows sides echo the absolute native path;",
+        "#   * the report counts differently — upstream counts the listed root as",
+        "#     a directory (`3 directories, 3 files`), the predecessor and the",
+        "#     port print `2 directories, 3 files` for the same fixture.",
+        "# So each row pins what the two oracles CAN share:",
+        "#   * `exit` — the port's status equals upstream's. That is real",
+        "#     upstream parity for the depth/pattern/missing-operand surface even",
+        "#     though the bytes are platform-form-bound.",
+        "#   * `note` — a documented status divergence, registered in",
+        "#     gate/note-registry.tsv, never gated. Four classes: options",
+        "#     upstream has and this port does not (--noreport, -i); `-h`, which",
+        "#     upstream reads as human-readable sizes while this port's argopt",
+        "#     maps a bare -h to --help (both rc 0, different meaning); `-L 0`,",
+        "#     which upstream rejects (tree.c strtoul-1 < 0) and the port accepts",
+        "#     as an empty depth; and a missing operand, where upstream exits 2",
+        "#     and the port exits 1.",
+        "#   * `-C` is a note, not an exit/win row, because the port's colour",
+        "#     gate is hardcoded to a pipe StdioMeta (tree.rs `colorize`), so -C",
+        "#     can never colour even on a real tty. The row records that rather",
+        "#     than gating a claim the port does not keep.",
+    ],
 }
 
 
@@ -6303,6 +6337,136 @@ mv_rows = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# tree (#1949)
+#
+# Fixture is rebuilt per row by the setup column so every row is independent:
+#   treefx/
+#     a.txt       3 bytes, regular file
+#     c.tmp       2 bytes, excluded by -I *.tmp / admitted by -P *.txt
+#     .hidden     1 byte, hidden (skipped without -a on Windows attributes)
+#     sub/        directory
+#       b.tmp     1 byte
+#     empty/      a directory with no entries (the empty-directory case)
+#
+# Modes are earned by probing both oracles, not assumed: see the TABLE_NOTES
+# entry above for why no row is strict, and gate/note-registry.tsv for the
+# five documented divergences.
+# ---------------------------------------------------------------------------
+TREE_FX = ("mkdir -p treefx/sub treefx/empty; "
+           "printf aaa > treefx/a.txt; "
+           "printf cc > treefx/c.tmp; "
+           "printf h > treefx/.hidden; "
+           "printf b > treefx/sub/b.tmp")
+
+tree_rows = [
+    # ---- default listing shape: operands, no operands, the dot form ----
+    # The listing body (branches, order, the N directories/M files report) is
+    # what these rows exist to pin. Neither oracle can match on bytes (root
+    # header spelling + report counting), so the row gates the exit status
+    # that a successful walk must produce on every side.
+    ("tr01-default-operand", "exit", TREE_FX, "", "", ["treefx"]),
+    ("tr02-no-operand", "exit", TREE_FX, "", "", []),
+    ("tr03-dot-operand", "exit", TREE_FX, "", "", ["."]),
+    # ---- -a ----
+    # On Windows the hidden fixture is a FILE_ATTRIBUTE_HIDDEN entry, on ext4 a
+    # dotfile; both sides must accept the switch and exit 0.
+    ("tr04-all", "exit", TREE_FX, "", "", ["-a", "treefx"]),
+    # ---- -d ----
+    ("tr05-dirs-only", "exit", TREE_FX, "", "", ["-d", "treefx"]),
+    # ---- -L depth: the switch must parse and bound the walk ----
+    ("tr06-depth-1", "exit", TREE_FX, "", "", ["-L", "1", "treefx"]),
+    ("tr07-depth-2", "exit", TREE_FX, "", "", ["-L", "2", "treefx"]),
+    # -L 0: upstream rejects it (tree.c: Level = strtoul(...)-1; Level < 0),
+    # the port accepts it as an empty depth and prints 0 directories, 0 files.
+    # rc 1 vs rc 0 -> note, registered (MASKED-DIVERGENCE: the port should
+    # adopt upstream's n >= 1 validation).
+    ("tr08-depth-0", "note", TREE_FX, "", "", ["-L", "0", "treefx"]),
+    # A non-numeric level: both reject with rc 1. Upstream words it
+    # "Invalid level, must be greater than 0." and so does the port; the C++
+    # predecessor words it "invalid argument 'abc' for '-L'", but this row
+    # gates the port against upstream, and both are 1.
+    ("tr09-depth-nonnumeric", "exit", TREE_FX, "", "", ["-L", "abc", "treefx"]),
+    # ---- -f full path prefix ----
+    ("tr10-full-path", "exit", TREE_FX, "", "", ["-f", "treefx"]),
+    # ---- -s size in bytes ----
+    # Upstream prints [       3] (raw bytes), the port [3B] (humanized). The
+    # switch parses and the walk succeeds on both, so the status gates; the
+    # unit divergence is a predecessor-inherited O1 gap, not a new regression.
+    ("tr11-size-bytes", "exit", TREE_FX, "", "", ["-s", "treefx"]),
+    # ---- -h ----
+    # Divergent meaning: upstream -h/--human-readable prints [   3], this
+    # port's argopt maps a bare -h to --help. Both rc 0, so exit mode would
+    # pass for the wrong reason; note records the real divergence
+    # (MASKED-DIVERGENCE: -h is not in TREE_OPTIONS at all).
+    ("tr12-human-sizes", "note", TREE_FX, "", "", ["-h", "treefx"]),
+    # ---- --noreport ----
+    # Upstream has it; the port registers no long option by that name and
+    # exits 1 with "unrecognized option". note, registered.
+    ("tr13-noreport", "note", TREE_FX, "", "", ["--noreport", "treefx"]),
+    # ---- -i ----
+    # Upstream's no-indent switch; the port does not implement it and rejects
+    # the short option (rc 1). note, registered.
+    ("tr14-no-indent", "note", TREE_FX, "", "", ["-i", "treefx"]),
+    # ---- -C colour, off by default ----
+    # The port's colour gate is `p.has("C") && StdioMeta::pipe().is_tty(1)`,
+    # and StdioMeta::pipe() is tty: [false; 3] by construction, so -C is a
+    # no-op on the product too (no driver branch injects the real tty). The
+    # row records that instead of gating a colour claim the port cannot keep.
+    ("tr15-color-off-by-default", "note", TREE_FX, "", "", ["-C", "treefx"]),
+    # The control: the default listing must stay uncoloured, so it exits 0 on
+    # both sides and carries no ANSI byte. Pinned as exit; the absence of ESC
+    # is asserted where the bytes are readable (rust2 unit tests), not here.
+    ("tr16-color-absent-default", "exit", TREE_FX, "", "", ["treefx"]),
+    # ---- missing-directory diagnostic ----
+    # Upstream: "nosuch  [error opening dir]" on stdout, 0 directories,
+    # 0 files, and rc 2. The port reports "cannot access '...': No such file
+    # or directory" and rc 1 -> note, registered (MASKED-DIVERGENCE: both the
+    # stream and the status differ, and 2 is upstream's "serious trouble").
+    ("tr17-missing-dir", "note", "", "", "", ["nosuch-tree-operand"]),
+    # ---- empty directory ----
+    # The fixture's empty/ is the zero-entry case: upstream prints the root and
+    # "0 directories, 0 files" with rc 0, the port the same shape. Both 0, so
+    # the row gates that an empty walk is not an error.
+    ("tr18-empty-dir", "exit", TREE_FX, "", "", ["treefx/empty"]),
+    # ---- option-surface controls that both oracles reject ----
+    # These pin that the port did not invent option spellings upstream lacks.
+    ("tr19-unknown-short", "exit", TREE_FX, "", "", ["-Z", "treefx"]),
+    ("tr20-unknown-long", "exit", TREE_FX, "", "", ["--bogus-option", "treefx"]),
+    # ---- -I / -P: the predecessor's CTest surface, gated on status ----
+    # Bytes are form-bound like every other row, but a dropped value option
+    # (the #2032 argopt shape) would still show up as a wrong status or a
+    # wrong rc, so the exit-mode row is the cheap regression tripwire.
+    ("tr21-exclude-pattern", "exit", TREE_FX, "", "", ["-I", "*.tmp", "treefx"]),
+    ("tr22-include-pattern", "exit", TREE_FX, "", "", ["-P", "*.txt", "treefx"]),
+    # ---- -t time sort and -o output file ----
+    ("tr23-time-sort", "exit", TREE_FX, "", "", ["-t", "treefx"]),
+    # -o writes the listing to a file instead of stdout; both sides exit 0 and
+    # the file's presence/bytes are checked by the CTest #1214 (#o11 in the
+    # predecessor) suite, because the gate harness cannot read a side-created
+    # file back into its own scratch comparison.
+    ("tr24-output-file", "exit", TREE_FX, "", "", ["-o", "tree-out.txt", "treefx"]),
+    # An -o target whose parent does not exist: upstream exits 1 with
+    # "invalid filename '<spelling>'", the predecessor and the port exit 1 with
+    # "cannot open output file: <spelling>". Both 1 -> the status gates.
+    ("tr25-output-file-unopenable", "exit", TREE_FX, "", "",
+     ["-o", "no-such-dir-tree/out.txt", "treefx"]),
+    # ---- multiple operands ----
+    # Upstream prints each operand's block separated by a blank line; the port
+    # and predecessor print "<root>\n\n" headers when there is more than one
+    # target. Both exit 0.
+    ("tr26-two-operands", "exit", TREE_FX, "", "",
+     ["treefx", "treefx/empty"]),
+    # ---- --help / --version: brand interception, Rust-vs-C++ status ----
+    # Both sides exit 0 for each; the text differs (GNU banner vs the 1.x
+    # WinuxCmd banner; the port's short TREE_HELP vs the dispatcher's
+    # registration-generated block), so the row is `win`-style exit parity —
+    # recorded as exit against upstream since upstream also exits 0.
+    ("tr27-help", "exit", "", "", "", ["--help"]),
+    ("tr28-version", "exit", "", "", "", ["--version"]),
+]
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6363,6 +6527,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # #1949: tree (Linux tree 2.1.1 oracle, no coreutils equivalent)
+        ("tree", tree_rows),
     ]
 
 
