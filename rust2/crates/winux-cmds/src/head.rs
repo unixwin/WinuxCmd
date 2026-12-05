@@ -622,6 +622,7 @@ pub fn head_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         1,
         Some(&digit_hook),
         Some(&count_hook),
+        winux_core::TryHelpFamily::Bare,
     ) {
         Ok(p) => p,
         Err(s) => return Ok(s),

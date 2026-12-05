@@ -18,7 +18,7 @@
 
 use std::ffi::OsString;
 
-use winux_core::{tr, usage_error, Ctx, Io};
+use winux_core::{tr, Ctx, Io, TryHelpFamily};
 
 // Shared getopt diagnostics. Every command that parses options - through
 // this module or its own getopt-shaped loop - spells these six messages;
@@ -121,8 +121,22 @@ pub fn rejected_short_h(
     p: &Parsed,
     usage_status: u32,
 ) -> Option<u32> {
+    rejected_short_h_in(ctx, io, prog, p, usage_status, TryHelpFamily::Bare)
+}
+
+/// [`rejected_short_h`] with an explicit program-family hint prefix, so a
+/// diffutils command (`cmp`, later `diff`) rejects `-h` with the
+/// `<prog>: Try …` second line its family prints. See [`TryHelpFamily`].
+pub fn rejected_short_h_in(
+    ctx: &Ctx,
+    io: &mut Io,
+    prog: &str,
+    p: &Parsed,
+    usage_status: u32,
+    family: TryHelpFamily,
+) -> Option<u32> {
     if p.flags.iter().any(|f| f == H_REJECT_MARKER) {
-        let _ = usage_error(ctx, io, prog, &invalid_option(ctx, "h"));
+        let _ = winux_core::usage_error_in(ctx, io, prog, &invalid_option(ctx, "h"), family);
         return Some(usage_status);
     }
     None
@@ -327,6 +341,11 @@ pub type ValueHook<'a> = &'a dyn Fn(&str, &str, &mut Io, &Ctx, &str) -> Option<u
 /// On unknown options, writes the GNU usage diagnostic to stderr and returns
 /// `Err(status)`. `usage_status` is 1 for most coreutils, 2 for printenv.
 /// `prog` is used verbatim in diagnostics (`basename`, `[`, ...).
+///
+/// This is the [`TryHelpFamily::Bare`] entry (coreutils/findutils/grep/
+/// util-linux). A diffutils command calls [`parse_family`] with
+/// [`TryHelpFamily::Prefixed`] so the parser's own option diagnostics carry
+/// its family's hint prefix.
 pub fn parse(
     prog: &str,
     args: &[OsString],
@@ -335,11 +354,40 @@ pub fn parse(
     ctx: &Ctx,
     usage_status: u32,
 ) -> Result<Parsed, u32> {
-    parse_ex(prog, args, opts, io, ctx, usage_status, None, None)
+    parse_ex(
+        prog,
+        args,
+        opts,
+        io,
+        ctx,
+        usage_status,
+        None,
+        None,
+        TryHelpFamily::Bare,
+    )
+}
+
+/// [`parse`] with an explicit program-family hint prefix, for commands whose
+/// family (diffutils) prefixes the `Try '<prog> --help'` line. The family
+/// must also be handed to [`rejected_short_h_in`] for the `-h` marker, so a
+/// command typically defines one `const TRY_HELP: TryHelpFamily` and passes
+/// it to both.
+pub fn parse_family(
+    prog: &str,
+    args: &[OsString],
+    opts: &[OptSpec],
+    io: &mut Io,
+    ctx: &Ctx,
+    usage_status: u32,
+    family: TryHelpFamily,
+) -> Result<Parsed, u32> {
+    parse_ex(prog, args, opts, io, ctx, usage_status, None, None, family)
 }
 
 /// [`parse`] with [`UnknownShort`] / [`ValueHook`] hooks for
-/// command-specific diagnostics and getopt-order value validation.
+/// command-specific diagnostics and getopt-order value validation, and an
+/// explicit program-family hint prefix threaded into the parser's own
+/// diagnostics ([`TryHelpFamily`]).
 pub fn parse_ex(
     prog: &str,
     args: &[OsString],
@@ -349,6 +397,7 @@ pub fn parse_ex(
     usage_status: u32,
     on_unknown_short: Option<UnknownShort>,
     on_value: Option<ValueHook>,
+    family: TryHelpFamily,
 ) -> Result<Parsed, u32> {
     let mut out = Parsed::default();
     let mut i = 0usize;
@@ -414,7 +463,7 @@ pub fn parse_ex(
                         // token (probed e5: "--from=1" names the full token).
                         unrecognized_option(ctx, &format!("--{rest}"))
                     };
-                    let _ = usage_error(ctx, io, prog, &msg);
+                    let _ = winux_core::usage_error_in(ctx, io, prog, &msg, family);
                     return Err(usage_status);
                 }
             };
@@ -427,7 +476,7 @@ pub fn parse_ex(
                             Some(v) => to_str_lossy(v),
                             None => {
                                 let msg = option_requires_argument(ctx, &format!("--{record_key}"));
-                                let _ = usage_error(ctx, io, prog, &msg);
+                                let _ = winux_core::usage_error_in(ctx, io, prog, &msg, family);
                                 return Err(usage_status);
                             }
                         }
@@ -449,7 +498,7 @@ pub fn parse_ex(
                 // getopt_long rejects an inline argument on a flag
                 if inline_val.is_some() {
                     let msg = option_no_argument(ctx, &format!("--{record_key}"));
-                    let _ = usage_error(ctx, io, prog, &msg);
+                    let _ = winux_core::usage_error_in(ctx, io, prog, &msg, family);
                     return Err(usage_status);
                 }
                 out.events.push(OptEvent {
@@ -507,7 +556,7 @@ pub fn parse_ex(
                                 Some(v) => to_str_lossy(v),
                                 None => {
                                     let msg = short_option_requires_argument(ctx, &c.to_string());
-                                    let _ = usage_error(ctx, io, prog, &msg);
+                                    let _ = winux_core::usage_error_in(ctx, io, prog, &msg, family);
                                     return Err(usage_status);
                                 }
                             }
@@ -550,7 +599,7 @@ pub fn parse_ex(
                             }
                         }
                         let msg = invalid_option(ctx, &c.to_string());
-                        let _ = usage_error(ctx, io, prog, &msg);
+                        let _ = winux_core::usage_error_in(ctx, io, prog, &msg, family);
                         return Err(usage_status);
                     }
                 }

@@ -15,9 +15,16 @@ use crate::argopt::{self, OptSpec};
 use crate::fsutil::resolve;
 use crate::gnuhelp;
 use crate::messages;
-use winux_core::{tr, CmdResult, Ctx, Io};
+use winux_core::{tr, CmdResult, Ctx, Io, TryHelpFamily};
 
 const RC_TROUBLE: u32 = 2;
+
+/// cmp is a **diffutils** program: its usage diagnostics (and the `-h`
+/// rejection) end with the family-prefixed `<prog>: Try '<prog> --help' …`
+/// line, unlike coreutils/findutils/util-linux. The rule itself lives in
+/// `winux_core::TryHelpFamily` so the future `diff`/`diff3`/`sdiff` ports
+/// pick the same family without a second copy.
+const TRY_HELP: TryHelpFamily = TryHelpFamily::Prefixed;
 
 const OPTS: &[OptSpec] = &[
     OptSpec {
@@ -174,7 +181,7 @@ fn invalid_ignore_initial(ctx: &Ctx, io: &mut Io, value: &str) -> std::io::Resul
         "invalid --ignore-initial value '{value}'",
         value = value
     );
-    winux_core::usage_error(ctx, io, "cmp", &msg)
+    winux_core::usage_error_in(ctx, io, "cmp", &msg, TRY_HELP)
 }
 
 /// The plain (`differ: …`) report. `-b` always speaks of "byte" because it
@@ -306,11 +313,11 @@ fn skip_bytes(src: &mut InputSource, io: &mut Io, skip: u64) -> std::io::Result<
 }
 
 pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    let p = match argopt::parse("cmp", args, OPTS, io, ctx, RC_TROUBLE) {
+    let p = match argopt::parse_family("cmp", args, OPTS, io, ctx, RC_TROUBLE, TRY_HELP) {
         Ok(p) => p,
         Err(s) => return Ok(s),
     };
-    if let Some(status) = argopt::rejected_short_h(ctx, io, "cmp", &p, RC_TROUBLE) {
+    if let Some(status) = argopt::rejected_short_h_in(ctx, io, "cmp", &p, RC_TROUBLE, TRY_HELP) {
         return Ok(status);
     }
     if let Some(which) = p
@@ -364,7 +371,7 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         "command.cmp.error.incompatible_l_s",
                         "options -l and -s are incompatible"
                     );
-                    let _ = winux_core::usage_error(ctx, io, "cmp", &msg);
+                    let _ = winux_core::usage_error_in(ctx, io, "cmp", &msg, TRY_HELP);
                     return Ok(RC_TROUBLE);
                 }
                 cmp_type = 1;
@@ -377,7 +384,7 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         "command.cmp.error.incompatible_l_s",
                         "options -l and -s are incompatible"
                     );
-                    let _ = winux_core::usage_error(ctx, io, "cmp", &msg);
+                    let _ = winux_core::usage_error_in(ctx, io, "cmp", &msg, TRY_HELP);
                     return Ok(RC_TROUBLE);
                 }
                 cmp_type = 2;
@@ -417,7 +424,7 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         "invalid --bytes value '{value}'",
                         value = val
                     );
-                    let _ = winux_core::usage_error(ctx, io, "cmp", &msg);
+                    let _ = winux_core::usage_error_in(ctx, io, "cmp", &msg, TRY_HELP);
                     return Ok(RC_TROUBLE);
                 };
                 max_bytes = Some(match max_bytes {
@@ -435,7 +442,7 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             .map(|a| a.to_string_lossy().into_owned())
             .unwrap_or_else(|| "cmp".to_string());
         let msg = messages::missing_after(ctx, &last);
-        let _ = winux_core::usage_error(ctx, io, "cmp", &msg);
+        let _ = winux_core::usage_error_in(ctx, io, "cmp", &msg, TRY_HELP);
         return Ok(RC_TROUBLE);
     }
 
@@ -458,7 +465,7 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if p.positionals.len() > 4 {
         let extra = p.positionals[4].to_string_lossy();
         let msg = messages::extra_operand(ctx, &extra);
-        let _ = winux_core::usage_error(ctx, io, "cmp", &msg);
+        let _ = winux_core::usage_error_in(ctx, io, "cmp", &msg, TRY_HELP);
         return Ok(RC_TROUBLE);
     }
 
@@ -488,7 +495,7 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if files.len() > 2 {
         let extra = &files[2];
         let msg = messages::extra_operand(ctx, extra);
-        let _ = winux_core::usage_error(ctx, io, "cmp", &msg);
+        let _ = winux_core::usage_error_in(ctx, io, "cmp", &msg, TRY_HELP);
         return Ok(RC_TROUBLE);
     }
     if files.len() == 1 {
@@ -901,7 +908,7 @@ mod tests {
         assert_eq!(rc, 2);
         assert_eq!(
             err,
-            "cmp: zh incompatible\nTry 'cmp --help' for more information.\n"
+            "cmp: zh incompatible\ncmp: Try 'cmp --help' for more information.\n"
         );
         let (rc, err) = run(&["-n", "xyz", "a", "b"]);
         assert_eq!(rc, 2);
@@ -918,7 +925,7 @@ mod tests {
         assert_eq!(rc, 2);
         assert_eq!(
             io.err(),
-            "cmp: options -l and -s are incompatible\nTry 'cmp --help' for more information.\n"
+            "cmp: options -l and -s are incompatible\ncmp: Try 'cmp --help' for more information.\n"
         );
     }
 
@@ -958,7 +965,7 @@ mod tests {
         assert!(out.is_empty());
         assert_eq!(
             err,
-            "cmp: invalid option -- 'h'\nTry 'cmp --help' for more information.\n"
+            "cmp: invalid option -- 'h'\ncmp: Try 'cmp --help' for more information.\n"
         );
 
         // --help is the diffutils block, and still works.
