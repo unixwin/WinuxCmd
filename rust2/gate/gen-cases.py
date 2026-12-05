@@ -6154,6 +6154,114 @@ MV_JX = ("mkdir real; printf A > real/f; if [ \"$(uname -s)\" = Linux ]; "
 MV_LX = ("printf A > a; if [ \"$(uname -s)\" = Linux ]; then ln -s a l; "
          "else wsl.exe ln -s a l; fi")
 
+# #1488 strings lane: GNU binutils 2.42 `strings` (the gate distro oracle,
+# Ubuntu 24.04). Unlike every coreutils table here, the oracle is NOT
+# /usr/bin/strings' coreutils cousin — it is binutils — so the setup
+# fixtures below are written through `printf`/python-free byte sequences to
+# stay identical on the WSL and Windows sides. `-d/--data` (BFD section
+# scanning) and the `--help` BFD target list cannot be reproduced without
+# libbfd; see the module doc, the note rows and the `-d` plain-file rows
+# that ARE byte-comparable (non-object input falls back to the whole file).
+STRINGS_DATA = "printf 'abc\\0defg\\0hi' > s1"
+STRINGS_DATA2 = "printf 'abcd\\0efgh\\0' > s2"
+STRINGS_TAB = "printf 'a\\tbcd\\0xy\\nzw\\0' > tab"
+STRINGS_LE16 = "printf 'a\\0b\\0c\\0d\\0' > le16"
+STRINGS_BE16 = "printf '\\0a\\0b\\0c\\0d' > be16"
+STRINGS_FILE2 = "printf 'aaaa\\0bbbb\\0' > f2"
+STRINGS_FILENAME = "printf 'alpha\\0beta\\0' > names"
+STRINGS_MISALIGN = "printf 'a\\0bcd\\0e\\0' > mis"
+STRINGS_UTF8 = "printf '\\0\\344\\270\\255\\346\\226\\207\\0' > u8"
+# 0xf6 0x96 0x94 0x91 is a valid 4-byte UTF-8 sequence whose first escape
+# field reaches 0x185: `strings -U e` prints "\u1858511" (three hex digits,
+# the %02x width is a minimum). This row pinned a real port bug.
+STRINGS_UTF8_WIDE = "printf '\\0\\366\\226\\224\\221\\0' > u4"
+
+strings_rows = [
+    # ---- minimum length (default 4 + -n/--bytes + -NUM) ----
+    ("sg01-default", "strict", STRINGS_DATA, "", "", ["s1"]),
+    ("sg02-n2", "strict", STRINGS_DATA, "", "", ["-n", "2", "s1"]),
+    ("sg03-n1", "strict", STRINGS_DATA, "", "", ["-n", "1", "s1"]),
+    ("sg04-bytes-long", "strict", STRINGS_DATA, "", "", ["--bytes=2", "s1"]),
+    ("sg05-n5", "strict", STRINGS_DATA, "", "", ["-n", "5", "s1"]),
+    ("sg06-num-shorthand", "strict", STRINGS_DATA, "", "", ["-2", "s1"]),
+    ("sg07-n-hex", "strict", STRINGS_DATA, "", "", ["-n", "0x3", "s1"]),
+    ("sg08-n-octal", "strict", STRINGS_DATA, "", "", ["-n", "011", "s1"]),
+    ("sg09-n-zero", "strict", STRINGS_DATA, "", "", ["-n", "0", "s1"]),
+    ("sg10-n-junk", "strict", STRINGS_DATA, "", "", ["-n", "5x", "s1"]),
+    ("sg11-n-empty", "strict", STRINGS_DATA, "", "", ["-n", "@EMPTY@", "s1"]),
+    ("sg12-n-too-big", "strict", STRINGS_DATA, "", "", ["-n", "4294967296", "s1"]),
+    ("sg13-n-overflow", "strict", STRINGS_DATA, "", "", ["-n", "4294967295", "s1"]),
+    ("sg14-shorthand-cluster", "exit", STRINGS_DATA, "", "", ["-5f", "s1"]),
+    # ---- radix column (-t/--radix and -o) ----
+    ("sg15-t-hex", "strict", STRINGS_DATA2, "", "", ["-t", "x", "s2"]),
+    ("sg16-t-dec", "strict", STRINGS_DATA2, "", "", ["-t", "d", "s2"]),
+    ("sg17-t-oct", "strict", STRINGS_DATA2, "", "", ["-t", "o", "s2"]),
+    ("sg18-o-alias", "strict", STRINGS_DATA2, "", "", ["-o", "s2"]),
+    ("sg19-radix-long", "strict", STRINGS_DATA2, "", "", ["--radix=x", "s2"]),
+    ("sg20-t-bad", "win", STRINGS_DATA2, "", "", ["-t", "q", "s2"]),
+    ("sg21-t-two-chars", "win", STRINGS_DATA2, "", "", ["-t", "ox", "s2"]),
+    # strict: GNU and the rust2 body both stop at the invalid -t operand
+    # before --help is reached (rc 1). The wired product's dispatcher still
+    # answers the sole --help pre-pass (r=c:no, recorded for gate c): that
+    # brand surface is the recipe's retained face, exactly like every other
+    # wired command's --help row.
+    ("sg22-t-before-help", "strict", STRINGS_DATA2, "", "", ["-t", "q", "--help"]),
+    # ---- file name prefix (-f) and stdin shapes ----
+    ("sg23-f", "strict", STRINGS_FILENAME, "", "", ["-f", "names"]),
+    ("sg24-f-t-stdin", "strict", "", "", "abcd\0efgh", ["-f", "-t", "x"]),
+    ("sg25-stdin-default", "strict", "", "", "abc\0defg\0hi", []),
+    ("sg26-dash-usage", "win", "", "", "abcd", ["-"]),
+    ("sg27-two-files", "strict",
+     "printf 'aaaa\\0bbbb\\0' > f1; printf 'cccc\\0dddd\\0' > f2",
+     "", "", ["f1", "f2"]),
+    ("sg28-two-files-f", "strict",
+     "printf 'aaaa\\0bbbb\\0' > f1; printf 'cccc\\0dddd\\0' > f2",
+     "", "", ["-f", "f1", "f2"]),
+    # ---- whitespace classification (-w) ----
+    ("sg29-tab-default", "strict", STRINGS_TAB, "", "", ["-n", "2", "tab"]),
+    ("sg30-w-all-whitespace", "strict", STRINGS_TAB, "", "", ["-n", "2", "-w", "tab"]),
+    ("sg31-w-long", "strict", STRINGS_TAB, "", "", ["-n", "2",
+     "--include-all-whitespace", "tab"]),
+    # ---- encoding families (-e/--encoding) ----
+    ("sg32-e-le16", "strict", STRINGS_LE16, "", "", ["-e", "l", "le16"]),
+    ("sg33-e-be16", "strict", STRINGS_BE16, "", "", ["-e", "b", "be16"]),
+    ("sg34-e-le16-t", "strict", STRINGS_LE16, "", "", ["-e", "l", "-t", "x", "le16"]),
+    ("sg35-e-misaligned", "strict", STRINGS_MISALIGN, "", "", ["-e", "l", "-n", "2",
+     "-t", "d", "mis"]),
+    ("sg36-e-ascii8", "strict", STRINGS_UTF8, "", "", ["-e", "S", "-n", "2", "u8"]),
+    ("sg37-ascii7-drops", "strict", STRINGS_UTF8, "", "", ["-n", "2", "u8"]),
+    # ---- unicode display (-U/--unicode) ----
+    ("sg38-u-hex", "strict", STRINGS_UTF8, "", "", ["-U", "hex", "-n", "2", "u8"]),
+    ("sg39-u-escape", "strict", STRINGS_UTF8, "", "", ["-U", "e", "-n", "2", "u8"]),
+    ("sg40-u-invalid", "strict", STRINGS_UTF8, "", "", ["-U", "i", "-n", "2", "u8"]),
+    ("sg41-u-locale", "strict", STRINGS_UTF8, "", "", ["-U", "l", "-n", "2", "u8"]),
+    ("sg42-u-show-rejected", "exit", STRINGS_UTF8, "", "", ["-U", "show", "u8"]),
+    ("sg57-u-escape-wide", "strict", STRINGS_UTF8_WIDE, "", "", ["-U", "e", "-n", "1", "u4"]),
+    ("sg58-u-hex-wide", "strict", STRINGS_UTF8_WIDE, "", "", ["-U", "hex", "-n", "1", "u4"]),
+    # ---- output separator (-s) ----
+    ("sg43-s-pipe", "strict", STRINGS_DATA2, "", "", ["-s", "|", "s2"]),
+    ("sg44-s-empty", "strict", STRINGS_DATA2, "", "", ["-s", "@EMPTY@", "s2"]),
+    ("sg45-s-long", "strict", STRINGS_DATA2, "", "", ["--output-separator=,", "s2"]),
+    # ---- operands, exit status, response files ----
+    ("sg46-missing-file", "strict", "", "", "", ["no_such_file.bin"]),
+    ("sg47-dir-operand", "strict", "mkdir d", "", "", ["d"]),
+    ("sg48-good-then-missing", "strict", STRINGS_FILE2, "", "", ["f2", "no_such_file"]),
+    ("sg49-no-strings-rc", "strict", "printf '\\0\\1\\2\\3' > empty", "", "",
+     ["empty"]),
+    ("sg50-at-file", "strict",
+     "printf -- '-n 2\\n' > opts; printf 'abc\\0defg\\0' > at",
+     "", "", ["@opts", "at"]),
+    ("sg51-at-missing", "strict", "printf 'abc\\0defg\\0' > at", "", "",
+     ["@no_such_opts", "at"]),
+    # ---- data-section face: -d on non-object input is the whole file ----
+    ("sg52-d-plain", "strict", STRINGS_DATA, "", "", ["-d", "s1"]),
+    ("sg53-a-plain", "strict", STRINGS_DATA, "", "", ["-a", "s1"]),
+    ("sg54-target-ignored", "strict", STRINGS_DATA, "", "", ["-T", "binary", "s1"]),
+    # ---- brand surface: the dispatcher keeps --help/--version ----
+    ("sg55-help", "win", "", "", "", ["--help"]),
+    ("sg56-version", "win", "", "", "", ["--version"]),
+]
+
 mv_rows = [
     # ---- basics ----
     ("mv01-basic", "strict", "printf A > a", "", "", ["a", "b"]),
@@ -6447,6 +6555,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # strings lane (#1488): GNU binutils 2.42 oracle
+        ("strings", strings_rows),
     ]
 
 
