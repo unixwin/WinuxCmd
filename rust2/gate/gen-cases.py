@@ -94,6 +94,15 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    "logname": [
+        "# logname gate cases (#2020) — TAB-separated",
+        "# Probed against WSL coreutils 9.4, 2026-12-05. logname takes no",
+        "# operand and has no -s/--shell: GNU's optstring is empty, so those",
+        "# rows gate the rejection (extra operand / invalid option, rc 1).",
+        "# The bare and `--` rows are win (Rust vs C++): this WSL session has",
+        "# no utmp login name, so GNU prints 'no login name' rc 1 while the",
+        "# Windows sides print the platform user name (whoami.tsv wa01).",
+    ],
 }
 
 
@@ -941,6 +950,50 @@ whoami_rows = [
     ("wa18-three-operands", "exit", "", "", "", ["a", "b", "c"]),
     ("wa19-dash-after", "win", "", "", "", ["-", "-"]),
     ("wa20-plain-again", "win", "", "", "", []),
+]
+
+# logname (#2020 gate gap): no options beyond --help/--version and no user
+# operand — GNU rejects `-s`/`--shell` and `logname USER` outright, so the
+# option/operand rows gate those rejections (stdout empty, rc 1) rather than
+# an unimplemented feature. Probed against WSL GNU coreutils 9.4, 2026-12-05.
+# The bare/`--` rows are `win` (Rust vs C++ parity): GNU in a WSL session has
+# no utmp login name and prints "logname: no login name" rc 1, the Windows
+# sides print the platform's current user name (whoami.tsv wa01 precedent).
+logname_rows = [
+    ("lo01-plain", "win", "", "", "", []),
+    ("lo02-dashdash", "win", "", "", "", ["--"]),
+    ("lo03-plain-env-irrelevant", "win", "", "LOGNAME=envuser", "", []),
+    # a real user is still an operand: `logname root` -> extra operand, rc 1.
+    ("lo04-operand-root", "strict", "", "", "", ["root"]),
+    ("lo05-operand-unknown", "strict", "", "", "", ["nosuchuserxyz"]),
+    ("lo06-two-operands", "strict", "", "", "", ["a", "b"]),
+    ("lo07-empty-operand", "strict", "", "", "", ["@EMPTY@"]),
+    ("lo08-dash-operand", "strict", "", "", "", ["-"]),
+    # no -s/--shell: GNU 9.4 has an empty optstring, so these are rejected.
+    ("lo09-short-s", "strict", "", "", "", ["-s"]),
+    ("lo10-long-shell", "strict", "", "", "", ["--shell"]),
+    ("lo11-long-shell-with-operand", "strict", "", "", "", ["--shell", "root"]),
+    ("lo12-short-u", "strict", "", "", "", ["-u"]),
+    # bare -h is getopt's invalid option (no -h registered), never --help.
+    ("lo13-short-h", "strict", "", "", "", ["-h"]),
+    ("lo14-h-then-help", "strict", "", "", "", ["-h", "--help"]),
+    ("lo15-h-then-version", "strict", "", "", "", ["-h", "--version"]),
+    ("lo16-h-cluster", "strict", "", "", "", ["-hx"]),
+    ("lo17-x-cluster", "strict", "", "", "", ["-xh"]),
+    # first help/version in argv order exits: later tokens stay unchecked.
+    ("lo18-help", "strict", "", "", "", ["--help"]),
+    ("lo19-help-abbrev", "strict", "", "", "", ["--hel"]),
+    ("lo20-help-then-h", "strict", "", "", "", ["--help", "-h"]),
+    ("lo21-help-then-bogus", "strict", "", "", "", ["--help", "--bogus"]),
+    ("lo22-help-extra", "strict", "", "", "", ["--help", "extra"]),
+    ("lo23-version", "strict", "", "", "", ["--version"]),
+    ("lo24-version-abbrev", "strict", "", "", "", ["--ver"]),
+    ("lo25-version-then-h", "strict", "", "", "", ["--version", "-h"]),
+    ("lo26-bogus-then-help", "strict", "", "", "", ["--bogus", "--help"]),
+    ("lo27-dashdash-h", "strict", "", "", "", ["--", "-h"]),
+    ("lo28-dashdash-help", "strict", "", "", "", ["--", "--help"]),
+    ("lo29-help-with-value", "strict", "", "", "", ["--help=x"]),
+    ("lo30-triple-dash", "strict", "", "", "", ["---"]),
 ]
 
 nproc_rows = [
@@ -6396,7 +6449,8 @@ def collect():
         ("rm", rm_rows),
         ("readlink", readlink_rows), ("realpath", realpath_rows),
         ("chmod", chmod_rows), ("chown", chown_rows), ("df", df_rows),
-        ("whoami", whoami_rows), ("nproc", nproc_rows), ("unlink", unlink_rows),
+        ("whoami", whoami_rows), ("logname", logname_rows),
+        ("nproc", nproc_rows), ("unlink", unlink_rows),
         ("sleep", sleep_rows), ("base64", base64_rows), ("base32", base32_rows),
         ("b2sum", b2sum_rows), ("sha224sum", sha224_rows), ("sha384sum", sha384_rows),
         ("tac", tac_rows), ("truncate", truncate_rows), ("uname", uname_rows),
