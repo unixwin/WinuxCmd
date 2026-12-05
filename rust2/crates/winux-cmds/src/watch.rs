@@ -86,6 +86,36 @@ const OPTS: &[OptSpec] = &[
     },
 ];
 
+// `watch --help` verbatim from `watch --help` under WSL procps-ng 4.0.4
+// (Ubuntu 24.04, 2026-12-05): GNU emits a leading blank line before
+// `Usage:` (`od -c` starts `\n U s a g e`), so the body opens with it.
+const WATCH_HELP: &str = r#"
+Usage:
+ watch [options] command
+
+Options:
+  -b, --beep             beep if command has a non-zero exit
+  -c, --color            interpret ANSI color and style sequences
+  -C, --no-color         do not interpret ANSI color and style sequences
+  -d, --differences[=<permanent>]
+                         highlight changes between updates
+  -e, --errexit          exit if command has a non-zero exit
+  -g, --chgexit          exit when output from command changes
+  -q, --equexit <cycles>
+                         exit when output from command does not change
+  -n, --interval <secs>  seconds to wait between updates
+  -p, --precise          attempt run command in precise intervals
+  -r, --no-rerun         do not rerun program on window resize
+  -t, --no-title         turn off header
+  -w, --no-wrap          turn off line wrapping
+  -x, --exec             pass command to exec instead of "sh -c"
+
+ -h, --help     display this help and exit
+ -v, --version  output version information and exit
+
+For more details see watch(1).
+"#;
+
 struct Config {
     interval: f64,
     differences: bool,
@@ -342,10 +372,7 @@ pub fn watch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         .find(|f| f.as_str() == argopt::HELP || f.as_str() == argopt::VERSION)
     {
         if which == argopt::HELP {
-            writeln!(
-                io.stdout,
-                "Usage: watch [OPTION]... COMMAND\nExecute a program periodically, showing output fullscreen."
-            )?;
+            write!(io.stdout, "{WATCH_HELP}")?;
         } else {
             writeln!(io.stdout, "watch (WinuxCmd) 0.2.0")?;
         }
