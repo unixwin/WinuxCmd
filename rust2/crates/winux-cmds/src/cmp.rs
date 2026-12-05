@@ -1,0 +1,675 @@
+//! `cmp` — compare two files byte by byte (GNU diffutils semantics).
+
+use std::ffi::OsString;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+use crate::argopt::{self, OptSpec};
+use crate::fsutil::resolve;
+use crate::gnuhelp;
+use winux_core::{CmdResult, Ctx, Io};
+
+const RC_TROUBLE: u32 = 2;
+
+const OPTS: &[OptSpec] = &[
+    OptSpec {
+        short: Some('b'),
+        long: "print-bytes",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('c'),
+        long: "",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('i'),
+        long: "ignore-initial",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('l'),
+        long: "verbose",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('n'),
+        long: "bytes",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('s'),
+        long: "quiet",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "silent",
+        takes_value: false,
+    },
+];
+
+const CMP_HELP_BODY: &str = "\
+Usage: cmp [OPTION]... FILE1 [FILE2 [SKIP1 [SKIP2]]]
+Compare two files byte by byte.
+
+The optional SKIP1 and SKIP2 specify the number of bytes to skip
+at the beginning of each file (zero by default).
+
+Mandatory arguments to long options are mandatory for short options too.
+  -b, --print-bytes          print differing bytes
+  -i, --ignore-initial=SKIP         skip first SKIP bytes of both inputs
+  -i, --ignore-initial=SKIP1:SKIP2  skip first SKIP1 bytes of FILE1 and
+                                      first SKIP2 bytes of FILE2
+  -l, --verbose              output byte numbers and differing byte values
+  -n, --bytes=LIMIT          compare at most LIMIT bytes
+  -s, --quiet, --silent      suppress all normal output
+      --help                 display this help and exit
+  -v, --version              output version information and exit
+
+SKIP values may be followed by the following multiplicative suffixes:
+kB 1000, K 1024, MB 1,000,000, M 1,048,576,
+GB 1,000,000,000, G 1,073,741,824, and so on for T, P, E, Z, Y.
+
+If a FILE is '-' or missing, read standard input.
+Exit status is 0 if inputs are the same, 1 if different, 2 if trouble.
+
+";
+
+fn parse_unsigned_with_base(text: &str) -> Option<u64> {
+    if text.is_empty() {
+        return None;
+    }
+    let (base, digits) = if let Some(rest) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        (16u32, rest)
+    } else if text.len() > 1 && text.starts_with('0') {
+        (8u32, &text[1..])
+    } else {
+        (10u32, text)
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    u64::from_str_radix(digits, base).ok()
+}
+
+fn parse_byte_count(raw: &str) -> Option<u64> {
+    let text = raw.trim_start();
+    if text.is_empty() {
+        return None;
+    }
+    let suffixes: &[(&str, u64)] = &[
+        ("KiB", 1024),
+        ("MiB", 1024 * 1024),
+        ("GiB", 1024 * 1024 * 1024),
+        ("TiB", 1024u64.pow(4)),
+        ("PiB", 1024u64.pow(5)),
+        ("EiB", 1024u64.pow(6)),
+        ("kB", 1000),
+        ("KB", 1000),
+        ("MB", 1000 * 1000),
+        ("GB", 1000 * 1000 * 1000),
+        ("TB", 1000u64.pow(4)),
+        ("PB", 1000u64.pow(5)),
+        ("EB", 1000u64.pow(6)),
+        ("K", 1024),
+        ("k", 1024),
+        ("M", 1024 * 1024),
+        ("G", 1024 * 1024 * 1024),
+        ("T", 1024u64.pow(4)),
+        ("P", 1024u64.pow(5)),
+        ("E", 1024u64.pow(6)),
+    ];
+    for &(sfx, mult) in suffixes {
+        if text.len() > sfx.len() && text.ends_with(sfx) {
+            let num = &text[..text.len() - sfx.len()];
+            let v = parse_unsigned_with_base(num)?;
+            return v.checked_mul(mult);
+        }
+    }
+    parse_unsigned_with_base(text)
+}
+
+fn byte_glyph(c: u8) -> String {
+    if c >= 0x80 {
+        return format!("M-{}", byte_glyph(c - 0x80));
+    }
+    if c == 0x7f {
+        return "^?".to_string();
+    }
+    if c < 0x20 {
+        return format!("^{}", (c + 0x40) as char);
+    }
+    (c as char).to_string()
+}
+
+fn print_diff(
+    io: &mut Io,
+    verbose: bool,
+    print_bytes: bool,
+    file1: &str,
+    file2: &str,
+    pos: u64,
+    line: u64,
+    c1: u8,
+    c2: u8,
+    offset_width: usize,
+) -> std::io::Result<()> {
+    if verbose {
+        if print_bytes {
+            let g1 = byte_glyph(c1);
+            let g2 = byte_glyph(c2);
+            writeln!(io.stdout, "{pos:>offset_width$} {c1:3o} {g1:<4} {c2:3o} {g2}")
+        } else {
+            writeln!(io.stdout, "{pos:>offset_width$} {c1:3o} {c2:3o}")
+        }
+    } else {
+        let unit = if print_bytes { "byte" } else { "char" };
+        if print_bytes {
+            let g1 = byte_glyph(c1);
+            let g2 = byte_glyph(c2);
+            writeln!(
+                io.stdout,
+                "{file1} {file2} differ: {unit} {pos}, line {line} is {c1:3o} {g1} {c2:3o} {g2}"
+            )
+        } else {
+            writeln!(io.stdout, "{file1} {file2} differ: {unit} {pos}, line {line}")
+        }
+    }
+}
+
+fn open_error_reason(err: &std::io::Error, path: &Path) -> &'static str {
+    if std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
+        "Is a directory"
+    } else if err.kind() == std::io::ErrorKind::PermissionDenied {
+        "Permission denied"
+    } else {
+        "No such file or directory"
+    }
+}
+
+enum InputSource {
+    Stdin,
+    File(std::fs::File, Option<u64>),
+}
+
+fn read_exact_up_to(src: &mut InputSource, io: &mut Io, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut total = 0usize;
+    while total < buf.len() {
+        let n = match src {
+            InputSource::Stdin => io.stdin.read(&mut buf[total..])?,
+            InputSource::File(f, _) => f.read(&mut buf[total..])?,
+        };
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    Ok(total)
+}
+
+fn skip_bytes(src: &mut InputSource, io: &mut Io, skip: u64) -> std::io::Result<()> {
+    if skip == 0 {
+        return Ok(());
+    }
+    match src {
+        InputSource::File(f, _) => {
+            f.seek(SeekFrom::Start(skip))?;
+            Ok(())
+        }
+        InputSource::Stdin => {
+            let mut rem = skip;
+            let mut scratch = [0u8; 65536];
+            while rem > 0 {
+                let want = (rem as usize).min(scratch.len());
+                let n = io.stdin.read(&mut scratch[..want])?;
+                if n == 0 {
+                    break;
+                }
+                rem -= n as u64;
+            }
+            Ok(())
+        }
+    }
+}
+
+pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+    let p = match argopt::parse("cmp", args, OPTS, io, ctx, RC_TROUBLE) {
+        Ok(p) => p,
+        Err(s) => return Ok(s),
+    };
+    if let Some(which) = p
+        .flags
+        .iter()
+        .find(|f| f.as_str() == argopt::HELP || f.as_str() == argopt::VERSION)
+    {
+        return Ok(match which.as_str() {
+            "help" => {
+                write!(
+                    io.stdout,
+                    "{}{}",
+                    CMP_HELP_BODY,
+                    gnuhelp::footer("cmp", "cmp invocation")
+                )?;
+                0
+            }
+            _ => {
+                write!(
+                    io.stdout,
+                    "{}",
+                    gnuhelp::coreutils_version("cmp", "Torbjorn Granlund and David MacKenzie")
+                )?;
+                0
+            }
+        });
+    }
+
+    let mut cmp_type = 0u8; // 1 = -l, 2 = -s
+    let mut verbose = false;
+    let mut quiet = false;
+    let mut print_bytes = false;
+    let mut skip1: u64 = 0;
+    let mut skip2: u64 = 0;
+    let mut max_bytes: Option<u64> = None;
+
+    for ev in &p.events {
+        match ev.key.as_str() {
+            "verbose" => {
+                if cmp_type == 2 {
+                    let _ = writeln!(io.stderr, "cmp: options -l and -s are incompatible");
+                    let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+                    return Ok(RC_TROUBLE);
+                }
+                cmp_type = 1;
+                verbose = true;
+            }
+            "quiet" | "silent" => {
+                if cmp_type == 1 {
+                    let _ = writeln!(io.stderr, "cmp: options -l and -s are incompatible");
+                    let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+                    return Ok(RC_TROUBLE);
+                }
+                cmp_type = 2;
+                quiet = true;
+            }
+            "print-bytes" | "c" => {
+                print_bytes = true;
+            }
+            "ignore-initial" => {
+                let Some(val) = ev.value.as_deref() else { continue };
+                if let Some((a, b)) = val.split_once(':') {
+                    let Some(s1) = parse_byte_count(a) else {
+                        let _ = writeln!(io.stderr, "cmp: invalid --ignore-initial value '{val}'");
+                        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+                        return Ok(RC_TROUBLE);
+                    };
+                    let Some(s2) = parse_byte_count(b) else {
+                        let _ = writeln!(io.stderr, "cmp: invalid --ignore-initial value '{b}'");
+                        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+                        return Ok(RC_TROUBLE);
+                    };
+                    skip1 = skip1.max(s1);
+                    skip2 = skip2.max(s2);
+                } else {
+                    let Some(s1) = parse_byte_count(val) else {
+                        let _ = writeln!(io.stderr, "cmp: invalid --ignore-initial value '{val}'");
+                        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+                        return Ok(RC_TROUBLE);
+                    };
+                    skip1 = skip1.max(s1);
+                    skip2 = skip2.max(skip1);
+                }
+            }
+            "bytes" => {
+                let Some(val) = ev.value.as_deref() else { continue };
+                let Some(limit) = parse_byte_count(val) else {
+                    let _ = writeln!(io.stderr, "cmp: invalid --bytes value '{val}'");
+                    let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+                    return Ok(RC_TROUBLE);
+                };
+                max_bytes = Some(match max_bytes {
+                    Some(prev) => prev.min(limit),
+                    None => limit,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    if p.positionals.is_empty() {
+        let last = args
+            .last()
+            .map(|a| a.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "cmp".to_string());
+        let _ = writeln!(io.stderr, "cmp: missing operand after '{last}'");
+        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+        return Ok(RC_TROUBLE);
+    }
+
+    if p.positionals.len() >= 3 {
+        let s = p.positionals[2].to_string_lossy();
+        let Some(v) = parse_byte_count(&s) else {
+            let _ = writeln!(io.stderr, "cmp: invalid --ignore-initial value '{s}'");
+            let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+            return Ok(RC_TROUBLE);
+        };
+        skip1 = skip1.max(v);
+    }
+    if p.positionals.len() >= 4 {
+        let s = p.positionals[3].to_string_lossy();
+        let Some(v) = parse_byte_count(&s) else {
+            let _ = writeln!(io.stderr, "cmp: invalid --ignore-initial value '{s}'");
+            let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+            return Ok(RC_TROUBLE);
+        };
+        skip2 = skip2.max(v);
+    }
+    if p.positionals.len() > 4 {
+        let extra = p.positionals[4].to_string_lossy();
+        let _ = writeln!(io.stderr, "cmp: extra operand '{extra}'");
+        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+        return Ok(RC_TROUBLE);
+    }
+
+    // Direct-invocation glob contract (1.x utils/wildcard.cppm glob_expand,
+    // shell_owns_glob_expansion): a Windows shell does not expand `*.txt`
+    // before the applet sees it, so the two FILE operands are expanded when
+    // WINUX_SHELL_GLOB=native opts into the native fallback; an unmatched
+    // pattern stays literal so the open diagnostic names what the user
+    // typed. A FILE1 pattern that expands past FILE2 is the same "extra
+    // operand" error the pre-port C++ body reported (`cmp *.txt c.txt` with
+    // three matches). SKIP1/SKIP2 are never globbed: cmp.c reads them as
+    // counts, never as file operands.
+    let native_glob = winux_core::win32_env_get(ctx.env, "WINUX_SHELL_GLOB")
+        .map(|v| v.to_string_lossy() == "native")
+        .unwrap_or(false);
+    let mut files: Vec<String> = Vec::new();
+    for arg in p.positionals.iter().take(2) {
+        let s = arg.to_string_lossy().into_owned();
+        if native_glob && crate::glob::contains_wildcard(&s) {
+            if let Some(matches) = crate::glob::glob_expand_in(ctx, &s) {
+                files.extend(matches);
+                continue;
+            }
+        }
+        files.push(s);
+    }
+    if files.len() > 2 {
+        let extra = &files[2];
+        let _ = writeln!(io.stderr, "cmp: extra operand '{extra}'");
+        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+        return Ok(RC_TROUBLE);
+    }
+    if files.len() == 1 {
+        files.push("-".to_string());
+    }
+    let file1 = files[0].clone();
+    let file2 = files[1].clone();
+
+    if file1 == "-" && file2 == "-" && skip1 == skip2 {
+        return Ok(0);
+    }
+
+    let mut src1 = if file1 == "-" {
+        InputSource::Stdin
+    } else {
+        let r1 = resolve(ctx, Path::new(&file1));
+        if std::fs::metadata(&r1).is_ok_and(|m| m.is_dir()) {
+            if !quiet {
+                let _ = writeln!(io.stderr, "cmp: {file1}: Is a directory");
+            }
+            return Ok(RC_TROUBLE);
+        }
+        match std::fs::File::open(&r1) {
+            Ok(f) => {
+                let rem = f
+                    .metadata()
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|m| m.len().saturating_sub(skip1));
+                InputSource::File(f, rem)
+            }
+            Err(e) => {
+                if !quiet {
+                    let _ = writeln!(io.stderr, "cmp: {file1}: {}", open_error_reason(&e, &r1));
+                }
+                return Ok(RC_TROUBLE);
+            }
+        }
+    };
+
+    let mut src2 = if file2 == "-" {
+        InputSource::Stdin
+    } else {
+        let r2 = resolve(ctx, Path::new(&file2));
+        if std::fs::metadata(&r2).is_ok_and(|m| m.is_dir()) {
+            if !quiet {
+                let _ = writeln!(io.stderr, "cmp: {file2}: Is a directory");
+            }
+            return Ok(RC_TROUBLE);
+        }
+        match std::fs::File::open(&r2) {
+            Ok(f) => {
+                let rem = f
+                    .metadata()
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|m| m.len().saturating_sub(skip2));
+                InputSource::File(f, rem)
+            }
+            Err(e) => {
+                if !quiet {
+                    let _ = writeln!(io.stderr, "cmp: {file2}: {}", open_error_reason(&e, &r2));
+                }
+                return Ok(RC_TROUBLE);
+            }
+        }
+    };
+
+    let rem1 = match &src1 {
+        InputSource::File(_, r) => *r,
+        InputSource::Stdin => None,
+    };
+    let rem2 = match &src2 {
+        InputSource::File(_, r) => *r,
+        InputSource::Stdin => None,
+    };
+    let limit = max_bytes.unwrap_or(u64::MAX);
+    if quiet {
+        if let (Some(a), Some(b)) = (rem1, rem2) {
+            if a != b && a.min(b) < limit {
+                return Ok(1);
+            }
+        }
+    }
+
+    let mut widest = max_bytes.unwrap_or(i64::MAX as u64);
+    if let Some(a) = rem1 {
+        widest = widest.min(a);
+    }
+    if let Some(b) = rem2 {
+        widest = widest.min(b);
+    }
+    let mut offset_width = 1usize;
+    while widest >= 10 {
+        widest /= 10;
+        offset_width += 1;
+    }
+
+    skip_bytes(&mut src1, io, skip1)?;
+    skip_bytes(&mut src2, io, skip2)?;
+
+    const BUF: usize = 64 * 1024;
+    let mut b1 = vec![0u8; BUF];
+    let mut b2 = vec![0u8; BUF];
+
+    let mut line_number: u64 = 1;
+    let mut compared: u64 = 0;
+    let mut eof_newlines: u64 = 0;
+    let mut found_diff = false;
+    let mut remaining = limit;
+
+    while remaining > 0 {
+        let want = (remaining as usize).min(BUF);
+        let n1 = read_exact_up_to(&mut src1, io, &mut b1[..want])?;
+        let n2 = read_exact_up_to(&mut src2, io, &mut b2[..want])?;
+        let smaller = n1.min(n2);
+
+        if smaller > 0 && b1[..smaller] != b2[..smaller] {
+            let diff = b1[..smaller]
+                .iter()
+                .zip(&b2[..smaller])
+                .position(|(x, y)| x != y)
+                .unwrap();
+            line_number += b1[..diff].iter().filter(|&&b| b == b'\n').count() as u64;
+            if quiet {
+                return Ok(1);
+            }
+            if !verbose {
+                print_diff(
+                    io,
+                    false,
+                    print_bytes,
+                    &file1,
+                    &file2,
+                    compared + diff as u64 + 1,
+                    line_number,
+                    b1[diff],
+                    b2[diff],
+                    offset_width,
+                )?;
+                return Ok(1);
+            }
+            found_diff = true;
+            for i in diff..smaller {
+                if b1[i] != b2[i] {
+                    print_diff(
+                        io,
+                        true,
+                        print_bytes,
+                        &file1,
+                        &file2,
+                        compared + i as u64 + 1,
+                        line_number,
+                        b1[i],
+                        b2[i],
+                        offset_width,
+                    )?;
+                }
+            }
+        } else if !verbose {
+            line_number += b1[..smaller].iter().filter(|&&b| b == b'\n').count() as u64;
+        }
+
+        compared += smaller as u64;
+        remaining -= smaller as u64;
+        let short_buf = if n1 < n2 { &b1[..smaller] } else { &b2[..smaller] };
+        eof_newlines += short_buf.iter().filter(|&&b| b == b'\n').count() as u64;
+
+        if n1 != n2 {
+            if !quiet {
+                let eof_file = if n1 < n2 { &file1 } else { &file2 };
+                if compared == 0 {
+                    let _ = writeln!(io.stderr, "cmp: EOF on {eof_file} which is empty");
+                } else if verbose {
+                    let _ = writeln!(io.stderr, "cmp: EOF on {eof_file} after byte {compared}");
+                } else if smaller > 0 && short_buf[smaller - 1] == b'\n' {
+                    let _ = writeln!(
+                        io.stderr,
+                        "cmp: EOF on {eof_file} after byte {compared}, line {eof_newlines}"
+                    );
+                } else {
+                    let _ = writeln!(
+                        io.stderr,
+                        "cmp: EOF on {eof_file} after byte {compared}, in line {}",
+                        eof_newlines + 1
+                    );
+                }
+            }
+            return Ok(1);
+        }
+        if n1 == 0 || n1 < want {
+            break;
+        }
+    }
+
+    Ok(if found_diff { 1 } else { 0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+    use winux_core::test_support::{MemIo, ScratchCtx};
+
+    fn run_in(sc: &ScratchCtx, args: &[&str], stdin: &str) -> (u32, String, String) {
+        let mut io = MemIo::new(stdin);
+        let ctx = sc.ctx();
+        let owned: Vec<OsString> = args.iter().map(Into::into).collect();
+        let r = cmp_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        (r, io.out(), io.err())
+    }
+
+    #[test]
+    fn equal_differ_and_eof() {
+        let sc = ScratchCtx::new("cmp-basic");
+        std::fs::write(sc.path("a"), "hello\nworld\n").unwrap();
+        std::fs::write(sc.path("b"), "hello\nworxd\n").unwrap();
+        std::fs::write(sc.path("c"), "hello\n").unwrap();
+
+        let (r, out, err) = run_in(&sc, &["a", "a"], "");
+        assert_eq!(r, 0);
+        assert!(out.is_empty());
+        assert!(err.is_empty());
+
+        let (r, out, err) = run_in(&sc, &["a", "b"], "");
+        assert_eq!(r, 1);
+        assert_eq!(out, "a b differ: char 10, line 2\n");
+        assert!(err.is_empty());
+
+        let (r, out, err) = run_in(&sc, &["-b", "a", "b"], "");
+        assert_eq!(r, 1);
+        assert_eq!(out, "a b differ: byte 10, line 2 is 154 l 170 x\n");
+        assert!(err.is_empty());
+
+        let (r, _, err) = run_in(&sc, &["a", "c"], "");
+        assert_eq!(r, 1);
+        assert_eq!(err, "cmp: EOF on c after byte 6, line 1\n");
+    }
+
+    #[test]
+    fn wildcard_expansion_reports_extra_operand() {
+        let mut sc = ScratchCtx::new("cmp-glob");
+        std::fs::write(sc.path("a.txt"), "a").unwrap();
+        std::fs::write(sc.path("b.txt"), "b").unwrap();
+        std::fs::write(sc.path("c.txt"), "c").unwrap();
+
+        // WINUX_SHELL_GLOB=native is the direct-invocation contract the
+        // pipeline harness opts into: `*.txt` expands to three files, so the
+        // second operand is a surplus file and cmp.c's extra-operand
+        // diagnostic (not an open failure on a literal `*.txt`) is due.
+        sc.env.set("WINUX_SHELL_GLOB", "native");
+        let (r, out, err) = run_in(&sc, &["*.txt", "c.txt"], "");
+        assert_eq!(r, 2);
+        assert!(out.is_empty());
+        assert!(err.contains("extra operand"));
+    }
+
+    #[test]
+    fn verbose_and_skip_and_errors() {
+        let sc = ScratchCtx::new("cmp-verbose");
+        std::fs::write(sc.path("a"), "abc\n").unwrap();
+        std::fs::write(sc.path("b"), "axc\n").unwrap();
+
+        let (r, out, _) = run_in(&sc, &["-l", "a", "b"], "");
+        assert_eq!(r, 1);
+        assert_eq!(out, "2 142 170\n");
+
+        let (r, _, _) = run_in(&sc, &["-i", "2", "a", "b"], "");
+        assert_eq!(r, 0);
+
+        let (r, _, err) = run_in(&sc, &["-l", "-s", "a", "b"], "");
+        assert_eq!(r, 2);
+        assert!(err.contains("incompatible"));
+    }
+}
