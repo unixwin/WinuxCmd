@@ -4,7 +4,6 @@
 //! `build_child_command` and explicit `Io`/`Ctx`.
 
 use std::ffi::OsString;
-use std::io::Write;
 
 use crate::argopt::{self, OptSpec};
 use crate::childproc::{build_child_command, resolve_child, ChildResolve};
@@ -31,6 +30,10 @@ const OPTS: &[OptSpec] = &[
     },
 ];
 
+// `--help` body verbatim from `env stdbuf --help` under WSL coreutils 9.4,
+// minus the shared gnuhelp::footer tail. The `G,T,P,...` list carries no
+// spaces (unlike genbuf's prose), and the NOTE/Exit-status sections are part
+// of the body.
 const STDBUF_HELP_BODY: &str = r#"Usage: stdbuf OPTION... COMMAND
 Run COMMAND, with modified buffering operations for its standard streams.
 
@@ -47,10 +50,21 @@ This option is invalid with standard input.
 If MODE is '0' the corresponding stream will be unbuffered.
 
 Otherwise MODE is a number which may be followed by one of the following:
-KB 1000, K 1024, MB 1000*1000, M 1024*1024, and so on for G, T, P, E, Z, Y, R, Q.
+KB 1000, K 1024, MB 1000*1000, M 1024*1024, and so on for G,T,P,E,Z,Y,R,Q.
 Binary prefixes can be used, too: KiB=K, MiB=M, and so on.
 In this case the corresponding stream will be fully buffered with the buffer
 size set to MODE bytes.
+
+NOTE: If COMMAND adjusts the buffering of its standard streams ('tee' does
+for example) then that will override corresponding changes by 'stdbuf'.
+Also some filters (like 'dd' and 'cat' etc.) don't use streams for I/O,
+and are thus unaffected by 'stdbuf' settings.
+
+Exit status:
+  125  if the stdbuf command itself fails
+  126  if COMMAND is found but cannot be invoked
+  127  if COMMAND cannot be found
+  -    the exit status of COMMAND otherwise
 
 "#;
 
@@ -86,24 +100,39 @@ fn parse_buffer_suffix(suffix: &str) -> Option<usize> {
     Some(res)
 }
 
+/// `stdbuf.c` `parse_size`: `xstrtoumax (str, nullptr, 10, &size, "EGkKMPQRTYZ0")`
+/// then `SIZE_MAX < tmp_size -> EOVERFLOW`. It reads the number with
+/// `strtoumax` semantics, so a leading `+` is accepted and a leading `-`
+/// is not; the suffix table is dd's, minus `b`/`c`/`w`.
 fn parse_buffer_size(s: &str) -> Option<usize> {
-    if s.is_empty() {
+    // xstrtoumax's `-` rejection and `+` acceptance happen before the
+    // digits; the caller has already stripped leading whitespace, exactly
+    // like stdbuf.c's `while (c_isspace (*optarg)) optarg++;`.
+    let unsigned = s.strip_prefix('+').unwrap_or(s);
+    if unsigned.starts_with('-') || unsigned.is_empty() {
         return None;
     }
-    let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+    let digits = unsigned.bytes().take_while(|b| b.is_ascii_digit()).count();
     if digits == 0 {
-        return parse_buffer_suffix(s);
+        // `0` is not a digit-run prefix here only when the value is a bare
+        // suffix; stdbuf.c's suffix string includes '0', so a bare "0" is
+        // the zero byte-size spelling (handled by the digit path).
+        return parse_buffer_suffix(unsigned);
     }
-    let value: usize = s[..digits].parse().ok()?;
-    let mult = parse_buffer_suffix(&s[digits..])?;
+    let value: usize = unsigned[..digits].parse().ok()?;
+    let mult = parse_buffer_suffix(&unsigned[digits..])?;
     value.checked_mul(mult)
 }
 
 fn validate_mode(mode: &str) -> Option<String> {
-    if mode == "L" {
+    // `stdbuf.c`: `while (c_isspace (*optarg)) optarg++;` before both the
+    // `L` test and parse_size, so `-o ' 0'` is a valid zero-size mode and
+    // `-o ' L'` is line buffering. GNU strips only the leading run.
+    let trimmed = mode.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    if trimmed == "L" {
         return Some("L".to_owned());
     }
-    let sz = parse_buffer_size(mode)?;
+    let sz = parse_buffer_size(trimmed)?;
     Some(if sz == 0 {
         "0".to_owned()
     } else {
@@ -119,8 +148,8 @@ fn split_at_first_positional(args: &[OsString]) -> usize {
             return args.len();
         }
         if s.starts_with("--") {
-            let takes_sep_val = !s.contains('=')
-                && matches!(s.as_ref(), "--input" | "--output" | "--error");
+            let takes_sep_val =
+                !s.contains('=') && matches!(s.as_ref(), "--input" | "--output" | "--error");
             i += if takes_sep_val { 2 } else { 1 };
             continue;
         }
@@ -170,7 +199,7 @@ pub fn stdbuf_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 write!(
                     io.stdout,
                     "{}",
-                    gnuhelp::coreutils_version("stdbuf", "Padraig Brady")
+                    gnuhelp::coreutils_version("stdbuf", "Pádraig Brady")
                 )?;
                 0
             }
@@ -182,8 +211,20 @@ pub fn stdbuf_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let err_raw = p.value_of("error");
 
     if let Some(m) = in_raw {
-        if m.starts_with('L') {
-            let _ = writeln!(io.stderr, "stdbuf: line buffering stdin is meaningless");
+        // stdbuf.c strips leading whitespace from optarg before this test,
+        // so `-i ' L'` is refused exactly like `-i L`.
+        if m.trim_start_matches(|c: char| c.is_ascii_whitespace())
+            .starts_with('L')
+        {
+            let _ = writeln!(
+                io.stderr,
+                "stdbuf: {}",
+                tr!(
+                    ctx,
+                    "command.stdbuf.error.line_buffering_stdin",
+                    "line buffering stdin is meaningless"
+                )
+            );
             let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "stdbuf"));
             return Ok(RC_STDBUF_FAIL);
         }
@@ -202,6 +243,12 @@ pub fn stdbuf_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             match validate_mode(m) {
                 Some(v) => *slot = Some(v),
                 None => {
+                    // Named `{mode}` (GNU's positional '{}' was the C++
+                    // body's spelling). Migrating the KEY to a named
+                    // placeholder is what lets this call extract without a
+                    // `POSITIONAL_TO_NAMED` annotation; the same route nproc
+                    // took when its C++ body was deleted, and the reason
+                    // this PR needs no `scripts/i18n_rust.py` hunk.
                     let _ = writeln!(
                         io.stderr,
                         "stdbuf: {}",
@@ -218,7 +265,11 @@ pub fn stdbuf_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
-    let Some(command) = p.positionals.first().map(|a| a.to_string_lossy().into_owned()) else {
+    let Some(command) = p
+        .positionals
+        .first()
+        .map(|a| a.to_string_lossy().into_owned())
+    else {
         let _ = writeln!(
             io.stderr,
             "stdbuf: {}",
@@ -249,24 +300,51 @@ pub fn stdbuf_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     let mut cmd = match resolve_child(&command, ctx) {
         ChildResolve::Found(launch) => build_child_command(&launch, &cmd_args, ctx),
+        // GNU maps execvp's ENOENT to 127 and "found but cannot invoke"
+        // (EACCES/ENOEXEC/ENOTDIR) to 126, then reports the child verbatim.
         ChildResolve::NotFound => {
             let _ = writeln!(
                 io.stderr,
-                "stdbuf: failed to run command '{command}': No such file or directory"
+                "stdbuf: {}",
+                tr!(
+                    ctx,
+                    "command.stdbuf.error.failed_to_run",
+                    "failed to run command '{command}': {reason}",
+                    command = command,
+                    reason = tr!(
+                        ctx,
+                        "common.error.no_such_file",
+                        "No such file or directory"
+                    )
+                )
             );
             return Ok(127);
         }
         ChildResolve::BadFormat => {
             let _ = writeln!(
                 io.stderr,
-                "stdbuf: failed to run command '{command}': Exec format error"
+                "stdbuf: {}",
+                tr!(
+                    ctx,
+                    "command.stdbuf.error.failed_to_run",
+                    "failed to run command '{command}': {reason}",
+                    command = command,
+                    reason = "Exec format error"
+                )
             );
             return Ok(126);
         }
         ChildResolve::NotExecutable | ChildResolve::NotADirectory => {
             let _ = writeln!(
                 io.stderr,
-                "stdbuf: failed to run command '{command}': Permission denied"
+                "stdbuf: {}",
+                tr!(
+                    ctx,
+                    "command.stdbuf.error.failed_to_run",
+                    "failed to run command '{command}': {reason}",
+                    command = command,
+                    reason = "Permission denied"
+                )
             );
             return Ok(126);
         }
@@ -288,9 +366,17 @@ pub fn stdbuf_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     match cmd.status() {
         Ok(st) => Ok(st.code().unwrap_or(1) as u32),
         Err(e) => {
+            let reason = crate::fsutil::reason(&e);
             let _ = writeln!(
                 io.stderr,
-                "stdbuf: failed to run command '{command}': {e}"
+                "stdbuf: {}",
+                tr!(
+                    ctx,
+                    "command.stdbuf.error.failed_to_run",
+                    "failed to run command '{command}': {reason}",
+                    command = command,
+                    reason = reason
+                )
             );
             Ok(126)
         }
@@ -308,7 +394,11 @@ mod tests {
 
         let mut io = MemIo::new("");
         let rc = stdbuf_cmd(
-            &[OsString::from("-i"), OsString::from("L"), OsString::from("echo")],
+            &[
+                OsString::from("-i"),
+                OsString::from("L"),
+                OsString::from("echo"),
+            ],
             &mut io.split(),
             &sc.ctx(),
         )
@@ -323,7 +413,11 @@ mod tests {
 
         let mut io3 = MemIo::new("");
         let rc3 = stdbuf_cmd(
-            &[OsString::from("-o"), OsString::from("bogus"), OsString::from("echo")],
+            &[
+                OsString::from("-o"),
+                OsString::from("bogus"),
+                OsString::from("echo"),
+            ],
             &mut io3.split(),
             &sc.ctx(),
         )
@@ -339,5 +433,36 @@ mod tests {
         assert_eq!(parse_buffer_size("KiB"), Some(1024));
         assert_eq!(parse_buffer_size("4K"), Some(4096));
         assert_eq!(parse_buffer_size("2KB"), Some(2000));
+        // xstrtoumax semantics: `+` is accepted, `-` is not (probed 9.4:
+        // `-o +4` runs, `-o -1` is an invalid mode).
+        assert_eq!(parse_buffer_size("+4"), Some(4));
+        assert_eq!(parse_buffer_size("-1"), None);
+        // dd's suffix table, minus b/c/w; a bare suffix is a size.
+        assert_eq!(parse_buffer_size("1M"), Some(1024 * 1024));
+        assert_eq!(parse_buffer_size("1MB"), Some(1_000_000));
+        assert_eq!(parse_buffer_size("1b"), None);
+        assert_eq!(parse_buffer_size("1x"), None);
+    }
+
+    // stdbuf.c strips leading whitespace from optarg before validating, so
+    // `-o ' 0'` is a valid zero mode and `-o ' L'` is line buffering
+    // (probed 9.4: both run; without the strip both are "invalid mode").
+    #[test]
+    fn validate_mode_strips_leading_whitespace() {
+        assert_eq!(validate_mode(" 0").as_deref(), Some("0"));
+        assert_eq!(validate_mode("\t4K").as_deref(), Some("4096"));
+        assert_eq!(validate_mode(" L").as_deref(), Some("L"));
+        assert_eq!(validate_mode("L").as_deref(), Some("L"));
+        assert_eq!(validate_mode("bogus"), None);
+    }
+
+    // `--help` is the probed GNU 9.4 body: the NOTE paragraph, the Exit
+    // status block, and the unspaced `G,T,P,E,Z,Y,R,Q` list.
+    #[test]
+    fn help_body_carries_the_full_gnu_text() {
+        assert!(STDBUF_HELP_BODY.contains("NOTE: If COMMAND adjusts"));
+        assert!(STDBUF_HELP_BODY.contains("Exit status:\n  125  if the stdbuf"));
+        assert!(STDBUF_HELP_BODY.contains("for G,T,P,E,Z,Y,R,Q."));
+        assert!(!STDBUF_HELP_BODY.contains("G, T, P"));
     }
 }

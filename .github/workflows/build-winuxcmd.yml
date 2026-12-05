@@ -586,7 +586,13 @@ jobs:
             commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum"
           - runner: windows-2025
             shard: process
-            commands: "xargs timeout nice nohup sleep tee"
+            # stdbuf is the third member of the "adjust a child's execution
+            # environment, then exec it" family: it resolves COMMAND through
+            # the same childproc resolver as timeout/nohup/nice, propagates
+            # its modes as environment variables, and maps the child's exit
+            # status or exec failure back out. Its rows spawn nothing but
+            # `sh -c printf`, so they are cheap beside timeout's.
+            commands: "xargs timeout nice nohup sleep tee stdbuf"
           - runner: windows-2025
             shard: system-id
             commands: "uname hostname whoami nproc arch hostid tty"

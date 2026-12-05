@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-04T17:12:16.329006+00:00",
+  "recorded_at": "2026-12-05T23:13:29.522639+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here.",
   "locales": {
     "zh-CN": {
@@ -9,6 +9,8 @@
         "command.env.error.chdir_failed",
         "command.env.error.exec_failed",
         "command.env.error.shebang_hint",
+        "command.stdbuf.error.failed_to_run",
+        "command.stdbuf.error.line_buffering_stdin",
         "command.stdbuf.option.error",
         "command.stdbuf.option.input",
         "command.stdbuf.option.output",
@@ -217,6 +219,7 @@
         "legacy.ff8321636bcc3e32"
       ],
       "placeholder_mismatch": [
+        "command.stdbuf.error.invalid_mode",
         "command.stdbuf.synopsis"
       ]
     }
