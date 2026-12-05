@@ -707,6 +707,15 @@ fn help_and_version() {
     assert!(out.starts_with("Usage: rm [OPTION]... [FILE]..."));
     assert!(out.contains("--one-file-system"));
     assert!(out.contains("GNU coreutils online help"));
+    // GNU indents the option table by two spaces and the wrapped
+    // description lines by 26/30; the gate compares --help byte-for-byte
+    // against GNU 9.4. This used to fail: the body was a `"..\`-continued
+    // literal and Rust strips the leading whitespace of a continued line,
+    // so every indented line lost its lead. Pin both shapes here so a
+    // future reformat cannot silently re-break it.
+    assert!(out.contains("\n  -f, --force           ignore nonexistent files"));
+    assert!(out.contains("\n                          when removing recursively;"));
+    assert!(out.contains("\n                              with 'all', reject a"));
     let (r, out, _) = run(&sc, &["--version"]);
     assert_eq!(r, 0);
     assert!(out.starts_with("rm (GNU coreutils) 9.4"));
