@@ -184,10 +184,15 @@ mod imp {
 }
 
 fn format_pretty(uptime_secs: u64) -> String {
+    // procps-ng 4.0.4 `library/uptime.c:procps_uptime_sprint_short()` guards
+    // every unit with a STRICT `if (uptime_secs > unit)`, and leaves the
+    // running remainder untouched when the guard is false. `>=` is wrong: at
+    // exactly 60 s procps prints the bare `up `, at exactly 86400 s it prints
+    // `up 24 hours, 0 minutes` (the hours step fires, the day step cannot),
+    // and only 86401 s yields `up 1 day, 0 minutes`.
     let mut rem = uptime_secs;
-    let original = uptime_secs;
     let mut take = |unit: u64| -> u64 {
-        if rem >= unit {
+        if rem > unit {
             let v = rem / unit;
             rem -= v * unit;
             v
@@ -219,7 +224,12 @@ fn format_pretty(uptime_secs: u64) -> String {
     append(weeks, "week", "weeks");
     append(days, "day", "days");
     append(hours, "hour", "hours");
-    if minutes > 0 || original < 60 {
+    // procps: `if (upminutes || (!upminutes && uptime_secs < 60))` where
+    // `uptime_secs` has already been reduced by every unit take above, i.e.
+    // the REMAINDER, not the original value. That is why 60 s prints the bare
+    // `up ` (minutes 0, remainder 60 not < 60) while 59 s prints
+    // `up 0 minutes`, and why 86400 s appends `, 0 minutes`.
+    if minutes > 0 || rem < 60 {
         if !first {
             out.push_str(", ");
         }
@@ -315,12 +325,53 @@ mod tests {
     use std::ffi::OsString;
     use winux_core::test_support::{MemIo, ScratchCtx};
 
+    // Expected strings are the LITERAL stdout of the oracle: procps-ng 4.0.4
+    // (`library/uptime.c:procps_uptime_sprint_short`, strict `>` per unit and
+    // the remainder-keyed minutes tail), measured by bind-mounting a synthetic
+    // /proc/uptime over the real one and running `uptime -p`:
+    //
+    //   0.00/0.50/1.00/59.00 -> "up 0 minutes"      60.00 -> "up "
+    //   60.50/61.00/119.00  -> "up 1 minute"       120.00 -> "up 2 minutes"
+    //   3599.00             -> "up 59 minutes"     3600.00 -> "up 60 minutes"
+    //   3601.00/3659.00     -> "up 1 hour, 0 minutes"
+    //   3660.00             -> "up 1 hour"         7199.00 -> "up 1 hour, 59 minutes"
+    //   7200.00             -> "up 2 hours, 0 minutes"
+    //   86399.00            -> "up 23 hours, 59 minutes"
+    //   86400.00            -> "up 24 hours, 0 minutes"  <-- NOT "1 day"
+    //   86401.00            -> "up 1 day, 0 minutes"
+    //   604800.00           -> "up 7 days, 0 minutes"
+    //   604801.00           -> "up 1 week, 0 minutes"
+    //   31536000.00         -> "up 52 weeks, 24 hours, 0 minutes"
+    //   31536001.00         -> "up 1 year, 0 minutes"
+    //   315360000.00        -> "up 10 years, 0 minutes"
+    //   315360001.00        -> "up 1 decade, 0 minutes"
     #[test]
-    fn format_pretty_cases() {
-        assert_eq!(format_pretty(30), "up 0 minutes");
-        assert_eq!(format_pretty(60), "up 1 minute");
-        assert_eq!(format_pretty(3660), "up 1 hour, 1 minute");
+    fn format_pretty_boundaries() {
+        assert_eq!(format_pretty(0), "up 0 minutes");
+        assert_eq!(format_pretty(59), "up 0 minutes");
+        // The strict-`>` quirk: at exactly one minute procps prints bare "up ".
+        assert_eq!(format_pretty(60), "up ");
+        assert_eq!(format_pretty(61), "up 1 minute");
+        assert_eq!(format_pretty(119), "up 1 minute");
+        assert_eq!(format_pretty(120), "up 2 minutes");
+        assert_eq!(format_pretty(3599), "up 59 minutes");
+        assert_eq!(format_pretty(3600), "up 60 minutes");
+        assert_eq!(format_pretty(3601), "up 1 hour, 0 minutes");
+        assert_eq!(format_pretty(3660), "up 1 hour");
+        assert_eq!(format_pretty(3661), "up 1 hour, 1 minute");
+        assert_eq!(format_pretty(7199), "up 1 hour, 59 minutes");
+        assert_eq!(format_pretty(7200), "up 2 hours, 0 minutes");
+        assert_eq!(format_pretty(86399), "up 23 hours, 59 minutes");
+        // The `>` guard also means a whole day is still reported in hours.
+        assert_eq!(format_pretty(86400), "up 24 hours, 0 minutes");
+        assert_eq!(format_pretty(86401), "up 1 day, 0 minutes");
         assert_eq!(format_pretty(90061), "up 1 day, 1 hour, 1 minute");
+        assert_eq!(format_pretty(604800), "up 7 days, 0 minutes");
+        assert_eq!(format_pretty(604801), "up 1 week, 0 minutes");
+        assert_eq!(format_pretty(31536000), "up 52 weeks, 24 hours, 0 minutes");
+        assert_eq!(format_pretty(31536001), "up 1 year, 0 minutes");
+        assert_eq!(format_pretty(315360000), "up 10 years, 0 minutes");
+        assert_eq!(format_pretty(315360001), "up 1 decade, 0 minutes");
     }
 
     #[test]
