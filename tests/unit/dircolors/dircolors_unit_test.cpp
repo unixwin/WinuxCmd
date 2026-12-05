@@ -85,3 +85,43 @@ TEST(dircolors, dircolors_opens_non_ascii_filename_issue1522) {
   EXPECT_TRUE(r.stdout_text.find("LS_COLORS='di=01;34:fi=00:") !=
               std::string::npos);
 }
+
+// ---------------------------------------------------------------------------
+// GNU 9.4 reports a database operand that cannot be read, instead of parsing
+// nothing and exiting 0. Probed under WSL:
+//   `dircolors adir`   -> "dircolors: adir: read error: Is a directory", rc 1
+//   `dircolors nosuch` -> "dircolors: nosuch: No such file or directory", rc 1
+// A directory opens fine on Linux and dies at the first read; Windows refuses
+// the open, so the port has to translate that failure into the read-error
+// line, which is the shape the rust2 port dropped on the floor (#1970).
+// ---------------------------------------------------------------------------
+TEST(dircolors, dircolors_directory_operand_is_a_read_error) {
+  TempDir tmp;
+  std::filesystem::create_directory(tmp.path / "adir");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.set_env(L"SHELL", L"/bin/sh");
+  p.add(L"dircolors.exe", {L"-b", L"adir"});
+
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_EQ_TEXT(r.stdout_text, "");
+  EXPECT_EQ_TEXT(r.stderr_text,
+                 "dircolors: adir: read error: Is a directory\n");
+}
+
+TEST(dircolors, dircolors_missing_operand_is_an_open_error) {
+  TempDir tmp;
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.set_env(L"SHELL", L"/bin/sh");
+  p.add(L"dircolors.exe", {L"-b", L"nosuch"});
+
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_EQ_TEXT(r.stdout_text, "");
+  EXPECT_EQ_TEXT(r.stderr_text,
+                 "dircolors: nosuch: No such file or directory\n");
+}
