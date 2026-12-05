@@ -100,7 +100,7 @@ pidof	76	win32-console	none	none	audited:deviates	unit	2	c++-only	deferred(#1488
 pinky	302	win32-console	none	none	unreviewed	unit	2	rust-ready	deferred(#1488)	rust2-ready	#1488 (wave2 gate green; wiring pending)
 pkill	304	win32-console	none	none	audited:deviates	unit	2	c++-only	deferred(#1488)	c++-1.x	#1488 (wave2)
 pldd	60	win32-console	none	none	audited:notes	unit	2	c++-only	deferred(#1488)	c++-1.x	#1488 (wave2)
-pr	1668	mixed(iostream+win32-console)	none	none	audited:deviates	unit	4	c++-only	deferred(#1488)	c++-1.x	#1488 (wave4)
+pr	139	mixed(iostream+win32-console)	none	none	audited:notes	unit+differential:6	4	wired	rust2-wired	rust2	#1488 (pr lane; library pr.rs + gate/cases/pr.tsv)
 printenv	114	win32-console	none	none	audited:clean	unit+differential:4	1	wired	rust2-wired	rust2	#1488 (wave1 wired; GATE-REPORT.md)
 printf	734	mixed(crt-stdio+win32-console)	errno	none	audited:notes	unit+differential:13	2	c++-only	deferred(#1488)	c++-1.x	#1488 (wave2)
 ps	927	win32-console	none	none	audited:deviates	unit	4	c++-only	deferred(#1488)	c++-1.x	#1488 (wave4)

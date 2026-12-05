@@ -577,7 +577,11 @@ jobs:
             commands: "cat head tail cut tr od paste uniq"
           - runner: windows-2025
             shard: text-fields
-            commands: "expand unexpand fold fmt tac rev seq csplit ptx"
+            # pr sits here: it is the layout-heavy text formatter of this
+            # family (fixed-width pages, column store/balance, tab clumps),
+            # and it shares the text-lines column machinery rather than any
+            # field-splitting grammar.
+            commands: "expand unexpand fold fmt pr tac rev seq csplit ptx"
           - runner: windows-2025
             shard: sort-num
             commands: "sort join tsort shuf factor numfmt"
