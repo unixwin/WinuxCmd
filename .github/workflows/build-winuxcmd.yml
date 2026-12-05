@@ -580,7 +580,13 @@ jobs:
             commands: "expand unexpand fold fmt tac rev seq csplit ptx"
           - runner: windows-2025
             shard: sort-num
-            commands: "sort join tsort shuf factor numfmt"
+            # comm sits beside join: comm.c's own check_order block says it
+            # "was copied (nearly) verbatim from 'src/join.c'", and both are
+            # sorted-input merge tools. Not text-fields (the csplit/ptx
+            # column-formatting family) and not text-lines (cat/head/tail/
+            # cut). 47 rows measured at ~30 s on 2026-12-05; the whole shard
+            # ran 413 rows in 271 s here, well inside the 15-minute cap.
+            commands: "sort join comm tsort shuf factor numfmt"
           - runner: windows-2025
             shard: digest
             commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum"

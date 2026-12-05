@@ -40,6 +40,7 @@ POSITIONAL_TO_NAMED: dict[str, tuple[str, ...]] = {
     "command.fmt.error.invalid_width": ("width",),
     "command.join.error.incompatible_fields": ("first", "second"),
     "command.join.error.file_not_sorted": ("file", "line", "text"),
+    "command.comm.error.file_not_sorted": ("n",),
 }
 
 
