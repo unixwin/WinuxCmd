@@ -20,23 +20,35 @@ using cmd::meta::OptionMeta;
 using cmd::meta::OptionType;
 
 auto constexpr CPIO_OPTIONS =
+    // [GNU]
     std::array{
         OPTION("-o", "--create", "create archive"),
+        // [GNU]
         OPTION("-i", "--extract", "extract archive"),
+        // [GNU]
         OPTION("-t", "--list", "list archive contents"),
+        // [GNU]
         OPTION("-p", "--pass-through", "run in copy-pass mode"),
+        // [GNU]
         OPTION("-d", "--make-directories",
                "create leading directories where needed"),
+        // [GNU]
         OPTION("-m", "--preserve-modification-time",
                "preserve modification time"),
+        // [GNU]
         OPTION("-u", "--unconditional",
                "replace files unconditionally (default: an existing file "
                "that is newer or same age is not replaced)"),
+        // [GNU]
         OPTION("-v", "--verbose", "verbose output"),
+        // [GNU]
         OPTION("", "--quiet", "do not print the number of blocks copied"),
+        // [GNU]
         OPTION("-F", "--file", "use given archive FILE instead of stdin/stdout",
                STRING_TYPE),
+        // [GNU]
         OPTION("-H", "--format", "use given archive FORMAT", STRING_TYPE),
+        // [GNU]
         OPTION("-R", "--owner", "set the ownership of all files", STRING_TYPE),
         OPTION("-A", "--append", "append to an existing archive"),
         OPTION("", "--absolute-filenames",
