@@ -3,7 +3,6 @@
 use std::ffi::OsString;
 
 use crate::argopt::{self, OptSpec};
-use crate::gnuhelp;
 use winux_core::{usage_error, CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
@@ -24,7 +23,12 @@ const OPTS: &[OptSpec] = &[
     },
 ];
 
-const UPTIME_HELP_BODY: &str = r#"Usage:
+/// procps-ng release the port's output is pinned to (measured: `uptime
+/// --version` on the oracle prints exactly `uptime from procps-ng 4.0.4`).
+const PROCPS_VERSION: &str = "4.0.4";
+
+const UPTIME_HELP_BODY: &str = r#"
+Usage:
  uptime [options]
 
 Options:
@@ -281,11 +285,10 @@ pub fn uptime_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 0
             }
             _ => {
-                write!(
-                    io.stdout,
-                    "{}",
-                    gnuhelp::coreutils_version("uptime", "WinuxCmd")
-                )?;
+                // procps-ng identifies itself with a one-line banner; the
+                // coreutils block this used to print is a different program's
+                // output (R3 on #2026).
+                write!(io.stdout, "uptime from procps-ng {PROCPS_VERSION}\n")?;
                 0
             }
         });
@@ -384,6 +387,31 @@ mod tests {
             format_default_line(2 * 86400 + 3 * 3600 + 5 * 60, 2, "12:00:00"),
             " 12:00:00 up 2 days,  3:05,  2 users,  load average: N/A, N/A, N/A"
         );
+    }
+
+    #[test]
+    fn help_and_version_match_the_procps_oracle() {
+        // procps-ng 4.0.4: the help body starts with a blank line, and the
+        // version banner is one line ("uptime from procps-ng 4.0.4"), not the
+        // coreutils block this used to print. Abbreviations are accepted the
+        // way getopt_long accepts them (--ver, --vers, --hel).
+        let sc = ScratchCtx::new("uptime-help");
+        let ctx = sc.ctx();
+
+        for args in [["--help"], ["-h"], ["--hel"]] {
+            let mut io = MemIo::new("");
+            let argv: Vec<OsString> = args.iter().map(Into::into).collect();
+            assert_eq!(uptime_cmd(&argv, &mut io.split(), &ctx).unwrap(), 0);
+            assert!(io.out().starts_with("\nUsage:\n uptime [options]\n"), "{args:?}");
+            assert!(io.out().ends_with("For more details see uptime(1).\n"), "{args:?}");
+        }
+
+        for args in [["--version"], ["-V"], ["--ver"], ["--vers"]] {
+            let mut io = MemIo::new("");
+            let argv: Vec<OsString> = args.iter().map(Into::into).collect();
+            assert_eq!(uptime_cmd(&argv, &mut io.split(), &ctx).unwrap(), 0);
+            assert_eq!(io.out(), "uptime from procps-ng 4.0.4\n", "{args:?}");
+        }
     }
 
     #[test]

@@ -275,10 +275,15 @@ fn match_long<'a>(opts: &'a [OptSpec], name: &str) -> LongMatch<'a> {
         .filter(|o| !o.long.is_empty() && o.long.starts_with(name))
         .map(|o| o.long)
         .collect();
-    if HELP.starts_with(name) {
+    // A command that registers its own `version`/`help` spec (uptime, pidof,
+    // the ports that spell out the switch) would otherwise see the same name
+    // twice and be told its own abbreviation is ambiguous:
+    //   uptime: option '--ver' is ambiguous; possibilities: '--version' '--version'
+    // GNU resolves the abbreviation to the one registered option.
+    if !candidates.contains(&HELP) && HELP.starts_with(name) {
         candidates.push(HELP);
     }
-    if VERSION.starts_with(name) {
+    if !candidates.contains(&VERSION) && VERSION.starts_with(name) {
         candidates.push(VERSION);
     }
     if candidates.len() == 1 {
@@ -612,6 +617,32 @@ mod tests {
         assert!(p.has("help"));
         let p = run(&["--vers"]).unwrap();
         assert!(p.has("version"));
+    }
+
+    #[test]
+    fn a_registered_version_spec_does_not_make_its_own_prefix_ambiguous() {
+        // uptime/pidof register an explicit `version` spec, so the virtual
+        // candidate used to be counted twice and `--ver` was reported as
+        // "ambiguous; possibilities: '--version' '--version'". GNU resolves
+        // it to the single registered option.
+        let with_version = vec![
+            OptSpec {
+                short: Some('V'),
+                long: "version",
+                takes_value: false,
+            },
+            OptSpec {
+                short: Some('p'),
+                long: "pretty",
+                takes_value: false,
+            },
+        ];
+        let owned: Vec<std::ffi::OsString> = ["--ver"].iter().map(std::ffi::OsString::from).collect();
+        let mut io = MemIo::new("");
+        let sc = winux_core::test_support::ScratchCtx::new("argopt-dup");
+        let p = parse("prog", &owned, &with_version, &mut io.split(), &sc.ctx(), 1).unwrap();
+        assert!(p.has("version"));
+        assert!(io.err().is_empty(), "stderr: {}", io.err());
     }
 
     #[test]
