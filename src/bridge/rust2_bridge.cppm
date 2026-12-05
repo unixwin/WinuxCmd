@@ -90,8 +90,8 @@ constexpr int kAbiFailureStatus = 125;
 // (rust2/REPLACEMENT-RECIPE.md §5). Wave3b (#1488): numfmt reads stdin
 // only in its no-operand form; the slurp happens before that is known,
 // which is the accepted whole-buffer cost.
-constexpr std::array<std::string_view, 5> kRust2StdinCommands{
-    "expand", "join", "numfmt", "tsort", "unexpand"};
+constexpr std::array<std::string_view, 6> kRust2StdinCommands{
+    "expand", "join", "numfmt", "tsort", "unexpand", "pr"};
 
 auto rust2_reads_stdin(const char* name) -> bool {
   const std::string_view view(name);

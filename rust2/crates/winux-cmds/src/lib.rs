@@ -68,6 +68,7 @@ pub mod od;
 pub mod paste;
 pub mod pathchk;
 pub mod pinky;
+pub mod pr;
 pub mod printenv;
 pub mod ptx;
 pub mod pwd;
@@ -203,6 +204,9 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("csplit", csplit::csplit_cmd),
         ("shuf", shuf::shuf_cmd),
         ("ptx", ptx::ptx_cmd),
+        // #1488 pr lane: GNU coreutils 9.4 pr, the last layout-heavy
+        // text command without a rust2 registration.
+        ("pr", pr::pr_cmd),
         ("nohup", nohup::nohup_cmd),
         ("groups", groups::groups_cmd),
         ("who", who::who_cmd),

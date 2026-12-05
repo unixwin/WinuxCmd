@@ -38,6 +38,9 @@ POSITIONAL_TO_NAMED: dict[str, tuple[str, ...]] = {
     # C++ translate_error helper publishes the same key positionally.
     "command.tr.error.invalid_repeat_count": ("count",),
     "command.fmt.error.invalid_width": ("width",),
+    # [#1488 pr lane] the rust2 pr body owns the [CHAR[WIDTH]] diagnostic;
+    # the C++ translate_error helper publishes the same key positionally.
+    "command.pr.error.extra_characters": ("label", "value"),
     "command.join.error.incompatible_fields": ("first", "second"),
     "command.join.error.file_not_sorted": ("file", "line", "text"),
 }
