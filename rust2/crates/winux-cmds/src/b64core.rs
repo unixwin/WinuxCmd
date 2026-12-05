@@ -6,23 +6,23 @@
 //! that overflows i64 maps to 0 like GNU's xstrtoimax overflow path).
 //!
 //! Decoding reproduces GNU's exact observable behavior (probed byte-for-byte
-//! through `env base64 -d` / `env base32 -d` under WSL, see
-//! target/gnu-probe/bd*.txt):
-//! * `\n` is always skipped in data position; every other non-alphabet byte
-//!   is an error unless `-i` (ignore-garbage); `=` is NEVER skipped, even
-//!   with `-i`.
-//! * Bytes flush when a quantum completes: base64 at 4 data chars or a pad
-//!   run starting at data-count 2 or 3; base32 at 8 data chars or a pad run
-//!   completing the quantum (n=2->6 pads, 4->4, 5->3, 7->1). A pad at any
-//!   other position is an immediate error that first flushes the whole
-//!   bytes accumulated so far ("ZgZm8=" keeps "f\x06f").
-//! * Inside a pad run only more '=' complete the quantum: a newline, space
-//!   or any other byte breaks the run and errors ('Zg=\n==' -> rc 1, "f"
-//!   kept; 'Zg= ' -i -> rc 1; 'Zg== ' -i -> rc 0).
-//! * At EOF with an incomplete quantum: base64 additionally flushes
-//!   floor(bits/8) partial bytes before the error ("Zm9" -> "fo", rc 1);
-//!   base32 flushes nothing ("MZ" -> empty, rc 1).
-//! * Non-canonical bits decode silently ("ZZZZ" -> 65 96 59, rc 0).
+//! against coreutils 9.4, `env base64 -d` / `env base32 -d`):
+//! * `\n` is stripped everywhere before decoding, in data *and* pad position
+//!   ('MY=\n=====' is the window `MY======` -> "f" rc 0). Every other
+//!   non-alphabet byte is an error unless `-i`, which strips it too, but `=`
+//!   is NEVER stripped even with `-i` ('Zg=2=' -i -> rc 1).
+//! * After filtering, the stream is consumed in fixed windows: 8 chars for
+//!   base32, 4 for base64. Windows are decoded by `decode_8`/`decode_4`,
+//!   which emit bytes as each char completes them and stop at the first
+//!   violation, so a failing window keeps what it had already emitted
+//!   ('ZgZm8=' keeps "f\x06f"; 'MZ*XW6YTB' keeps "f").
+//! * Padding is a window-local rule: base32 accepts a `=` run at data-count
+//!   2, 4, 5 or 7 (2->6 pads, 4->4, 5->3, 7->1); base64 at 2 or 3 (2->2,
+//!   3->1). A `=` anywhere else fails the window ("Zg=" -> "f" rc 1).
+//! * A trailing window shorter than the quantum fails: base32 emits nothing,
+//!   base64 still emits its 1-2 leading bytes ("Zm9" -> "fo", rc 1).
+//! * 9.4 has no canonical-tail check, so non-canonical bits decode silently
+//!   ("ZZZZ" -> 65 96 59, "MZ======" -> "f", both rc 0).
 
 const B64_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const B64URL_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -38,55 +38,25 @@ pub struct Codec {
     pub quantum: usize,
     /// bits accumulated per data char (6 or 5)
     pub bits: u32,
-    /// required trailing pad count for n data chars in the final quantum
-    /// (base64: 2->2, 3->1; base32: 2->6, 4->4, 5->3, 7->1)
-    pub pads_for: fn(usize) -> Option<usize>,
-    /// base64 flushes the partial quantum as soon as a valid pad is seen
-    /// ("Zm=v" keeps "f"); base32 flushes only when the pad run completes
-    /// the quantum ("MY=" keeps nothing, "MZ======" keeps "f")
-    pub flush_on_pad_accept: bool,
-}
-
-fn b64_pads_for(n: usize) -> Option<usize> {
-    match n {
-        2 => Some(2),
-        3 => Some(1),
-        _ => None,
-    }
-}
-
-fn b32_pads_for(n: usize) -> Option<usize> {
-    match n {
-        2 => Some(6),
-        4 => Some(4),
-        5 => Some(3),
-        7 => Some(1),
-        _ => None,
-    }
 }
 
 pub fn base64_codec() -> Codec {
-    codec_for(B64_ALPHABET, 4, 6, b64_pads_for)
+    codec_for(B64_ALPHABET, 4, 6)
 }
 
 pub fn base64url_codec() -> Codec {
-    codec_for(B64URL_ALPHABET, 4, 6, b64_pads_for)
+    codec_for(B64URL_ALPHABET, 4, 6)
 }
 
 pub fn base32_codec() -> Codec {
-    codec_for(B32_ALPHABET, 8, 5, b32_pads_for)
+    codec_for(B32_ALPHABET, 8, 5)
 }
 
 pub fn base32hex_codec() -> Codec {
-    codec_for(B32HEX_ALPHABET, 8, 5, b32_pads_for)
+    codec_for(B32HEX_ALPHABET, 8, 5)
 }
 
-fn codec_for(
-    alphabet: &[u8],
-    quantum: usize,
-    bits: u32,
-    pads_for: fn(usize) -> Option<usize>,
-) -> Codec {
+fn codec_for(alphabet: &[u8], quantum: usize, bits: u32) -> Codec {
     let enc = alphabet.to_vec();
     let mut dec = [0xffu8; 128];
     for (i, &c) in alphabet.iter().enumerate() {
@@ -97,8 +67,6 @@ fn codec_for(
         dec,
         quantum,
         bits,
-        pads_for,
-        flush_on_pad_accept: quantum == 4,
     }
 }
 
@@ -151,120 +119,126 @@ pub fn encode(codec: &Codec, data: &[u8], wrap: usize) -> Vec<u8> {
     out
 }
 
+/// Decode one fixed window of `codec.quantum` chars (the last one may be
+/// shorter). Appends the bytes GNU's `decode_8`/`decode_4` emits before it
+/// gives up and returns whether the window was valid.
+///
+/// Transcribed from coreutils 9.4 `lib/base32.c:decode_8` and
+/// `lib/base64.c:decode_4`, keeping GNU's progressive emission — so a window
+/// that fails halfway keeps exactly the bytes it had already produced:
+/// * base32 accepts `=` only at data-count 2, 4, 5 and 7, and then only when
+///   the rest of the 8-char window is `=` (2->6 pads, 4->4, 5->3, 7->1);
+/// * base64 accepts `=` only at data-count 2 and 3, and only in a 4-char
+///   window (2->2 pads, 3->1);
+/// * a base32 window shorter than 8 emits nothing (`decode_8` returns before
+///   touching the output), while base64 still emits its 1-2 leading bytes;
+/// * trailing non-canonical bits are accepted: 9.4 has no canonical check
+///   (`MZ======` -> "f" rc 0, `Zh==` -> "f" rc 0 — both probed).
+fn decode_window(codec: &Codec, w: &[u8], out: &mut Vec<u8>) -> bool {
+    let is_base = |c: u8| (c as usize) < 128 && codec.dec[c as usize] != 0xff;
+    let val = |c: u8| codec.dec[c as usize];
+    let n = w.len();
+
+    if codec.quantum == 8 {
+        if n < 8 {
+            return false;
+        }
+        if !is_base(w[0]) || !is_base(w[1]) {
+            return false;
+        }
+        out.push((val(w[0]) << 3) | (val(w[1]) >> 2));
+        if w[2] == b'=' {
+            return w[3..8].iter().all(|&c| c == b'=');
+        }
+        if !is_base(w[2]) || !is_base(w[3]) {
+            return false;
+        }
+        out.push((val(w[1]) << 6) | (val(w[2]) << 1) | (val(w[3]) >> 4));
+        if w[4] == b'=' {
+            return w[5..8].iter().all(|&c| c == b'=');
+        }
+        if !is_base(w[4]) {
+            return false;
+        }
+        out.push((val(w[3]) << 4) | (val(w[4]) >> 1));
+        if w[5] == b'=' {
+            return w[6] == b'=' && w[7] == b'=';
+        }
+        if !is_base(w[5]) || !is_base(w[6]) {
+            return false;
+        }
+        out.push((val(w[4]) << 7) | (val(w[5]) << 2) | (val(w[6]) >> 3));
+        if w[7] != b'=' {
+            if !is_base(w[7]) {
+                return false;
+            }
+            out.push((val(w[6]) << 5) | val(w[7]));
+        }
+        return true;
+    }
+
+    // base64: decode_4
+    if n < 2 {
+        return false;
+    }
+    if !is_base(w[0]) || !is_base(w[1]) {
+        return false;
+    }
+    out.push((val(w[0]) << 2) | (val(w[1]) >> 4));
+    if n == 2 {
+        return false;
+    }
+    if w[2] == b'=' {
+        return n == 4 && w[3] == b'=';
+    }
+    if !is_base(w[2]) {
+        return false;
+    }
+    out.push(((val(w[1]) << 4) & 0xf0) | (val(w[2]) >> 2));
+    if n == 3 {
+        return false;
+    }
+    if w[3] == b'=' {
+        return n == 4;
+    }
+    if !is_base(w[3]) {
+        return false;
+    }
+    out.push(((val(w[2]) << 6) & 0xc0) | val(w[3]));
+    true
+}
+
 /// Decode outcome: Ok(bytes) or Err(bytes_decoded_before_the_error).
 /// The caller prints the partial bytes (GNU prints the decoded prefix
 /// before its "invalid input" diagnostic) and exits 1 on Err.
+///
+/// The input is filtered first, then consumed in fixed windows, which is what
+/// `basenc.c:do_decode` + `base*_decode_ctx` actually do:
+/// * every newline is dropped, in data *and* pad positions (so
+///   `MY=\n=====` is the 8-char window `MY======` -> "f" rc 0);
+/// * with `-i`, every byte that is neither alphabet nor `=` is dropped too
+///   (so `Zg=*=` -i is `Zg==` -> "f" rc 0), but an alphabet byte or a `=`
+///   is never dropped (`Zg=2=` -i -> rc 1);
+/// * the first window that fails stops the decode and keeps whatever the
+///   earlier windows and that window's accepted prefix produced.
 pub fn decode(codec: &Codec, data: &[u8], ignore_garbage: bool) -> Result<Vec<u8>, Vec<u8>> {
-    let mut out = Vec::new();
-    let mut acc: u64 = 0;
-    let mut nbits: u32 = 0;
-    let mut ndata: usize = 0; // data chars in the current quantum
     let quantum = codec.quantum;
-
-    // Flush the whole bytes held in the accumulator; keep the remainder bits.
-    let flush = |out: &mut Vec<u8>, acc: &mut u64, nbits: &mut u32| {
-        if *nbits >= 8 {
-            let whole = *nbits / 8;
-            for k in 0..whole {
-                let byte = ((*acc >> (*nbits - 8 * (k + 1))) & 0xff) as u8;
-                out.push(byte);
-            }
-            *acc &= (1u64 << (*nbits % 8)).wrapping_sub(1);
-            *nbits %= 8;
-        }
-    };
-
-    macro_rules! fail {
-        () => {{
-            flush(&mut out, &mut acc, &mut nbits);
-            return Err(out);
-        }};
-    }
-
-    let mut i = 0usize;
-    while i < data.len() {
-        let c = data[i];
-        i += 1;
+    let mut filtered: Vec<u8> = Vec::with_capacity(data.len());
+    for &c in data {
         if c == b'\n' {
             continue;
         }
-        if c == b'=' {
-            match (codec.pads_for)(ndata) {
-                Some(required) => {
-                    // base64 flushes the partial quantum at pad acceptance
-                    // ("Zg= " keeps "f" rc 1; "Zg==" keeps "f" rc 0);
-                    // base32 keeps nothing until the run completes.
-                    if codec.flush_on_pad_accept {
-                        flush(&mut out, &mut acc, &mut nbits);
-                    }
-                    // The rest of the quantum must be '=' and nothing else:
-                    // a newline inside the run breaks it ('Zg=\n==' rc 1).
-                    let mut got = 1usize;
-                    while got < required {
-                        if i < data.len() && data[i] == b'=' {
-                            i += 1;
-                            got += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    if got == required {
-                        flush(&mut out, &mut acc, &mut nbits);
-                        ndata = 0;
-                        nbits = 0;
-                        acc = 0;
-                    } else {
-                        // short/broken pad run: base64 already flushed its
-                        // partial quantum at pad acceptance and base32 keeps
-                        // nothing — no further flush on this error
-                        // ("Zg=" -> "f" rc 1, "MY=" -> empty rc 1)
-                        return Err(out);
-                    }
-                }
-                None => fail!(), // wrong pad placement: immediate error
-            }
+        let alphabet = (c as usize) < 128 && codec.dec[c as usize] != 0xff;
+        if ignore_garbage && c != b'=' && !alphabet {
             continue;
         }
-        let v = if (c as usize) < 128 {
-            codec.dec[c as usize]
-        } else {
-            0xff
-        };
-        if v == 0xff {
-            if ignore_garbage {
-                continue;
-            }
-            if codec.quantum == 8 {
-                // GNU base32 keeps only complete 5-char groups (25 bits ->
-                // 3 bytes) on an invalid character: 'ABCDEF1@@@@' keeps
-                // 004432 (3 bytes), 'ABCD*' keeps nothing.
-                let groups = ndata / 5;
-                let keep_bits = groups * 25;
-                let mut k = 0usize;
-                while k + 8 <= keep_bits {
-                    let byte = ((acc >> (nbits - 8 - k as u32)) & 0xff) as u8;
-                    out.push(byte);
-                    k += 8;
-                }
-                return Err(out);
-            }
-            fail!();
-        }
-        acc = (acc << codec.bits) | v as u64;
-        nbits += codec.bits;
-        ndata += 1;
-        if ndata == quantum {
-            flush(&mut out, &mut acc, &mut nbits);
-            ndata = 0;
-        }
+        filtered.push(c);
     }
-    if ndata != 0 {
-        // incomplete quantum at EOF: base64 flushes floor(bits/8) partial
-        // bytes, base32 emits none — both error with rc 1.
-        if quantum == 4 {
-            flush(&mut out, &mut acc, &mut nbits);
+    let mut out = Vec::with_capacity(filtered.len() * 3 / 4 + 1);
+    for chunk in filtered.chunks(quantum) {
+        if !decode_window(codec, chunk, &mut out) {
+            return Err(out);
         }
-        return Err(out);
     }
     Ok(out)
 }
@@ -443,5 +417,96 @@ mod tests {
         assert_eq!(parse_wrap(""), Err(()));
         assert_eq!(parse_wrap("99999999999999999999"), Ok(0)); // overflow -> 0
         assert_eq!(parse_wrap("+3"), Ok(3));
+    }
+
+    // ---- regression pins for the three decode defects fixed after #2035 ----
+    //
+    // Every expectation below is a byte-exact GNU coreutils 9.4 probe. The
+    // earlier corpus never fed an invalid character *inside* a decode window
+    // or a newline/garbage *inside* a pad run, so the gate's 54/54 was green
+    // while 152 of 2060 differential cases mismatched.
+
+    fn d32(s: &str, ignore: bool) -> (bool, Vec<u8>) {
+        match decode(&base32_codec(), s.as_bytes(), ignore) {
+            Ok(b) => (true, b),
+            Err(b) => (false, b),
+        }
+    }
+
+    fn d64(s: &str, ignore: bool) -> (bool, Vec<u8>) {
+        match decode(&base64_codec(), s.as_bytes(), ignore) {
+            Ok(b) => (true, b),
+            Err(b) => (false, b),
+        }
+    }
+
+    /// GNU base32 decodes fixed 8-char windows, so a failing window keeps the
+    /// bytes `decode_8` had already emitted (`floor(accepted*5/8)`) when a
+    /// full window of 8 non-newline chars is available from the group start,
+    /// and nothing when the input runs out inside the window.
+    #[test]
+    fn base32_invalid_char_keeps_the_window_prefix() {
+        // 8 non-newline chars available: keep floor(accepted*5/8) bytes.
+        assert_eq!(d32("MZ*XW6YTB", false), (false, b"f".to_vec()));
+        assert_eq!(d32("MZXW*6YTB", false), (false, b"fo".to_vec()));
+        assert_eq!(d32("MZXW6*YTB", false), (false, b"foo".to_vec()));
+        assert_eq!(d32("MZXW6YT*B", false), (false, b"foob".to_vec()));
+        assert_eq!(d32("AAAA*AAA", false), (false, vec![0, 0]));
+        assert_eq!(d32("AAAAAAA*", false), (false, vec![0, 0, 0, 0]));
+        // The first window is untouched by the second one's failure.
+        assert_eq!(d32("MZXW6YTBMZ*", false), (false, b"fooba".to_vec()));
+        // Fewer than 8 non-newline chars from the group start: keep nothing.
+        assert_eq!(d32("MZXW6*", false), (false, Vec::new()));
+        assert_eq!(d32("MZXW6Y*", false), (false, Vec::new()));
+        assert_eq!(d32("ABCD*", false), (false, Vec::new()));
+        assert_eq!(d32("AAAAA*", false), (false, Vec::new()));
+        // Complete windows before the failing one are still emitted.
+        assert_eq!(d32("MZXW6YTB*", false), (false, b"fooba".to_vec()));
+        assert_eq!(d32("MZXW6YTBOI======*", false), (false, b"foobar".to_vec()));
+        // -i drops the garbage, so the same input decodes cleanly.
+        assert_eq!(d32("MZ*XW6YTB", true), (true, b"fooba".to_vec()));
+        // 'ABCDEF1@@@@' -i leaves "ABCDEF1" (7 chars): a short window, which
+        // emits nothing and fails. Without -i the 8-char window fails at '1'
+        // after emitting 3 bytes.
+        assert_eq!(d32("ABCDEF1@@@@", false), (false, vec![0, 0x44, 0x32]));
+        assert_eq!(d32("ABCDEF1@@@@", true), (false, Vec::new()));
+    }
+
+    /// Newlines are stripped everywhere before windowing (basenc.c reads a
+    /// block, `base32_decode_ctx` skips `\n` while filling the window), so a
+    /// newline inside a base32 pad run does not break it.
+    #[test]
+    fn base32_newline_inside_a_pad_run_still_completes() {
+        // 8 non-newline chars once the newline is dropped -> "MY======".
+        assert_eq!(d32("MY=\n=====", false), (true, b"f".to_vec()));
+        assert_eq!(d32("MY=\n=====", true), (true, b"f".to_vec()));
+        assert_eq!(d32("MY=====\n=", false), (true, b"f".to_vec()));
+        assert_eq!(d32("MZ\n======", false), (true, b"f".to_vec()));
+        assert_eq!(d32("MY=\n=\n====", false), (true, b"f".to_vec()));
+        // 9 non-newline chars: the second window is a stray '=' and fails.
+        assert_eq!(d32("MY=\n======", false), (false, b"f".to_vec()));
+        // 7 non-newline chars: the window is short, which emits nothing.
+        assert_eq!(d32("MY=====\n", false), (false, Vec::new()));
+    }
+
+    /// `-i` strips garbage inside a pad run too, so a run broken only by
+    /// garbage still completes; an alphabet byte or a base64 newline is never
+    /// stripped, and both keep the run an error.
+    #[test]
+    fn ignore_garbage_inside_a_pad_run() {
+        assert_eq!(d64("Zg=*=", true), (true, b"f".to_vec()));
+        assert_eq!(d64("Zg=*=*", true), (true, b"f".to_vec()));
+        assert_eq!(d64("Zg=  =", true), (true, b"f".to_vec()));
+        assert_eq!(d64("Zg= =", true), (true, b"f".to_vec()));
+        // Without -i the garbage breaks the run.
+        assert_eq!(d64("Zg=*=", false), (false, b"f".to_vec()));
+        // An alphabet byte is never garbage, so it still breaks the run.
+        assert_eq!(d64("Zg=2=", true), (false, b"f".to_vec()));
+        // base64 does not skip newlines inside a pad run (probed); base32 does.
+        assert_eq!(d64("Zg=\n==", true), (false, b"f".to_vec()));
+        assert_eq!(d64("Zg=\n==", false), (false, b"f".to_vec()));
+        // A base32 pad run broken by garbage only completes under -i.
+        assert_eq!(d32("MY*=====", false), (false, b"f".to_vec()));
+        assert_eq!(d32("MY*=====", true), (false, Vec::new()));
     }
 }
