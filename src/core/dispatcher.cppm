@@ -974,9 +974,11 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
   // find joins them in the #1488 wiring: GNU findutils owns --help,
   // --version and the single-dash -help/-version predicates, and the rust2
   // body prints the probed 4.9 blocks byte-for-byte (gate rows fd001-fd005
-  // are strict against the GNU oracle).
+  // are strict against the GNU oracle). ps, vmstat and lsof print the
+  // procps-ng 4.0.4 / lsof 4.99.7 help and version texts from their rust2
+  // bodies (WinuxCmd #1965, #1962, #1966).
   if (name == "top" || name == "mpicalc" || name == "tzset" ||
-      name == "find") {
+      name == "find" || name == "ps" || name == "vmstat" || name == "lsof") {
     behavior.standard_interception_enabled =
         command_owned_help_interception_disabled;
   }

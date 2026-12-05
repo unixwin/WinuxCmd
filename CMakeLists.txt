@@ -77,7 +77,7 @@ endif()
 # source, three REGISTER_COMMANDs): the split-engine wire keeps grep.cpp
 # in the build for the -P/PCRE2 face even with rust2 ON, and the OFF
 # filter below drops all three applets together (no dual track).
-set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;cat;cksum;csplit;cut;date;df;dirname;du;echo;expand;factor;false;find;fmt;fold;getconf;grep;groups;head;hostid;hostname;id;join;ln;ls;md5sum;mkdir;mkfifo;mknod;mktemp;mv;nice;nohup;nproc;numfmt;od;paste;pinky;printenv;ptx;pwd;readlink;realpath;rev;rm;rmdir;sed;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shuf;sleep;sort;stat;sum;sync;tac;tail;tee;test;test_bracket;timeout;touch;tr;true;truncate;tsort;tty;uname;unexpand;uniq;unlink;users;who;whoami")
+set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;cat;cksum;csplit;cut;date;df;dirname;du;echo;expand;factor;false;find;fmt;fold;getconf;grep;groups;head;hostid;hostname;id;join;ln;ls;lsof;md5sum;mkdir;mkfifo;mknod;mktemp;mv;nice;nohup;nproc;numfmt;od;paste;pinky;printenv;ps;ptx;pwd;readlink;realpath;rev;rm;rmdir;sed;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shuf;sleep;sort;stat;sum;sync;tac;tail;tee;test;test_bracket;timeout;touch;tr;true;truncate;tsort;tty;uname;unexpand;uniq;unlink;users;vmstat;who;whoami")
 
 # Command-set edition shipped by this build (#1438, ruling of 2026-10-30):
 #   default - every registered command stays runnable through the multicall
@@ -699,13 +699,14 @@ if(WINUXCMD_ENABLE_RUST2)
             IMPORTED_LOCATION "${WINUXCMD_RUST2_LIB}"
             # rustc strips #[link] directives from staticlib outputs, so the
             # Windows libs the command cores bind via extern blocks (WTS
-            # sessions for who, NetUserGetGroups for groups) must be linked
+            # sessions for who, NetUserGetGroups for groups, iphlpapi for
+            # lsof's GetExtendedTcpTable/GetExtendedUdpTable) must be linked
             # by the consumer. Interface propagates to both winuxcmd.exe and
             # the stream driver. synchronization: newer Rust std binds
             # WaitOnAddress/WakeByAddress* through it (LNK2001
             # __imp_WakeByAddressSingle with the windows-2025 image's
             # default toolchain); harmless where std does not need it.
-            INTERFACE_LINK_LIBRARIES "advapi32;kernel32;ntdll;userenv;ws2_32;dbghelp;wtsapi32;netapi32;synchronization")
+            INTERFACE_LINK_LIBRARIES "advapi32;kernel32;ntdll;userenv;ws2_32;dbghelp;wtsapi32;netapi32;iphlpapi;synchronization")
     add_dependencies(winuxcmd-commands winuxcmd-rust2)
     target_link_libraries(winuxcmd-commands PRIVATE winuxcmd-rust2-lib)
     message(STATUS "rust2 command library: ON (${WINUXCMD_RUST2_COMMANDS}) via ${WINUXCMD_CARGO_EXECUTABLE}")

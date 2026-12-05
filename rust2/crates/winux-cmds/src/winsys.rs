@@ -266,7 +266,7 @@ pub mod imp {
         pub name: String,
     }
 
-    fn sid_to_account(sid: *mut c_void) -> Account {
+    pub(crate) fn sid_to_account(sid: *mut c_void) -> Account {
         // [C++ parity] win32_account_id_from_sid (src/utils/win32.cppm): the
         // account id is the last subauthority (RID), remapped so NT-domain
         // accounts (S-1-5-21-...) get 0x30000+RID and integrity SIDs
