@@ -402,9 +402,14 @@ impl<'a> Parser<'a> {
         }
         let prev = self.previous_token();
         if prev.is_empty() {
-            Err("missing operand".to_owned())
+            Err(crate::messages::missing_operand(self.ctx))
         } else {
-            Err(format!("syntax error: missing argument after {prev}"))
+            Err(tr!(
+                self.ctx,
+                "command.expr.error.syntax_missing_argument_after",
+                "syntax error: missing argument after {token}",
+                token = prev
+            ))
         }
     }
 
@@ -465,13 +470,16 @@ impl<'a> Parser<'a> {
 
     fn parse(&mut self) -> Result<Value, String> {
         if self.args.is_empty() {
-            return Err("missing operand".to_owned());
+            return Err(crate::messages::missing_operand(self.ctx));
         }
         let v = self.eval_or(true)?;
         if !self.at_end() {
-            return Err(format!(
-                "syntax error: unexpected argument {}",
-                self.args[self.pos]
+            let tok = self.args[self.pos].clone();
+            return Err(tr!(
+                self.ctx,
+                "command.expr.error.syntax_unexpected_argument",
+                "syntax error: unexpected argument {token}",
+                token = tok
             ));
         }
         Ok(v)
@@ -681,21 +689,31 @@ impl<'a> Parser<'a> {
         if self.next_is("(") {
             let val = self.eval_or(eval)?;
             if self.at_end() {
-                return Err(format!(
-                    "syntax error: expecting ')' after {}",
-                    self.previous_token()
+                let prev = self.previous_token();
+                return Err(tr!(
+                    self.ctx,
+                    "command.expr.error.syntax_expecting_close_after",
+                    "syntax error: expecting ')' after {token}",
+                    token = prev
                 ));
             }
             if !self.next_is(")") {
-                return Err(format!(
-                    "syntax error: expecting ')' instead of {}",
-                    self.args[self.pos]
+                let tok = self.args[self.pos].clone();
+                return Err(tr!(
+                    self.ctx,
+                    "command.expr.error.syntax_expecting_close_instead",
+                    "syntax error: expecting ')' instead of {token}",
+                    token = tok
                 ));
             }
             return Ok(val);
         }
         if self.next_is(")") {
-            return Err("syntax error: unexpected ')'".to_owned());
+            return Err(tr!(
+                self.ctx,
+                "command.expr.error.syntax_unexpected_close_paren",
+                "syntax error: unexpected ')'"
+            ));
         }
         let tok = self.args[self.pos].clone();
         self.pos += 1;

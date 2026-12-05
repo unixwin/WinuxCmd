@@ -32,7 +32,12 @@ REGISTER_COMMAND(
     "  ARG1 + ARG2, ARG1 - ARG2, ARG1 * ARG2, ARG1 / ARG2, ARG1 % ARG2\n"
     "  STRING : REGEXP, match STRING REGEXP\n"
     "  substr STRING POS LENGTH, index STRING CHARS, length STRING\n"
-    "  + TOKEN, ( EXPRESSION )",
+    "  + TOKEN, ( EXPRESSION )\n"
+    "\n"
+    "Regex matching uses WinuxCmd's POSIX basic regex module and is anchored "
+    "at "
+    "the start of STRING. Numeric arithmetic uses arbitrary-precision "
+    "integers like GNU expr.",
     "  expr 2 + 3 \\* 4\n"
     "  expr \\( 2 + 3 \\) \\* 4\n"
     "  expr abc123 : '[a-z]*\\\\([0-9]*\\\\)'\n"
