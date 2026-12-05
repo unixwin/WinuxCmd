@@ -79,12 +79,30 @@ const OPTS: &[OptSpec] = &[
         long: "exec",
         takes_value: false,
     },
+    // procps' optstring is "+bCced::ghq:n:prtwvx": `-v` is version, the same
+    // switch the help table lists next to its --version. Declared short-only
+    // (empty long name) so `--version` keeps resolving to the shared virtual
+    // option and `--ver` stays an unambiguous abbreviation.
+    OptSpec {
+        short: Some('v'),
+        long: "",
+        takes_value: false,
+    },
     OptSpec {
         short: None,
         long: "count",
         takes_value: true,
     },
 ];
+
+/// procps-ng release the port's output is pinned to (measured: `watch
+/// --version` on the oracle prints exactly `watch from procps-ng 4.0.4`).
+const PROCPS_VERSION: &str = "4.0.4";
+
+/// GNU watch's errexit status: after printing "command exit with a non-zero
+/// status, press a key to exit" it calls exit(8), whatever the child returned
+/// (watch.c, run_command(), WATCH_ERREXIT branch).
+const ERREXIT_STATUS: u32 = 8;
 
 // `watch --help` verbatim from `watch --help` under WSL procps-ng 4.0.4
 // (Ubuntu 24.04, 2026-12-05): GNU emits a leading blank line before
@@ -129,7 +147,8 @@ struct Config {
     precise: bool,
     exec: bool,
     no_wrap: bool,
-    equexit: usize,
+    equexit: i64,
+    equexit_given: bool,
     count: usize,
     argv: Vec<String>,
     command_display: String,
@@ -145,6 +164,23 @@ fn parse_interval(text: &str) -> Option<f64> {
         return None;
     }
     Some(if val < 0.1 { 0.1 } else { val })
+}
+
+/// GNU parses `-q` with `strtod_nol_or_err` and stores it in an `int`, so a
+/// fractional spelling truncates ("1.9" -> 1) and signs are accepted. A
+/// negative cycle count makes the `cycle_count == max_cycles` test
+/// unreachable, i.e. watch keeps running (probed: `watch -q -1 echo hi`
+/// runs to the harness cap, `watch -q 0 echo hi` exits after one screen).
+fn parse_cycle_count(text: &str) -> Option<i64> {
+    let cleaned = text.replace(',', ".");
+    if cleaned.is_empty() {
+        return None;
+    }
+    let val: f64 = cleaned.parse().ok()?;
+    if !val.is_finite() {
+        return None;
+    }
+    Some(val as i64)
 }
 
 fn strip_ansi(text: &str) -> String {
@@ -374,8 +410,14 @@ pub fn watch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if which == argopt::HELP {
             write!(io.stdout, "{WATCH_HELP}")?;
         } else {
-            writeln!(io.stdout, "watch (WinuxCmd) 0.2.0")?;
+            writeln!(io.stdout, "watch from procps-ng {PROCPS_VERSION}")?;
         }
+        return Ok(0);
+    }
+    // `-v`: the short-only spec records under its own character; procps
+    // documents and answers it as --version.
+    if p.has("v") {
+        writeln!(io.stdout, "watch from procps-ng {PROCPS_VERSION}")?;
         return Ok(0);
     }
 
@@ -387,24 +429,26 @@ pub fn watch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
     if let Some(raw) = p.value_of("interval") {
         let Some(v) = parse_interval(raw) else {
-            writeln!(io.stderr, "watch: invalid interval: '{raw}'")?;
+            writeln!(
+                io.stderr,
+                "watch: failed to parse argument: '{raw}': Invalid argument"
+            )?;
             return Ok(1);
         };
         interval = v;
     }
 
-    let equexit = if let Some(raw) = p.value_of("equexit") {
-        let Ok(c) = raw.parse::<usize>() else {
-            writeln!(io.stderr, "watch: invalid equexit cycle count: '{raw}'")?;
+    let (equexit, equexit_given) = if let Some(raw) = p.value_of("equexit") {
+        let Some(c) = parse_cycle_count(raw) else {
+            writeln!(
+                io.stderr,
+                "watch: failed to parse argument: '{raw}': Invalid argument"
+            )?;
             return Ok(1);
         };
-        if c < 1 {
-            writeln!(io.stderr, "watch: invalid equexit cycle count: '{raw}'")?;
-            return Ok(1);
-        }
-        c
+        (c, true)
     } else {
-        0
+        (0, false)
     };
 
     let count = if let Some(raw) = p.value_of("count") {
@@ -447,6 +491,7 @@ pub fn watch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         exec: p.has("exec"),
         no_wrap: p.has("no-wrap"),
         equexit,
+        equexit_given,
         count,
         argv,
         command_display,
@@ -455,7 +500,7 @@ pub fn watch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut last_output = String::new();
     let mut diff_baseline = String::new();
     let mut have_baseline = false;
-    let mut unchanged_streak = 0usize;
+    let mut cycle_count = 0i64;
     let mut iteration = 0usize;
 
     loop {
@@ -492,21 +537,33 @@ pub fn watch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
 
         let changed = have_baseline && once.output != last_output;
-        let unchanged = have_baseline && once.output == last_output;
+        // GNU's equexit compares the screen cell-by-cell. Off a tty the port
+        // compares the command's whole output instead; the first screen is
+        // "unchanged" by construction (watch.c: the comparison block is
+        // guarded by !first_screen, so buffer_size == unchanged_buffer == 0
+        // and exit_early starts out 1), which is why `-q 0` exits after one
+        // screen and `-q N` needs N+1 screens.
+        let same_screen = !have_baseline || !changed;
         if cfg.errexit && once.status != 0 {
-            return Ok(once.status);
+            // GNU prints the prompt on the status line and exits 8 whatever
+            // the child returned; only the status is comparable off a tty.
+            writeln!(
+                io.stdout,
+                "command exit with a non-zero status, press a key to exit"
+            )?;
+            return Ok(ERREXIT_STATUS);
         }
         if cfg.chgexit && changed {
             return Ok(0);
         }
-        if cfg.equexit > 0 {
-            if unchanged {
-                unchanged_streak += 1;
-                if unchanged_streak >= cfg.equexit {
-                    return Ok(0);
-                }
+        if cfg.equexit_given {
+            let exit_early = same_screen;
+            if cfg.equexit == cycle_count && exit_early {
+                return Ok(0);
+            } else if exit_early {
+                cycle_count += 1;
             } else {
-                unchanged_streak = 0;
+                cycle_count = 0;
             }
         }
 
@@ -532,7 +589,7 @@ pub fn watch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winux_core::test_support::{MemIo, ScratchCtx};
+    use winux_core::test_support::{os, MemIo, ScratchCtx};
 
     #[test]
     fn validates_options_and_helpers() {
@@ -546,5 +603,27 @@ mod tests {
         let rc = watch_cmd(&[], &mut io.split(), &sc.ctx()).unwrap();
         assert_eq!(rc, 1);
         assert!(io.err().contains("missing command to watch"));
+    }
+
+    #[test]
+    fn version_switches_and_cycle_count_match_procps() {
+        // procps' optstring has -v next to --version; both print the same
+        // one-line banner (uptime precedent: "from procps-ng 4.0.4").
+        let sc = ScratchCtx::new("watch-version");
+        for argv in [["-v"], ["--version"], ["--ver"]] {
+            let mut io = MemIo::new("");
+            let rc = watch_cmd(&os(&argv), &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rc, 0, "{argv:?}");
+            assert_eq!(io.out(), format!("watch from procps-ng {PROCPS_VERSION}\n"));
+        }
+
+        // -q is strtod'd into an int: 1.9 truncates to 1 and 0 is legal
+        // (exits after the first screen; probed `watch -q 0 echo hi` -> rc 0).
+        assert_eq!(parse_cycle_count("1.9"), Some(1));
+        assert_eq!(parse_cycle_count("+2"), Some(2));
+        assert_eq!(parse_cycle_count("0"), Some(0));
+        assert_eq!(parse_cycle_count("-1"), Some(-1));
+        assert_eq!(parse_cycle_count("1x"), None);
+        assert_eq!(parse_cycle_count(""), None);
     }
 }

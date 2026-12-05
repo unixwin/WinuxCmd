@@ -94,6 +94,30 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    "watch": [
+        "# watch gate cases (#1488) - TAB-separated",
+        "# Oracle: WSL procps-ng 4.0.4 (LC_ALL=C.UTF-8, TERM=xterm), probed",
+        "# 2026-12-05. watch draws a full-screen curses display, so only the",
+        "# rows that answer BEFORE curses are byte-gated (wt01-wt22): --help,",
+        "# --version, -h, -v, abbreviations, usage/missing-argument diagnostics",
+        "# and invalid -n/-q values. Those print to stdout or stderr before",
+        "# initscr(), stdout is deterministic, and strict mode compares stdout",
+        "# bytes + rc (diagnostics go to stderr, so those rows gate rc with an",
+        "# empty stdout on both sides).",
+        "#",
+        "# wt23-wt41 run the command and are exit mode: the screen carries the",
+        "# live clock, the hostname and ncurses escape bytes, so the oracle's",
+        "# stdout is not comparable to the port's. Each option is paired with",
+        "# `-q 0`, which exits after the first screen, so the row both proves",
+        "# the flag is accepted (a parse error would be rc 1) and terminates",
+        "# instead of running to the harness cap. TERM=xterm is required by the",
+        "# GNU side (initscr() fails 'Error opening terminal: unknown.' without",
+        "# it); the port never reads TERM.",
+        "#",
+        "# wt42 is win: --count is the WinuxCmd extension the C++ body carries",
+        "# (watch.cpp, long-only, absent from procps' table), so GNU rejects it",
+        "# and there is no GNU rc to gate; the row compares Rust vs C++.",
+    ],
 }
 
 
@@ -6303,6 +6327,80 @@ mv_rows = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# watch (#1488 gate-unclaimed lane)
+#
+# procps-ng 4.0.4. Two halves, split by whether the process reaches curses:
+#   wt01-wt22 gate before initscr(), so stdout/rc are deterministic.
+#   wt23-wt41 run a command under `-q 0` (exit after the first screen) and are
+#            exit mode: the screen carries a live clock + hostname + ncurses
+#            escapes, so only the status is comparable.
+#   wt42 is win: --count is the WinuxCmd long-only extension procps lacks.
+# Every row pins TERM=xterm because the GNU side's initscr() refuses to run
+# without one ("Error opening terminal: unknown."); the port ignores TERM.
+WATCH_ENV = "TERM=xterm"
+
+
+def _w(cid, mode, args, env=WATCH_ENV, setup="", stdin=""):
+    return (cid, mode, setup, env, stdin, list(args))
+
+
+watch_rows = [
+    # ---- option surface answered before curses (byte-gated) ----
+    _w("wt01-help", "strict", ["--help"]),
+    _w("wt02-help-short", "strict", ["-h"]),
+    _w("wt03-help-abbrev", "strict", ["--hel"]),
+    _w("wt04-version", "strict", ["--version"]),
+    _w("wt05-version-short", "strict", ["-v"]),
+    _w("wt06-version-abbrev", "strict", ["--ver"]),
+    # ---- operand grammar: watch needs a COMMAND ----
+    _w("wt07-no-command", "strict", []),
+    _w("wt08-dashdash-no-command", "strict", ["--"]),
+    _w("wt09-interval-no-arg", "strict", ["-n"]),
+    _w("wt10-equexit-no-arg", "strict", ["-q"]),
+    _w("wt11-interval-no-arg-long", "strict", ["--interval"]),
+    _w("wt12-equexit-no-arg-long", "strict", ["--equexit"]),
+    # ---- invalid option / value diagnostics (rc moves, stdout empty) ----
+    _w("wt13-bogus-long", "strict", ["--bogus", "echo", "hi"]),
+    _w("wt14-bogus-short", "strict", ["-Z", "echo", "hi"]),
+    _w("wt15-interval-invalid", "strict", ["-n", "x", "echo", "hi"]),
+    _w("wt16-equexit-invalid", "strict", ["-q", "x", "echo", "hi"]),
+    _w("wt17-interval-empty", "strict", ["-n", "@EMPTY@", "echo", "hi"]),
+    _w("wt18-equexit-empty", "strict", ["-q", "@EMPTY@", "echo", "hi"]),
+    _w("wt19-interval-long-eq-invalid", "strict", ["--interval=x", "echo", "hi"]),
+    # ---- help/version first in argv wins, later tokens unchecked ----
+    _w("wt20-help-then-bogus", "strict", ["--help", "--bogus"]),
+    _w("wt21-version-then-bogus", "strict", ["--version", "--bogus"]),
+    _w("wt22-help-extra", "strict", ["--help", "extra"]),
+    # ---- one happy-path invocation per mode, exit-gated: -q 0 exits after
+    #      the first screen, so each row terminates and proves the flag parses
+    _w("wt23-default", "exit", ["-q", "0", "exit", "0"]),
+    _w("wt24-beep", "exit", ["-b", "-q", "0", "exit", "0"]),
+    _w("wt25-color", "exit", ["-c", "-q", "0", "exit", "0"]),
+    _w("wt26-no-color", "exit", ["-C", "-q", "0", "exit", "0"]),
+    _w("wt27-differences", "exit", ["-d", "-q", "0", "exit", "0"]),
+    _w("wt28-differences-permanent", "exit",
+       ["--differences=permanent", "-q", "0", "exit", "0"]),
+    _w("wt29-errexit-clean", "exit", ["-e", "-q", "0", "exit", "0"]),
+    _w("wt30-errexit-dirty", "exit", ["-e", "-q", "0", "exit", "3"]),
+    _w("wt31-chgexit", "exit", ["-g", "-q", "0", "exit", "0"]),
+    _w("wt32-equexit", "exit", ["-q", "1", "exit", "0"]),
+    _w("wt33-interval", "exit", ["-n", "0.1", "-q", "0", "exit", "0"]),
+    _w("wt34-interval-long", "exit",
+       ["--interval=0.1", "-q", "0", "exit", "0"]),
+    _w("wt35-precise", "exit", ["-p", "-q", "0", "exit", "0"]),
+    _w("wt36-no-rerun", "exit", ["-r", "-q", "0", "exit", "0"]),
+    _w("wt37-no-title", "exit", ["-t", "-q", "0", "exit", "0"]),
+    _w("wt38-no-wrap", "exit", ["-w", "-q", "0", "exit", "0"]),
+    _w("wt39-exec", "exit", ["-x", "-q", "0", "exit", "0"]),
+    _w("wt40-exec-errexit", "exit", ["-x", "-e", "nosuchcmd123"]),
+    _w("wt41-dashdash-command", "exit", ["-q", "0", "--", "exit", "0"]),
+    # ---- WinuxCmd extension: --count is long-only and absent from procps ----
+    _w("wt42-count", "win", ["--count", "1", "exit", "0"]),
+]
+
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6363,6 +6461,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # gate-unclaimed lanes (#1488): watch rides the procps family
+        ("watch", watch_rows),
     ]
 
 
