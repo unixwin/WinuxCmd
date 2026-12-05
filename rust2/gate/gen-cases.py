@@ -94,6 +94,29 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    "getopt": [
+        "# getopt gate cases (#1488) - TAB-separated",
+        "# Oracle: WSL util-linux 2.39.3 (LC_ALL=C.UTF-8), probed 2026-12-05.",
+        "# getopt is deterministic: it prints the normalised/requoted argv on",
+        "# stdout and nothing on stderr except the error diagnostics, so most",
+        "# rows are strict (stdout bytes + rc). Both calling conventions are",
+        "# covered (GETOPT_COMPATIBLE's `optstring parameters` and enhanced",
+        "# `[options] optstring parameters`), plus the -o/-l/-n/-q/-Q/-s/-u/-a",
+        "# surface, --shell quoting (bash/sh, tcsh), the diagnostic paths",
+        "# (invalid/unrecognized/ambiguous/missing option, missing optstring,",
+        "# missing option argument, a bad shell), -T, and help/version.",
+        "#",
+        "# -T's argv ordering is NOT gated: util-linux returns 4 the instant it",
+        "# parses -T, so `-T --help`/`-T --version`/`-aT --help` are 4 on the",
+        "# oracle while this port checks help/version first (rc 0). That is",
+        "# issue #1956 (the rx2/getopt first-terminating-option contract), fixed",
+        "# on its own PR branch fix/1956-getopt-gaps, not here; only the",
+        "# -T orderings that already agree (bare -T/--test and -T after a shell",
+        "# argument) are in this table.",
+        "#",
+        "# getopt returns 0 normally; 1 only when the parsed parameters",
+        "# themselves carry an invalid option; 2 for usage errors; 4 for -T.",
+    ],
 }
 
 
@@ -6303,6 +6326,69 @@ mv_rows = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# getopt (#1488 gate-unclaimed lane)
+#
+# util-linux 2.39.3. Deterministic stdout, so every row below is strict except
+# none: the diagnostics print to stderr and gate rc with empty stdout, and the
+# normalisation rows compare stdout bytes. The -T argv-ordering divergences
+# (#1956) are deliberately out: only the -T spellings that already agree are
+# here. @EMPTY@ encodes an empty optstring (the "no short options" idiom).
+def _g(cid, args, env=""):
+    return (cid, "strict", "", env, "", list(args))
+
+
+getopt_rows = [
+    # ---- calling conventions: compatible and enhanced ----
+    _g("go01-compat", ["ab:c", "-a", "-b", "val", "file"]),
+    _g("go02-enhanced-o", ["-o", "ab:c", "--", "-a", "-b", "val", "file"]),
+    _g("go03-longopts", ["-l", "foo,bar:", "-o", "ab", "-a", "--foo", "--bar=x", "y"]),
+    _g("go04-compat-empty", ["@EMPTY@"]),
+    _g("go05-options-eq", ["--options=ab:c", "--", "-a", "-b", "val"]),
+    # ---- option surface ----
+    _g("go06-name", ["-n", "prog", "-o", "a", "--", "-a"]),
+    _g("go07-name-bad-opt", ["-n", "prog", "-o", "a", "--bogus"]),
+    _g("go08-quiet", ["-q", "-o", "a", "--bogus"]),
+    _g("go09-quiet-output", ["-Q", "-o", "a", "-a"]),
+    _g("go10-unquoted", ["-u", "-o", "a", "--", "a b"]),
+    _g("go11-unquoted-quote", ["-u", "-o", "a", "--", "a'b"]),
+    _g("go12-alternative", ["--a", "-o", "a", "--", "--foo"]),
+    _g("go13-alternative-ok", ["-a", "-o", "a", "--", "-foo"]),
+    # ---- --shell quoting ----
+    _g("go14-shell-bash", ["-s", "bash", "-o", "a", "--", "x y"]),
+    _g("go15-shell-sh", ["-s", "sh", "-o", "a", "--", "x y"]),
+    _g("go16-shell-tcsh", ["-s", "tcsh", "-o", "a", "--", "x y"]),
+    _g("go17-shell-quote-bash", ["-o", "a", "--", "a'b"]),
+    _g("go18-shell-quote-tcsh", ["-s", "tcsh", "-o", "a", "--", "a'b"]),
+    _g("go19-shell-bad", ["-s", "nonsense", "-o", "a", "--", "x"]),
+    # ---- diagnostics (stderr; rc moves, stdout empty) ----
+    _g("go20-missing-optstring", []),
+    _g("go21-o-no-arg", ["-o"]),
+    _g("go22-longopts-no-arg", ["--longoptions"]),
+    _g("go23-help-eq-arg", ["--help=x"]),
+    _g("go24-bogus-long", ["--bogus"]),
+    _g("go25-bogus-short", ["-Z"]),
+    # ---- parsed parameters themselves carry an invalid option (rc 1) ----
+    _g("go26-invalid-in-params", ["-o", "a", "--", "-z"]),
+    _g("go27-optional-arg", ["-o", "a:b", "--", "-b"]),
+    # ---- -T and the delimiters ----
+    _g("go28-test", ["-T"]),
+    _g("go29-test-long", ["--test"]),
+    _g("go30-test-after-shell", ["-s", "bash", "-T"]),
+    _g("go31-help-then-test", ["--help", "-T"]),
+    _g("go32-empty-optstring", ["-o", "@EMPTY@", "--", "x"]),
+    _g("go33-dashdash-in-params", ["-o", "a", "--", "-a", "--", "x", "y"]),
+    # ---- help / version (byte-stable) ----
+    _g("go34-help", ["--help"]),
+    _g("go35-help-short", ["-h"]),
+    _g("go36-help-abbrev", ["--hel"]),
+    _g("go37-version", ["--version"]),
+    _g("go38-version-short", ["-V"]),
+    _g("go39-version-abbrev", ["--vers"]),
+]
+
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6363,6 +6449,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # gate-unclaimed lanes (#1488): getopt is a shell-quoting helper
+        ("getopt", getopt_rows),
     ]
 
 

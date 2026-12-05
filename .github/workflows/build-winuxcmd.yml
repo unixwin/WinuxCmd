@@ -562,7 +562,7 @@ jobs:
         include:
           - runner: windows-2025
             shard: shell-builtins
-            commands: "true false test bracket echo printenv pwd"
+            commands: "true false test bracket echo printenv pwd getopt"
           - runner: windows-2025
             shard: fs-dirs
             commands: "mkdir rmdir touch truncate mktemp ln unlink readlink realpath"
