@@ -1895,6 +1895,57 @@ users_rows = [
     ("us19-bogus-then-operand", "exit", "", "", "", ["--bogus", "x"]),
     ("us20-upper-operand", "exit", "", "", "", ["UTMP"]),
 ]
+
+# `uptime` (procps-ng 4.0.4, NOT coreutils). Oracle: WSL Ubuntu 24.04's
+# /usr/bin/uptime, probed 2026-12-05 with `/usr/bin/env uptime` (the distro's
+# /root/.atuin/bin/env shadow swallows a child's stdout, see the workaround
+# note in the PR report).
+#
+# What is gateable and what is not:
+#   * the default line, -p and -s all carry the machine's clock/boot time, so
+#     their bytes differ between the Windows sides and the oracle by
+#     construction -> `win` (both Windows sides must agree on rc; the text is
+#     recorded, never compared).
+#   * the pretty-format BOUNDARIES are oracle-owned and deterministic, but the
+#     running uptime cannot be forced to a value through the harness (the
+#     gate's env column is a plain K=V export; there is no fake-clock
+#     channel in uptime.rs today), so they are pinned in the unit test
+#     `uptime::tests::format_pretty_boundaries` against the literal procps
+#     output instead of an unrunnable TSV row. Do not add a "strict" row here
+#     that would really compare two live clocks.
+#   * the help/version/diagnostic bodies are byte-stable. They are gated
+#     strictly, which is what makes this table non-vacuous: at the time of
+#     writing, up05/up06/up15/up16 still differ from the port because of the
+#     open reviewer items R3 (-V prints the coreutils block instead of
+#     `uptime from procps-ng 4.0.4`) and R6 (usage body indentation/blank
+#     line), so these four rows are the honest red the gate should show;
+#     up04/up12/up13/up14/up18 gate the diagnostic SHAPE via exit status
+#     (stdout is empty both sides; stderr is not compared by the gate, see
+#     gate/stderr-check.sh for the byte-level stderr pass).
+uptime_rows = [
+    ("up01-default", "win", "", "", "", []),
+    ("up02-pretty", "win", "", "", "", ["-p"]),
+    ("up03-since", "win", "", "", "", ["-s"]),
+    ("up04-extra-operand", "exit", "", "", "", ["extra"]),
+    ("up05-help", "strict", "", "", "", ["--help"]),
+    ("up06-version", "strict", "", "", "", ["-V"]),
+    ("up07-pretty-then-since", "win", "", "", "", ["-p", "-s"]),
+    ("up08-since-then-pretty", "win", "", "", "", ["-s", "-p"]),
+    ("up09-clumped-ps", "win", "", "", "", ["-ps"]),
+    ("up10-since-then-version", "win", "", "", "", ["-sV"]),
+    ("up11-prefix-longs", "win", "", "", "", ["--pre", "--si"]),
+    ("up12-bogus-short", "exit", "", "", "", ["-Z"]),
+    ("up13-bogus-long", "exit", "", "", "", ["--bogus"]),
+    ("up14-noarg-pretty", "exit", "", "", "", ["--pretty=1"]),
+    ("up15-help-prefix", "strict", "", "", "", ["--he"]),
+    ("up16-version-long", "strict", "", "", "", ["--version"]),
+    ("up17-double-dash-only", "win", "", "", "", ["--"]),
+    ("up18-operand-after-dd", "exit", "", "", "", ["--", "extra"]),
+    ("up19-version-prefix", "strict", "", "", "", ["--ver"]),
+    ("up20-help-alias-h", "strict", "", "", "", ["-h"]),
+    ("up21-dash-only-operand", "exit", "", "", "", ["-"]),
+    ("up22-help-after-operand", "exit", "", "", "", ["extra", "--help"]),
+]
 TM_CHILD3_SETUP = "printf '#!/bin/sh\\nexit 3\\n' > cmd; chmod +x cmd; export PATH=\"$PWD:$PATH\""
 TM_SHEBANG_SETUP = "printf '#!/bin/sh\\nexit 3\\n' > hi.sh; chmod +x hi.sh"
 TM_SHEBANG_ECHO_SETUP = "printf '#!/bin/sh\\necho hi\\n' > hi.sh; chmod +x hi.sh"
@@ -6348,6 +6399,10 @@ def collect():
         ("chcon", chcon_rows), ("runcon", runcon_rows), ("cksum", cksum_rows),
         ("chgrp", chgrp_rows), ("du", du_rows), ("date", date_rows),
         ("pinky", pinky_rows),
+        # procps lane (#1488): uptime, the first non-coreutils tool in the
+        # gate. Same shard as the system-id family (uname/hostname/whoami/
+        # nproc/arch/hostid/tty) it was written beside.
+        ("uptime", uptime_rows),
         # sed lane (#1488)
         ("sed", sed_rows),
         ("find", find_rows),
