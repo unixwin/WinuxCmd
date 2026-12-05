@@ -53,7 +53,7 @@ use std::path::PathBuf;
 
 use crate::argopt::{self, OptSpec};
 use crate::fs_win;
-use winux_core::{q, tr, usage_error, CmdResult, Ctx, Io};
+use winux_core::{quoteaf, tr, usage_error, CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
     OptSpec {
@@ -679,7 +679,7 @@ fn emit_pending(io: &mut Io, ctx: &Ctx, args: &[OsString], p: &Pending) {
                     ctx,
                     "command.rm.error.bad_preserve_root_arg",
                     "unrecognized --preserve-root argument: {arg}",
-                    arg = q(arg)
+                    arg = quoteaf(arg)
                 )
             );
         }
@@ -767,7 +767,7 @@ fn hyphen_hint(ctx: &Ctx, args: &[OsString]) -> Option<(String, String)> {
         let s = a.to_string_lossy().into_owned();
         if s.len() > 1 && s.starts_with('-') && s != "--" {
             if fs_win::file_meta(ctx, &s, true).is_ok() {
-                return Some((s.clone(), q(&s)));
+                return Some((s.clone(), quoteaf(&s)));
             }
         }
     }
@@ -807,7 +807,7 @@ fn cannot_remove(io: &mut Io, ctx: &Ctx, name: &str, reason: &str) {
             ctx,
             "command.rm.error.cannot_remove",
             "cannot remove {operand}: {reason}",
-            operand = q(name),
+            operand = quoteaf(name),
             reason = reason
         )
     );
@@ -871,7 +871,7 @@ fn noun_for(meta: &fs_win::FileMeta, is_link: bool, is_fifo: bool, ctx: &Ctx) ->
 
 /// Emit `rm: <prompt>` and read the answer.
 fn ask(io: &mut Io, ctx: &Ctx, key: &'static str, fallback: &'static str, operand: &str) -> bool {
-    let qo = q(operand);
+    let qo = quoteaf(operand);
     let text = trd(ctx, key, fallback, &[("operand", &qo)]);
     let _ = write!(io.stderr, "rm: {text}");
     let _ = io.stderr.flush();
@@ -889,7 +889,7 @@ fn ask_typed(io: &mut Io, ctx: &Ctx, wp: bool, noun: &str, operand: &str) -> boo
     } else {
         ("command.rm.prompt.remove", "remove {kind} {operand}? ")
     };
-    let qo = q(operand);
+    let qo = quoteaf(operand);
     let text = trd(ctx, key, fallback, &[("kind", noun), ("operand", &qo)]);
     let _ = write!(io.stderr, "rm: {text}");
     let _ = io.stderr.flush();
@@ -1079,7 +1079,7 @@ fn refuse_root(io: &mut Io, ctx: &Ctx, name: &str, kind: RootKind) {
                 ctx,
                 "command.rm.error.dangerous_root_same",
                 "it is dangerous to operate recursively on {operand} (same as '/')",
-                operand = q(name)
+                operand = quoteaf(name)
             )
         );
     }
@@ -1254,7 +1254,7 @@ fn remove_dir_operand(
                 ctx,
                 "command.rm.error.refusing_dot",
                 "refusing to remove '.' or '..' directory: skipping {operand}",
-                operand = q(name)
+                operand = quoteaf(name)
             )
         );
         return Outcome::Error;
@@ -1278,8 +1278,8 @@ fn remove_dir_operand(
                         ctx,
                         "command.rm.error.failed_stat_parent",
                         "failed to stat {parent}: skipping {operand}",
-                        parent = q(&parent_probe),
-                        operand = q(stripped)
+                        parent = quoteaf(&parent_probe),
+                        operand = quoteaf(stripped)
                     )
                 );
                 return Outcome::Error;
@@ -1292,7 +1292,7 @@ fn remove_dir_operand(
                         ctx,
                         "command.rm.error.skipping_device",
                         "skipping {operand}, since it's on a different device",
-                        operand = q(name)
+                        operand = quoteaf(name)
                     )
                 );
                 let _ = writeln!(
@@ -1448,7 +1448,7 @@ fn excise_leaf(
                         ctx,
                         "command.rm.verbose.removed",
                         "removed {operand}",
-                        operand = q(name)
+                        operand = quoteaf(name)
                     )
                 );
             }
@@ -1494,7 +1494,7 @@ fn excise_dir(
                         ctx,
                         "command.rm.verbose.removed_dir",
                         "removed directory {operand}",
-                        operand = q(name)
+                        operand = quoteaf(name)
                     )
                 );
             }
@@ -1570,7 +1570,7 @@ fn remove_tree(
                     ctx,
                     "command.rm.error.skipping_device",
                     "skipping {operand}, since it's on a different device",
-                    operand = q(&disp)
+                    operand = quoteaf(&disp)
                 )
             );
             aggregate.merge(Outcome::Error);
