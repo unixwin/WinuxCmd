@@ -571,7 +571,7 @@ jobs:
           # the bare Ubuntu-24.04 image does not ship it.
           - runner: windows-2025
             shard: fs-dirs
-            commands: "mkdir rmdir touch truncate mktemp ln unlink readlink realpath tree"
+            commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath tree"
           - runner: windows-2025
             shard: fs-meta
             commands: "stat df du pathchk basename dirname"
