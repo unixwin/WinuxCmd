@@ -26,6 +26,7 @@ pub use quote::{quoteaf, quotef};
 
 pub mod host;
 pub mod i18n;
+pub mod locale;
 pub mod path;
 pub mod quote;
 pub mod stream;
