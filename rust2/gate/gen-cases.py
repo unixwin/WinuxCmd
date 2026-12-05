@@ -94,6 +94,32 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    # xxd is not a coreutils program: its oracle is vim-common's xxd
+    # (Ubuntu 24.04: "xxd 2023-10-25 by Juergen Weigert et al."), which the
+    # WSL distro installs as a Recommends of vim-common, not a dependency -
+    # the shard's preflight therefore probes the program by name like every
+    # other GNU leg. Every `strict` row below was probed three ways on
+    # 2026-12-06 (rust2 driver vs /usr/bin/xxd, argv through Python so no
+    # MSYS layer rewrites an operand) and the bytes matched; the rows that
+    # did NOT match are kept as `note` with the reason, never flipped to
+    # strict. The 1.x C++ body was probed on the same rows: where it differs
+    # from GNU too, the row is a pre-existing gap rather than a port
+    # regression, and the note says so.
+    "xxd": [
+        "# xxd gate cases (rust2 port #1888, generated table)",
+        "# Oracle: vim-common xxd 2023-10-25 (Ubuntu 24.04). NOT coreutils:",
+        "# `xxd -h`/`--help` exit 1 with the usage block on stderr, and a",
+        "# missing operand exits 2 - both differ from the 1.x product body.",
+        "# strict = probed byte-identical (dump/plain/include/reverse cores).",
+        "# note  = documented divergence, tracked in #1950 and never gates:",
+        "#         -b/-e/-d/-v absent from the rust2 body, -g0/-g1 and -c0/-c7",
+        "#         spacing differ, -s does not move the displayed address,",
+        "#         -o takes decimal only, -u upper-cases the include 0x prefix,",
+        "#         -r re-parses the ASCII gutter, and the missing-operand",
+        "#         diagnostic is \"cannot open NAME\" with status 1 (GNU:",
+        "#         \"NAME: No such file or directory\", status 2).",
+        "# win   = --help/--version keep the branded dispatcher answer.",
+    ],
 }
 
 
@@ -6386,6 +6412,127 @@ mv_rows = [
 ]
 
 
+# xxd (#1888 port, gate table #1950).
+#
+# Probed 2026-12-06 against vim-common's xxd 2023-10-25 in WSL Ubuntu 24.04
+# with argv handed to both sides by Python subprocess (the
+# PROBE-METHODOLOGY channel that never lets an MSYS layer rewrite an
+# operand). Every `strict` row below compared stdout bytes AND the exit
+# status; the `note` rows are the #1950 divergences that this table exists
+# to keep visible without gating on them.
+xxd_rows = [
+    # ---- default dump: grouping, ASCII gutter, 8-digit lowercase offset ---
+    ("xx01-default-stdin", "strict", "", "", "hello world 0123456789abcdef", []),
+    ("xx02-default-file", "strict", "printf 'hello world 0123456789abcdef' > f",
+     "", "", ["f"]),
+    ("xx03-empty-input", "strict", "", "", "", []),
+    ("xx04-dash-operand", "strict", "", "", "abc", ["-"]),
+    ("xx05-high-bytes", "strict", "printf '\\000\\037\\040\\176\\177\\200\\377A' > f",
+     "", "", ["f"]),
+    # ---- -c columns -------------------------------------------------------
+    ("xx06-c8", "strict", "", "", "hello world 0123456789abcdef", ["-c", "8"]),
+    ("xx07-c32", "strict", "", "", "hello world 0123456789abcdef", ["-c", "32"]),
+    ("xx08-c2", "strict", "", "", "abcd", ["-c", "2"]),
+    # ---- -g grouping (2/4/8/16 all match; 0 and 1 do not - see note) ------
+    ("xx09-g4", "strict", "", "", "hello world 0123456789abcdef", ["-g", "4"]),
+    ("xx10-g8", "strict", "", "", "hello world 0123456789abcdef", ["-g", "8"]),
+    ("xx11-g16", "strict", "", "", "hello world 0123456789abcdef",
+     ["-g", "16"]),
+    ("xx12-g4-c8", "strict", "", "", "hello world 0123456789abcdef",
+     ["-g", "4", "-c", "8"]),
+    # ---- -u upper-cases the DATA column only (address stays lower) --------
+    ("xx13-upper", "strict", "", "", "hello world 0123456789abcdef",
+     ["-u", "-c", "8"]),
+    ("xx14-upper-default", "strict", "", "", "hello world 0123456789abcdef",
+     ["-u"]),
+    # ---- -p plain (30-byte default wrap, #1205) ---------------------------
+    ("xx15-plain", "strict", "", "", "hello world 0123456789abcdef", ["-p"]),
+    ("xx16-plain-c8", "strict", "", "", "hello world 0123456789abcdef",
+     ["-p", "-c", "8"]),
+    ("xx17-plain-upper", "strict", "", "", "hello world 0123456789abcdef",
+     ["-p", "-u"]),
+    ("xx18-plain-empty", "strict", "", "", "", ["-p"]),
+    ("xx19-plain-256", "strict", "printf '\\000\\001\\002\\003\\004\\005\\006\\007"
+     "\\010\\011\\012\\013\\014\\015\\016\\017' > f", "", "", ["-p", "f"]),
+    # ---- -l length --------------------------------------------------------
+    ("xx20-len4", "strict", "", "", "hello world 0123456789abcdef",
+     ["-l", "4"]),
+    ("xx21-len0", "strict", "", "", "hello", ["-l", "0"]),
+    ("xx22-len-past-end", "strict", "", "", "abc", ["-l", "999"]),
+    # ---- -o display offset (decimal matches; hex is a pre-existing gap) --
+    ("xx23-offset255", "strict", "", "", "hello world", ["-o", "255", "-l", "4"]),
+    # Probe 2026-12-06: `-o 0x10` -> GNU shows 00000010, this body shows
+    # 00000000 (strtol base 10 only). Pre-existing: the 1.x C++ body went
+    # further and rejected the value outright ("invalid argument '0x10'"), so
+    # the port is not a regression, only still short of xxd. #1950 scope.
+    ("xx24-offset-hex", "note", "", "", "hello world", ["-o", "0x10", "-l", "4"]),
+    # ---- -i C include output ---------------------------------------------
+    ("xx25-include-file", "strict", "printf 'hi' > f", "", "", ["-i", "f"]),
+    ("xx26-include-stdin", "strict", "", "", "hi", ["-i"]),
+    ("xx27-include-name", "strict", "", "", "hi", ["-i", "-n", "myname"]),
+    ("xx28-include-multiline", "strict",
+     "printf 'abcdefghijklmnopqrstuvwx' > f", "", "", ["-i", "f"]),
+    ("xx29-include-empty", "strict", "", "", "", ["-i"]),
+    ("xx30-include-c8", "strict", "printf 'abcdefghijklmnopqrstuvwx' > f", "",
+     "", ["-i", "-c", "8", "f"]),
+    # ---- -r reverse: plain decode, normal decode, and the round trip ------
+    ("xx31-rev-plain", "strict", "", "", "68656c6c6f", ["-r", "-p"]),
+    ("xx32-rev-normal", "strict", "", "", "00000000: 4142 43", ["-r"]),
+    # The round trip feeds a dump back through -r. It is only strict when the
+    # ASCII gutter cannot be mistaken for hex: this body (and the 1.x C++
+    # body identically) re-parses gutter tokens as bytes, so `xxd f | xxd -r`
+    # is wrong whenever the text column is all hex digits (probed 2026-12-06,
+    # xx35 below). These fixtures keep the gutter non-hex so the row pins the
+    # decode itself rather than that known gap.
+    ("xx33-rev-roundtrip", "strict",
+     "printf '\\000\\001\\002\\037\\040\\176\\177\\310\\377ABC' > b.bin; "
+     "xxd b.bin > h.txt", "", "",
+     ["-r", "h.txt"]),
+    ("xx34-rev-outfile", "strict",
+     "printf 'hello' > f; xxd f > h.txt", "", "",
+     ["-r", "h.txt", "o.bin"]),
+    # Probe 2026-12-06: a gutter of all hex digits round-trips into junk
+    # bytes (GNU ends the data column where xxd's own text gutter begins).
+    # Byte-identical in the 1.x C++ body, so this is a pre-existing decode
+    # gap rather than something the port introduced. #1950 scope.
+    ("xx35-rev-hex-gutter", "note",
+     "printf 'hello world 0123456789abcdef' > f; xxd f > h.txt", "", "",
+     ["-r", "h.txt"]),
+    # ---- -r -s: the address gap is zero-filled (probed: GNU emits four
+    # NULs then AB). The rust2 body drops the gap, so this is a note row.
+    ("xx36-rev-seek-gap", "note", "", "", "00000000: 4142", ["-r", "-s", "4"]),
+    # ---- documented #1950 divergences (never gate) ------------------------
+    ("xx37-bits-missing", "note", "", "", "hello", ["-b", "-c", "4"]),
+    ("xx38-le-missing", "note", "", "", "hello world 0123456789abcdef",
+     ["-e", "-c", "8"]),
+    ("xx39-decimal-missing", "note", "", "", "hello", ["-d"]),
+    ("xx40-version-flag-missing", "note", "", "", "", ["-v"]),
+    ("xx41-cols-zero", "note", "", "", "hello", ["-c", "0"]),
+    ("xx42-group-zero", "note", "", "", "hello world", ["-g0"]),
+    ("xx43-group-one", "note", "", "", "hello", ["-g", "1", "-c", "8"]),
+    ("xx44-c7-spacing", "note", "", "", "hello world 0123456789abcdef",
+     ["-c", "7"]),
+    ("xx45-include-upper-prefix", "note", "printf 'hi' > f", "", "",
+     ["-i", "-u", "f"]),
+    # ---- -s seek forms: the address base is the #1950 `-s` gap ------------
+    ("xx46-seek-abs", "note", "", "", "hello world 0123456789abcdef", ["-s", "5"]),
+    ("xx47-seek-plus", "note", "", "", "hello world",
+     ["-s", "+5", "-l", "4"]),
+    ("xx48-seek-from-end", "note", "", "", "hello world", ["-s", "-5"]),
+    ("xx49-seek-hex", "note", "", "", "hello world 0123456789abcdef",
+     ["-s", "0x10", "-l", "4"]),
+    ("xx50-seek-past-end", "strict", "", "", "hello", ["-s", "999"]),
+    # ---- diagnostics: the product says "cannot open" and exits 1, GNU says
+    # "NAME: No such file or directory" and exits 2. Kept as note because the
+    # wording AND the status differ - an exit-mode row would gate on a status
+    # the port cannot pass without changing the diagnostic.
+    ("xx51-missing-file", "note", "", "", "", ["nosuch"]),
+    # ---- branded dispatcher surface (the sole --help/--version stay C++) --
+    ("xx52-help", "win", "", "", "", ["--help"]),
+    ("xx53-version", "win", "", "", "", ["--version"]),
+]
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6447,6 +6594,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # xxd (#1888 port): vim-common xxd oracle, text-lines shard
+        ("xxd", xxd_rows),
     ]
 
 
