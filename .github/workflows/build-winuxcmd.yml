@@ -717,15 +717,26 @@ jobs:
         if: matrix.shard == 'fs-meta'
         shell: pwsh
         run: |
-          # Bounded on purpose: the job carries a 15-minute ceiling that already
-          # holds the WSL install and the gate, and run 47525666113 was
-          # cancelled inside this step when apt stalled on the network. Skip
-          # when locate is already there, try the cached lists first, and only
-          # then refresh them - each attempt under its own `timeout` so a slow
-          # mirror fails this step instead of consuming the shard's budget.
+          # The fs-meta shard scores `locate` and Ubuntu 24.04 ships none, so
+          # the preflight would exit 3 (#1937, run 47516631333). plocate is the
+          # implementation TABLE_NOTES["locate"] documents as the other face.
+          #
+          # Two runs taught the shape of this step:
+          #   47525666113 - an unbounded apt-get update ate the 15-minute job
+          #                 budget and the shard was cancelled;
+          #   47530552957 - the install itself succeeded, then plocate's
+          #                 postinst started "Initializing plocate database",
+          #                 scanned the whole filesystem through 9p (/mnt/c) and
+          #                 was killed at the 120s bound (exit 124).
+          # The gate only needs the binary: every locate row is a getopt
+          # diagnostic that exits before a database is opened. So skip the
+          # short-circuit, seed /etc/updatedb.conf first - dpkg keeps an
+          # existing conffile, and plocate's updatedb honours PRUNEPATHS - so
+          # the postinst database build skips the 9p Windows mounts - and keep
+          # each apt call under its own timeout.
           wsl -d Ubuntu-24.04 -- sh -c 'command -v locate >/dev/null 2>&1'
           if ($LASTEXITCODE -eq 0) { Write-Host 'locate is already present'; exit 0 }
-          wsl -d Ubuntu-24.04 -u root -- sh -c 'set -e; DEBIAN_FRONTEND=noninteractive timeout 120 apt-get install -y -qq plocate || { timeout 90 apt-get update -qq -o Acquire::Retries=2 -o Acquire::http::Timeout=15; DEBIAN_FRONTEND=noninteractive timeout 120 apt-get install -y -qq plocate; }'
+          wsl -d Ubuntu-24.04 -u root -- sh -c 'set -e; printf "PRUNE_BIND_MOUNTS=\"yes\"\nPRUNEFS=\"9p cifs nfs smbfs\"\nPRUNEPATHS=\"/mnt /media /proc /sys /dev /run /tmp\"\n" > /etc/updatedb.conf; DEBIAN_FRONTEND=noninteractive timeout 180 apt-get update -qq -o Acquire::Retries=2 -o Acquire::http::Timeout=15; DEBIAN_FRONTEND=noninteractive timeout 180 apt-get install -y -qq plocate'
           if ($LASTEXITCODE -ne 0) { throw "plocate install failed ($LASTEXITCODE); the fs-meta shard scores locate as its oracle" }
           wsl -d Ubuntu-24.04 -- sh -c 'locate --version | head -1'
           if ($LASTEXITCODE -ne 0) { throw 'locate is not runnable after installing plocate' }
