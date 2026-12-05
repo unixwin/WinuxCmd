@@ -45,7 +45,19 @@ const OPTS: &[OptSpec] = &[
         long: "pids",
         takes_value: false,
     },
+    // GNU w's -V is version; its long table has no "version" entry, so the
+    // shared virtual option still owns --version. Declared short-only so
+    // --vers keeps abbreviating instead of colliding.
+    OptSpec {
+        short: Some('V'),
+        long: "",
+        takes_value: false,
+    },
 ];
+
+/// procps-ng release the port's output is pinned to (measured: `w --version`
+/// on the oracle prints exactly `w from procps-ng 4.0.4`).
+const PROCPS_VERSION: &str = "4.0.4";
 
 // `w --help` verbatim from `w --help` under WSL procps-ng 4.0.4
 // (Ubuntu 24.04, 2026-12-05), leading blank line included. `-h` is
@@ -470,8 +482,13 @@ pub fn w_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if which == argopt::HELP {
             write!(io.stdout, "{W_HELP}")?;
         } else {
-            writeln!(io.stdout, "w (WinuxCmd) 0.1.0")?;
+            writeln!(io.stdout, "w from procps-ng {PROCPS_VERSION}")?;
         }
+        return Ok(0);
+    }
+    // -V is version (the help table lists it next to --version).
+    if p.has("V") {
+        writeln!(io.stdout, "w from procps-ng {PROCPS_VERSION}")?;
         return Ok(0);
     }
 
