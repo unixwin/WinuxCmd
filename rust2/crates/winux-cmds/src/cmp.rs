@@ -980,6 +980,41 @@ mod tests {
             ),
             "diffutils footer, got tail {out:?}"
         );
+
+        // [#2030] `cmp --vers` is an unambiguous prefix of `--version` in
+        // diffutils 3.10 (it prints the version, rc 0), while `cmp --ver`
+        // stays genuinely ambiguous between --verbose and --version. Before
+        // the argopt dedup, cmp's registered `long="version"` spec doubled the
+        // virtual candidate: `--vers` wrongly said "ambiguous" (rc 2) and
+        // `--ver` listed '--version' twice (probed 2026-12-06).
+        let (r, out, err) = run_in(&sc, &["--vers", "a", "b"], "");
+        assert_eq!(r, 0);
+        assert!(err.is_empty(), "--vers must not be ambiguous: {err:?}");
+        assert_eq!(out, out_long);
+
+        let (r, _, err) = run_in(&sc, &["--ver", "a", "b"], "");
+        assert_eq!(r, 2);
+        assert_eq!(
+            err,
+            "cmp: option '--ver' is ambiguous; possibilities: '--verbose' '--version'\n\
+             cmp: Try 'cmp --help' for more information.\n"
+        );
+
+        // The empty long name (`--=v`) lists every long ONCE — no duplicate
+        // `--version`, and no internal `--winux-h-reject` marker leak.
+        let (r, _, err) = run_in(&sc, &["--=v", "a", "b"], "");
+        assert_eq!(r, 2);
+        assert!(
+            err.contains("possibilities: '--print-bytes'")
+                && err.contains("'--silent' '--help' '--version'\n"),
+            "unexpected list: {err:?}"
+        );
+        assert!(!err.contains("--winux-h-reject"), "marker leaked: {err:?}");
+        let n_version = err.matches("'--version'").count();
+        assert_eq!(
+            n_version, 1,
+            "'--version' listed {n_version} times: {err:?}"
+        );
     }
 
     fn run_in_env(sc: &ScratchCtx, envs: &[(&str, &str)], args: &[&str]) -> (u32, String) {

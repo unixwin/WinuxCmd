@@ -112,6 +112,21 @@ pub const H_REJECT_SPEC: OptSpec = OptSpec {
     takes_value: false,
 };
 
+/// True for an `OptSpec.long` name that may appear in a user-facing
+/// ambiguity list. It excludes
+///
+/// * the empty name (no long spelling);
+/// * the internal [`H_REJECT_MARKER`] — an implementation detail of the
+///   bare-`-h` rejection that must never leak into a diagnostic;
+/// * `help` and `version`, which GNU registers once (the virtual getopt
+///   entries). A command that ALSO declares `long = "help"/"version"` gets
+///   that name appended as the virtual candidate by the callers, so listing
+///   the spec too would duplicate it and invent an ambiguity
+///   (`rev --ver`/`users --ver` returned rc 1 instead of the version).
+fn is_user_facing_long(name: &str) -> bool {
+    !name.is_empty() && name != H_REJECT_MARKER && name != HELP && name != VERSION
+}
+
 /// GNU diagnostic for the marker: `<prog>: invalid option -- 'h'` plus the
 /// try-help line, with the command's usage status.
 pub fn rejected_short_h(
@@ -284,9 +299,11 @@ fn match_long<'a>(opts: &'a [OptSpec], name: &str) -> LongMatch<'a> {
     // Unambiguous abbreviation. Candidates keep registration order so the
     // ambiguity message lists them the way glibc does; help/version join
     // last, as coreutils places them last in its longopts tables.
+    // `is_user_facing_long` keeps a duplicate registered `help`/`version`
+    // spec (and the internal `-h` marker) out of the list.
     let mut candidates: Vec<&str> = opts
         .iter()
-        .filter(|o| !o.long.is_empty() && o.long.starts_with(name))
+        .filter(|o| is_user_facing_long(o.long) && o.long.starts_with(name))
         .map(|o| o.long)
         .collect();
     if HELP.starts_with(name) {
@@ -431,10 +448,13 @@ pub fn parse_ex(
                         // empty long name, and the empty prefix matches every
                         // registered long — getopt_long reports the whole
                         // token as ambiguous over the full table, not
-                        // "unrecognized".
+                        // "unrecognized". `is_user_facing_long` keeps the
+                        // internal `-h` marker and any duplicate
+                        // `help`/`version` spec out; the virtual entries are
+                        // appended once below.
                         let mut candidates: Vec<String> = opts
                             .iter()
-                            .filter(|o| !o.long.is_empty())
+                            .filter(|o| is_user_facing_long(o.long))
                             .map(|o| format!("'--{}'", o.long))
                             .collect();
                         candidates.push(format!("'--{HELP}'"));
@@ -442,13 +462,13 @@ pub fn parse_ex(
                         ambiguous_option(ctx, &format!("--{rest}"), &candidates.join(" "))
                     } else if opts
                         .iter()
-                        .any(|o| !o.long.is_empty() && o.long.starts_with(&name))
+                        .any(|o| is_user_facing_long(o.long) && o.long.starts_with(&name))
                         || HELP.starts_with(&name)
                         || VERSION.starts_with(&name)
                     {
                         let mut candidates: Vec<String> = opts
                             .iter()
-                            .filter(|o| !o.long.is_empty() && o.long.starts_with(&name))
+                            .filter(|o| is_user_facing_long(o.long) && o.long.starts_with(&name))
                             .map(|o| format!("'--{}'", o.long))
                             .collect();
                         if HELP.starts_with(&name) {
@@ -616,7 +636,7 @@ pub fn parse_ex(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, OptSpec};
+    use super::{parse, OptSpec, H_REJECT_SPEC};
     use winux_core::test_support::MemIo;
 
     fn opts() -> Vec<OptSpec> {
@@ -773,6 +793,66 @@ mod tests {
         assert!(
             e.contains("possibilities: '--zero' '--suffix' '--help' '--version'"),
             "{e}"
+        );
+    }
+
+    #[test]
+    fn registered_help_version_specs_do_not_duplicate_the_virtual_ones() {
+        // #2030: a command that declares `long = "version"` (rev/users/cmp)
+        // must not make the virtual `--version` a second candidate, and the
+        // internal `-h` marker must never surface. GNU registers each of
+        // help/version exactly once, so `--ver`/`--vers` resolve to the single
+        // virtual entry (rev/users probed 2026-12-06: version, rc 0), and only
+        // `--ver` (a genuine verbose/version prefix) stays ambiguous, spelled
+        // once each.
+        let table = vec![
+            OptSpec {
+                short: Some('v'),
+                long: "verbose",
+                takes_value: false,
+            },
+            OptSpec {
+                short: Some('v'),
+                long: "version", // duplicate of the virtual entry
+                takes_value: false,
+            },
+            H_REJECT_SPEC, // internal marker
+        ];
+        let run = |arg: &str| {
+            let owned: Vec<std::ffi::OsString> = vec![arg.into()];
+            let mut io = MemIo::new("");
+            let sc = winux_core::test_support::ScratchCtx::new("argopt-dedup");
+            let r = parse("prog", &owned, &table, &mut io.split(), &sc.ctx(), 1);
+            (r, io.err())
+        };
+
+        // --vers resolves to the single --version (no false ambiguity).
+        let (r, err) = run("--vers");
+        let p = r.expect("--vers must resolve, not be ambiguous");
+        assert!(p.has("version"), "--vers should select version");
+        assert!(err.is_empty(), "{err}");
+
+        // --ver is genuinely ambiguous, each name ONCE.
+        let (r, err) = run("--ver");
+        assert_eq!(r.unwrap_err(), 1);
+        assert_eq!(
+            err,
+            "prog: option '--ver' is ambiguous; possibilities: '--verbose' '--version'\n\
+             Try 'prog --help' for more information.\n"
+        );
+
+        // Empty name lists the marker-free set with each help/version once.
+        let (_, err) = run("--=x");
+        assert!(!err.contains("--winux-h-reject"), "marker leaked: {err}");
+        assert_eq!(
+            err.matches("'--version'").count(),
+            1,
+            "'--version' not once: {err}"
+        );
+        assert_eq!(
+            err.matches("'--help'").count(),
+            1,
+            "'--help' not once: {err}"
         );
     }
 
