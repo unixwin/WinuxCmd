@@ -94,6 +94,17 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    "cmp": [
+        "# cmp gate cases (rust2 cmp lane, #2030) — TAB-separated",
+        "# Oracle: WSL diffutils 3.10 (Ubuntu 24.04), probed 2026-12-06.",
+        "# Every row pins the C locale: GNU cmp's plain report says",
+        "# \"differ: byte N\" under a hard locale (C.UTF-8) but \"differ: char N\"",
+        "# under C (cmp.c selects on hard_locale (LC_CTYPE)). The port prints",
+        "# \"char\" unconditionally, so the C-locale shape is the gated contract",
+        "# and the UTF-8 wording is recorded in cmp79.",
+        "# cm110/cm111 are win: the dispatcher's WinuxCmd-branded --help/",
+        "# --version interception (cut/tr/rev precedent), not the GNU text.",
+    ],
 }
 
 
@@ -6303,6 +6314,142 @@ mv_rows = [
 ]
 
 
+# cmp — GNU diffutils 3.10 oracle (WSL Ubuntu 24.04, probed 2026-12-06).
+# Modes are the run-gate.sh set; every row was replayed against the oracle
+# before it was written down. `strict` is used wherever the port's bytes are
+# meant to equal GNU's; the two `note` rows pin behaviour the port gets
+# WRONG against diffutils 3.10 (recorded, not fixed: #2030 is a measurement
+# lane) and `cmp79` pins the locale-dependent plain-report wording.
+CMP_FX = (
+    "printf 'hello\\nworld\\n' > a; printf 'hello\\nworld\\n' > a2; "
+    "printf 'hello\\nworxd\\n' > b; printf 'hello\\n' > c; : > e; "
+    "printf 'abc' > nonl; printf 'abcdef\\n' > six; "
+    "printf 'Xbc\\n' > x1; printf 'Ybc\\n' > x2; "
+    "printf 'helloworld' > sw"
+)
+CMP_G = "printf '0123456789\\n' > g1; printf '9876543210\\n' > g2"
+CMP_P = "printf 'abcdef\\n' > p1; printf 'abcdeX\\n' > p2"
+CMP_S = "printf 'abcdefghij\\n' > s1; printf 'abcdXfghij\\n' > s2"
+CMP_L = "printf 'aaa\\nbbb\\nccc\\n' > l1; printf 'aaa\\nbXb\\ncYc\\n' > l2"
+# 99 leading bytes put the first difference at 1-based byte 100, which is
+# where GNU's -l report switches to a 3-column offset field.
+CMP_W = (
+    "printf 'a%.0s' {1..99} > o1; printf 'X' >> o1; "
+    "printf 'a%.0s' {1..99} > o2; printf 'Y' >> o2"
+)
+CMP_B = "printf 'A\\001Z\\n' > c1; printf 'A\\002Z\\n' > c2; printf '\\200\\n' > h1; printf '\\377\\n' > h2"
+
+cmp_rows = [
+    # ---- equal inputs: rc 0 and no output at all ----
+    ("cm01-identical", "strict", CMP_FX, "LC_ALL=C", "", ["a", "a2"]),
+    ("cm02-same-file", "strict", CMP_FX, "LC_ALL=C", "", ["a", "a"]),
+    ("cm03-empty-equal", "strict", CMP_FX, "LC_ALL=C", "", ["e", "e"]),
+    # ---- plain report: first differing byte, and the line it sits on ----
+    ("cm04-differ-first-byte", "strict", CMP_FX, "LC_ALL=C", "",
+     ["x1", "x2"]),
+    ("cm05-differ-line2", "strict", CMP_FX, "LC_ALL=C", "", ["a", "b"]),
+    ("cm06-differ-line3", "strict", CMP_L, "LC_ALL=C", "", ["l1", "l2"]),
+    # [DIFFERS] GNU's plain report says "differ: byte N" whenever LC_CTYPE is
+    # a hard locale (C.UTF-8, en_US.UTF-8) and "char N" only under C
+    # (cmp.c: hard_locale (LC_CTYPE)). The port prints "char" unconditionally,
+    # so this row RECORDS the UTF-8 wording instead of gating it; every other
+    # plain-report row pins LC_ALL=C, the shape the port matches.
+    ("cm79-utf8-report-wording", "note", CMP_FX, "", "", ["a", "b"]),
+    # ---- -b / -c: first difference plus both octal values and glyphs ----
+    ("cm10-b-first", "strict", CMP_FX, "", "", ["-b", "x1", "x2"]),
+    ("cm11-b-line2", "strict", CMP_FX, "", "", ["-b", "a", "b"]),
+    ("cm12-b-control", "strict", CMP_B, "", "", ["-b", "c1", "c2"]),
+    ("cm13-b-high", "strict", CMP_B, "", "", ["-b", "h1", "h2"]),
+    ("cm14-c-alias", "strict", CMP_FX, "", "", ["-c", "a", "b"]),
+    ("cm15-cb-bundled", "strict", CMP_FX, "", "", ["-cb", "a", "b"]),
+    ("cm16-c-and-b", "strict", CMP_FX, "", "", ["-c", "-b", "a", "b"]),
+    # ---- -l: every differing byte, 1-based offset then octal values ----
+    ("cm20-l-all", "strict", CMP_G, "", "", ["-l", "g1", "g2"]),
+    ("cm21-l-bundled-glyphs", "strict", CMP_G, "", "", ["-lb", "g1", "g2"]),
+    ("cm22-l-multiline", "strict", CMP_L, "", "", ["-l", "l1", "l2"]),
+    ("cm23-l-offset-width3", "strict", CMP_W, "", "", ["-l", "o1", "o2"]),
+    ("cm24-l-equal", "strict", CMP_G, "", "", ["-l", "g1", "g1"]),
+    ("cm25-l-eof", "strict", CMP_FX, "", "", ["-l", "a", "c"]),
+    ("cm26-l-n-limit", "strict", CMP_G, "", "", ["-l", "-n", "5", "g1", "g2"]),
+    # ---- -s: status only, no normal output ----
+    ("cm30-s-differ", "strict", CMP_FX, "", "", ["-s", "a", "b"]),
+    ("cm31-s-equal", "strict", CMP_FX, "", "", ["-s", "a", "a2"]),
+    ("cm32-s-eof", "strict", CMP_FX, "", "", ["-s", "a", "c"]),
+    ("cm33-s-missing-quiet", "strict", CMP_FX, "", "", ["-s", "nosuch", "a"]),
+    # [DIFFERS/stderr] GNU still prints "cmp: .: Is a directory" under -s
+    # (only the open-failure diagnostic is silenced); the port silences both.
+    # stdout and rc are equal, so the row gates; stderr-check reports it.
+    ("cm34-s-directory", "strict", CMP_FX, "", "", ["-s", ".", "a"]),
+    # ---- -n: compare at most LIMIT bytes ----
+    ("cm40-n-prefix-equal", "strict", CMP_P, "", "", ["-n", "5", "p1", "p2"]),
+    ("cm41-n-at-difference", "strict", CMP_P, "LC_ALL=C", "",
+     ["-n", "6", "p1", "p2"]),
+    ("cm42-n-zero", "strict", CMP_P, "", "", ["-n", "0", "p1", "p2"]),
+    ("cm43-n-zero-silent", "strict", CMP_G, "", "", ["-s", "-n", "0", "g1", "g2"]),
+    ("cm44-n-suffix-K", "strict", CMP_FX, "LC_ALL=C", "", ["-n", "1K", "a", "b"]),
+    ("cm45-n-long-eq", "strict", CMP_G, "LC_ALL=C", "",
+     ["--bytes=5", "g1", "g2"]),
+    ("cm46-n-long-space", "strict", CMP_P, "", "", ["--bytes", "5", "p1", "p2"]),
+    # ---- -i / SKIP: skip the head of one or both inputs ----
+    ("cm50-i-both", "strict", CMP_S, "LC_ALL=C", "", ["-i", "2", "s1", "s2"]),
+    ("cm51-i-pair", "strict", CMP_S, "LC_ALL=C", "",
+     ["-i", "2:4", "s1", "s2"]),
+    ("cm52-i-past-both", "strict", CMP_S, "", "", ["-i", "10", "s1", "s2"]),
+    ("cm53-i-past-one", "strict", CMP_S, "", "", ["-i", "0:100", "s1", "s2"]),
+    ("cm54-i-suffix", "strict", CMP_FX, "", "", ["-i", "1K", "a", "b"]),
+    ("cm55-i-long-eq", "strict", CMP_P, "LC_ALL=C", "",
+     ["--ignore-initial=2:3", "p1", "p2"]),
+    ("cm56-i-past-eof", "strict", CMP_FX, "", "", ["-i", "100", "a", "b"]),
+    # ---- SKIP1/SKIP2 positional form ----
+    ("cm60-pos-skip1", "strict", CMP_P, "LC_ALL=C", "", ["p1", "p2", "2"]),
+    ("cm61-pos-both", "strict", CMP_P, "LC_ALL=C", "", ["p1", "p2", "2", "3"]),
+    ("cm62-pos-equal", "strict", CMP_G, "", "", ["g1", "g2", "10", "10"]),
+    ("cm63-pos-past-eof", "strict", CMP_G, "", "", ["g1", "g2", "100"]),
+    # ---- stdin: a missing second operand and the "-" spelling ----
+    ("cm70-one-operand-equal", "strict", CMP_FX, "", "helloworld", ["sw"]),
+    ("cm71-one-operand-differ", "strict", CMP_FX, "LC_ALL=C", "helloworlX",
+     ["sw"]),
+    ("cm72-dash-file-equal", "strict", CMP_FX, "", "helloworld", ["-", "sw"]),
+    ("cm73-dash-file-differ", "strict", CMP_FX, "LC_ALL=C", "Xelloworld",
+     ["-", "sw"]),
+    ("cm74-both-dash", "strict", CMP_FX, "", "", ["-", "-"]),
+    ("cm75-dash-empty-file", "strict", CMP_FX, "", "", ["-", "e"]),
+    # ---- EOF diagnostics (the rc and empty stdout are gated here; the
+    # exact wording is byte-checked by gate/stderr-check.sh cmp) ----
+    ("cm80-eof-empty", "strict", CMP_FX, "", "", ["e", "six"]),
+    ("cm81-eof-newline", "strict", CMP_FX, "", "", ["c", "a"]),
+    ("cm82-eof-in-line", "strict", CMP_FX, "", "", ["nonl", "six"]),
+    # ---- missing / directory / empty operands ----
+    ("cm85-missing-file", "strict", CMP_FX, "", "", ["nosuch", "a"]),
+    ("cm86-missing-first", "strict", CMP_FX, "", "", ["nosuch1", "nosuch2"]),
+    ("cm87-directory-operand", "strict", CMP_FX, "", "", [".", "a"]),
+    ("cm88-empty-operand", "strict", CMP_FX, "", "", ["@EMPTY@", "a"]),
+    # ---- operand grammar and option errors ----
+    ("cm90-no-operand", "strict", CMP_FX, "", "", []),
+    ("cm91-extra-operand", "strict", CMP_FX, "", "", ["a", "b", "1", "2", "3"]),
+    ("cm92-bad-bytes", "strict", CMP_FX, "", "", ["-n", "xyz", "a", "b"]),
+    ("cm93-bad-ignore", "strict", CMP_FX, "", "", ["-i", "xyz", "a", "b"]),
+    ("cm94-bad-skip-positional", "strict", CMP_FX, "", "", ["a", "b", "xyz"]),
+    ("cm95-l-and-s", "strict", CMP_FX, "", "", ["-l", "-s", "a", "b"]),
+    ("cm96-s-and-l", "strict", CMP_FX, "", "", ["-s", "-l", "a", "b"]),
+    ("cm97-dashdash-only", "strict", CMP_FX, "", "", ["--"]),
+    ("cm98-dashdash-two", "strict", CMP_FX, "LC_ALL=C", "", ["--", "a", "b"]),
+    ("cm99-bad-long-option", "strict", CMP_FX, "", "", ["--bogus", "a", "b"]),
+    ("cm100-long-abbrev-verbose", "strict", CMP_FX, "", "", ["--verb", "a", "b"]),
+    ("cm101-long-abbrev-ambiguous", "strict", CMP_FX, "", "", ["--ver", "a", "b"]),
+    # ---- [DIFFERS] short options diffutils has but the OPTION table lacks:
+    # GNU's optstring is "bci:ln:sv", so `-v` is --version and a bare `-h` is
+    # "invalid option -- 'h'". The port does the opposite for both (argopt
+    # maps -h to help and has no -v). Recorded for a follow-up lane; fixing
+    # them here would change behaviour, which #2030 must not do.
+    ("cm102-short-h-diverges", "note", CMP_FX, "", "", ["-h", "a", "b"]),
+    ("cm103-short-v-diverges", "note", CMP_FX, "", "", ["-v", "a", "b"]),
+    # ---- --help / --version: dispatcher-branded surface (win, not GNU) ----
+    ("cm110-help", "win", CMP_FX, "", "", ["--help"]),
+    ("cm111-version", "win", CMP_FX, "", "", ["--version"]),
+]
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6363,6 +6510,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # cmp lane (#2030): rust2 port of diffutils cmp, gate table + shard
+        ("cmp", cmp_rows),
     ]
 
 

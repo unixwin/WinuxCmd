@@ -1,11 +1,20 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-04T09:39:57.096117+00:00",
+  "recorded_at": "2026-12-05T21:28:23.830743+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here.",
   "locales": {
     "zh-CN": {
       "missing": [
         "command.chgrp.report.retained_as",
+        "command.cmp.error.eof_after_byte",
+        "command.cmp.error.eof_after_byte_line",
+        "command.cmp.error.eof_empty",
+        "command.cmp.error.eof_in_line",
+        "command.cmp.error.incompatible_l_s",
+        "command.cmp.error.invalid_bytes",
+        "command.cmp.error.invalid_ignore_initial",
+        "command.cmp.error.is_a_directory",
+        "command.cmp.error.open",
         "command.env.error.chdir_failed",
         "command.env.error.exec_failed",
         "command.env.error.shebang_hint",

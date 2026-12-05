@@ -1,4 +1,11 @@
 //! `cmp` — compare two files byte by byte (GNU diffutils semantics).
+//!
+//! Diagnostics go through the `tr!` seam so a locale catalog reaches them
+//! (`command.cmp.*` keys, English fallbacks byte-identical to diffutils
+//! 3.10 as probed under WSL). The stdout comparison report ("differ: ...")
+//! deliberately stays a literal: it is the gated output format, its own
+//! wording is locale-dependent in GNU (`hard_locale (LC_CTYPE)` picks
+//! "byte" over "char"), and the gate compares those bytes.
 
 use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom};
@@ -7,7 +14,8 @@ use std::path::Path;
 use crate::argopt::{self, OptSpec};
 use crate::fsutil::resolve;
 use crate::gnuhelp;
-use winux_core::{CmdResult, Ctx, Io};
+use crate::messages;
+use winux_core::{tr, CmdResult, Ctx, Io};
 
 const RC_TROUBLE: u32 = 2;
 
@@ -143,6 +151,19 @@ fn byte_glyph(c: u8) -> String {
     (c as char).to_string()
 }
 
+/// `cmp: invalid --ignore-initial value '<value>'` — one key for both the
+/// option form and the SKIP1/SKIP2 positionals (diffutils spells it the
+/// same way in every branch).
+fn invalid_ignore_initial(ctx: &Ctx, io: &mut Io, value: &str) -> std::io::Result<()> {
+    let msg = tr!(
+        ctx,
+        "command.cmp.error.invalid_ignore_initial",
+        "invalid --ignore-initial value '{value}'",
+        value = value
+    );
+    winux_core::usage_error(ctx, io, "cmp", &msg)
+}
+
 fn print_diff(
     io: &mut Io,
     verbose: bool,
@@ -185,6 +206,37 @@ fn open_error_reason(err: &std::io::Error, path: &Path) -> &'static str {
         "Permission denied"
     } else {
         "No such file or directory"
+    }
+}
+
+/// `cmp: EOF on <name> ...` — the four shapes diffutils' cmp.c picks from
+/// (the compared-byte count and the newline-derived line are already
+/// resolved by the caller).
+fn eof_message(ctx: &Ctx, file: &str, compared: u64, line: Option<u64>, is_empty: bool) -> String {
+    if is_empty {
+        return tr!(
+            ctx,
+            "command.cmp.error.eof_empty",
+            "EOF on {file} which is empty",
+            file = file
+        );
+    }
+    match line {
+        None => tr!(
+            ctx,
+            "command.cmp.error.eof_after_byte",
+            "EOF on {file} after byte {byte}",
+            file = file,
+            byte = compared
+        ),
+        Some(line) => tr!(
+            ctx,
+            "command.cmp.error.eof_after_byte_line",
+            "EOF on {file} after byte {byte}, line {line}",
+            file = file,
+            byte = compared,
+            line = line
+        ),
     }
 }
 
@@ -276,8 +328,12 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         match ev.key.as_str() {
             "verbose" => {
                 if cmp_type == 2 {
-                    let _ = writeln!(io.stderr, "cmp: options -l and -s are incompatible");
-                    let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+                    let msg = tr!(
+                        ctx,
+                        "command.cmp.error.incompatible_l_s",
+                        "options -l and -s are incompatible"
+                    );
+                    let _ = winux_core::usage_error(ctx, io, "cmp", &msg);
                     return Ok(RC_TROUBLE);
                 }
                 cmp_type = 1;
@@ -285,8 +341,12 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             "quiet" | "silent" => {
                 if cmp_type == 1 {
-                    let _ = writeln!(io.stderr, "cmp: options -l and -s are incompatible");
-                    let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+                    let msg = tr!(
+                        ctx,
+                        "command.cmp.error.incompatible_l_s",
+                        "options -l and -s are incompatible"
+                    );
+                    let _ = winux_core::usage_error(ctx, io, "cmp", &msg);
                     return Ok(RC_TROUBLE);
                 }
                 cmp_type = 2;
@@ -299,21 +359,18 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 let Some(val) = ev.value.as_deref() else { continue };
                 if let Some((a, b)) = val.split_once(':') {
                     let Some(s1) = parse_byte_count(a) else {
-                        let _ = writeln!(io.stderr, "cmp: invalid --ignore-initial value '{val}'");
-                        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+                        let _ = invalid_ignore_initial(ctx, io, val);
                         return Ok(RC_TROUBLE);
                     };
                     let Some(s2) = parse_byte_count(b) else {
-                        let _ = writeln!(io.stderr, "cmp: invalid --ignore-initial value '{b}'");
-                        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+                        let _ = invalid_ignore_initial(ctx, io, b);
                         return Ok(RC_TROUBLE);
                     };
                     skip1 = skip1.max(s1);
                     skip2 = skip2.max(s2);
                 } else {
                     let Some(s1) = parse_byte_count(val) else {
-                        let _ = writeln!(io.stderr, "cmp: invalid --ignore-initial value '{val}'");
-                        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+                        let _ = invalid_ignore_initial(ctx, io, val);
                         return Ok(RC_TROUBLE);
                     };
                     skip1 = skip1.max(s1);
@@ -323,8 +380,13 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             "bytes" => {
                 let Some(val) = ev.value.as_deref() else { continue };
                 let Some(limit) = parse_byte_count(val) else {
-                    let _ = writeln!(io.stderr, "cmp: invalid --bytes value '{val}'");
-                    let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+                    let msg = tr!(
+                        ctx,
+                        "command.cmp.error.invalid_bytes",
+                        "invalid --bytes value '{value}'",
+                        value = val
+                    );
+                    let _ = winux_core::usage_error(ctx, io, "cmp", &msg);
                     return Ok(RC_TROUBLE);
                 };
                 max_bytes = Some(match max_bytes {
@@ -341,16 +403,15 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             .last()
             .map(|a| a.to_string_lossy().into_owned())
             .unwrap_or_else(|| "cmp".to_string());
-        let _ = writeln!(io.stderr, "cmp: missing operand after '{last}'");
-        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+        let msg = messages::missing_after(ctx, &last);
+        let _ = winux_core::usage_error(ctx, io, "cmp", &msg);
         return Ok(RC_TROUBLE);
     }
 
     if p.positionals.len() >= 3 {
         let s = p.positionals[2].to_string_lossy();
         let Some(v) = parse_byte_count(&s) else {
-            let _ = writeln!(io.stderr, "cmp: invalid --ignore-initial value '{s}'");
-            let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+            let _ = invalid_ignore_initial(ctx, io, &s);
             return Ok(RC_TROUBLE);
         };
         skip1 = skip1.max(v);
@@ -358,16 +419,15 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if p.positionals.len() >= 4 {
         let s = p.positionals[3].to_string_lossy();
         let Some(v) = parse_byte_count(&s) else {
-            let _ = writeln!(io.stderr, "cmp: invalid --ignore-initial value '{s}'");
-            let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+            let _ = invalid_ignore_initial(ctx, io, &s);
             return Ok(RC_TROUBLE);
         };
         skip2 = skip2.max(v);
     }
     if p.positionals.len() > 4 {
         let extra = p.positionals[4].to_string_lossy();
-        let _ = writeln!(io.stderr, "cmp: extra operand '{extra}'");
-        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+        let msg = messages::extra_operand(ctx, &extra);
+        let _ = winux_core::usage_error(ctx, io, "cmp", &msg);
         return Ok(RC_TROUBLE);
     }
 
@@ -396,8 +456,8 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
     if files.len() > 2 {
         let extra = &files[2];
-        let _ = writeln!(io.stderr, "cmp: extra operand '{extra}'");
-        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "cmp"));
+        let msg = messages::extra_operand(ctx, extra);
+        let _ = winux_core::usage_error(ctx, io, "cmp", &msg);
         return Ok(RC_TROUBLE);
     }
     if files.len() == 1 {
@@ -416,7 +476,13 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let r1 = resolve(ctx, Path::new(&file1));
         if std::fs::metadata(&r1).is_ok_and(|m| m.is_dir()) {
             if !quiet {
-                let _ = writeln!(io.stderr, "cmp: {file1}: Is a directory");
+                let msg = tr!(
+                    ctx,
+                    "command.cmp.error.is_a_directory",
+                    "{file}: Is a directory",
+                    file = file1
+                );
+                let _ = writeln!(io.stderr, "cmp: {msg}");
             }
             return Ok(RC_TROUBLE);
         }
@@ -431,7 +497,14 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             Err(e) => {
                 if !quiet {
-                    let _ = writeln!(io.stderr, "cmp: {file1}: {}", open_error_reason(&e, &r1));
+                    let msg = tr!(
+                        ctx,
+                        "command.cmp.error.open",
+                        "{file}: {reason}",
+                        file = file1,
+                        reason = open_error_reason(&e, &r1)
+                    );
+                    let _ = writeln!(io.stderr, "cmp: {msg}");
                 }
                 return Ok(RC_TROUBLE);
             }
@@ -444,7 +517,13 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let r2 = resolve(ctx, Path::new(&file2));
         if std::fs::metadata(&r2).is_ok_and(|m| m.is_dir()) {
             if !quiet {
-                let _ = writeln!(io.stderr, "cmp: {file2}: Is a directory");
+                let msg = tr!(
+                    ctx,
+                    "command.cmp.error.is_a_directory",
+                    "{file}: Is a directory",
+                    file = file2
+                );
+                let _ = writeln!(io.stderr, "cmp: {msg}");
             }
             return Ok(RC_TROUBLE);
         }
@@ -459,7 +538,14 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             Err(e) => {
                 if !quiet {
-                    let _ = writeln!(io.stderr, "cmp: {file2}: {}", open_error_reason(&e, &r2));
+                    let msg = tr!(
+                        ctx,
+                        "command.cmp.error.open",
+                        "{file}: {reason}",
+                        file = file2,
+                        reason = open_error_reason(&e, &r2)
+                    );
+                    let _ = writeln!(io.stderr, "cmp: {msg}");
                 }
                 return Ok(RC_TROUBLE);
             }
@@ -569,22 +655,23 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if n1 != n2 {
             if !quiet {
                 let eof_file = if n1 < n2 { &file1 } else { &file2 };
-                if compared == 0 {
-                    let _ = writeln!(io.stderr, "cmp: EOF on {eof_file} which is empty");
+                let msg = if compared == 0 {
+                    eof_message(ctx, eof_file, 0, None, true)
                 } else if verbose {
-                    let _ = writeln!(io.stderr, "cmp: EOF on {eof_file} after byte {compared}");
+                    eof_message(ctx, eof_file, compared, None, false)
                 } else if smaller > 0 && short_buf[smaller - 1] == b'\n' {
-                    let _ = writeln!(
-                        io.stderr,
-                        "cmp: EOF on {eof_file} after byte {compared}, line {eof_newlines}"
-                    );
+                    eof_message(ctx, eof_file, compared, Some(eof_newlines), false)
                 } else {
-                    let _ = writeln!(
-                        io.stderr,
-                        "cmp: EOF on {eof_file} after byte {compared}, in line {}",
-                        eof_newlines + 1
-                    );
-                }
+                    tr!(
+                        ctx,
+                        "command.cmp.error.eof_in_line",
+                        "EOF on {file} after byte {byte}, in line {line}",
+                        file = eof_file,
+                        byte = compared,
+                        line = eof_newlines + 1
+                    )
+                };
+                let _ = writeln!(io.stderr, "cmp: {msg}");
             }
             return Ok(1);
         }
@@ -671,5 +758,115 @@ mod tests {
         let (r, _, err) = run_in(&sc, &["-l", "-s", "a", "b"], "");
         assert_eq!(r, 2);
         assert!(err.contains("incompatible"));
+    }
+
+    /// The diagnostics are catalog-driven: each live shape resolves its
+    /// `command.cmp.error.*` key through the injected host, renders the
+    /// named bindings, and falls back to the English diffutils wording when
+    /// the catalog has no entry. Pins the #2030 `tr!` wiring so a later
+    /// edit cannot silently go back to hardcoded stderr text.
+    #[test]
+    fn diagnostics_go_through_the_catalog() {
+        use winux_core::host::MapHost;
+        use winux_core::{Ctx, MapEnv};
+
+        let sc = ScratchCtx::new("cmp-i18n");
+        std::fs::write(sc.path("a"), "hello\nworld\n").unwrap();
+        std::fs::write(sc.path("b"), "hello\nworxd\n").unwrap();
+        std::fs::write(sc.path("c"), "hello\n").unwrap();
+        std::fs::write(sc.path("short"), "abc").unwrap();
+        std::fs::write(sc.path("six"), "abcdef\n").unwrap();
+
+        let mut host = MapHost::default();
+        host.messages.insert(
+            "command.cmp.error.eof_after_byte_line".to_string(),
+            "EOF zh {file} byte {byte} line {line}".to_string(),
+        );
+        host.messages.insert(
+            "command.cmp.error.eof_in_line".to_string(),
+            "EOF zh {file} byte {byte} in {line}".to_string(),
+        );
+        host.messages.insert(
+            "command.cmp.error.eof_empty".to_string(),
+            "EOF zh {file} empty".to_string(),
+        );
+        host.messages.insert(
+            "command.cmp.error.is_a_directory".to_string(),
+            "zh {file} dir".to_string(),
+        );
+        host.messages.insert(
+            "command.cmp.error.open".to_string(),
+            "zh {file} open {reason}".to_string(),
+        );
+        host.messages.insert(
+            "command.cmp.error.incompatible_l_s".to_string(),
+            "zh incompatible".to_string(),
+        );
+        host.messages.insert(
+            "command.cmp.error.invalid_bytes".to_string(),
+            "zh bytes {value}".to_string(),
+        );
+        host.messages.insert(
+            "command.cmp.error.invalid_ignore_initial".to_string(),
+            "zh skip {value}".to_string(),
+        );
+
+        let env = MapEnv::new();
+        let ctx = Ctx::with_host(sc.dir.clone(), &env, &host);
+        let run = |args: &[&str]| {
+            let mut io = MemIo::new("");
+            let owned: Vec<OsString> = args.iter().map(Into::into).collect();
+            let rc = cmp_cmd(&owned, &mut io.split(), &ctx).unwrap();
+            (rc, io.err())
+        };
+
+        // EOF on a newline-terminated shorter file.
+        let (rc, err) = run(&["a", "c"]);
+        assert_eq!(rc, 1);
+        assert_eq!(err, "cmp: EOF zh c byte 6 line 1\n");
+
+        // EOF without the trailing newline ("in line N").
+        let (rc, err) = run(&["short", "six"]);
+        assert_eq!(rc, 1);
+        assert_eq!(err, "cmp: EOF zh short byte 3 in 1\n");
+
+        // EOF on an empty operand.
+        std::fs::write(sc.path("empty"), "").unwrap();
+        let (rc, err) = run(&["empty", "a"]);
+        assert_eq!(rc, 1);
+        assert_eq!(err, "cmp: EOF zh empty empty\n");
+
+        // Directory operand and a failed open.
+        let (rc, err) = run(&[".", "a"]);
+        assert_eq!(rc, 2);
+        assert_eq!(err, "cmp: zh . dir\n");
+        let (rc, err) = run(&["nosuch", "a"]);
+        assert_eq!(rc, 2);
+        assert_eq!(err, "cmp: zh nosuch open No such file or directory\n");
+
+        // Option diagnostics still end with the shared try-help line.
+        let (rc, err) = run(&["-l", "-s", "a", "b"]);
+        assert_eq!(rc, 2);
+        assert_eq!(
+            err,
+            "cmp: zh incompatible\nTry 'cmp --help' for more information.\n"
+        );
+        let (rc, err) = run(&["-n", "xyz", "a", "b"]);
+        assert_eq!(rc, 2);
+        assert!(err.starts_with("cmp: zh bytes xyz\n"));
+        let (rc, err) = run(&["a", "b", "xyz"]);
+        assert_eq!(rc, 2);
+        assert!(err.starts_with("cmp: zh skip xyz\n"));
+
+        // No host entry -> the English fallback renders identically.
+        let plain = sc.ctx();
+        let mut io = MemIo::new("");
+        let args: Vec<OsString> = vec!["-l".into(), "-s".into(), "a".into(), "b".into()];
+        let rc = cmp_cmd(&args, &mut io.split(), &plain).unwrap();
+        assert_eq!(rc, 2);
+        assert_eq!(
+            io.err(),
+            "cmp: options -l and -s are incompatible\nTry 'cmp --help' for more information.\n"
+        );
     }
 }
