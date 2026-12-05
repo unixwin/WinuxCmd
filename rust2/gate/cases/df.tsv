@@ -6,6 +6,7 @@ df03-bad-option	strict				--bogus
 df04-listing	win			
 df05-human	win				-h
 df06-posix	win				-P
+# [win] native drive-letter operands: GNU on WSL cannot stat a native Windows spelling (it sees a relative name), so this is a platform-surface row; the ctest pins the product behavior (native `C:\` resolves to its volume).
 df07-c-drive	win				C:\
 df08-dot	exit				.
 df09-h-drive	win				-h	C:\
@@ -52,7 +53,7 @@ df49-mutex-out-first-T	strict				--output=source	-T
 df50-mutex-before-help	strict				-i	--output=source	--help
 df51-type-sel-excl	strict				-t	ext4	-x	ext4
 df52-type-excl-sel	strict				-x	ext4	-t	ext4
-df53-F-nomatch	strict				-F	zzz-nomatch	.
+df53-F-ntfs-nomatch	strict				-F	ntfs	.
 df54-t-ntfs-nomatch	strict				-t	ntfs	.
 df55-B-empty	strict				-B	@EMPTY@
 df56-B-1X-suffix	strict				-B	1X

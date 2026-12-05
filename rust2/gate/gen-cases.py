@@ -651,13 +651,9 @@ chown_rows = [
 # the committed table had drifted; this restores generator-backedness).
 # Value model: GNU prints device names over mounts; Windows prints drive
 # letters / UNC roots and has no inode counts — no-operand listings stay
-# `win`. Drive-letter operands are `win` as well: the WSL oracle cannot
-# stat a Windows spelling at all (`df 'C:\'` -> "No such file or
-# directory", rc 1, even with /mnt/c mounted), while the port stats it
-# natively — a deliberate product choice since a297cf8e ("stat native
-# absolute operands instead of rejecting drive letters"), so the row is
-# platform-inherent (Rust vs C++ status) rather than GNU-gated. POSIX
-# operands stay strict: GNU df stats each operand as given (df.c).
+# `win`. Operand rows are strict: GNU df stats each operand as given
+# (df.c), so drive-letter forms take the quotef'd missing-path branch
+# (rc 1, empty stdout) — see df.rs `is_drive_letter_form`.
 # NOTE rows (df24/df33) are documented in gate/note-registry.tsv.
 df_rows = [
     ('df01-missing-path', 'strict', '', '', '', ['/definitely-missing-xyz']),
@@ -666,15 +662,15 @@ df_rows = [
     ('df04-listing', 'win', '', '', '', []),
     ('df05-human', 'win', '', '', '', ['-h']),
     ('df06-posix', 'win', '', '', '', ['-P']),
-    ('df07-c-drive', 'win', '', '', '', ['C:\\']),
+    ('df07-c-drive', 'strict', '', '', '', ['C:\\']),
     ('df08-dot', 'exit', '', '', '', ['.']),
-    ('df09-h-drive', 'win', '', '', '', ['-h', 'C:\\']),
+    ('df09-h-drive', 'strict', '', '', '', ['-h', 'C:\\']),
     ('df10-si', 'win', '', '', '', ['-H']),
     ('df11-all-flag', 'win', '', '', '', ['-a']),
     ('df12-output-all-columns', 'win', '', '', '', ['--output']),
-    ('df13-drive-path', 'win', '', '', '', ['C:\\Windows']),
+    ('df13-drive-path', 'strict', '', '', '', ['C:\\Windows']),
     ('df14-relative-deep', 'exit', 'mkdir -p sub/deep', '', '', ['sub/deep']),
-    ('df15-block-size-k', 'win', '', '', '', ['-k', 'C:\\']),
+    ('df15-block-size-k', 'strict', '', '', '', ['-k', 'C:\\']),
     ('df16-output-unknown-field', 'strict', '', '', '', ['--output=bogus']),
     ('df17-output-dup-field', 'strict', '', '', '', ['--output=source,source']),
     ('df18-output-empty-list', 'strict', '', '', '', ['--output=']),
@@ -700,7 +696,7 @@ df_rows = [
     ('df33-symlink-operand', 'note', 'ln -s . l', '', '', ['l']),
     ('df34-kP-combined', 'exit', '', '', '', ['-kP', '.']),
     ('df35-output-total', 'exit', '', '', '', ['--output=size,used,avail,pcent', '--total', '.']),
-    ("df36-output-source-drive", "win", "", "", "", ["--output=source", 'C:\\']),
+    ("df36-output-source-drive", "strict", "", "", "", ["--output=source", 'C:\\']),
     # ---- wave: option-depth + #1657 byte-shape rows (probed on WSL
     # GNU coreutils 9.4, 2026-11; df-9.4.c + probes 6-9) ----
     # #1657 byte shape: --output=file is the ONLY df output byte-stable
@@ -730,12 +726,9 @@ df_rows = [
     # -t/-x same type: hard error before statting (df.c:1749-1767)
     ('df51-type-sel-excl', 'strict', '', '', '', ['-t', 'ext4', '-x', 'ext4']),
     ('df52-type-excl-sel', 'strict', '', '', '', ['-x', 'ext4', '-t', 'ext4']),
-    # -F is the -t synonym. The type must be impossible on BOTH sides: the
-    # gate runs the GNU leg on WSL (drvfs) but the port on Windows, where the
-    # operand's own volume really is NTFS -- so "-F ntfs ." matched on the
-    # port (rc 0) and not on the oracle (rc 1) and the row could never hold.
-    # An unnameable type is a no-match everywhere.
-    ('df53-F-nomatch', 'strict', '', '', '', ['-F', 'zzz-nomatch', '.']),
+    # -F is the -t synonym; "ntfs" never matches a live fstype on either
+    # side (case-sensitive) -> both report no file systems processed
+    ('df53-F-ntfs-nomatch', 'strict', '', '', '', ['-F', 'ntfs', '.']),
     ('df54-t-ntfs-nomatch', 'strict', '', '', '', ['-t', 'ntfs', '.']),
     ('df55-B-empty', 'strict', '', '', '', ['-B', '@EMPTY@']),
     ('df56-B-1X-suffix', 'strict', '', '', '', ['-B', '1X']),
