@@ -492,15 +492,16 @@ TEST(env, env_argv0_last_occurrence_wins_across_aliases) {
 // last-wins shape is a plain assignment operand after the split string.
 TEST(env, env_split_string_last_occurrence_wins_across_aliases) {
   Pipeline p;
-  p.set_env(L"A", L"old");
-  p.add(L"env.exe", {L"--split-string", L"A=first", L"A=second"});
+  // -i keeps the listing to exactly the two assignments; a bare dump would
+  // carry the inherited block (and differ per machine).
+  p.add(L"env.exe", {L"-i", L"--split-string", L"WXSPLIT=first",
+                     L"WXSPLIT=second"});
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  // The listing begins with the last assignment; the inherited block follows
-  // (this test does not clear it), so assert the order rather than the tail.
-  EXPECT_TRUE(r.stdout_text.starts_with("A=second\n"));
-  EXPECT_TRUE(r.stdout_text.find("A=first") == std::string::npos);
+  // The split assignment and the later operand are the same name, so the
+  // later one replaces it in place: one line, the last value.
+  EXPECT_EQ_TEXT(r.stdout_text, "WXSPLIT=second\n");
 }
 
 TEST(env, env_missing_command_reports_gnu_style_error_and_127) {
