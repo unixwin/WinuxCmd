@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use crate::argopt::{self, OptSpec};
 use crate::fsutil;
 use crate::gnuhelp;
-use winux_core::{abs_path, strip_verbatim, CmdResult, Ctx, Io};
+use winux_core::{abs_path, strip_verbatim, tr, CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
     OptSpec { short: Some('a'), long: "all", takes_value: false },
@@ -285,7 +285,15 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Some(v) => match v.parse::<isize>() {
             Ok(n) if n >= 0 => Some(n as usize),
             _ => {
-                writeln!(io.stderr, "tree: Invalid level, must be greater than 0.")?;
+                writeln!(
+                    io.stderr,
+                    "tree: {}",
+                    tr!(
+                        ctx,
+                        "command.tree.error.invalid_level",
+                        "Invalid level, must be greater than 0."
+                    )
+                )?;
                 return Ok(1);
             }
         },
@@ -312,7 +320,16 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         match fs::File::create(&resolved) {
             Ok(fh) => Some(fh),
             Err(_) => {
-                writeln!(io.stderr, "tree: cannot open output file: {f}")?;
+                writeln!(
+                    io.stderr,
+                    "tree: {}",
+                    tr!(
+                        ctx,
+                        "command.tree.error.open_output_file",
+                        "cannot open output file: {file}",
+                        file = f
+                    )
+                )?;
                 return Ok(1);
             }
         }
@@ -363,7 +380,13 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let Ok(meta) = fs::metadata(&resolved) else {
             writeln!(
                 out,
-                "tree: cannot access '{spelling}': No such file or directory"
+                "tree: {}",
+                tr!(
+                    ctx,
+                    "command.tree.error.cannot_access",
+                    "cannot access '{path}': No such file or directory",
+                    path = spelling
+                )
             )?;
             return Ok(1);
         };
@@ -415,5 +438,51 @@ mod tests {
         assert!(out.contains("sub"));
         assert!(out.contains("b.txt"));
         assert!(out.contains("1 directories, 2 files"));
+    }
+
+    #[test]
+    fn tree_depth_1_hides_deeper_entries() {
+        // tr06/tr07 in the gate table pin this against the upstream oracle, but
+        // the CI planner re-derives the row's meaning from the ledger, and a
+        // silent -L drop (the #2032 short-only value-key shape: argopt stored
+        // the value under the empty long name, so value_of("L") was always
+        // None) printed the WHOLE tree while still exit 0. An assertion that
+        // b.txt appears under -L 2, like the sibling test above, cannot see
+        // that: unbounded output contains it too. Pin the negative direction
+        // here so the drop fails a unit test, not just a gate row.
+        let sb = ScratchCtx::new("tree-depth1");
+        let deep = sb.path("level1").join("level2");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("file.txt"), "deep").unwrap();
+
+        let ctx = sb.ctx();
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        let rc = tree_cmd(&os(&["-L", "1"]), &mut io, &ctx).unwrap();
+
+        assert_eq!(rc, 0);
+        let out = h.out();
+        assert!(out.contains("level1"), "{out}");
+        assert!(!out.contains("level2"), "-L 1 must not descend: {out}");
+        assert!(!out.contains("file.txt"), "-L 1 must not descend: {out}");
+    }
+
+    #[test]
+    fn tree_rejects_non_numeric_level() {
+        // Upstream tree 2.1.1: "Invalid level, must be greater than 0." rc 1
+        // for both a non-numeric and a zero level (tree.c Level = strtoul-1;
+        // Level < 0). The port matches the non-numeric half today; -L 0 is
+        // gate row tr08 (note) because the port still accepts it.
+        let sb = ScratchCtx::new("tree-bad-level");
+        let ctx = sb.ctx();
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        let rc = tree_cmd(&os(&["-L", "abc"]), &mut io, &ctx).unwrap();
+
+        assert_eq!(rc, 1);
+        assert_eq!(
+            h.err().trim_end(),
+            "tree: Invalid level, must be greater than 0."
+        );
     }
 }
