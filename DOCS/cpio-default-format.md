@@ -57,7 +57,10 @@ Fatal usage/format/archive errors exit **2**, matching cpio 2.15
 or malformed archives, zero `--block-size`, `--append` misuse, and `-p`
 without a destination. `cpio.rs::fatal_errors_exit_two` pins this.
 
-The one exception is a *known but unimplemented* `-H` (`bin`, `odc`,
-`tar`): GNU succeeds there (rc 0), this product refuses (rc 1). That
-status is incidental to the missing bin writer above and will be revisited
-with it, not before.
+That includes a *known but unimplemented* `-H` (`bin`, `odc`, `tar`). GNU
+exits 0 there because it implements the 070707 writer; this product refuses
+a format it knows and does not support, which is a fatal refusal like the
+rest and exits 2. A caller can therefore tell "you gave me bad input" from
+"the run failed" consistently, rather than getting a status that looks like
+a different kind of failure. The missing bin reader/writer is the real gap
+and is tracked on its own item.

@@ -937,11 +937,15 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
         if lower != "newc" && lower != "crc" {
             let op = if create { "--create" } else { "reading" };
+            // Fatal refusal, so status 2 like every other fatal error here.
+            // GNU exits 0 because it implements the 070707 writer; this port
+            // refuses a format it knows and does not implement. The missing
+            // bin reader/writer is the real gap and lives on its own item.
             writeln!(
                 io.stderr,
                 "cpio: archive format '{fmt}' is not supported for {op} (supported: newc, crc)"
             )?;
-            return Ok(1);
+            return Ok(2);
         }
         crc_format = lower == "crc";
     }
@@ -1071,8 +1075,8 @@ mod tests {
 
     /// Fatal usage/format/archive errors exit 2, matching cpio 2.15
     /// (`initialize_exit_failure(2)`). A blanket change to 1 was the old
-    /// behaviour at 13 sites; this pins two of them and the one site that
-    /// deliberately differs.
+    /// behaviour at 14 sites; this pins three of them, including the one
+    /// where GNU itself exits 0.
     #[test]
     fn fatal_errors_exit_two() {
         let sb = ScratchCtx::new("cpio-exit");
@@ -1089,12 +1093,15 @@ mod tests {
             2
         );
 
-        // known-but-unimplemented -H is a refusal, not an error GNU agrees
-        // with; it stays 1 until a bin writer exists.
+        // known-but-unimplemented -H (bin/odc/tar): GNU exits 0 because it
+        // implements the 070707 writer; this port refuses a format it knows
+        // and does not support, so it is a fatal refusal like the rest and
+        // exits 2. The missing bin reader/writer is the real gap and is
+        // tracked on its own item.
         let mut h3 = MemIo::new("");
         assert_eq!(
             cpio_cmd(&os(&["-o", "-H", "bin", "--quiet"]), &mut h3.split(), &ctx).unwrap(),
-            1
+            2
         );
     }
 }
