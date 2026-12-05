@@ -90,6 +90,7 @@ pub mod tail;
 pub mod tee;
 pub mod test_cmd;
 pub mod timeout;
+pub mod top;
 pub mod touch;
 pub mod tr;
 
@@ -176,6 +177,8 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("tee", tee::tee_cmd),
         ("stat", stat::stat_cmd),
         ("touch", touch::touch_cmd),
+        // #1488 top lane: procps-ng 4.0.4 compatible process viewer.
+        ("top", top::top_cmd),
         ("ln", ln::ln_cmd),
         ("join", join::join_cmd),
         ("tsort", tsort::tsort_cmd),
