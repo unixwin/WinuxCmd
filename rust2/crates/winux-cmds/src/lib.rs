@@ -19,6 +19,7 @@ pub mod childproc;
 pub mod chmod;
 pub mod chown;
 pub mod cksum;
+pub mod clear;
 pub mod cp;
 pub mod csplit;
 pub mod cut;
@@ -73,6 +74,7 @@ pub mod ptx;
 pub mod pwd;
 pub mod readlink;
 pub mod realpath;
+pub mod reset;
 pub mod rev;
 pub mod rm;
 pub mod rmdir;
@@ -164,6 +166,8 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("sha512sum", digestsum::sha512sum_cmd),
         // wave6 (#1488): simple text/applet family
         ("echo", echo::echo_cmd),
+        ("clear", clear::clear_cmd),
+        ("reset", reset::reset_cmd),
         ("rev", rev::rev_cmd),
         ("factor", factor::factor_cmd),
         ("arch", arch::arch_cmd),

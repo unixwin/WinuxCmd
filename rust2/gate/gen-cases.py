@@ -94,6 +94,45 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    "clear": [
+        "# clear gate cases (#2021 port lane) — TAB-separated",
+        "# Escape bytes (stdout, byte-exact; cmp compares the captured files):",
+        "#   cl01/cl05 default   : ESC [ H ESC [ 2 J ESC [ 3 J",
+        "#   cl02-cl04/cl06 -x   : ESC [ H ESC [ 2 J   (no E3 scrollback clear)",
+        "#   cl07 xterm-256color : same as cl01",
+        "# cl12/cl13 are exit-mode: the reference is terminfo-driven (vt100 and",
+        "#   screen clear=\\E[H\\E[J, no E3), neither WinuxCmd face is - that is",
+        "#   #2021 [DIFFERS] O1, so status is gated and the bytes are recorded.",
+        "# cl14-cl16 are note: documented reference divergences from #2021",
+        "#   (dumb TERM exits 1, an operand is rejected, -T TERM is accepted).",
+        "# cl10/cl11 are win: WinuxCmd-branded --help/-V surface (suite",
+        "#   convention), and -V reports 6.6.20251230 vs the oracle build.",
+    ],
+    "reset": [
+        "# reset gate cases (#2021 port lane) — TAB-separated",
+        "# rs01-rs07 gate -q only: it prints the term name and touches neither",
+        "#   the tty nor the escape stream, so it is byte-gatable (stdout = the",
+        "#   TERM value + LF).",
+        "# rs12-rs17 are note, not strict, because of the HARNESS, not the port:",
+        "#   run-gate.sh runs the GNU leg as `timeout 10 env ...`; GNU timeout",
+        "#   puts the child in a new process group, so the reference's",
+        "#   tcsetattr(3) raises SIGTTOU and it stops (STAT=T,",
+        "#   wchan=do_signal_stop) until the 10 s cap (rc 124).  Unwrapped the",
+        "#   same command exits 0 after ~1 s.  Recorded bytes (stderr):",
+        "#     rs12 default : ESC c ESC [ ! p ESC [ ? 3 ; 4 l ESC [ 4 l ESC > ESC [ ? 6 9 l CR",
+        "#     rs13 -I      : (empty — -I suppresses the init string)",
+        "#     rs14 -r      : rs12 bytes + \"Terminal type is xterm.\\n\"",
+        "#     rs15 -s bash : stdout \"TERM=xterm;\\n\", stderr rs12 bytes",
+        "#     rs16 -s csh  : stdout \"set noglob;\\nsetenv TERM xterm;\\nunset noglob;\\n\"",
+        "#     rs17 -q -s   : reference prints BOTH (term line + TERM= line);",
+        "#                    the port returns at -q.  Divergence kept visible.",
+        "#   #2021 O2 also shows in these rows: the port ADDS",
+        "#   ESC [ ? 2 5 h ESC [ 0 m when -I is given, while the reference",
+        "#   suppresses the init string — so -I is the inverse of its help",
+        "#   text on both WinuxCmd faces (recorded, not gated).",
+        "#   Reproducing the real bytes needs `timeout --foreground` (or a pty)",
+        "#   on the GNU leg — a run-gate.sh change, reported not made here.",
+    ],
 }
 
 
@@ -6386,6 +6425,113 @@ mv_rows = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# clear / reset (#2021, port lane)
+#
+# Both faces write terminal escape sequences, so the rows must capture the
+# exact bytes.  The corpus convention for control bytes is to keep the TSV
+# printable and let the command emit the escapes at run time: the setup
+# column builds fixtures with `printf 'a\001b'` (sed sd246-re-cX) and the
+# args/stdin columns carry backslash escapes the program itself decodes.
+# These two commands take no operand that carries the sequence, so nothing in
+# the row can spell it: the oracle side is the GNU binary and the product
+# side is the port, and both write the bytes to stdout, which run-gate.sh
+# compares with `cmp` (not shell variables) - so NUL-free control bytes
+# survive the comparison intact.  A raw ESC byte in the TSV would also be
+# invisible in review and would break the "TAB-separated, no control chars"
+# shape of every other table, so the table records the sequences in the
+# note block below and in the lane report instead.
+#
+# Modes are chosen from measured behaviour (WSL ncurses 6.4 clear/reset on
+# the ubuntu-gitlab distro, 2026-12-05):
+#   strict - GNU and the port agree on stdout bytes AND status, so the row
+#            really scores the port.  cl01-cl06 are the escape-byte rows.
+#   exit   - status gated, stdout recorded.  Used for the terminfo-driven
+#            TERMs: ncurses picks clear from the terminfo entry (vt100/screen
+#            emit \E[H\E[J, xterm emits \E[H\E[2J) while neither WinuxCmd face
+#            is terminfo-driven - it always emits the xterm form.  That is the
+#            recorded [DIFFERS] O1 of #2021, not a regression the gate should
+#            turn red, so the status is gated and the bytes are recorded.
+#   win    - --help/--version answer on the WinuxCmd-branded surface (suite
+#            convention, as for cut/tr/od/mkfifo), plus the #2021 O5 version
+#            string delta (6.6.20251230 vs the oracle's build).
+#   note   - record-only.  cl13/cl14/cl15 are genuine reference divergences
+#            that the captain recorded non-blocking in #2021 (dumb/unknown
+#            TERM exits 1 in the reference, an operand is rejected, `-T TERM`
+#            is accepted); the row executes on all three sides and the ledger
+#            keeps the bytes, but it must not gate a documented [DIFFERS].
+# ---------------------------------------------------------------------------
+clear_rows = [
+    # --- exact escape bytes (strict) ---
+    # default      : ESC [ H  ESC [ 2 J  ESC [ 3 J
+    ("cl01-default", "strict", "", "TERM=xterm", "", []),
+    # -x           : ESC [ H  ESC [ 2 J        (no E3 scrollback clear)
+    ("cl02-x", "strict", "", "TERM=xterm", "", ["-x"]),
+    # -x -x        : idempotent, same two sequences
+    ("cl03-x-twice", "strict", "", "TERM=xterm", "", ["-x", "-x"]),
+    # -xx          : clustered short option, same bytes as -x
+    ("cl04-x-cluster", "strict", "", "TERM=xterm", "", ["-xx"]),
+    # --           : end of options, default bytes
+    ("cl05-dashdash", "strict", "", "TERM=xterm", "", ["--"]),
+    # -x --        : -x then end-of-options, two sequences
+    ("cl06-x-dashdash", "strict", "", "TERM=xterm", "", ["-x", "--"]),
+    # xterm-256color has the same clear/E3 as xterm
+    ("cl07-term-256color", "strict", "", "TERM=xterm-256color", "", []),
+    # --- option parsing / status (strict, empty stdout both sides) ---
+    ("cl08-bogus-short", "strict", "", "TERM=xterm", "", ["-z"]),
+    ("cl09-bogus-long", "strict", "", "TERM=xterm", "", ["--bogus"]),
+    # --- branded surface ---
+    ("cl10-V", "win", "", "TERM=xterm", "", ["-V"]),
+    ("cl11-help", "win", "", "TERM=xterm", "", ["--help"]),
+    # --- terminfo-driven reference (status gated, bytes recorded) ---
+    ("cl12-term-vt100", "exit", "", "TERM=vt100", "", []),
+    ("cl13-term-screen", "exit", "", "TERM=screen", "", []),
+    # --- documented [DIFFERS], record-only ---
+    ("cl14-term-dumb", "note", "", "TERM=dumb", "", []),
+    ("cl15-operand", "note", "", "TERM=xterm", "", ["extra"]),
+    ("cl16-T-operand", "note", "", "TERM=xterm", "", ["-T", "vt100"]),
+]
+
+# reset rows.  -q is the only branch that neither writes an escape sequence
+# nor touches the terminal, so it is the part of the face the gate can score
+# byte-for-byte.  The reset-string branches (default, -I, -Q, -r, -w, -c, -s)
+# go through tcsetattr(3) on the controlling tty; run-gate.sh runs the GNU
+# leg as `timeout 10 env ...`, and GNU timeout puts the child in a NEW process
+# group, which is not the foreground group, so tcsetattr raises SIGTTOU and
+# the reference stops (measured: STAT=T, wchan=do_signal_stop, rc 124 at the
+# 10 s cap; the same command outside the wrapper exits 0 in ~1 s and writes
+# ESC c ESC [ ! p ESC [ ? 3 ; 4 l ESC [ 4 l ESC > ESC [ ? 6 9 l CR to stderr).
+# Those rows therefore record instead of gating: a strict row would be a red
+# row caused by the harness wrapper, not by the port.  Clearing this needs
+# `timeout --foreground` (or a setsid+pseudo-tty) on the GNU leg in
+# run-gate.sh - a harness-wide change, reported to the lane owner rather than
+# made here.
+reset_rows = [
+    # --- -q: term name only, no escape sequence, no tty (strict) ---
+    ("rs01-q", "strict", "", "TERM=xterm", "", ["-q"]),
+    ("rs02-q-operand", "strict", "", "TERM=xterm", "", ["-q", "vt100"]),
+    ("rs03-q-term-vt100", "strict", "", "TERM=vt100", "", ["-q"]),
+    ("rs04-q-term-dumb", "strict", "", "TERM=dumb", "", ["-q"]),
+    ("rs05-q-dashdash", "strict", "", "TERM=xterm", "", ["-q", "--"]),
+    ("rs06-q-I", "strict", "", "TERM=xterm", "", ["-q", "-I"]),
+    ("rs07-q-w", "strict", "", "TERM=xterm", "", ["-q", "-w"]),
+    # --- option parsing / status ---
+    ("rs08-bogus-short", "strict", "", "TERM=xterm", "", ["-z"]),
+    ("rs09-bogus-long", "strict", "", "TERM=xterm", "", ["--bogus"]),
+    ("rs10-V", "win", "", "TERM=xterm", "", ["-V"]),
+    ("rs11-help", "win", "", "TERM=xterm", "", ["--help"]),
+    # --- reset-string branches: tcsetattr on the tty, record-only (above) ---
+    ("rs12-default", "note", "", "TERM=xterm", "", []),
+    ("rs13-I", "note", "", "TERM=xterm", "", ["-I"]),
+    ("rs14-r", "note", "", "TERM=xterm", "", ["-r"]),
+    ("rs15-s-bash", "note", "", "TERM=xterm,SHELL=/bin/bash", "", ["-s"]),
+    ("rs16-s-csh", "note", "", "TERM=xterm,SHELL=/bin/csh", "", ["-s"]),
+    # -q returns before the -s branch in the port, while the reference prints
+    # both; recorded so the divergence stays visible in the ledger.
+    ("rs17-q-s-bash", "note", "", "TERM=xterm,SHELL=/bin/bash", "", ["-q", "-s"]),
+]
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6447,6 +6593,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # #2021: clear/reset port (terminal-control commands)
+        ("clear", clear_rows), ("reset", reset_rows),
     ]
 
 
