@@ -1101,11 +1101,15 @@ pub fn df_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let total_flag = p.has("total");
     let output_mode = seen_out;
 
-    // -t/-x lists; -F is the short-only -t synonym (records under "").
+    // -t/-x lists; -F is the short-only -t synonym. argopt now records a
+    // short-only value option under its short letter ("F"), because the
+    // hexdump port needed a non-empty key for its own short-only options;
+    // keep the empty-key arm so a caller that still sees the old shape
+    // keeps working.
     let includes: Vec<String> = p
         .values
         .iter()
-        .filter(|(k, _)| k == "type" || k.is_empty())
+        .filter(|(k, _)| k == "type" || k == "F" || k.is_empty())
         .map(|(_, v)| v.clone())
         .collect();
     let excludes: Vec<String> = p
@@ -1779,6 +1783,10 @@ mod tests {
         let sc = ScratchCtx::new("df7");
         // -t with an impossible type: no rows -> GNU wording rc 1
         let (r, _, e) = run(&["-t", "bogusfs"], &sc);
+        assert_eq!(r, 1);
+        assert!(e.contains("no file systems processed"));
+        // -F is the Solaris synonym for -t (df.c:1684).
+        let (r, _, e) = run(&["-F", "bogusfs"], &sc);
         assert_eq!(r, 1);
         assert!(e.contains("no file systems processed"));
         // -x excluding the real fstype of the first volume also empties

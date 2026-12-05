@@ -44,6 +44,7 @@ pub mod gnuhelp;
 pub mod grep;
 pub mod groups;
 pub mod head;
+pub mod hexdump;
 
 pub mod hostid;
 pub mod hostname;
@@ -188,6 +189,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("numfmt", numfmt::numfmt_cmd),
         // wave4a (#1488): alphabetical insertions
         ("head", head::head_cmd),
+        ("hexdump", hexdump::hexdump_cmd),
         ("tail", tail::tail_cmd),
         ("cut", cut::cut_cmd),
         ("tr", tr::tr_cmd),
