@@ -1098,6 +1098,7 @@
   "command.fmt.description": "Reformat paragraphs.\n\nWith no FILE, or when FILE is -, read standard input.\n\nNote: This is a simplified implementation. Advanced features\nlike crown margin and tagged paragraphs are not fully supported.",
   "command.fmt.error.cannot_open": "cannot open '{file}' for reading: {reason}",
   "command.fmt.error.invalid_width": "invalid width: '{}'",
+  "command.fmt.error.invalid_width_overflow": "invalid width: '{width}': Value too large for defined data type",
   "command.fmt.error.invalid_width_range": "invalid width: '{width}': Numerical result out of range",
   "command.fmt.error.read_error": "read error",
   "command.fmt.error.read_error_file": "read error: {file}",

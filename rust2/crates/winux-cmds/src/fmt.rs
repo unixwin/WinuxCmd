@@ -540,31 +540,131 @@ impl<'a> Fmt<'a> {
     }
 }
 
-/// xdectoumax(text, 0, limit, "invalid width", 0): non-numbers give
-/// `invalid width: 'x'` with no suffix; numbers above the limit give
-/// `invalid width: 'N': Numerical result out of range`. 0 is allowed.
-/// `limit` is `None` for -g, whose range is checked later against the
-/// final max_width (fmt.c validates max_width first, then the goal), so a
-/// goal is never range-rejected while its -w is still being parsed.
-fn parse_width_arg(ctx: &Ctx, text: &str, limit: Option<usize>) -> Result<usize, String> {
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(tr!(
-            ctx,
-            "command.fmt.error.invalid_width",
-            "invalid width: '{width}'",
-            width = text
-        ));
+/// `xdectoint.c`'s heuristic for telling the two failure classes apart,
+/// verbatim: "Use half the INT range as a heuristic to distinguish type
+/// overflow rather than other min/max limits."
+///
+///   if (tnum > INT_MAX / 2) errno = EOVERFLOW; else errno = ERANGE;
+///
+/// So the *value*, not the limit, decides the wording: 2^30 and up is a
+/// type overflow ("Value too large for defined data type", EOVERFLOW),
+/// anything below it is a plain range violation ("Numerical result out of
+/// range", ERANGE) even when the command's own limit is far smaller.
+const INT_MAX_HALF: u128 = (i32::MAX as u128) / 2;
+
+/// The outcome of parsing one decimal operand the way gnulib's
+/// `xstrtoumax` does with `base=10` and an empty suffix set.
+enum WidthParse {
+    /// Digits parsed, nothing left over: the value (u128 so a value past
+    /// u64::MAX keeps its magnitude for the class test).
+    Value(u128),
+    /// `LONGINT_OVERFLOW`: the digits overflow uintmax_t.
+    Overflow,
+    /// `LONGINT_INVALID` / `LONGINT_INVALID_SUFFIX_CHAR`: not a number, or
+    /// trailing garbage. Both print the operand with no errno suffix.
+    Invalid,
+}
+
+/// `xstrtoumax(text, &end, 10, &val, "")`, faithfully enough for fmt:
+/// leading white space is skipped, a leading `-` is invalid for an
+/// unsigned type, a leading `+` is accepted, at least one decimal digit is
+/// required, and any leftover character is an invalid suffix.
+fn parse_decimal_operand(text: &str) -> WidthParse {
+    let b = text.as_bytes();
+    let mut i = 0;
+    // strtoumax skips leading isspace().
+    while i < b.len() && (b[i] == b' ' || (b'\t'..=b'\r').contains(&b[i])) {
+        i += 1;
     }
-    let value = text.parse::<u128>().unwrap_or(u128::MAX);
-    if limit.map_or(false, |l| value > l as u128) {
-        return Err(tr!(
+    // xstrtol rejects '-' outright for an unsigned type.
+    if i < b.len() && b[i] == b'-' {
+        return WidthParse::Invalid;
+    }
+    if i < b.len() && b[i] == b'+' {
+        i += 1;
+    }
+    let digits_start = i;
+    // Accumulate in u128; anything past u64::MAX is LONGINT_OVERFLOW, but we
+    // keep accumulating so the class test sees a value above INT_MAX/2.
+    let mut value: u128 = 0;
+    let mut overflowed = false;
+    while i < b.len() && b[i].is_ascii_digit() {
+        let d = (b[i] - b'0') as u128;
+        match value.checked_mul(10).and_then(|v| v.checked_add(d)) {
+            Some(v) => value = v,
+            None => {
+                overflowed = true;
+                value = u128::MAX;
+            }
+        }
+        i += 1;
+    }
+    if i == digits_start {
+        // No digits at all: LONGINT_INVALID (errno is EINVAL/0, no suffix).
+        return WidthParse::Invalid;
+    }
+    // Trailing garbage: LONGINT_INVALID_SUFFIX_CHAR (also no suffix).
+    if i != b.len() {
+        return WidthParse::Invalid;
+    }
+    if overflowed || value > u64::MAX as u128 {
+        return WidthParse::Overflow;
+    }
+    WidthParse::Value(value)
+}
+
+/// The `(key, fallback)` for a limit failure, chosen by the value class
+/// exactly as `xdectoint.c` chooses ERANGE vs EOVERFLOW.
+fn width_limit_failure(ctx: &Ctx, text: &str, value: u128) -> String {
+    if value > INT_MAX_HALF {
+        tr!(
+            ctx,
+            "command.fmt.error.invalid_width_overflow",
+            "invalid width: '{width}': Value too large for defined data type",
+            width = text
+        )
+    } else {
+        tr!(
             ctx,
             "command.fmt.error.invalid_width_range",
             "invalid width: '{width}': Numerical result out of range",
             width = text
-        ));
+        )
     }
-    Ok(value.min(usize::MAX as u128) as usize)
+}
+
+/// `xdectoumax(text, 0, limit, "invalid width", EXIT_FAILURE)`. `limit` is
+/// `None` for -g, whose range is checked later against the final
+/// max_width (fmt.c validates max_width first, then the goal), so a goal is
+/// never range-rejected while its -w is still being parsed.
+fn parse_width_arg(ctx: &Ctx, text: &str, limit: Option<u128>) -> Result<u128, String> {
+    let value = match parse_decimal_operand(text) {
+        WidthParse::Value(v) => v,
+        // LONGINT_OVERFLOW and INVALID_SUFFIX_CHAR_WITH_OVERFLOW both take
+        // the EOVERFLOW branch; a bare invalid operand gets no suffix.
+        WidthParse::Overflow => {
+            return Err(tr!(
+                ctx,
+                "command.fmt.error.invalid_width_overflow",
+                "invalid width: '{width}': Value too large for defined data type",
+                width = text
+            ))
+        }
+        WidthParse::Invalid => {
+            return Err(tr!(
+                ctx,
+                "command.fmt.error.invalid_width",
+                "invalid width: '{width}'",
+                width = text
+            ))
+        }
+    };
+    if let Some(l) = limit {
+        if value > l {
+            return Err(width_limit_failure(ctx, text, value));
+        }
+    }
+    Ok(value)
 }
 
 pub fn fmt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
@@ -578,16 +678,20 @@ pub fn fmt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut uniform = false;
     let mut max_width = WIDTH_DEFAULT;
     let mut max_width_given = false;
-    let mut goal_width: Option<usize> = None;
+    // Parsed heights stay u128 until the range checks below, so an operand
+    // past u64::MAX keeps the magnitude the overflow/range class test needs.
+    // The goal keeps its original text too: GNU echoes the operand, never a
+    // clamped value, when the goal turns out to be too large.
+    let mut goal_width: Option<(u128, String)> = None;
     let mut prefix = String::new();
     let mut operands: Vec<String> = Vec::new();
     // Old option syntax: the FIRST argument may be "-<digits>".
     let mut rest = &strs[..];
     if let Some(first) = strs.first() {
         if first.starts_with('-') && first.len() > 1 && first.as_bytes()[1].is_ascii_digit() {
-            match parse_width_arg(ctx, &first[1..], Some(MAX_WIDTH_LIMIT)) {
+            match parse_width_arg(ctx, &first[1..], Some(MAX_WIDTH_LIMIT as u128)) {
                 Ok(w) => {
-                    max_width = w;
+                    max_width = w as usize;
                     max_width_given = true;
                 }
                 Err(msg) => {
@@ -642,9 +746,9 @@ pub fn fmt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             }
                         }
                     };
-                    match parse_width_arg(ctx, &v, Some(MAX_WIDTH_LIMIT)) {
+                    match parse_width_arg(ctx, &v, Some(MAX_WIDTH_LIMIT as u128)) {
                         Ok(w) => {
-                            max_width = w;
+                            max_width = w as usize;
                             max_width_given = true;
                         }
                         Err(msg) => {
@@ -673,7 +777,7 @@ pub fn fmt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         }
                     };
                     match parse_width_arg(ctx, &v, None) {
-                        Ok(g) => goal_width = Some(g),
+                        Ok(g) => goal_width = Some((g, v.clone())),
                         Err(msg) => {
                             let _ = writeln!(io.stderr, "fmt: {msg}");
                             return Ok(1);
@@ -744,9 +848,9 @@ pub fn fmt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         }
                     };
                     match c {
-                        'w' => match parse_width_arg(ctx, &v, Some(MAX_WIDTH_LIMIT)) {
+                        'w' => match parse_width_arg(ctx, &v, Some(MAX_WIDTH_LIMIT as u128)) {
                             Ok(w) => {
-                                max_width = w;
+                                max_width = w as usize;
                                 max_width_given = true;
                             }
                             Err(msg) => {
@@ -755,7 +859,7 @@ pub fn fmt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             }
                         },
                         'g' => match parse_width_arg(ctx, &v, None) {
-                            Ok(g) => goal_width = Some(g),
+                            Ok(g) => goal_width = Some((g, v.clone())),
                             Err(msg) => {
                                 let _ = writeln!(io.stderr, "fmt: {msg}");
                                 return Ok(1);
@@ -790,28 +894,22 @@ pub fn fmt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
     // goal resolution (fmt.c main lines 393-412): the goal is range-checked
     // against the FINAL max_width with xdectoumax, so a goal above the
-    // width is a "Numerical result out of range" failure of the goal
-    // operand, and a bare -g sets max_width from the goal only afterwards.
+    // width fails against the goal operand, and a bare -g sets max_width
+    // from the goal only afterwards. GNU applies the same value-class test
+    // here, so a goal of 2^30 or more is "Value too large" even though the
+    // limit it broke is max_width -- and the operand is echoed, not the
+    // clamped number.
     let goal = match goal_width {
-        Some(g) => {
-            if g > max_width {
-                let _ = writeln!(
-                    io.stderr,
-                    "fmt: {}",
-                    tr!(
-                        ctx,
-                        "command.fmt.error.invalid_width_range",
-                        "invalid width: '{width}': Numerical result out of range",
-                        width = g
-                    )
-                );
+        Some((g, ref goal_text)) => {
+            if g > max_width as u128 {
+                let _ = writeln!(io.stderr, "fmt: {}", width_limit_failure(ctx, goal_text, g));
                 return Ok(1);
             }
             if !max_width_given {
                 // no -w / -WIDTH given: max_width derives from the goal
-                max_width = g + 10;
+                max_width = g as usize + 10;
             }
-            g
+            g as usize
         }
         None => max_width * (2 * (100 - LEEWAY) + 1) / 200,
     };
@@ -1210,6 +1308,104 @@ mod tests {
         assert_eq!((r, e.as_str()), (0, ""));
         assert_eq!(run(&["--bogus"], "x\n").0, 1);
         assert_eq!(run(&["--help"], "").0, 0);
+    }
+
+    /// GNU has TWO width-error wordings, and which one an operand gets is
+    /// decided by the operand's magnitude, not by which limit it broke.
+    /// gnulib's `xdectoint.c`:
+    ///
+    ///   if (tnum > INT_MAX / 2) errno = EOVERFLOW; else errno = ERANGE;
+    ///
+    /// then reports `invalid width: %s: %s` with `strerror(errno)`. So
+    /// 2^30 and up is "Value too large for defined data type", anything
+    /// below is "Numerical result out of range", and both echo the original
+    /// operand. Probed against a pristine coreutils 9.4 build:
+    ///
+    ///   -w 2501            rc 1  '2501': Numerical result out of range
+    ///   -w 1073741823      rc 1  '1073741823': Numerical result out of range
+    ///   -w 1073741824      rc 1  '1073741824': Value too large ...
+    ///   -w 99999...999     rc 1  '99999...999': Value too large ...  (original text)
+    ///   -g 1073741824      rc 1  '1073741824': Value too large ...   (limit is max_width)
+    ///   -g -1 / -w abc     rc 1  'x' with NO suffix
+    #[test]
+    fn width_errors_have_two_classes_selected_by_magnitude() {
+        // Class 1: over the limit, below INT_MAX/2 -> ERANGE wording.
+        let (r, _, e) = run(&["-w", "2501"], "abc\n");
+        assert_eq!(r, 1);
+        assert_eq!(
+            e.trim_end(),
+            "fmt: invalid width: '2501': Numerical result out of range"
+        );
+        let (r, _, e) = run(&["-w", "1073741823"], "abc\n");
+        assert_eq!(r, 1);
+        assert_eq!(
+            e.trim_end(),
+            "fmt: invalid width: '1073741823': Numerical result out of range"
+        );
+
+        // Class 2: >= INT_MAX/2 (2^30) -> EOVERFLOW wording.
+        let (r, _, e) = run(&["-w", "1073741824"], "abc\n");
+        assert_eq!(r, 1);
+        assert_eq!(
+            e.trim_end(),
+            "fmt: invalid width: '1073741824': Value too large for defined data type"
+        );
+
+        // Past u64::MAX the digits overflow uintmax_t itself, and GNU still
+        // ECHOES THE ORIGINAL OPERAND rather than a clamped value.
+        let (r, _, e) = run(&["-w", "99999999999999999999999999"], "abc\n");
+        assert_eq!(r, 1);
+        assert_eq!(
+            e.trim_end(),
+            "fmt: invalid width: '99999999999999999999999999': Value too large for defined data type"
+        );
+
+        // The class follows the value even when the broken limit is tiny and
+        // shared by both operands: -g 2^30 fails against max_width, not 2500.
+        let (r, _, e) = run(&["-w", "1073741823", "-g", "1073741824"], "abc\n");
+        assert_eq!(r, 1);
+        assert_eq!(
+            e.trim_end(),
+            "fmt: invalid width: '1073741823': Numerical result out of range"
+        );
+        let (r, _, e) = run(&["-w", "10", "-g", "1073741824"], "abc\n");
+        assert_eq!(r, 1);
+        assert_eq!(
+            e.trim_end(),
+            "fmt: invalid width: '1073741824': Value too large for defined data type"
+        );
+
+        // A bare -g of 2^30 is the same class (limit is max_width = 75).
+        let (r, _, e) = run(&["-g", "1073741824"], "abc\n");
+        assert_eq!(r, 1);
+        assert_eq!(
+            e.trim_end(),
+            "fmt: invalid width: '1073741824': Value too large for defined data type"
+        );
+
+        // Invalid operands keep the "no suffix" shape; -1 is invalid for an
+        // unsigned type before magnitude is considered.
+        for bad in ["-1", "abc", ""] {
+            let (r, _, e) = run(&["-w", bad], "abc\n");
+            assert_eq!(r, 1, "{bad}");
+            assert_eq!(
+                e.trim_end(),
+                format!("fmt: invalid width: '{bad}'"),
+                "{bad}"
+            );
+        }
+        // +N is accepted (strtoumax), and leading blanks are skipped.
+        assert_eq!(run(&["-w", "+2500"], "abc\n").0, 0);
+        let (r, _, e) = run(&["-w", " 2501"], "abc\n");
+        assert_eq!(r, 1);
+        assert_eq!(
+            e.trim_end(),
+            "fmt: invalid width: ' 2501': Numerical result out of range"
+        );
+        // Trailing blanks / garbage are a suffix error: no errno suffix.
+        let (r, _, e) = run(&["-w", "2501 "], "abc\n");
+        assert_eq!(r, 1);
+        assert_eq!(e.trim_end(), "fmt: invalid width: '2501 '");
     }
 
     #[test]
