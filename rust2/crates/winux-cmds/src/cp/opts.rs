@@ -24,10 +24,10 @@
 //! empty/ambiguous rejected with the value list), matching the probe:
 //! `--update=o` → older, `--preserve=o` → ownership, `--update=` → ambiguous.
 //!
-//! Ubuntu's coreutils 9.4-3ubuntu6.2 oracle (WSL) also prints
-//! `warning: behavior of -n is non-portable...` for `-n`, and does NOT
-//! reject `-n -b`; both follow the oracle (see the module head of cp.rs for
-//! the divergence note).
+//! Pristine coreutils 9.4: `-n` is `I_ALWAYS_NO` (cp.c:1070) — a skip
+//! reports `not replacing` and fails, and `-n` conflicts with backups
+//! (cp.c:1220). The Ubuntu 9.4-3ubuntu6.2 build patches `-n` into a
+//! silent skip with a deprecation warning; #1879 follows the tarball.
 
 use std::ffi::OsString;
 
@@ -141,9 +141,11 @@ pub struct Options {
     pub strip_trailing_slashes: bool,
     pub target_directory: Option<String>,
     pub copy_contents: bool,
-    /// `-n` was given (the oracle prints its deprecation warning even when
-    /// a later `--update=all`/`-i` overrides the mode).
-    pub no_clobber_seen: bool,
+    /// `-b`/`--backup` or `-S`/`--suffix` was given (cp.c's `make_backups`
+    /// flag: set at cp.c:1027 and cp.c:1191, consulted at cp.c:1220 for
+    /// the --backup/--no-clobber mutual exclusion). The backup kind stays
+    /// in `backup`; this flag alone does not select one.
+    pub make_backups: bool,
     /// `--keep-directory-symlink` (accepted; on Windows the destination
     /// directory link is followed by the default open path already).
     pub keep_directory_symlink: bool,
@@ -175,7 +177,7 @@ impl Default for Options {
             strip_trailing_slashes: false,
             target_directory: None,
             copy_contents: false,
-            no_clobber_seen: false,
+            make_backups: false,
             keep_directory_symlink: false,
             help: false,
             version: false,
@@ -741,10 +743,13 @@ pub fn parse(args: &[OsString], ctx: &Ctx) -> Result<(Options, Vec<String>), Usa
                     x.recursive = true;
                 }
                 Id::AttributesOnly => x.data_copy_required = false,
-                Id::Backup => match val.as_deref() {
-                    None => x.backup = Backup::Existing,
-                    Some(v) => x.backup = backup_value(ctx, v)?,
-                },
+                Id::Backup => {
+                    x.make_backups = true;
+                    match val.as_deref() {
+                        None => x.backup = Backup::Existing,
+                        Some(v) => x.backup = backup_value(ctx, v)?,
+                    }
+                }
                 Id::CopyContents => x.copy_contents = true,
                 Id::Debug => x.verbose = true,
                 Id::Dereference => x.deref = Deref::Always,
@@ -752,11 +757,10 @@ pub fn parse(args: &[OsString], ctx: &Ctx) -> Result<(Options, Vec<String>), Usa
                 Id::Interactive => x.interactive = Interactive::Ask,
                 Id::HardLink => x.hard_link = true,
                 Id::NoClobber => {
-                    // The Ubuntu 9.4 oracle's -n behaves as --update=none:
-                    // silent skip, rc 0, no -b conflict. Keeping it out of
-                    // AlwaysNo also lets --update=all undo it (probed).
-                    x.interactive = Interactive::AlwaysSkip;
-                    x.no_clobber_seen = true;
+                    // cp.c:1070: -n is I_ALWAYS_NO (pristine 9.4) — the
+                    // skip reports `not replacing` and fails (#1879). The
+                    // silent form is --update=none's I_ALWAYS_SKIP.
+                    x.interactive = Interactive::AlwaysNo;
                 }
                 Id::NoDereference => x.deref = Deref::Never,
                 Id::NoPreserve => {
@@ -797,8 +801,11 @@ pub fn parse(args: &[OsString], ctx: &Ctx) -> Result<(Options, Vec<String>), Usa
                 },
                 Id::StripTrailingSlashes => x.strip_trailing_slashes = true,
                 Id::Suffix => {
-                    // Ubuntu coreutils 9.4 oracle: -S no longer implies -b
-                    // (probed: `cp -S .bak a b` creates no backup).
+                    // cp.c:1191 sets make_backups for -S (it feeds the
+                    // cp.c:1220 -n conflict). Backup creation still keys
+                    // off `backup` alone — the port keeps the probed
+                    // Ubuntu behavior that -S alone creates no backup.
+                    x.make_backups = true;
                     x.suffix = val.unwrap_or_default();
                 }
                 Id::SymbolicLink => x.symbolic_link = true,
@@ -926,15 +933,15 @@ fn apply_short(id: Id, x: &mut Options) -> Result<(), UsageError> {
             x.preserve = Preserve::all();
             x.recursive = true;
         }
-        Id::Backup => x.backup = Backup::Existing,
+        Id::Backup => {
+            x.make_backups = true;
+            x.backup = Backup::Existing;
+        }
         Id::Dereference => x.deref = Deref::Always,
         Id::Force => x.force = true,
         Id::Interactive => x.interactive = Interactive::Ask,
         Id::HardLink => x.hard_link = true,
-        Id::NoClobber => {
-            x.interactive = Interactive::AlwaysSkip;
-            x.no_clobber_seen = true;
-        }
+        Id::NoClobber => x.interactive = Interactive::AlwaysNo,
         Id::NoDereference => x.deref = Deref::Never,
         Id::PreserveShort => {
             x.preserve.mode = true;
@@ -961,7 +968,10 @@ fn apply_short(id: Id, x: &mut Options) -> Result<(), UsageError> {
 
 fn apply_short_value(ctx: &Ctx, id: Id, v: String, x: &mut Options) -> Result<(), UsageError> {
     match id {
-        Id::Suffix => x.suffix = v,
+        Id::Suffix => {
+            x.make_backups = true;
+            x.suffix = v;
+        }
         Id::TargetDirectory => {
             if x.target_directory.is_some() {
                 let msg = tr!(
@@ -1011,6 +1021,17 @@ pub fn validate(ctx: &Ctx, x: &Options) -> Result<(), UsageError> {
             ctx,
             "command.cp.error.hard_and_symbolic_links",
             "cannot make both hard and symbolic links"
+        );
+        return Err(usage_block(msg));
+    }
+    // cp.c:1220-1225: backups (make_backups, incl. -S) and --no-clobber
+    // (I_ALWAYS_NO) are mutually exclusive — whatever the backup control
+    // and whether or not any destination exists yet.
+    if x.make_backups && x.interactive == Interactive::AlwaysNo {
+        let msg = tr!(
+            ctx,
+            "command.cp.error.backup_and_no_clobber",
+            "options --backup and --no-clobber are mutually exclusive"
         );
         return Err(usage_block(msg));
     }
