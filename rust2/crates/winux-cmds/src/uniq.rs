@@ -821,4 +821,34 @@ mod tests {
         assert_eq!(rc, 1);
         assert!(err.contains("ambiguous argument ''"));
     }
+
+    #[test]
+    fn posix_absolute_glob_operand_expands() {
+        // #1973: uniq expands its INPUT operand; a drive-dialect pattern
+        // now resolves to the file instead of reporting ENOENT. The
+        // expansion is sorted, so the first match is the input.
+        let sc = ScratchCtx::new("uniq-posix-glob");
+        std::fs::write(sc.path("u1.txt"), "a\na\nb\n").unwrap();
+        let pattern = format!("{}/u*.txt", sc.posix());
+        let mut io = MemIo::new("");
+        let ctx = sc.ctx();
+        let args: Vec<OsString> = [pattern.as_str()].iter().map(OsString::from).collect();
+        let rc = uniq_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(
+            (rc, io.out().as_str(), io.err().as_str()),
+            (0, "a\nb\n", "")
+        );
+    }
+
+    #[test]
+    fn unmatched_posix_glob_stays_literal() {
+        let sc = ScratchCtx::new("uniq-posix-nomatch");
+        let pattern = format!("{}/zz*.txt", sc.posix());
+        let mut io = MemIo::new("");
+        let ctx = sc.ctx();
+        let args: Vec<OsString> = [pattern.as_str()].iter().map(OsString::from).collect();
+        let rc = uniq_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(rc, 1);
+        assert!(io.err().contains(&pattern), "{}", io.err());
+    }
 }
