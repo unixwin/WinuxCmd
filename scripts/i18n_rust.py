@@ -30,6 +30,7 @@ from string import Formatter
 # the same message (same literal shape, same field count/order), and any
 # other C++/Rust fallback disagreement stays a hard extraction failure.
 POSITIONAL_TO_NAMED: dict[str, tuple[str, ...]] = {
+    "command.stdbuf.error.invalid_mode": ("mode",),
     "common.try_help": ("prog",),
     "common.error.option_no_argument": ("option",),
     "common.error.extra_operand": ("operand",),
