@@ -705,6 +705,21 @@ jobs:
           wsl -d Ubuntu-24.04 -u root -- sh -c "printf 'G2H!' > /etc/hostid && chmod 0644 /etc/hostid"
           if ($LASTEXITCODE -ne 0) { Write-Host 'hostid /etc/hostid seed failed (non-fatal); continuing' }
 
+      # The stock 24.04 image has no dos2unix package, and the text-fields
+      # shard now scores dos2unix/unix2dos tables against the real binary
+      # (preflight correctly refused the shard with
+      # "MISSING GNU program: dos2unix", run 47472793051). Install it for
+      # that shard only, so the other eleven shards keep the stock oracle
+      # and pay nothing.
+      - name: Install dos2unix (text-fields oracle)
+        if: matrix.shard == 'text-fields'
+        shell: pwsh
+        run: |
+          wsl -d Ubuntu-24.04 -u root -- sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dos2unix'
+          if ($LASTEXITCODE -ne 0) { throw "dos2unix install failed ($LASTEXITCODE); the text-fields shard scores it against the GNU oracle" }
+          wsl -d Ubuntu-24.04 -- sh -c 'dos2unix --version | head -1; unix2dos --version | head -1'
+          if ($LASTEXITCODE -ne 0) { throw 'dos2unix/unix2dos are not runnable after install' }
+
       # Fail loud BEFORE any row is scored: every program this shard drives
       # must resolve in the distro, and the distro's tools must actually be
       # GNU. The script runs as a FILE inside WSL (the probe-methodology
