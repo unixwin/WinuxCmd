@@ -18,8 +18,8 @@
 //!   prints `"1 big"` — one operand and one selected count is the documented
 //!   no-stat shortcut. Probed:
 //!
-//!         $ wc -l nosuch big     -> "wc: nosuch: ..." then " 1 big" / " 1 total"
-//!         $ wc -l big            -> "1 big"
+//         $ wc -l nosuch big     -> "wc: nosuch: ..." then " 1 big" / " 1 total"
+//         $ wc -l big            -> "1 big"
 //!
 //! * **The width basis is the bytes total of the regular operands.** A
 //!   96-byte file and a 2-byte file print `" 1  1 96 big"` / `" 1  1  2 b"`
@@ -1976,11 +1976,11 @@ fn compute_number_width(
 /// Try-help tail. The quotes are `quote ()`'s locale form, which is
 /// ‘...’ under the oracle's C.UTF-8 — probed:
 ///
-///     $ wc --total=a a
-///     wc: ambiguous argument ‘a’ for ‘--total’
-///     Valid arguments are:
-///       - ‘auto’
-///       ...
+//     $ wc --total=a a
+//     wc: ambiguous argument ‘a’ for ‘--total’
+//     Valid arguments are:
+//       - ‘auto’
+//       ...
 fn resolve_total(value: &str) -> Result<TotalMode, String> {
     let mut matches: Vec<&'static str> = Vec::new();
     for candidate in TOTAL_ARGS {
@@ -2499,11 +2499,11 @@ pub fn wc_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 /// `wc ()` runs, its first `safe_read` fails with EISDIR, and it still
 /// emits the zero row (the diagnostic comes from the read). Probed:
 ///
-///     $ wc d
-///     wc: d: Is a directory
-///           0       0       0 d
-///     $ echo $?
-///     1
+//     $ wc d
+//     wc: d: Is a directory
+//           0       0       0 d
+//     $ echo $?
+//     1
 ///
 /// Returns the row to keep (`Some(zero)` for that directory shape,
 /// `None` when GNU drops the operand entirely, as for a missing file).
