@@ -608,7 +608,7 @@ jobs:
             commands: "grep egrep fgrep"
           - runner: windows-2025
             shard: engines-fs
-            commands: "ls mv cp"
+            commands: "cp dir ls mv vdir"
           - runner: windows-2025
             shard: posix
             commands: "--posix-mode"
