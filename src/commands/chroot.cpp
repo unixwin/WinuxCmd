@@ -13,60 +13,19 @@ using cmd::meta::OptionMeta;
 using cmd::meta::OptionType;
 
 auto constexpr CHROOT_OPTIONS = std::array{
-    // [DIFFERS]
-    OPTION("-g", "--groups", "specify supplementary groups", STRING_TYPE),
-    // [DIFFERS]
-    OPTION("-u", "--userspec", "specify user and group", STRING_TYPE),
-    // [DIFFERS]
+    // GNU 9.4 declares no short chroot options: -g/-u are long-only, and the
+    // rust2 body rejects the short spellings ("invalid option -- 'g'").
+    OPTION("", "--groups", "specify supplementary groups", STRING_TYPE),
+    OPTION("", "--userspec", "specify user and group", STRING_TYPE),
     OPTION("", "--skip-chdir", "do not change working directory to '/'"),
 };
 
-namespace chroot_pipeline {
-namespace cp = core::pipeline;
-
-auto make_error(std::string message) -> cp::Error {
-  static thread_local std::string storage;
-  storage = std::move(message);
-  return storage;
-}
-
-struct Config {
-  std::string newroot;
-};
-
-auto build_config(const CommandContext<CHROOT_OPTIONS.size()>& ctx)
-    -> cp::Result<Config> {
-  Config cfg;
-
-  (void)ctx.get<std::string>("--groups", "");
-  (void)ctx.get<std::string>("--userspec", "");
-  (void)ctx.get<bool>("--skip-chdir", false);
-
-  if (ctx.positionals.empty()) {
-    return std::unexpected("missing operand");
-  }
-
-  cfg.newroot = std::string(ctx.positionals[0]);
-  std::filesystem::path root_path(
-      utf8_to_wstring(native_path::normalize_api_operand(cfg.newroot)));
-
-  std::error_code ec;
-  bool exists = std::filesystem::exists(root_path, ec);
-  if (ec || !exists || !std::filesystem::is_directory(root_path, ec)) {
-    return std::unexpected(make_error("cannot change root directory to '" +
-                                      cfg.newroot + "': no such directory"));
-  }
-
-  return cfg;
-}
-
-auto run(const Config&) -> int {
-  safeErrorPrint("chroot: changing the root directory is not supported on ");
-  safeErrorPrint("Windows\n");
-  return 125;
-}
-
-}  // namespace chroot_pipeline
+// The rust2 body (rust2/crates/winux-cmds/src/chroot.rs) owns every option
+// parse, diagnostic and exit status; the C++ side keeps only this
+// registration. ctx.raw_args carries the command line verbatim for the rust2
+// getopt layer, and the pass-nothing run_command contract keeps fd 0
+// untouched. The 1.x build_config/run helpers are deleted because the rust2
+// body supersedes both (GNU 9.4 texts, errno-specific diagnostics, 125).
 
 REGISTER_COMMAND(
     chroot, "chroot", "chroot [OPTION] NEWROOT [COMMAND [ARG]...]",
@@ -78,7 +37,7 @@ REGISTER_COMMAND(
     "that changing the root directory is not supported on Windows.",
     "  chroot C:\\jail cmd.exe /c echo hi\n"
     "  chroot --userspec=user:group C:\\jail cmd.exe /c echo hi\n"
-    "  chroot --skip-chdir C:\\jail cmd.exe /c echo hi",
+    "  chroot --skip-chdir / cmd.exe /c echo hi",
     "runcon(1)", "WinuxCmd", "Copyright © 2026 WinuxCmd", CHROOT_OPTIONS) {
   return winux::rust2::run_command("chroot", ctx.raw_args);
 }
