@@ -662,6 +662,9 @@ struct Cfg {
     time_type: TimeType,
     time_style_arg: Option<String>,
     quoting: Option<Quoting>,
+    /// `dir`/`vdir` set this so their `-b` default can still be beaten by
+    /// QUOTING_STYLE in `resolve` (see [`dir_vdir_defaults`]); `ls` never does.
+    escape_default: bool,
     hide_control: Option<bool>,
     indicator: Indicator,
     deref: Option<Deref>,
@@ -698,6 +701,7 @@ impl Default for Cfg {
             time_type: TimeType::Mtime,
             time_style_arg: None,
             quoting: None,
+            escape_default: false,
             hide_control: None,
             indicator: Indicator::None,
             deref: None,
@@ -4181,12 +4185,17 @@ fn resolve(c: &Cfg, ctx: &Ctx, io: &mut Io, prog: &'static str) -> Result<Resolv
     let hide_control = c.hide_control.unwrap_or_else(tty_stdout);
 
     // quoting default: tty -> shell-escape, otherwise literal
-    // (ls.c:2391-2397 + QUOTING_STYLE env).
+    // (ls.c:2391-2397 + QUOTING_STYLE env). `dir`/`vdir` opt into an escape
+    // fallback that QUOTING_STYLE still beats, because GNU pre-applies their
+    // -b default and then lets the environment override it.
     let quoting = c.quoting.unwrap_or_else(|| {
         if let Some(v) = env(ctx, "QUOTING_STYLE") {
             if let Ok(i) = argmatch(&v, QUOTING_TABLE) {
                 return QUOTING_TABLE[i].1;
             }
+        }
+        if c.escape_default {
+            return Quoting::Escape;
         }
         if tty_stdout() {
             Quoting::ShellEscape
@@ -5510,18 +5519,45 @@ pub fn ls_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     run_as("ls", args, io, ctx)
 }
 
-/// vdir's default output format: GNU's decode_switches runs the vdir option
-/// table (`long_format`) after the user's arguments, so -l is the default
-/// and the user's last format flag wins on top of it. A `--zero` alone picks
-/// one-per-line (decode_switches falls back when long format would conflict),
-/// so only an untouched default becomes long.
-fn vdir_default_format(mut c: Cfg) -> Cfg {
-    if c.format_opt.is_none() {
-        c.format_opt = Some(if c.eol == 0 {
-            Format::OnePerLine
-        } else {
-            Format::Long
-        });
+/// `dir`/`vdir` option-table defaults: GNU's decode_switches runs the
+/// program's own option table (`dir_options` = {columns, 'C'}, {escape, 'b'};
+/// `vdir_options` = {long_format, 'l'}, {escape, 'b'}) BEFORE the user's
+/// arguments, so both are defaults rather than prepended argv. A user flag
+/// still wins on top: `vdir -1` lists one-per-line, `vdir -C` yields columns,
+/// `dir --quoting-style=literal` drops the escapes.
+///
+/// `-b` is applied here rather than as a prepended argument because
+/// QUOTING_STYLE must beat it (GNU: `QUOTING_STYLE=literal dir` prints a raw
+/// space). Cfg::quoting stays None so `resolve` can still let the
+/// environment win; only the escape style is recorded as the fallback.
+///
+/// Probed against WSL coreutils 9.4 (2026-12-05):
+///   dir  (no tty)                 -> `sp\ ace.txt`   (= ls -C -b)
+///   dir  -1 -N                    -> `sp ace.txt`    (-N beats the default)
+///   vdir -1                       -> `sp\ ace.txt`   (= ls -l -b)
+///   vdir -1 -Q                    -> `"sp ace.txt"`  (-Q beats the default)
+///   QUOTING_STYLE=literal vdir -1 -> `sp ace.txt`    (env beats the default)
+///   vdir --zero                   -> one-per-line    (long would conflict)
+fn dir_vdir_defaults(prog: &str, mut c: Cfg) -> Cfg {
+    match prog {
+        "dir" => {
+            if c.format_opt.is_none() {
+                c.format_opt = Some(Format::Columns);
+            }
+        }
+        "vdir" => {
+            if c.format_opt.is_none() {
+                c.format_opt = Some(if c.eol == 0 {
+                    Format::OnePerLine
+                } else {
+                    Format::Long
+                });
+            }
+        }
+        _ => return c,
+    }
+    if c.quoting.is_none() {
+        c.escape_default = true;
     }
     c
 }
@@ -5537,15 +5573,11 @@ pub fn run_as(prog: &'static str, args: &[OsString], io: &mut Io, ctx: &Ctx) -> 
         Ok(c) => c,
         Err(Early(status)) => return Ok(status),
     };
-    // vdir is `ls -l` as a DEFAULT: GNU's decode_switches re-applies its
-    // option set after the user's argv, so `vdir -1` prints one name per
-    // line while `vdir -C` still yields columns. Prepending "-l" would let
-    // every later format flag win; setting the default here keeps the
-    // user's explicit choice on top of it.
-    let c = match prog {
-        "vdir" => vdir_default_format(c),
-        _ => c,
-    };
+    // `dir`/`vdir` carry their own option-table defaults (GNU sets them as
+    // the program's own flag set, so they are defaults the user's argv and
+    // QUOTING_STYLE can both beat, not prepended arguments). See
+    // [`dir_vdir_defaults`] for the probe evidence.
+    let c = dir_vdir_defaults(prog, c);
     let mut cfg = match resolve(&c, ctx, io, prog) {
         Ok(r) => r,
         Err(status) => return Ok(status),
