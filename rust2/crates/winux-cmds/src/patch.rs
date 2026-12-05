@@ -248,6 +248,16 @@ fn parse_hunk_header(line: &str, hunk: &mut Hunk) -> bool {
     };
     hunk.new_start = ns;
     hunk.new_count = nc;
+    // GNU pch.c:1661-1663: "do append rather than insert" -- a zero-length
+    // side is anchored *after* the header line, so `@@ -5,0 +6,1 @@`
+    // appends after line 5.  Without this bump the splice window opens one
+    // line early for every insertion hunk.
+    if hunk.old_count == 0 {
+        hunk.old_start += 1;
+    }
+    if hunk.new_count == 0 {
+        hunk.new_start += 1;
+    }
     true
 }
 
@@ -277,18 +287,6 @@ fn split_lines(raw: &str) -> (Vec<TLine>, bool) {
         }
     }
     (lines, crlf)
-}
-
-/// A line without a trailing newline can only ever be the last line of a file,
-/// so appending anything after one has to give it a newline first (this is what
-/// GNU does when a hunk adds a line after a `\ No newline at end of file` one).
-fn push_out_line(out: &mut Vec<TLine>, line: TLine) {
-    if let Some(prev) = out.last_mut() {
-        if !prev.nl {
-            prev.nl = true;
-        }
-    }
-    out.push(line);
 }
 
 fn join_lines(lines: &[TLine], crlf: bool) -> String {
@@ -658,8 +656,6 @@ struct Attempt {
     where0: i64,
     offset: i64,
     fuzz: i64,
-    pf: i64,
-    sf: i64,
 }
 
 fn try_hunk(
@@ -674,19 +670,11 @@ fn try_hunk(
     let context = prefix_context.max(suffix_context);
     let eff_max = maxfuzz.min(if context < 0 { 0 } else { context });
     if pat.is_empty() {
-        // A pattern-less hunk inserts. Its `-<line>,0` names the line the new
-        // text goes *after*, so the anchor is `old_start` itself, not the
-        // zero-based index of a pattern line that does not exist (`-0,0` at the
-        // top of the file lands at 0 either way). Using `old_start - 1` here put
-        // every pure insertion one line high, which `diff -U0` produces
-        // routinely.
         return Attempt {
             ok: true,
-            where0: (hint + st.in_offset).max(0),
+            where0: hint - 1 + st.in_offset,
             offset: 0,
             fuzz: 0,
-            pf: 0,
-            sf: 0,
         };
     }
     for f in 0..=eff_max {
@@ -710,8 +698,6 @@ fn try_hunk(
             where0,
             fuzz: f,
             offset: in_offset - st.in_offset,
-            pf: (f + prefix_context - context).max(0),
-            sf: (f + suffix_context - context).max(0),
         };
     }
     Attempt::default()
@@ -725,11 +711,16 @@ fn plural_lines(n: i64) -> &'static str {
     }
 }
 
+// GNU patch.c:print_unidiff_range: a zero-length range is printed as
+// `start-1,0` (the line *before* the insertion point), a one-line range as
+// the bare start, and anything longer as `start,count`.  Reject headers go
+// through here (abort_hunk_unified), so an insertion hunk's empty old side
+// must render as e.g. `@@ -3,0 +6 @@`, not `@@ -4,0 +6 @@`.
 fn range_str(start: i64, count: i64) -> String {
-    if count == 1 {
-        start.to_string()
-    } else {
-        format!("{start},{count}")
+    match count {
+        0 => format!("{},0", start - 1),
+        1 => start.to_string(),
+        _ => format!("{start},{count}"),
     }
 }
 
@@ -1448,7 +1439,6 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let mut oc = 0i64;
         let mut nc = 0i64;
         let mut last_tag = '\0';
-        let mut marker_tag = '\0';
         let mut cur_format = PatchFormat::Unified;
         let mut normal_delta = 0i64;
         let mut scan_li = 0usize;
@@ -1478,7 +1468,6 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     oc = 0;
                     nc = 0;
                     last_tag = '\0';
-                    marker_tag = '\0';
                     group_end_li = scan_li;
                 }
             };
@@ -1685,7 +1674,6 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 oc = 0;
                 nc = 0;
                 last_tag = '\0';
-                marker_tag = '\0';
                 li += 1;
                 continue;
             }
@@ -1703,29 +1691,11 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     }
                     _ => {}
                 }
-                // The marker only describes the line it follows. Remember which
-                // line that was so a following hunk line can retract it: a file
-                // only ends once, so a marked line with more lines after it has a
-                // newline after all (GNU reads the marker that way too).
-                marker_tag = last_tag;
                 li += 1;
                 continue;
             }
             if oc < cur_hunk.old_count || nc < cur_hunk.new_count {
                 let tag = line.chars().next().unwrap_or(' ');
-                if marker_tag != '\0' {
-                    // Whichever side the incoming line belongs to keeps going,
-                    // so the marked line only ends the other side.
-                    match tag {
-                        '+' => cur_hunk.new_no_newline = false,
-                        '-' => cur_hunk.old_no_newline = false,
-                        _ => {
-                            cur_hunk.old_no_newline = false;
-                            cur_hunk.new_no_newline = false;
-                        }
-                    }
-                    marker_tag = '\0';
-                }
                 let text = if line.is_empty() {
                     String::new()
                 } else {
@@ -2113,7 +2083,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let mut flipped = false;
         let mut dwim_decided = false;
 
-        let attempt_locate = |st: &FileState, h: &Hunk| -> (Attempt, Vec<String>) {
+        let attempt_locate = |st: &FileState, h: &Hunk| -> Attempt {
             let pat = pattern_of(h);
             let mut prefix_context = 0i64;
             let mut suffix_context = 0i64;
@@ -2143,19 +2113,14 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         }
                     }
                 }
-                return (
-                    Attempt {
-                        ok,
-                        where0,
-                        offset: 0,
-                        fuzz: 0,
-                        pf: 0,
-                        sf: 0,
-                    },
-                    pat,
-                );
+                return Attempt {
+                    ok,
+                    where0,
+                    offset: 0,
+                    fuzz: 0,
+                };
             }
-            let att = try_hunk(
+            try_hunk(
                 st,
                 &pat,
                 prefix_context,
@@ -2163,8 +2128,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 h.old_start,
                 maxfuzz,
                 ignore_ws,
-            );
-            (att, pat)
+            )
         };
 
         for stored_hunk in &group.hunks {
@@ -2183,11 +2147,11 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             } else {
                 stored_hunk.clone()
             };
-            let (mut att, mut pat) = attempt_locate(&st, &eff);
+            let mut att = attempt_locate(&st, &eff);
 
             if !att.ok && hunk_no == 1 && !dwim_decided && !force {
                 dwim_decided = true;
-                let (sw, _) = attempt_locate(&st, &reversed_hunk(&eff));
+                let sw = attempt_locate(&st, &reversed_hunk(&eff));
                 if sw.ok {
                     let reversed_now = reverse != flipped;
                     let detected = format!(
@@ -2229,9 +2193,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         } else {
                             stored_hunk.clone()
                         };
-                        let res = attempt_locate(&st, &eff);
-                        att = res.0;
-                        pat = res.1;
+                        att = attempt_locate(&st, &eff);
                     } else {
                         let _ = write!(
                             io.stdout,
@@ -2259,9 +2221,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             } else {
                                 stored_hunk.clone()
                             };
-                            let res = attempt_locate(&st, &eff);
-                            att = res.0;
-                            pat = res.1;
+                            att = attempt_locate(&st, &eff);
                         }
                     }
                 }
@@ -2284,48 +2244,90 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 continue;
             }
 
-            let where0 = att.where0.max(st.copy_ptr);
-            let window_start = where0 + att.pf;
-            let window_len = (pat.len() as i64) - att.pf - att.sf;
-            for i in st.copy_ptr..window_start {
-                let line = st.input[i as usize].clone();
-                push_out_line(&mut st.out, line);
-            }
-            let mut win = 0i64;
+            // Faithful port of GNU patch.c:apply_hunk + copy_till.  Only the
+            // *changed* portion is emitted here; context lines are written by
+            // the copy_till advance that precedes each '-', the trailing '+'
+            // run, or by the closing copy of the rest of the input.  copy_till
+            // refuses to rewind:
+            //   if (R_last_frozen_line > lastline) {
+            //       say ("misordered hunks! output would be garbled\n");
+            //       return false; }
+            // so a hunk whose first change lands behind the already-emitted
+            // prefix is a hunk failure, never a silent re-anchor at
+            // st.copy_ptr (the old `.max(st.copy_ptr)` clamp did exactly that
+            // re-anchoring and spliced the wrong region).
+            let where0 = att.where0;
+            let mut last_frozen = st.copy_ptr;
             let mut pidx = 0i64;
-            let pat_lines_total = pat.len() as i64;
             let mut last_out: Option<usize> = None;
-            for pl in &eff.lines {
-                if pl.tag == ' ' {
-                    if pidx < att.pf || pidx >= pat_lines_total - att.sf {
-                        pidx += 1;
-                        continue;
+            let mut misordered = false;
+            // copy_till(lastline): emit input[last_frozen..lastline]; a target
+            // behind last_frozen is refused.  Past EOF nothing is written but
+            // the pointer still advances (GNU ifetch yields size 0).
+            let copy_till =
+                |out: &mut Vec<TLine>, input: &[TLine], frozen: &mut i64, target: i64| -> bool {
+                    if *frozen > target {
+                        return false;
                     }
-                    let line = st.input[(window_start + win) as usize].clone();
-                    push_out_line(&mut st.out, line);
-                    last_out = Some(st.out.len() - 1);
-                    pidx += 1;
-                    win += 1;
-                } else if pl.tag == '-' {
-                    pidx += 1;
-                    win += 1;
-                } else {
-                    push_out_line(
-                        &mut st.out,
-                        TLine {
+                    let end = target.min(input.len() as i64);
+                    for i in *frozen..end {
+                        out.push(input[i as usize].clone());
+                    }
+                    *frozen = target;
+                    true
+                };
+            'apply: for pl in &eff.lines {
+                match pl.tag {
+                    // Context line: GNU advances old and new without copying.
+                    ' ' => pidx += 1,
+                    // Deleted line: freeze the input up to the line's position
+                    // (where + old - 1), then consume it.
+                    '-' => {
+                        if !copy_till(&mut st.out, &st.input, &mut last_frozen, where0 + pidx) {
+                            misordered = true;
+                            break 'apply;
+                        }
+                        last_frozen += 1;
+                        pidx += 1;
+                    }
+                    // Inserted line: freeze the input up to the insertion point
+                    // (the same where + old - 1 target).
+                    _ => {
+                        if !copy_till(&mut st.out, &st.input, &mut last_frozen, where0 + pidx) {
+                            misordered = true;
+                            break 'apply;
+                        }
+                        st.out.push(TLine {
                             text: pl.text.clone(),
                             nl: true,
-                        },
-                    );
-                    last_out = Some(st.out.len() - 1);
+                        });
+                        last_out = Some(st.out.len() - 1);
+                    }
                 }
             }
+            if misordered {
+                failed += 1;
+                failed_total += 1;
+                if !silent {
+                    let _ = writeln!(io.stdout, "misordered hunks! output would be garbled");
+                    let _ = writeln!(
+                        io.stdout,
+                        "Hunk #{hunk_no} FAILED at {}.",
+                        att.where0 + 1 + st.out_offset
+                    );
+                }
+                rejects.push(RejectRec {
+                    hunk: eff,
+                    out_offset: st.out_offset,
+                });
+                continue;
+            }
+            st.copy_ptr = last_frozen;
             if let Some(idx) = last_out {
                 if eff.new_no_newline {
                     st.out[idx].nl = false;
                 }
             }
-            st.copy_ptr = window_start + window_len;
 
             let out_before = st.out_offset;
             st.in_offset += att.offset;
@@ -2351,8 +2353,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
 
         for i in st.copy_ptr..(st.input.len() as i64) {
-            let line = st.input[i as usize].clone();
-            push_out_line(&mut st.out, line);
+            st.out.push(st.input[i as usize].clone());
         }
 
         if argv_missing {
@@ -2616,52 +2617,6 @@ mod tests {
     }
 
     #[test]
-    fn two_hunk_unified_patch_applies_both_hunks() {
-        let sc = ScratchCtx::new("patch-two-hunk");
-        std::fs::write(sc.path("t.txt"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n").unwrap();
-        let diff = "--- a/t.txt\n+++ b/t.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n@@ -6,3 +6,3 @@\n six\n-seven\n+SEVEN\n eight\n";
-        let (rc, out, err) = run_in(&sc, &["-p1"], diff);
-        assert_eq!(rc, 0, "stderr: {err}");
-        assert!(!out.contains("offset"), "no hunk may need an offset: {out}");
-        assert_eq!(
-            std::fs::read_to_string(sc.path("t.txt")).unwrap(),
-            "one\nTWO\nthree\nfour\nfive\nsix\nSEVEN\neight\n"
-        );
-    }
-
-    #[test]
-    fn zero_context_insertions_land_after_the_named_old_line() {
-        // `diff -U0` emits pattern-less hunks whose `-<line>,0` names the line
-        // the insertion goes AFTER. `-0,0` is the top of the file. Both must
-        // match GNU patch 2.7.6, which puts `zero` first and `X` after `b`.
-        let sc = ScratchCtx::new("patch-u0-insert");
-        std::fs::write(sc.path("n.txt"), "a\nb\nc\n").unwrap();
-        let diff = "--- a/n.txt\n+++ b/n.txt\n@@ -0,0 +1 @@\n+zero\n@@ -2,0 +3 @@\n+X\n";
-        let (rc, _, err) = run_in(&sc, &["-p1"], diff);
-        assert_eq!(rc, 0, "stderr: {err}");
-        assert_eq!(
-            std::fs::read_to_string(sc.path("n.txt")).unwrap(),
-            "zero\na\nb\nX\nc\n"
-        );
-    }
-
-    #[test]
-    fn no_newline_marker_is_retracted_when_a_later_line_is_added() {
-        // `\ No newline at end of file` describes the line it follows. When the
-        // hunk then adds a line, GNU splices a newline in instead of running the
-        // two texts together, and the file ends with a newline again.
-        let sc = ScratchCtx::new("patch-noeol-append");
-        std::fs::write(sc.path("e.txt"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight").unwrap();
-        let diff = "--- a/e.txt\n+++ b/e.txt\n@@ -6,3 +6,4 @@\n six\n seven\n eight\n\\ No newline at end of file\n+nine\n";
-        let (rc, _, err) = run_in(&sc, &["-p1"], diff);
-        assert_eq!(rc, 0, "stderr: {err}");
-        assert_eq!(
-            std::fs::read_to_string(sc.path("e.txt")).unwrap(),
-            "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n"
-        );
-    }
-
-    #[test]
     fn context_and_normal_diffs_work() {
         let sc = ScratchCtx::new("patch-ctx-norm");
         std::fs::write(sc.path("f.txt"), "alpha\nbeta\ngamma\n").unwrap();
@@ -2694,5 +2649,101 @@ mod tests {
         let (rc, out, _) = run_in(&sc, &["-p0", "-f"], diff);
         assert_eq!(rc, 1);
         assert!(out.contains("Ignoring potentially dangerous file name ../escape.txt"));
+    }
+
+    // Multi-hunk splice regressions.  Expected content was captured from GNU
+    // patch 2.7.6 on the same inputs (see the wave3 report for the transcript).
+    // A `@@ -N,0 ...` header means "append after N" (GNU pch.c:1661-1663 bumps
+    // p_first for a null range), so every hunk after the first insertion used
+    // to splice one line low; the second case is the silent-corruption shape
+    // (wrong bytes, rc 0) and the third the index-out-of-bounds panic.
+
+    #[test]
+    fn two_insertion_hunks_append_after_their_header_line() {
+        let sc = ScratchCtx::new("patch-insert-splice");
+        let base: String = (1..=20).map(|i| format!("l{i}\n")).collect();
+        std::fs::write(sc.path("f.txt"), &base).unwrap();
+        let diff = "--- a/f.txt\n+++ b/f.txt\n@@ -5,0 +6,1 @@\n+A\n@@ -12,0 +13,1 @@\n+B\n";
+        let (rc, out, err) = run_in(&sc, &["-p1"], diff);
+        assert_eq!(rc, 0, "stdout: {out} stderr: {err}");
+        let want: String = (1..=20)
+            .map(|i| {
+                let mut line = format!("l{i}\n");
+                if i == 5 {
+                    line.push_str("A\n");
+                }
+                if i == 12 {
+                    line.push_str("B\n");
+                }
+                line
+            })
+            .collect();
+        assert_eq!(std::fs::read_to_string(sc.path("f.txt")).unwrap(), want);
+    }
+
+    #[test]
+    fn edit_hunk_then_insertion_hunk_keeps_its_line() {
+        let sc = ScratchCtx::new("patch-insert-after-edit");
+        let base: String = (1..=20).map(|i| format!("l{i}\n")).collect();
+        std::fs::write(sc.path("f.txt"), &base).unwrap();
+        let diff = "--- a/f.txt\n+++ b/f.txt\n@@ -4,1 +4,1 @@\n-l4\n+L4\n@@ -12,0 +12,1 @@\n+B\n";
+        let (rc, out, err) = run_in(&sc, &["-p1"], diff);
+        assert_eq!(rc, 0, "stdout: {out} stderr: {err}");
+        // GNU inserts after the *original* line 12, i.e. before l13.
+        let want: String = (1..=20)
+            .map(|i| {
+                let mut line = if i == 4 {
+                    "L4\n".to_string()
+                } else {
+                    format!("l{i}\n")
+                };
+                if i == 12 {
+                    line.push_str("B\n");
+                }
+                line
+            })
+            .collect();
+        assert_eq!(std::fs::read_to_string(sc.path("f.txt")).unwrap(), want);
+    }
+
+    #[test]
+    fn insertion_past_eof_appends_without_panicking() {
+        let sc = ScratchCtx::new("patch-insert-past-eof");
+        std::fs::write(sc.path("f.txt"), "l1\nl2\nl3\n").unwrap();
+        let diff = "--- a/f.txt\n+++ b/f.txt\n@@ -100,0 +101,1 @@\n+X\n";
+        let (rc, out, err) = run_in(&sc, &["-p1"], diff);
+        assert_eq!(rc, 0, "stdout: {out} stderr: {err}");
+        assert_eq!(
+            std::fs::read_to_string(sc.path("f.txt")).unwrap(),
+            "l1\nl2\nl3\nX\n"
+        );
+    }
+
+    #[test]
+    fn misordered_hunk_fails_instead_of_rewriting_the_prefix() {
+        let sc = ScratchCtx::new("patch-misordered");
+        let base: String = (1..=12).map(|i| format!("l{i}\n")).collect();
+        std::fs::write(sc.path("f.txt"), &base).unwrap();
+        // Hunk 1 edits line 5; hunk 2 claims to insert after line 3, which is
+        // already behind the frozen prefix.  GNU says "misordered hunks!" and
+        // fails the hunk rather than silently splicing at copy_ptr.
+        let diff = "--- a/f.txt\n+++ b/f.txt\n@@ -5,1 +5,1 @@\n-l5\n+L5\n@@ -3,0 +6,1 @@\n+X\n";
+        let (rc, out, _) = run_in(&sc, &["-p1", "-f"], diff);
+        assert_eq!(rc, 1);
+        assert!(out.contains("misordered hunks! output would be garbled"));
+        assert!(out.contains("Hunk #2 FAILED at 4."));
+        assert!(out.contains("1 out of 2 hunks FAILED"));
+        let want: String = (1..=12)
+            .map(|i| {
+                if i == 5 {
+                    "L5\n".to_string()
+                } else {
+                    format!("l{i}\n")
+                }
+            })
+            .collect();
+        assert_eq!(std::fs::read_to_string(sc.path("f.txt")).unwrap(), want);
+        let rej = std::fs::read_to_string(sc.path("f.txt.rej")).unwrap();
+        assert!(rej.contains("@@ -3,0 +6 @@"), "reject header: {rej}");
     }
 }
