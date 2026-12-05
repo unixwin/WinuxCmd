@@ -66,7 +66,18 @@ auto constexpr LESS_OPTIONS = std::array{
 
 REGISTER_COMMAND(
     less, "less", "less [OPTION]... [FILE]...",
-    "A pager for viewing files, similar to more but with more features.",
+    "A pager for viewing files, similar to more but with more features.\n"
+    "Allows backward movement in the file as well as forward movement.\n"
+    "\n"
+    "Interactive commands include SPACE/f, ENTER/j/e, k/y, b, d/u, g/G, "
+    "NUMg, NUM%, /, ?, n, N, :n, :p, :f, =, Ctrl-G, r/R, F, and q.\n"
+    "F waits for more data at end-of-file (follow mode); with\n"
+    "--follow-name a replaced file is picked up by name.  --file-size\n"
+    "adds byte counts to the prompt, --line-num-width sets the width\n"
+    "of the -N number field, --rscroll picks the character shown at\n"
+    "the edge of a chopped (-S) line, --mouse enables wheel scrolling,\n"
+    "--incsearch reports the match line while a pattern is typed, and\n"
+    "--no-histdups keeps the search history free of duplicates.",
     "  less file.txt\n"
     "  less -N file.txt          # Show line numbers\n"
     "  less -E file.txt          # Quit at end of file\n"

@@ -4,10 +4,10 @@
 //! zero process globals).
 
 use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::Read;
 
-use winux_core::{CmdResult, Ctx, Io, StdioMeta};
+use winux_core::{tr, CmdResult, Ctx, Io, StdioMeta};
 
 use crate::argopt::{self, OptSpec};
 use crate::{fsutil, glob, gnuhelp};
@@ -106,16 +106,30 @@ fn normalize_num_args(args: &[OsString]) -> Vec<OsString> {
 fn read_file_content(ctx: &Ctx, io: &mut Io, filename: &str) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     if filename.is_empty() || filename == "-" {
-        io.stdin
-            .read_to_end(&mut buf)
-            .map_err(|_| "error reading from standard input".to_string())?;
+        // The two read failures are the shared `common.error.*` payloads the
+        // C++ product path already renders through
+        // `core::pipeline::report_error` (translate_error maps these exact
+        // literals), so one zh-CN entry serves both surfaces.
+        io.stdin.read_to_end(&mut buf).map_err(|_| {
+            tr!(
+                ctx,
+                "common.error.read_stdin",
+                "error reading from standard input"
+            )
+        })?;
         return Ok(buf);
     }
     let resolved = fsutil::resolve(ctx, filename);
-    let mut f = File::open(&resolved)
-        .map_err(|_| format!("cannot open '{filename}' for reading"))?;
+    let mut f = File::open(&resolved).map_err(|_| {
+        tr!(
+            ctx,
+            "command.less.error.cannot_open",
+            "cannot open '{file}' for reading",
+            file = filename
+        )
+    })?;
     f.read_to_end(&mut buf)
-        .map_err(|_| "error reading from file".to_string())?;
+        .map_err(|_| tr!(ctx, "common.error.read_file", "error reading from file"))?;
     Ok(buf)
 }
 
@@ -149,6 +163,7 @@ fn format_pager_line(
 }
 
 fn run_interactive_doc(
+    ctx: &Ctx,
     cfg: &Config,
     name: &str,
     content: &[u8],
@@ -195,20 +210,26 @@ fn run_interactive_doc(
         } else {
             (top_line + page_size).min(lines.len())
         };
-        let mut prompt = if at_eof {
-            format!(":{}(END) ", "")
-        } else {
-            String::from(":")
-        };
+        let mut prompt = String::from(":");
+        if at_eof {
+            prompt.push_str(&tr!(ctx, "command.less.pager.eof", "(END) "));
+        }
         prompt.push_str(name);
         if file_count > 1 {
             prompt.push_str(&format!(" [{}/{}]", file_index + 1, file_count));
         }
-        prompt.push_str(&format!("  lines {top_disp}-{bot_disp}/{}", lines.len()));
+        prompt.push_str("  ");
+        prompt.push_str(&tr!(ctx, "command.less.pager.lines", "lines "));
+        prompt.push_str(&format!("{top_disp}-{bot_disp}/{}", lines.len()));
         if cfg.file_size {
-            prompt.push_str(&format!("  bytes {}/{}", content.len(), content.len()));
+            prompt.push_str(&tr!(ctx, "command.less.pager.bytes", "  bytes "));
+            prompt.push_str(&format!("{}/{}", content.len(), content.len()));
         }
-        prompt.push_str("  SPACE:next  b:back  /:search  :n/:p  g/G  q");
+        prompt.push_str(&tr!(
+            ctx,
+            "command.less.pager.hint",
+            "  SPACE:next  b:back  /:search  :n/:p  g/G  q"
+        ));
         let _ = write!(io.stdout, "{prompt}");
 
         if at_eof && cfg.quit_first_eof {
@@ -341,7 +362,20 @@ pub fn less_with_meta(
         Some(v) => match v.parse::<i64>() {
             Ok(n) if n >= 0 => n as usize,
             _ => {
-                let _ = writeln!(io.stderr, "less: invalid line number width");
+                let _ = write!(
+                    io.stderr,
+                    "{}",
+                    tr!(ctx, "command.less.error.prefix", "less: ")
+                );
+                let _ = writeln!(
+                    io.stderr,
+                    "{}",
+                    tr!(
+                        ctx,
+                        "command.less.error.invalid_line_num_width",
+                        "invalid line number width"
+                    )
+                );
                 return Ok(1);
             }
         },
@@ -389,8 +423,24 @@ pub fn less_with_meta(
     };
 
     if cfg.default_stdin && stdio.is_tty(0) {
-        let _ = writeln!(io.stderr, "less: missing filename or piped input");
-        let _ = writeln!(io.stderr, "Usage: less [OPTION]... [FILE]...");
+        let _ = writeln!(
+            io.stderr,
+            "{}",
+            tr!(
+                ctx,
+                "command.less.error.missing_input",
+                "less: missing filename or piped input"
+            )
+        );
+        let _ = writeln!(
+            io.stderr,
+            "{}",
+            tr!(
+                ctx,
+                "command.less.error.usage_line",
+                "Usage: less [OPTION]... [FILE]..."
+            )
+        );
         return Ok(1);
     }
 
@@ -401,7 +451,12 @@ pub fn less_with_meta(
                     let _ = io.stdout.write_all(&bytes);
                 }
                 Err(e) => {
-                    let _ = writeln!(io.stderr, "less: {e}");
+                    let _ = writeln!(
+                        io.stderr,
+                        "{}{}",
+                        tr!(ctx, "command.less.error.prefix", "less: "),
+                        e
+                    );
                     return Ok(1);
                 }
             }
@@ -414,7 +469,12 @@ pub fn less_with_meta(
         match read_file_content(ctx, io, f) {
             Ok(bytes) => docs.push((if f == "-" { "stdin" } else { f.as_str() }, bytes)),
             Err(e) => {
-                let _ = writeln!(io.stderr, "less: {e}");
+                let _ = writeln!(
+                    io.stderr,
+                    "{}{}",
+                    tr!(ctx, "command.less.error.prefix", "less: "),
+                    e
+                );
                 return Ok(1);
             }
         }
@@ -422,7 +482,7 @@ pub fn less_with_meta(
 
     let total = docs.len();
     for (idx, (name, bytes)) in docs.into_iter().enumerate() {
-        run_interactive_doc(&cfg, name, &bytes, idx, total, io);
+        run_interactive_doc(ctx, &cfg, name, &bytes, idx, total, io);
     }
     Ok(0)
 }
