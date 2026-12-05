@@ -94,6 +94,15 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    "dd": [
+        "# dd gate cases (rust2 port, #1488) — GNU coreutils 9.4, LC_ALL=C.UTF-8",
+        "# dd writes DATA to stdout and its SUMMARY to stderr; the harness gates",
+        "# stdout bytes + status, so a data row (if=FILE, of omitted) is strict.",
+        "# Rows whose only observable is stderr (operand diagnostics, the",
+        "# summary line, the transfer rate) are `exit`: status only.",
+        "# dd24-of-file is `win`: with of=FILE the bytes land in the file, so",
+        "# only the Rust-vs-C++ status is compared.",
+    ],
 }
 
 
@@ -6386,6 +6395,89 @@ mv_rows = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# dd (rust2 port, #1488). GNU coreutils 9.4 oracle. dd writes its DATA to
+# stdout and its SUMMARY to stderr; run-gate.sh compares stdout bytes + status
+# (stderr is sampled, never gated), so a data row is byte-comparable. The
+# operand diagnostics and the summary are stderr, so their rows are `exit`
+# (status only). `strict` rows below pin the exact copied bytes.
+# ---------------------------------------------------------------------------
+
+dd_rows = [
+    # ---- identity copy and block accounting (data through stdout) ----
+    ("dd01-copy", "strict", "printf 'abcdefghij' > f", "", "", ["if=f"]),
+    ("dd02-bs4", "strict", "printf 'abcdefghij' > f", "", "", ["if=f", "bs=4"]),
+    ("dd03-bs4-count1", "strict", "printf 'abcdefghij' > f", "", "",
+     ["if=f", "bs=4", "count=1"]),
+    ("dd04-bs4-skip1", "strict", "printf 'abcdefghij' > f", "", "",
+     ["if=f", "bs=4", "skip=1"]),
+    ("dd05-bs4-seek1", "strict", "printf 'abcdefghij' > f", "", "",
+     ["if=f", "bs=4", "seek=1"]),
+    ("dd06-ibs-obs", "strict", "printf 'abcdefghij' > f", "", "",
+     ["if=f", "ibs=4", "obs=6"]),
+    ("dd07-count-bytes", "strict", "printf 'abcdefghij' > f", "", "",
+     ["if=f", "bs=4", "count=4B"]),
+    ("dd08-status-none", "strict", "printf 'DATA' > f", "", "",
+     ["if=f", "status=none"]),
+    ("dd09-empty-input", "strict", ": > f", "", "", ["if=f", "status=none"]),
+    # ---- stdin is the copy source when if= is absent ----
+    ("dd10-stdin", "strict", "", "", "hello", []),
+    ("dd11-stdin-bs", "strict", "", "", "abcdef", ["bs=2"]),
+    ("dd12-stdin-count", "strict", "", "", "abcdef", ["bs=2", "count=2"]),
+    # ---- conversions (data only, status=none keeps stderr empty) ----
+    ("dd13-lcase", "strict", "printf 'AbC DeF\\n' > f", "", "",
+     ["if=f", "conv=lcase", "status=none"]),
+    ("dd14-ucase", "strict", "printf 'AbC DeF\\n' > f", "", "",
+     ["if=f", "conv=ucase", "status=none"]),
+    ("dd15-swab-even", "strict", "printf 'abcdef' > f", "", "",
+     ["if=f", "conv=swab", "status=none"]),
+    ("dd16-swab-odd", "strict", "printf 'abcde' > f", "", "",
+     ["if=f", "conv=swab", "status=none"]),
+    ("dd17-block", "strict", "printf 'ab\\ncdef\\ngh' > f", "", "",
+     ["if=f", "conv=block", "cbs=4", "status=none"]),
+    ("dd18-unblock", "strict", "printf 'abcd  efgh  ' > f", "", "",
+     ["if=f", "conv=unblock", "cbs=4", "status=none"]),
+    ("dd19-ascii", "strict", "printf 'ABC\\n' > f", "", "",
+     ["if=f", "conv=ascii", "status=none"]),
+    ("dd20-sync", "strict", "printf 'abc' > f", "", "",
+     ["if=f", "ibs=2", "conv=sync", "status=none"]),
+    ("dd21-notrunc", "strict", "printf '0123456789' > f", "", "",
+     ["if=/dev/stdin", "of=f", "conv=notrunc", "status=none"]),
+    # ---- /dev/zero and /dev/null operands ----
+    ("dd22-dev-zero", "strict", "", "", "", ["if=/dev/zero", "bs=4", "count=2"]),
+    ("dd23-dev-null", "strict", "", "", "", ["if=/dev/null", "status=none"]),
+    # ---- to a named file the DATA is not on stdout, so only rc is gated ----
+    ("dd24-of-file", "win", "printf 'hello' > f", "", "",
+     ["if=f", "of=out", "status=none"]),
+    # ---- error shapes: status only (the diagnostic is stderr) ----
+    ("dd25-bad-operand", "exit", "", "", "", ["foo=bar"]),
+    ("dd26-bs-invalid", "exit", "", "", "", ["bs=x"]),
+    ("dd27-count-negative", "exit", "", "", "", ["count=-1"]),
+    ("dd28-conv-bogus", "exit", "", "", "", ["conv=bogus"]),
+    ("dd29-status-bogus", "exit", "", "", "", ["status=bogus"]),
+    ("dd30-missing-input", "exit", "", "", "", ["if=nonexistent_xyz"]),
+    ("dd31-combine-charset", "exit", "", "", "", ["conv=ascii,ebcdic"]),
+    ("dd32-combine-case", "exit", "", "", "", ["conv=lcase,ucase"]),
+    ("dd33-excl-existing", "exit", "printf 'x' > e", "", "",
+     ["if=/dev/stdin", "of=e", "conv=excl"]),
+    # ---- help / version: stdout bytes, strict ----
+    ("dd34-help", "strict", "", "", "", ["--help"]),
+    ("dd35-version", "strict", "", "", "", ["--version"]),
+]
+
+dd_notes = [
+    "# dd gate cases (rust2 port, #1488) -- GNU coreutils 9.4, LC_ALL=C.UTF-8",
+    "# dd writes DATA to stdout and its SUMMARY to stderr; run-gate.sh gates",
+    "# stdout bytes + status, so a data row (if=file, of omitted) is strict.",
+    "# Rows whose only observable is stderr (operand diagnostics, the summary",
+    "# line, the transfer rate) are `exit`: status only.",
+    "# dd24-of-file is `win`: with of=FILE the bytes land in the file, not",
+    "# stdout, so only the Rust-vs-C++ status is compared.",
+    "# dd05-seek1 to stdout pads with NULs (lseek fails on the capture pipe),",
+    "# which is exactly GNU's fallback -- the row pins that byte shape.",
+]
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6447,6 +6539,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # dd lane (rust2 library lane, #1488)
+        ("dd", dd_rows),
     ]
 
 

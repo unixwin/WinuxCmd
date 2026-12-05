@@ -565,7 +565,10 @@ jobs:
             commands: "true false test bracket echo printenv pwd"
           - runner: windows-2025
             shard: fs-dirs
-            commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath"
+            # dd rides here: it is the byte-level file copy primitive and
+            # shares this shard's create/read/remove fixture style (if=/of=,
+            # block sizes, conv=). Appended, no existing token moved.
+            commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath dd"
           - runner: windows-2025
             shard: fs-meta
             commands: "stat df du pathchk basename dirname"

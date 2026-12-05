@@ -24,6 +24,7 @@ pub mod csplit;
 pub mod cut;
 
 pub mod date;
+pub mod dd;
 pub mod df;
 pub mod digest;
 pub mod digestsum;
@@ -215,6 +216,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("runcon", runcon::runcon_cmd),
         ("cksum", cksum::cksum_cmd),
         ("date", date::date_cmd),
+        ("dd", dd::dd_cmd),
         ("du", du::du_cmd),
         ("pinky", pinky::pinky_cmd),
         // #1488 find lane: GNU findutils 4.9 find
