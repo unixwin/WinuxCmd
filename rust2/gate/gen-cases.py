@@ -94,6 +94,16 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    "wc": [
+        "# wc gate cases (rust2 port, #1488) — GNU coreutils 9.4, LC_ALL=C.UTF-8",
+        "# strict: stdout bytes + status gated; exit: status only (the operand",
+        "# diagnostics are stderr, which this harness records rather than gates).",
+        "# The full --help/--version surface IS strict: it is the probed oracle",
+        "# text byte for byte (sha256-identical to the WSL 9.4 output).",
+        "# Shell-escaped names (spaces, quotes, newlines) live in the unit",
+        "# tests: the setup column is a bare sh snippet and NTFS refuses some",
+        "# of those names, while the quoting renderer is what the rows use.",
+    ],
 }
 
 
@@ -6386,6 +6396,182 @@ mv_rows = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# wc (rust2 port, #1488). Every row is GNU coreutils 9.4 under LC_ALL=C.UTF-8.
+# ---------------------------------------------------------------------------
+#
+# Modes:
+#   strict - stdout bytes AND status must equal GNU. Used wherever the bytes
+#            are platform-independent: the counts, the pad widths, the
+#            total row, the Unicode classification, --files0-from records,
+#            and the whole --help/--version surface (captured from the
+#            oracle, so the driver's bytes match it exactly).
+#   exit   - status only. The operand diagnostics go to stderr, whose
+#            quoting is locale text GNU renders through gettext; the gate
+#            records stderr rather than gating it (the run-gate.sh contract).
+#            The stdout for these rows is empty on both sides.
+#   win    - no GNU comparison. The probe harness feeds stdin as a FILE
+#            REDIRECT on both sides, so the `-` operand width is comparable
+#            here (`strict` below); the `win` rows are the ones whose payload
+#            is Windows-inherent (a path spelling, a device size).
+
+WC_SMALL = "printf 'hello world\\nsecond line\\n' > a"
+WC_TWO = "printf 'hello world\\nsecond line\\n' > a; printf 'a\\n' > b"
+WC_BIG = "printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" \
+         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n' > big"
+# (95 'x' + newline = 96 bytes, the two-digit width fixture.)
+
+wc_rows = [
+    # ---- baseline: one fixture per count selector ----
+    ("wc01-default", "strict", WC_SMALL, "", "", ["a"]),
+    ("wc02-lines", "strict", WC_SMALL, "", "", ["-l", "a"]),
+    ("wc03-words", "strict", WC_SMALL, "", "", ["-w", "a"]),
+    ("wc04-bytes", "strict", WC_SMALL, "", "", ["-c", "a"]),
+    ("wc05-chars", "strict", WC_SMALL, "", "", ["-m", "a"]),
+    ("wc06-max-line", "strict", WC_SMALL, "", "", ["-L", "a"]),
+    # Order is fixed regardless of argv order (wc.c's write_counts).
+    ("wc07-line-word", "strict", WC_SMALL, "", "", ["-w", "-l", "a"]),
+    ("wc08-cluster", "strict", WC_SMALL, "", "", ["-lw", "a"]),
+    ("wc09-all-selectors", "strict", WC_SMALL, "", "", ["-lwmcL", "a"]),
+    # ---- multiple files and the total row ----
+    ("wc10-multi", "strict", WC_TWO, "", "", ["a", "b"]),
+    ("wc11-multi-l", "strict", WC_TWO, "", "", ["-l", "a", "b"]),
+    ("wc12-multi-L-total-max", "strict", WC_TWO, "", "", ["-L", "a", "b"]),
+    ("wc13-multi-c", "strict", WC_TWO, "", "", ["-c", "a", "b"]),
+    ("wc14-multi-m", "strict", WC_TWO, "", "", ["-m", "a", "b"]),
+    ("wc15-multi-w", "strict", WC_TWO, "", "", ["-w", "a", "b"]),
+    # ---- the print width is the BYTES total of the regular operands ----
+    ("wc16-width-96", "strict", WC_BIG, "", "", ["big"]),
+    ("wc17-width-two-digits", "strict", WC_BIG + "; printf 'a\\n' > b", "",
+     "", ["big", "b"]),
+    ("wc18-width-three-digits", "strict", WC_BIG + "; cp big big2", "", "",
+     ["big", "big2"]),
+    # One operand + one count is the no-stat shortcut (width 1).
+    ("wc19-single-count-no-pad", "strict", WC_BIG, "", "", ["-l", "big"]),
+    ("wc20-single-count-multi", "strict", WC_BIG, "", "", ["-l", "big", "big"]),
+    # ---- --total argmatch ----
+    ("wc21-total-only", "strict", WC_TWO, "", "", ["--total=only", "a", "b"]),
+    ("wc22-total-never", "strict", WC_TWO, "", "", ["--total=never", "a", "b"]),
+    ("wc23-total-always", "strict", WC_SMALL, "", "", ["--total=always", "a"]),
+    ("wc24-total-prefix", "strict", WC_SMALL, "", "", ["--total=al", "a"]),
+    ("wc25-total-ne", "strict", WC_TWO, "", "", ["--tot=ne", "a", "b"]),
+    ("wc26-total-only-twice-counts", "strict", WC_BIG, "", "",
+     ["--total=only", "big"]),
+    # ---- the empty file and the unterminated last line ----
+    ("wc27-empty-file", "strict", ": > z", "", "", ["z"]),
+    ("wc28-empty-file-m", "strict", ": > z", "", "", ["-m", "z"]),
+    ("wc29-empty-file-L", "strict", ": > z", "", "", ["-L", "z"]),
+    ("wc30-unterminated", "strict", "printf 'abc' > nt", "", "",
+     ["-L", "-c", "-l", "nt"]),
+    # ---- Unicode classification (probed against the oracle's glibc) ----
+    ("wc31-utf8-accent", "strict", "printf 'a\\303\\251\\n' > u", "", "",
+     ["-m", "-c", "-L", "u"]),
+    ("wc32-combining", "strict", "printf 'e\\314\\201x\\n' > u", "", "",
+     ["-L", "-m", "-w", "u"]),
+    ("wc33-wide-cjk", "strict", "printf '\\344\\270\\255\\346\\226\\207\\n' > u",
+     "", "", ["-L", "-m", "-w", "u"]),
+    ("wc34-emoji", "strict", "printf '\\360\\237\\230\\200\\n' > u", "", "",
+     ["-L", "-m", "u"]),
+    ("wc35-nbsp", "strict", "printf 'a\\302\\240b\\n' > u", "", "",
+     ["-w", "-L", "u"]),
+    ("wc36-nbsp-posixly", "strict", "printf 'a\\302\\240b\\n' > u",
+     "POSIXLY_CORRECT=1", "", ["-w", "u"]),
+    ("wc37-u2028", "strict", "printf 'a\\342\\200\\250b\\n' > u", "", "",
+     ["-w", "-L", "-m", "u"]),
+    ("wc38-u200b", "strict", "printf 'a\\342\\200\\213b\\n' > u", "", "",
+     ["-w", "-L", "-m", "u"]),
+    ("wc39-invalid-byte", "strict", "printf 'a\\377b\\n' > u", "", "",
+     ["-m", "-w", "-L", "u"]),
+    ("wc40-latin1-byte", "strict", "printf '\\351\\n' > u", "", "",
+     ["-m", "-L", "-w", "u"]),
+    ("wc41-truncated-utf8", "strict", "printf 'a\\344\\270' > u", "", "",
+     ["-m", "-w", "-L", "u"]),
+    ("wc42-tab-stop", "strict", "printf 'a\\tb\\n' > u", "", "", ["-L", "u"]),
+    ("wc43-tab-past-8", "strict", "printf '12345678\\tx\\n' > u", "", "",
+     ["-L", "u"]),
+    ("wc44-cr-splits-line", "strict", "printf 'abcd\\rx\\n' > u", "", "",
+     ["-L", "-l", "u"]),
+    ("wc45-nul-byte", "strict", "printf 'a\\0b\\n' > u", "", "",
+     ["-m", "-L", "-w", "u"]),
+    # ---- stdin shapes: the harness writes the stdin column through
+    # `printf %s '<literal>'`, so it carries no newline and no NUL (both
+    # would split or truncate the row). Text and escapes arrive literally
+    # and identically on both sides, which is what makes these comparable.
+    # `wc -` and the implicit stdin then measure the same bytes.
+    ("wc46-implicit-stdin", "strict", "", "", "hello world", []),
+    ("wc47-implicit-stdin-l", "strict", "", "", "abc", ["-l"]),
+    ("wc48-dash", "strict", "", "", "hello world", ["-"]),
+    ("wc49-dash-l", "strict", "", "", "abc", ["-l", "-"]),
+    ("wc50-dash-twice", "strict", "", "", "abc", ["-", "-"]),
+    # A literal backslash-n is two ordinary bytes on both sides, so this is
+    # a plain text fixture too (`-L` sees the backslash as a column).
+    ("wc51-dash-and-file", "strict", WC_SMALL, "", "x y", ["-", "a"]),
+    # ---- --files0-from ----
+    ("wc52-files0-list", "strict",
+     "printf 'a b\\n' > fa; printf 'c\\n' > fb; printf 'fa\\0fb\\0' > list0", "",
+     "", ["--files0-from=list0"]),
+    ("wc53-files0-list-l", "strict",
+     "printf 'a b\\n' > fa; printf 'c\\n' > fb; printf 'fa\\0fb\\0' > list0", "",
+     "", ["-l", "--files0-from=list0"]),
+    # An unterminated tail is still one record (readtokens0), and a stdin
+    # list is streamed — the width therefore takes the no-stat shortcut.
+    # This row is the one --files0-from=- shape the harness can express
+    # (its stdin column cannot carry the NUL separator).
+    ("wc54-files0-stdin-tail", "strict",
+     "printf 'a b\\n' > fa", "", "fa", ["--files0-from=-"]),
+    ("wc55-files0-unterminated-list", "strict",
+     "printf 'a b\\n' > fa; printf 'fa\\0fa' > list1", "", "",
+     ["--files0-from=list1"]),
+    # A zero-length record is diagnosed (stderr, recorded) and skipped; the
+    # remainder of the list is still counted. The row set and rc are gated.
+    ("wc56-files0-empty-record", "exit",
+     "printf 'a b\\n' > fa; printf '\\0fa\\0' > lbad", "", "",
+     ["--files0-from=lbad"]),
+    ("wc57-files0-dash-record", "exit",
+     "printf 'a b\\n' > fa; printf 'fa\\0-\\0' > ldash", "", "",
+     ["--files0-from=ldash"]),
+    ("wc58-files0-conflict", "exit",
+     "printf 'a b\\n' > fa; printf 'fa\\0' > l0", "", "",
+     ["--files0-from=l0", "fa"]),
+    ("wc59-files0-missing-list", "exit", "", "", "",
+     ["--files0-from=nolist"]),
+    ("wc60-files0-empty-name", "exit", "", "", "", ["--files0-from="]),
+    # ---- error shapes ----
+    ("wc61-missing", "exit", "", "", "", ["nosuch"]),
+    ("wc62-missing-then-file", "strict", WC_SMALL, "", "", ["nosuch", "a"]),
+    ("wc63-empty-operand", "exit", WC_SMALL, "", "", ["@EMPTY@", "a"]),
+    ("wc64-total-ambiguous", "exit", WC_SMALL, "", "", ["--total=a", "a"]),
+    ("wc65-total-invalid", "exit", WC_SMALL, "", "", ["--total=bogus", "a"]),
+    ("wc66-total-empty", "exit", WC_SMALL, "", "", ["--total=", "a"]),
+    ("wc67-dash-h-rejected", "exit", WC_SMALL, "", "", ["-h", "a"]),
+    ("wc68-help-before-h", "strict", "", "", "", ["--help", "-h"]),
+    ("wc69-h-before-help", "exit", "", "", "", ["-h", "--help"]),
+    ("wc70-bogus-long", "exit", "", "", "", ["--bogus"]),
+    ("wc71-extra-before-help", "strict", "", "", "x", ["x", "--help"]),
+    # ---- directory operand: diagnostic on stderr, zero row on stdout ----
+    ("wc72-directory-row", "strict", "mkdir d", "", "", ["-l", "d"]),
+    ("wc73-directory-floor", "strict", WC_SMALL + "; mkdir d", "", "",
+     ["d", "a"]),
+    ("wc74-directory-rc", "exit", "mkdir d", "", "", ["d"]),
+    # ---- --debug speaks only in the line-scan branch (stderr) ----
+    ("wc75-debug-lines", "strict", WC_SMALL, "", "", ["--debug", "-l", "a"]),
+    ("wc76-debug-default", "strict", WC_SMALL, "", "", ["--debug", "a"]),
+    # ---- the whole probed help/version surface (byte-identical) ----
+    ("wc77-help", "strict", "", "", "", ["--help"]),
+    ("wc78-version", "strict", "", "", "", ["--version"]),
+]
+
+wc_notes = [
+    "# wc gate cases (rust2 port, #1488) -- GNU coreutils 9.4, LC_ALL=C.UTF-8",
+    "# strict: stdout bytes + status gated; exit: status only (the operand",
+    "# diagnostics are stderr, which this harness records rather than gates).",
+    "# wc58 uses exit because its two-line stderr carries the Try-help tail.",
+    "# wc61/wc62 have no stdout to compare beyond the surviving rows.",
+    "# shell-escaped names (spaces, quotes) live in the unit tests: the gate's",
+    "# setup column is a bare sh snippet and NTFS refuses some of those names.",
+]
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6447,6 +6633,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # wc lane (rust2 library lane, #1488)
+        ("wc", wc_rows),
     ]
 
 
