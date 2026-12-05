@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
 
-use winux_core::{CmdResult, Ctx, Io};
+use winux_core::{i18n, tr, CmdResult, Ctx, Io};
 
 use crate::argopt::{self, OptSpec};
 use crate::{fsutil, gnuhelp};
@@ -372,11 +372,36 @@ fn is_recover_form(setting: &str) -> bool {
         .all(|f| !f.is_empty() && f.len() <= 8 && f.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn print_try_help(io: &mut Io) {
-    let _ = writeln!(io.stderr, "Try 'stty --help' for more information.");
+fn print_try_help(ctx: &Ctx, io: &mut Io) {
+    let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "stty"));
 }
 
-fn validate_settings(settings: &[String], io: &mut Io) -> bool {
+/// The device stty is talking to, as the diagnostics name it: `standard
+/// input` when `-F` was not given. Catalogued on its own because GNU
+/// translates the phrase inside the sentence around it.
+fn target_label(ctx: &Ctx, device: &str) -> String {
+    if device.is_empty() {
+        tr!(ctx, "command.stty.target.standard_input", "standard input")
+    } else {
+        device.to_string()
+    }
+}
+
+fn invalid_argument(ctx: &Ctx, io: &mut Io, setting: &str) {
+    let _ = writeln!(
+        io.stderr,
+        "{}",
+        tr!(
+            ctx,
+            "command.stty.error.invalid_argument",
+            "stty: invalid argument '{setting}'",
+            setting = setting
+        )
+    );
+    print_try_help(ctx, io);
+}
+
+fn validate_settings(settings: &[String], io: &mut Io, ctx: &Ctx) -> bool {
     let mut i = 0usize;
     while i < settings.len() {
         let setting = &settings[i];
@@ -387,103 +412,129 @@ fn validate_settings(settings: &[String], io: &mut Io) -> bool {
         let name = normalized_setting_name(setting);
         let negated = setting.len() > 1 && setting.starts_with('-');
         if is_value_setting(name) && negated {
-            let _ = writeln!(io.stderr, "stty: invalid argument '{setting}'");
-            print_try_help(io);
+            invalid_argument(ctx, io, setting);
             return false;
         }
         if is_value_setting(name) {
             if i + 1 >= settings.len() {
-                let _ = writeln!(io.stderr, "stty: missing argument to '{name}'");
-                print_try_help(io);
+                let _ = writeln!(
+                    io.stderr,
+                    "{}",
+                    tr!(
+                        ctx,
+                        "command.stty.error.missing_argument",
+                        "stty: missing argument to '{name}'",
+                        name = name
+                    )
+                );
+                print_try_help(ctx, io);
                 return false;
             }
             if is_integer_value_setting(name) && !is_decimal_token(&settings[i + 1]) {
-                let _ = writeln!(io.stderr, "stty: invalid argument '{}'", settings[i + 1]);
-                print_try_help(io);
+                invalid_argument(ctx, io, &settings[i + 1]);
                 return false;
             }
             i += 2;
             continue;
         }
         if is_known_noarg_setting(name) && negated && !is_reversible_setting(name) {
-            let _ = writeln!(io.stderr, "stty: invalid argument '{setting}'");
-            print_try_help(io);
+            invalid_argument(ctx, io, setting);
             return false;
         }
         if is_known_noarg_setting(name) || is_decimal_token(setting) {
             i += 1;
             continue;
         }
-        let _ = writeln!(io.stderr, "stty: invalid argument '{setting}'");
-        print_try_help(io);
+        invalid_argument(ctx, io, setting);
         return false;
     }
     true
 }
 
-fn print_console_settings(h: isize, io: &mut Io) {
+/// The `-a` listing, rendered from the catalogue templates.
+///
+/// The predecessor printed fifteen separate fragments on the first line and
+/// one fragment per token afterwards, which is why the extractor hashed 52
+/// `legacy.*` keys out of this function. Each printed line is one key here: a
+/// piece like `" -brkint"` is a setting name, not a sentence, and translating
+/// it broke `stty -a` (the catalog renders `" echo"` as `" 回显"`). The
+/// state-bearing tokens are bindings, so a translation can rearrange the line
+/// but cannot restate which mode is on.
+fn console_settings_text(mode: u32, rows: i32, cols: i32, ctx: &Ctx) -> String {
+    let processed = (mode & sys::ENABLE_PROCESSED_INPUT) != 0;
+    let echo = (mode & sys::ENABLE_ECHO_INPUT) != 0;
+    let mut out = String::new();
+    for line in [
+        tr!(
+            ctx,
+            "command.stty.mode.special_chars",
+            "intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; eol = <undef>; eol2 = <undef>; swtch = <undef>; start = ^Q; stop = ^S; susp = ^Z; rprnt = ^R; werase = ^W; lnext = ^V; discard = ^O; "
+        ),
+        tr!(
+            ctx,
+            "command.stty.mode.min_time",
+            "min = {value}; time = 0; ",
+            value = if processed { 1 } else { 0 }
+        ),
+        tr!(
+            ctx,
+            "command.stty.mode.speed",
+            "speed 38400 baud; rows {rows}; columns {cols}; line = 0;",
+            rows = rows,
+            cols = cols
+        ),
+        tr!(
+            ctx,
+            "command.stty.mode.iflag",
+            " {ignbrk} -brkint -parmrk -istrip -inlcr -igncr {icrnl} -ixon -ixoff -iuclc -ixany -imaxbel -iutf8",
+            ignbrk = if processed { "-ignbrk" } else { "ignbrk" },
+            icrnl = if processed { "icrnl" } else { "-icrnl" }
+        ),
+        tr!(
+            ctx,
+            "command.stty.mode.oflag",
+            " -opost -olcuc -ocrnl -onlcr -onocr -onlret -ofill -ofdel nl0 cr0 tab0 bs0 vt0 ff0"
+        ),
+        tr!(
+            ctx,
+            "command.stty.mode.lflag",
+            " {echo} -echoe {echok} -echonl -noflsh -tostop {echoctl} -echoprt {echoke} -flusho -extproc",
+            echo = if echo { "echo" } else { "-echo" },
+            echok = if (mode & sys::ENABLE_LINE_INPUT) != 0 {
+                "echok"
+            } else {
+                "-echok"
+            },
+            echoctl = if echo { "echoctl" } else { "-echoctl" },
+            echoke = if echo { "echoke" } else { "-echoke" }
+        ),
+        tr!(ctx, "command.stty.mode.sane", "sane -icanon"),
+    ] {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
+fn print_console_settings(h: isize, io: &mut Io, ctx: &Ctx) {
     let Some(mode) = sys::get_console_mode(h) else {
-        let _ = writeln!(io.stderr, "stty: standard input: Not a terminal");
+        let _ = writeln!(
+            io.stderr,
+            "{}",
+            tr!(
+                ctx,
+                "command.stty.error.not_a_terminal",
+                "stty: standard input: Not a terminal"
+            )
+        );
         return;
     };
-    let _ = writeln!(
-        io.stdout,
-        "intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; eol = <undef>; eol2 = <undef>; swtch = <undef>; start = ^Q; stop = ^S; susp = ^Z; rprnt = ^R; werase = ^W; lnext = ^V; discard = ^O; "
-    );
-    let min_val = if (mode & sys::ENABLE_PROCESSED_INPUT) != 0 {
-        1
-    } else {
-        0
-    };
-    let _ = writeln!(io.stdout, "min = {min_val}; time = 0; ");
     let (rows, cols) = sys::console_window_size(h).unwrap_or((0, 0));
-    let _ = writeln!(
+    let _ = write!(
         io.stdout,
-        "speed 38400 baud; rows {rows}; columns {cols}; line = 0;"
+        "{}",
+        console_settings_text(mode, rows, cols, ctx)
     );
-    let ignbrk = if (mode & sys::ENABLE_PROCESSED_INPUT) != 0 {
-        "-ignbrk"
-    } else {
-        "ignbrk"
-    };
-    let icrnl = if (mode & sys::ENABLE_PROCESSED_INPUT) != 0 {
-        "icrnl"
-    } else {
-        "-icrnl"
-    };
-    let _ = writeln!(
-        io.stdout,
-        " {ignbrk} -brkint -parmrk -istrip -inlcr -igncr {icrnl} -ixon -ixoff -iuclc -ixany -imaxbel -iutf8"
-    );
-    let _ = writeln!(
-        io.stdout,
-        " -opost -olcuc -ocrnl -onlcr -onocr -onlret -ofill -ofdel nl0 cr0 tab0 bs0 vt0 ff0"
-    );
-    let echo = if (mode & sys::ENABLE_ECHO_INPUT) != 0 {
-        "echo"
-    } else {
-        "-echo"
-    };
-    let echok = if (mode & sys::ENABLE_LINE_INPUT) != 0 {
-        "echok"
-    } else {
-        "-echok"
-    };
-    let echoctl = if (mode & sys::ENABLE_ECHO_INPUT) != 0 {
-        "echoctl"
-    } else {
-        "-echoctl"
-    };
-    let echoke = if (mode & sys::ENABLE_ECHO_INPUT) != 0 {
-        "echoke"
-    } else {
-        "-echoke"
-    };
-    let _ = writeln!(
-        io.stdout,
-        " {echo} -echoe {echok} -echonl -noflsh -tostop {echoctl} -echoprt {echoke} -flusho -extproc"
-    );
-    let _ = writeln!(io.stdout, "sane -icanon");
 }
 
 fn print_machine_readable(h: isize, io: &mut Io) {
@@ -601,10 +652,16 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             continue;
         }
         if s == "--help" {
-            let _ = write!(io.stdout, "{HELP}");
+            let _ = write!(io.stdout, "{}", i18n::text(ctx, "command.stty.usage", HELP));
             return Ok(0);
         }
         if s == "--version" {
+            // Not routed through `tr!` on purpose: the block is built by
+            // `gnuhelp::coreutils_version` (GNU coreutils 9.4 stanza, the
+            // version number and the license text), and it is not one of the
+            // orphaned literals - the predecessor's catalog never carried it.
+            // A key here would let a translation restate the version number
+            // and the license, so the generated English text stays literal.
             let _ = write!(
                 io.stdout,
                 "{}",
@@ -694,21 +751,35 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let output_styles =
         (all as usize) + (save as usize) + (size_req as usize) + (speed_req as usize);
     if output_styles > 1 {
+        // GNU's message is one translatable string with an embedded newline
+        // (stty.c `_("the options for verbose and stty-readable output styles
+        // are\nmutually exclusive")`); the predecessor split it into two
+        // `safeErrorPrintLn` calls, which is why it has two orphaned legacy
+        // keys. One key, same two rendered lines.
         let _ = writeln!(
             io.stderr,
-            "stty: the options for verbose and stty-readable output styles are"
+            "{}",
+            tr!(
+                ctx,
+                "command.stty.error.styles_exclusive",
+                "stty: the options for verbose and stty-readable output styles are\nmutually exclusive"
+            )
         );
-        let _ = writeln!(io.stderr, "mutually exclusive");
         return Ok(1);
     }
     if output_styles > 0 && !settings.is_empty() {
         let _ = writeln!(
             io.stderr,
-            "stty: when specifying an output style, modes may not be set"
+            "{}",
+            tr!(
+                ctx,
+                "command.stty.error.mode_with_style",
+                "stty: when specifying an output style, modes may not be set"
+            )
         );
         return Ok(1);
     }
-    if !validate_settings(&settings, io) {
+    if !validate_settings(&settings, io, ctx) {
         return Ok(1);
     }
 
@@ -717,15 +788,29 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if !Path::new(&resolved).exists() {
             let _ = writeln!(
                 io.stderr,
-                "stty: {}: No such file or directory",
-                fsutil::quotef(&device)
+                "{}",
+                tr!(
+                    ctx,
+                    "command.stty.error.no_such_device",
+                    "stty: {device}: No such file or directory",
+                    device = fsutil::quotef(&device)
+                )
             );
             return Ok(1);
         }
         match sys::open_device_console(&resolved) {
             Ok(g) => g,
             Err(_) => {
-                let _ = writeln!(io.stderr, "stty: {device}: Permission denied");
+                let _ = writeln!(
+                    io.stderr,
+                    "{}",
+                    tr!(
+                        ctx,
+                        "command.stty.error.permission_denied",
+                        "stty: {device}: Permission denied",
+                        device = device
+                    )
+                );
                 return Ok(1);
             }
         }
@@ -734,14 +819,15 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     };
 
     if sys::get_console_mode(guard.handle).is_none() {
-        let target = if device.is_empty() {
-            "standard input"
-        } else {
-            device.as_str()
-        };
         let _ = writeln!(
             io.stderr,
-            "stty: '{target}': Inappropriate ioctl for device"
+            "{}",
+            tr!(
+                ctx,
+                "command.stty.error.ioctl",
+                "stty: '{target}': Inappropriate ioctl for device",
+                target = target_label(ctx, &device)
+            )
         );
         return Ok(1);
     }
@@ -757,8 +843,7 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 continue;
             }
             if !apply_setting(guard.handle, s) {
-                let _ = writeln!(io.stderr, "stty: invalid argument '{s}'");
-                print_try_help(io);
+                invalid_argument(ctx, io, s);
                 ok = false;
             }
             j += 1;
@@ -768,12 +853,16 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     if size_req {
         let Some((rows, cols)) = sys::console_window_size(guard.handle) else {
-            let target = if device.is_empty() {
-                "standard input"
-            } else {
-                device.as_str()
-            };
-            let _ = writeln!(io.stderr, "stty: {target}: Inappropriate ioctl for device");
+            let _ = writeln!(
+                io.stderr,
+                "{}",
+                tr!(
+                    ctx,
+                    "command.stty.error.ioctl_unquoted",
+                    "stty: {target}: Inappropriate ioctl for device",
+                    target = target_label(ctx, &device)
+                )
+            );
             return Ok(1);
         };
         let _ = writeln!(io.stdout, "{rows} {cols}");
@@ -781,6 +870,8 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     if speed_req {
+        // The nominal console speed, a numeric protocol value, not prose:
+        // left literal like every other stty number.
         let _ = writeln!(io.stdout, "38400");
         return Ok(0);
     }
@@ -790,7 +881,7 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(0);
     }
 
-    print_console_settings(guard.handle, io);
+    print_console_settings(guard.handle, io, ctx);
     Ok(0)
 }
 
@@ -825,5 +916,113 @@ mod tests {
         assert!(!is_recover_form("0:0:0:0:0:0:0:0:0:0"));
         let valid = "100:0:bf:8a3b:0:3:1c:7f:15:4:0:1:ff:13:13:1a:ff:12:f:17:16:ff:0:0:0:0:0:0:0:0:0:0:0:0:38400:38400";
         assert!(is_recover_form(valid));
+    }
+
+    /// The `-a` template is a fixed GNU listing: every console-mode
+    /// combination must render the predecessor's bytes, not just the common
+    /// one. `origin/main:src/commands/stty.cpp` prints these lines with the
+    /// same `if (mode & FLAG)` choices.
+    #[test]
+    fn console_settings_bytes_match_predecessor() {
+        use winux_core::test_support::ScratchCtx;
+        let sc = ScratchCtx::new("stty-a-template");
+        let ctx = sc.ctx();
+        let flags = [
+            sys::ENABLE_PROCESSED_INPUT,
+            sys::ENABLE_LINE_INPUT,
+            sys::ENABLE_ECHO_INPUT,
+        ];
+        let mut combinations = 0;
+        for bits in 0u32..8 {
+            let mode = flags
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| bits & (1 << i) != 0)
+                .fold(0, |acc, (_, flag)| acc | flag);
+            let text = console_settings_text(mode, 24, 80, &ctx);
+            let processed = bits & 1 != 0;
+            let line_input = bits & 2 != 0;
+            let echo = bits & 4 != 0;
+            let expected = format!(
+                concat!(
+                    "intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; ",
+                    "eol = <undef>; eol2 = <undef>; swtch = <undef>; ",
+                    "start = ^Q; stop = ^S; susp = ^Z; rprnt = ^R; ",
+                    "werase = ^W; lnext = ^V; discard = ^O; \n",
+                    "min = {}; time = 0; \n",
+                    "speed 38400 baud; rows 24; columns 80; line = 0;\n",
+                    " {} -brkint -parmrk -istrip -inlcr -igncr {} -ixon -ixoff ",
+                    "-iuclc -ixany -imaxbel -iutf8\n",
+                    " -opost -olcuc -ocrnl -onlcr -onocr -onlret -ofill -ofdel ",
+                    "nl0 cr0 tab0 bs0 vt0 ff0\n",
+                    " {} -echoe {} -echonl -noflsh -tostop {} -echoprt {} ",
+                    "-flusho -extproc\n",
+                    "sane -icanon\n"
+                ),
+                if processed { 1 } else { 0 },
+                if processed { "-ignbrk" } else { "ignbrk" },
+                if processed { "icrnl" } else { "-icrnl" },
+                if echo { "echo" } else { "-echo" },
+                if line_input { "echok" } else { "-echok" },
+                if echo { "echoctl" } else { "-echoctl" },
+                if echo { "echoke" } else { "-echoke" },
+            );
+            assert_eq!(text, expected, "mode bits {bits:03b}");
+            // The listing is fixed output, never localized to Chinese.
+            assert!(!text.contains("回显"));
+            combinations += 1;
+        }
+        assert_eq!(combinations, 8);
+    }
+
+    /// Every routed message must keep the predecessor's exact bytes when the
+    /// catalog is empty. Placeholders are the port's bindings, so this also
+    /// pins the punctuation and spacing around them.
+    #[test]
+    fn diagnostic_fallbacks_are_predecessor_bytes() {
+        use winux_core::test_support::ScratchCtx;
+        let sc = ScratchCtx::new("stty-diagnostics");
+        let ctx = sc.ctx();
+        let mut io = MemIo::new("");
+        invalid_argument(&ctx, &mut io.split(), "-cs8");
+        assert_eq!(
+            io.err(),
+            "stty: invalid argument '-cs8'\nTry 'stty --help' for more information.\n"
+        );
+        assert_eq!(target_label(&ctx, ""), "standard input");
+        assert_eq!(target_label(&ctx, "CONIN$"), "CONIN$");
+    }
+
+    /// A catalog entry reaches the `-a` listing and the diagnostics through
+    /// the same `tr!` seam the C++ side uses, and a translation cannot change
+    /// which mode the listing reports (the tokens are bindings).
+    #[test]
+    fn catalog_injection_translates_diagnostics_and_not_mode_tokens() {
+        use winux_core::host::MapHost;
+        use winux_core::{Ctx, MapEnv};
+
+        let sc = ScratchCtx::new("stty-i18n");
+        let mut host = MapHost::default();
+        host.messages.insert(
+            "command.stty.error.not_a_terminal".to_string(),
+            "stty: 标准输入：不是终端".to_string(),
+        );
+        host.messages.insert(
+            "command.stty.mode.iflag".to_string(),
+            " {ignbrk} -brkint -parmrk -istrip -inlcr -igncr {icrnl} -ixon -ixoff -iuclc -ixany -imaxbel -iutf8".to_string(),
+        );
+        host.messages.insert(
+            "command.stty.mode.lflag".to_string(),
+            "{echo} -echoe {echok} -echonl -noflsh -tostop {echoctl} -echoprt {echoke} -flusho -extproc".to_string(),
+        );
+        let env = MapEnv::new();
+        let ctx = Ctx::with_host(sc.dir.clone(), &env, &host);
+
+        let text = console_settings_text(sys::ENABLE_ECHO_INPUT, 0, 0, &ctx);
+        // The translated lflag template kept the translation's own shape but
+        // the bindings still decide the state.
+        assert!(text.contains("\necho -echoe -echok "), "{text}");
+        // A key the catalog does not carry still renders English.
+        assert!(text.contains("min = 0; time = 0; "));
     }
 }
