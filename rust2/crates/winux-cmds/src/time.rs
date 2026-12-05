@@ -53,6 +53,57 @@ const OPTS: &[OptSpec] = &[
     },
 ];
 
+// `time --help` verbatim from GNU time 1.9 under WSL (`bash -c 'exec -a
+// time /usr/bin/time --help'`, 2026-12-05), so the `Usage:` line carries the
+// invoked program name as GNU prints it rather than `/usr/bin/time`. The
+// body has no leading blank line: it starts at `Usage:` and ends with a
+// newline after the bug-report line.
+const TIME_HELP: &str = r#"Usage: time [OPTIONS] COMMAND [ARG]...
+Run COMMAND, then print system resource usage.
+
+  -a, --append              with -o FILE, append instead of overwriting
+  -f, --format=FORMAT       use the specified FORMAT instead of the default
+  -o, --output=FILE         write to FILE instead of STDERR
+  -p, --portability         print POSIX standard 1003.2 conformant string:
+                              real %%e
+                              user %%U
+                              sys %%S
+  -q, --quiet               do not print information about abnormal program
+                            termination (non-zero exit codes or signals)
+  -v, --verbose             print all resource usage information instead of
+                            the default format
+  -h,  --help               display this help and exit
+  -V,  --version            output version information and exit
+
+Commonly usaged format sequences for -f/--format:
+(see documentation for full list)
+  %%   a literal '%'
+  %C   command line and arguments
+  %c   involuntary context switches
+  %E   elapsed real time (wall clock) in [hour:]min:sec
+  %e   elapsed real time (wall clock) in seconds
+  %F   major page faults
+  %M   maximum resident set size in KB
+  %P   percent of CPU this job got
+  %R   minor page faults
+  %S   system (kernel) time in seconds
+  %U   user time in seconds
+  %w   voluntary context switches
+  %x   exit status of command
+
+Default output format:
+%Uuser %Ssystem %Eelapsed %PCPU (%Xavgtext+%Davgdata %Mmaxresident)k
+%Iinputs+%Ooutputs (%Fmajor+%Rminor)pagefaults %Wswaps
+
+NOTE: your shell may have its own version of time, which usually supersedes
+the version described here.  Please refer to your shell's documentation
+for details about the options it supports.
+
+GNU Time website: <https://www.gnu.org/software/time/>
+Full documentation at: <https://www.gnu.org/software/time/manual>
+E-mail bug reports to: bug-time@gnu.org
+"#;
+
 struct TimingData {
     real_seconds: f64,
     user_seconds: f64,
@@ -353,10 +404,7 @@ pub fn time_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         .find(|f| f.as_str() == argopt::HELP || f.as_str() == argopt::VERSION)
     {
         if which == argopt::HELP {
-            writeln!(
-                io.stdout,
-                "Usage: time [OPTION]... COMMAND [ARG]...\nRun COMMAND, then print system resource usage."
-            )?;
+            write!(io.stdout, "{TIME_HELP}")?;
         } else {
             writeln!(io.stdout, "GNU time 1.9 (WinuxCmd)")?;
         }
