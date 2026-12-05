@@ -993,36 +993,78 @@ mod tests {
         assert_eq!(target_label(&ctx, "CONIN$"), "CONIN$");
     }
 
-    /// A catalog entry reaches the `-a` listing and the diagnostics through
-    /// the same `tr!` seam the C++ side uses, and a translation cannot change
-    /// which mode the listing reports (the tokens are bindings).
+    /// A catalog entry reaches the `-a` listing through the same `tr!` seam the
+    /// C++ side uses: the translated template is selected, while the tokens it
+    /// receives are still the bindings, so a translation can move a token but
+    /// cannot restate which mode is on.
     #[test]
-    fn catalog_injection_translates_diagnostics_and_not_mode_tokens() {
+    fn catalog_injection_translates_listing_and_not_mode_tokens() {
         use winux_core::host::MapHost;
         use winux_core::{Ctx, MapEnv};
 
         let sc = ScratchCtx::new("stty-i18n");
         let mut host = MapHost::default();
         host.messages.insert(
-            "command.stty.error.not_a_terminal".to_string(),
-            "stty: 标准输入：不是终端".to_string(),
-        );
-        host.messages.insert(
             "command.stty.mode.iflag".to_string(),
-            " {ignbrk} -brkint -parmrk -istrip -inlcr -igncr {icrnl} -ixon -ixoff -iuclc -ixany -imaxbel -iutf8".to_string(),
+            "[in] {ignbrk} {icrnl}".to_string(),
         );
         host.messages.insert(
             "command.stty.mode.lflag".to_string(),
-            "{echo} -echoe {echok} -echonl -noflsh -tostop {echoctl} -echoprt {echoke} -flusho -extproc".to_string(),
+            "[local] {echo} {echok} {echoctl} {echoke}".to_string(),
         );
         let env = MapEnv::new();
         let ctx = Ctx::with_host(sc.dir.clone(), &env, &host);
 
+        // ECHO on, processed input off: the translated wrapper is selected,
+        // and the bindings still supply the four state tokens.
         let text = console_settings_text(sys::ENABLE_ECHO_INPUT, 0, 0, &ctx);
-        // The translated lflag template kept the translation's own shape but
-        // the bindings still decide the state.
-        assert!(text.contains("\necho -echoe -echok "), "{text}");
+        assert!(text.contains("\n[in] ignbrk -icrnl\n"), "{text}");
+        assert!(
+            text.contains("\n[local] echo -echok echoctl echoke\n"),
+            "{text}"
+        );
+        // Processed input flips both iflag bindings; canonical mode flips echok.
+        let text = console_settings_text(
+            sys::ENABLE_PROCESSED_INPUT | sys::ENABLE_LINE_INPUT,
+            0,
+            0,
+            &ctx,
+        );
+        assert!(text.contains("\n[in] -ignbrk icrnl\n"), "{text}");
+        assert!(
+            text.contains("\n[local] -echo echok -echoctl -echoke\n"),
+            "{text}"
+        );
         // A key the catalog does not carry still renders English.
-        assert!(text.contains("min = 0; time = 0; "));
+        assert!(text.contains("min = 1; time = 0; "));
+    }
+
+    /// The diagnostics read the catalog too; the setting name is a binding, so
+    /// a translation decides the surrounding words only.
+    #[test]
+    fn catalog_injection_translates_diagnostics() {
+        use winux_core::host::MapHost;
+        use winux_core::{Ctx, MapEnv};
+
+        let sc = ScratchCtx::new("stty-i18n-diag");
+        let mut host = MapHost::default();
+        host.messages.insert(
+            "command.stty.error.invalid_argument".to_string(),
+            "stty: 无效参数 '{setting}'".to_string(),
+        );
+        host.messages.insert(
+            "command.stty.target.standard_input".to_string(),
+            "标准输入".to_string(),
+        );
+        let env = MapEnv::new();
+        let ctx = Ctx::with_host(sc.dir.clone(), &env, &host);
+
+        let mut io = MemIo::new("");
+        invalid_argument(&ctx, &mut io.split(), "-cs8");
+        assert_eq!(
+            io.err(),
+            "stty: 无效参数 '-cs8'\nTry 'stty --help' for more information.\n"
+        );
+        assert_eq!(target_label(&ctx, ""), "标准输入");
     }
 }
