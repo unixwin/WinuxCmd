@@ -24,3 +24,15 @@ b32a21-encode-file	strict	printf foobar > c3			c3
 b32a22-decode-file	strict	printf MZXW6YTBOI====== > c4			-d	c4
 b32a23-help	strict				--help
 b32a24-version	strict				--version
+b32a25-bad-mid-window	strict			MZ*XW6YTB	-d
+b32a26-bad-third	strict			MZXW*6YTB	-d
+b32a27-bad-seventh	strict			MZXW6YT*B	-d
+b32a28-bad-short-window	strict			MZXW6*	-d
+b32a29-bad-short-window2	strict			MZXW6Y*	-d
+b32a30-bad-after-group	strict			MZXW6YTB*	-d
+b32a31-bad-in-pad-run	strict			MZ=====*	-d
+b32a32-bad-mid-window-ignore	strict			MZ*XW6YTB	-d	-i
+b32a33-newline-in-pad-run	strict	printf 'MY=\n=====' > c5			-d	c5
+b32a34-newline-in-pad-ignore	strict	printf 'MY=\n=====' > c6			-d	-i	c6
+b32a35-newline-before-last-pad	strict	printf 'MY=====\n=' > c7			-d	c7
+b32a36-newline-nine-chars	strict	printf 'MY=\n======' > c8			-d	c8
