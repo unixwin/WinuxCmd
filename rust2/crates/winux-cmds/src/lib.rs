@@ -83,6 +83,7 @@ pub mod shuf;
 pub mod sleep;
 pub mod sort;
 pub mod stat;
+pub mod strings;
 pub mod sum;
 pub mod sync;
 pub mod tac;
@@ -228,6 +229,8 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("xargs", xargs::xargs_cmd),
         // sed lane (#1488): GNU sed 4.9 on winux-regex
         ("sed", sed::sed_cmd),
+        // #1488: GNU binutils 2.42 strings (the gate distro oracle).
+        ("strings", strings::strings_cmd),
         // #1488: GNU findutils 4.9 xargs (shared childproc spawner family)
         ("xargs", xargs::xargs_cmd),
         // #1488 grep wave: BRE/ERE via winux-regex; -P stays on the C++

@@ -577,7 +577,13 @@ jobs:
             commands: "cat head tail cut tr od paste uniq"
           - runner: windows-2025
             shard: text-fields
-            commands: "expand unexpand fold fmt tac rev seq csplit ptx"
+            # strings rides here: it is the byte-classification text reader
+            # (the same graphic/non-graphic word model od's -S mode already
+            # scores in text-lines), it infers nothing about field layout,
+            # and its 56 rows are milliseconds each, so it moves neither
+            # shard's long pole. Placed after ptx to keep the token order
+            # alphabetical; no existing token moved.
+            commands: "expand unexpand fold fmt tac rev seq csplit ptx strings"
           - runner: windows-2025
             shard: sort-num
             commands: "sort join tsort shuf factor numfmt"
