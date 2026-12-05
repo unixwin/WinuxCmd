@@ -48,7 +48,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use winux_core::{CmdResult, Ctx, Io};
+use winux_core::{tr, CmdResult, Ctx, Io};
 
 use crate::{fsutil, glob};
 
@@ -215,15 +215,31 @@ impl Run<'_, '_, '_> {
 // Texts (Linux build of dos2unix 7.5.4, verbatim).
 // ---------------------------------------------------------------------------
 
-fn usage_text(prog: &str, family: Family) -> String {
+fn usage_text(ctx: &Ctx, prog: &str, family: Family) -> String {
     let (keep, remove) = match family {
         Family::Dos2Unix => (
-            " -b, --keep-bom        keep Byte Order Mark\n",
-            " -r, --remove-bom      remove Byte Order Mark (default)\n",
+            tr!(
+                ctx,
+                "command.dos2unix.help.keep_bom",
+                " -b, --keep-bom        keep Byte Order Mark\n"
+            ),
+            tr!(
+                ctx,
+                "command.dos2unix.help.remove_bom",
+                " -r, --remove-bom      remove Byte Order Mark (default)\n"
+            ),
         ),
         Family::Unix2Dos => (
-            " -b, --keep-bom        keep Byte Order Mark (default)\n",
-            " -r, --remove-bom      remove Byte Order Mark\n",
+            tr!(
+                ctx,
+                "command.unix2dos.help.keep_bom",
+                " -b, --keep-bom        keep Byte Order Mark (default)\n"
+            ),
+            tr!(
+                ctx,
+                "command.unix2dos.help.remove_bom",
+                " -r, --remove-bom      remove Byte Order Mark\n"
+            ),
         ),
     };
     format!(
@@ -273,15 +289,20 @@ fn usage_text(prog: &str, family: Family) -> String {
     )
 }
 
-fn version_text(prog: &str) -> String {
+fn version_text(ctx: &Ctx, prog: &str) -> String {
     format!(
-        "{prog} 7.5.4 (2026-01-30)\n\
-         With Unicode UTF-16 support.\n\
-         With native language support.\n\
-         With support to preserve the user and group ownership of files.\n\
-         LOCALEDIR: /usr/share/locale\n\
-         https://waterlan.home.xs4all.nl/dos2unix.html\n\
-         https://dos2unix.sourceforge.io/\n"
+        "{prog} {body}",
+        body = tr!(
+            ctx,
+            "command.dos2unix.version.body",
+            "7.5.4 (2026-01-30)\n\
+             With Unicode UTF-16 support.\n\
+             With native language support.\n\
+             With support to preserve the user and group ownership of files.\n\
+             LOCALEDIR: /usr/share/locale\n\
+             https://waterlan.home.xs4all.nl/dos2unix.html\n\
+             https://dos2unix.sourceforge.io/\n"
+        )
     )
 }
 
@@ -308,20 +329,24 @@ OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
 IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ";
 
-fn license_text(family: Family) -> String {
+fn license_text(ctx: &Ctx, family: Family) -> String {
     let head = match family {
-        Family::Dos2Unix => {
+        Family::Dos2Unix => tr!(
+            ctx,
+            "command.dos2unix.license.head",
             "Copyright (C) 2009-2025 Erwin Waterlander\n\
              Copyright (C) 1998      Christian Wurll (Version 3.1)\n\
              Copyright (C) 1998      Bernd Johannes Wuebben (Version 3.0)\n\
              Copyright (C) 1994-1995 Benjamin Lin\n\
              All rights reserved.\n\n"
-        }
-        Family::Unix2Dos => {
+        ),
+        Family::Unix2Dos => tr!(
+            ctx,
+            "command.unix2dos.license.head",
             "Copyright (C) 2009-2025 Erwin Waterlander\n\
              Copyright (C) 1994-1995 Benjamin Lin\n\
              All rights reserved.\n\n"
-        }
+        ),
     };
     format!("{head}{BSD_LICENSE}")
 }
@@ -378,7 +403,11 @@ impl Sink<'_> {
         let is_trail = |u: u32| (0xdc00..0xe000).contains(&u);
         if is_lead(self.lead) && !is_trail(c) {
             if r.f.verbose > 0 {
-                r.msg("error: Invalid surrogate pair. Missing low surrogate.");
+                r.msg(&tr!(
+                    r.ctx,
+                    "command.dos2unix.error.missing_low_surrogate",
+                    "error: Invalid surrogate pair. Missing low surrogate."
+                ));
             }
             r.f.status |= UNICODE_CONVERSION_ERROR;
             return false;
@@ -390,7 +419,11 @@ impl Sink<'_> {
         let code = if is_trail(c) {
             if !is_lead(self.lead) {
                 if r.f.verbose > 0 {
-                    r.msg("error: Invalid surrogate pair. Missing high surrogate.");
+                    r.msg(&tr!(
+                        r.ctx,
+                        "command.dos2unix.error.missing_high_surrogate",
+                        "error: Invalid surrogate pair. Missing high surrogate."
+                    ));
                 }
                 r.f.status |= UNICODE_CONVERSION_ERROR;
                 return false;
@@ -411,9 +444,12 @@ impl Sink<'_> {
 
 fn log_converted(r: &mut Run, ok: bool, converted: u32, line_nr: u32) {
     if ok && r.f.verbose > 1 {
-        r.msg(&format!(
-            "Converted {converted} out of {} line breaks.",
-            line_nr - 1
+        r.msg(&tr!(
+            r.ctx,
+            "command.dos2unix.report.converted",
+            "Converted {converted} out of {total} line breaks.",
+            converted = converted,
+            total = line_nr - 1
         ));
     }
 }
@@ -426,13 +462,26 @@ fn binary_found(r: &mut Run, wide: bool, c: i64, line_nr: u32) {
             r.f.error = 1;
         }
         let shown = c as u32;
+        // `%02X` is a printf width, not a template placeholder, so it stays
+        // in Rust and only the surrounding text is looked up. Both upstream
+        // wordings are fixed strings otherwise.
         if wide {
-            r.msg(&format!(
-                "Binary symbol 0x00{shown:02X} found at line {line_nr}"
+            let hex = format!("00{shown:02X}");
+            r.msg(&tr!(
+                r.ctx,
+                "command.dos2unix.report.binary_wide",
+                "Binary symbol 0x{hex} found at line {line}",
+                hex = hex,
+                line = line_nr
             ));
         } else {
-            r.msg(&format!(
-                "Binary symbol 0x{shown:02X} found at line {line_nr}"
+            let hex = format!("{shown:02X}");
+            r.msg(&tr!(
+                r.ctx,
+                "command.dos2unix.report.binary",
+                "Binary symbol 0x{hex} found at line {line}",
+                hex = hex,
+                line = line_nr
             ));
         }
     }
@@ -520,7 +569,11 @@ fn conv_dos2unix(r: &mut Run, u: &Units, table: &[u8; 256], s: &mut Sink) -> boo
     }
     if r.f.add_eol && prev != EOF && prev != i64::from(LF) {
         if r.f.verbose > 1 {
-            r.msg("Added line break to last line.");
+            r.msg(&tr!(
+                r.ctx,
+                "command.dos2unix.report.added_line_break",
+                "Added line break to last line."
+            ));
         }
         if !s.put(LF, r) {
             r.f.line_nr = line_nr;
@@ -592,7 +645,11 @@ fn conv_mac2unix(r: &mut Run, u: &Units, table: &[u8; 256], s: &mut Sink) -> boo
     }
     if reached_eof && r.f.add_eol && prev != EOF && prev != i64::from(LF) && prev != i64::from(CR) {
         if r.f.verbose > 1 {
-            r.msg("Added line break to last line.");
+            r.msg(&tr!(
+                r.ctx,
+                "command.dos2unix.report.added_line_break",
+                "Added line break to last line."
+            ));
         }
         if !s.put(LF, r) {
             ok = false;
@@ -670,7 +727,11 @@ fn conv_unix2dos(r: &mut Run, u: &Units, table: &[u8; 256], s: &mut Sink) -> boo
     }
     if reached_eof && r.f.add_eol && prev != EOF && prev != i64::from(LF) {
         if r.f.verbose > 1 {
-            r.msg("Added line break to last line.");
+            r.msg(&tr!(
+                r.ctx,
+                "command.dos2unix.report.added_line_break",
+                "Added line break to last line."
+            ));
         }
         if !(s.put(CR, r) && s.put(LF, r)) {
             ok = false;
@@ -746,7 +807,11 @@ fn conv_unix2mac(r: &mut Run, u: &Units, table: &[u8; 256], s: &mut Sink) -> boo
     }
     if reached_eof && r.f.add_eol && prev != EOF && prev != i64::from(LF) && prev != i64::from(CR) {
         if r.f.verbose > 1 {
-            r.msg("Added line break to last line.");
+            r.msg(&tr!(
+                r.ctx,
+                "command.dos2unix.report.added_line_break",
+                "Added line break to last line."
+            ));
         }
         if !s.put(CR, r) {
             ok = false;
@@ -798,7 +863,12 @@ fn convert(r: &mut Run, body: &[u8], out: &mut Vec<u8>) -> bool {
         }
         if r.f.conv_mode > CONV_7BIT && r.f.verbose > 0 {
             let cp = r.f.conv_mode;
-            r.msg(&format!("using code page {cp}."));
+            r.msg(&tr!(
+                r.ctx,
+                "command.dos2unix.report.using_code_page",
+                "using code page {cp}.",
+                cp = cp
+            ));
         }
     }
     let units = Units { bytes: body, wide };
@@ -835,10 +905,18 @@ fn read_bom(data: &[u8]) -> (Bom, usize) {
 fn assume_encoding_messages(r: &mut Run) {
     if r.f.verbose > 1 {
         if r.f.conv_mode == CONV_UTF16LE {
-            r.msg("Assuming UTF-16LE encoding.");
+            r.msg(&tr!(
+                r.ctx,
+                "command.dos2unix.report.assume_utf16le",
+                "Assuming UTF-16LE encoding."
+            ));
         }
         if r.f.conv_mode == CONV_UTF16BE {
-            r.msg("Assuming UTF-16BE encoding.");
+            r.msg(&tr!(
+                r.ctx,
+                "command.dos2unix.report.assume_utf16be",
+                "Assuming UTF-16BE encoding."
+            ));
         }
     }
 }
@@ -859,7 +937,13 @@ fn check_unicode(r: &mut Run, data: &[u8], label: &str, out: &mut Vec<u8>) -> us
     let (bom, skip) = read_bom(data);
     r.f.bomtype = bom;
     if r.f.verbose > 1 && bom.any() {
-        r.msg(&format!("Input file {label} has {} BOM.", bom.name()));
+        r.msg(&tr!(
+            r.ctx,
+            "command.dos2unix.report.input_has_bom",
+            "Input file {label} has {bom} BOM.",
+            label = label,
+            bom = bom.name()
+        ));
     }
     apply_assumption(&mut r.f);
     if r.f.add_bom || (r.f.keep_bom && r.f.bomtype.any()) {
@@ -871,7 +955,12 @@ fn check_unicode(r: &mut Run, data: &[u8], label: &str, out: &mut Vec<u8>) -> us
         };
         out.extend_from_slice(bytes);
         if r.f.verbose > 1 {
-            r.msg(&format!("Writing {name} BOM."));
+            r.msg(&tr!(
+                r.ctx,
+                "command.dos2unix.report.writing_bom",
+                "Writing {name} BOM.",
+                name = name
+            ));
         }
     }
     skip
@@ -894,32 +983,67 @@ fn formats(f: &Flags) -> (&'static str, &'static str) {
 fn print_messages(r: &mut Run, infile: &str, outfile: Option<&str>, conversion_error: bool) {
     let st = r.f.status;
     if st & NO_REGFILE != 0 {
-        r.msg(&format!("Skipping {infile}, not a regular file."));
+        r.msg(&tr!(
+            r.ctx,
+            "command.dos2unix.report.skip_not_regular",
+            "Skipping {infile}, not a regular file.",
+            infile = infile
+        ));
     } else if st & OUTPUTFILE_SYMLINK != 0 {
         match outfile {
-            Some(out) => r.msg(&format!(
-                "Skipping {infile}, output file {out} is a symbolic link."
+            Some(out) => r.msg(&tr!(
+                r.ctx,
+                "command.dos2unix.report.skip_output_symlink",
+                "Skipping {infile}, output file {out} is a symbolic link.",
+                infile = infile,
+                out = out
             )),
-            None => r.msg(&format!("Skipping symbolic link {infile}.")),
+            None => r.msg(&tr!(
+                r.ctx,
+                "command.dos2unix.report.skip_symlink",
+                "Skipping symbolic link {infile}.",
+                infile = infile
+            )),
         }
     } else if st & INPUT_TARGET_NO_REGFILE != 0 {
-        r.msg(&format!(
-            "Skipping symbolic link {infile}, target is not a regular file."
+        r.msg(&tr!(
+            r.ctx,
+            "command.dos2unix.report.skip_symlink_target_not_regular",
+            "Skipping symbolic link {infile}, target is not a regular file.",
+            infile = infile
         ));
     } else if st & OUTPUT_TARGET_NO_REGFILE != 0 && outfile.is_some() {
         let out = outfile.unwrap_or_default();
-        r.msg(&format!(
-            "Skipping {infile}, target of symbolic link {out} is not a regular file."
+        r.msg(&tr!(
+            r.ctx,
+            "command.dos2unix.report.skip_target_not_regular",
+            "Skipping {infile}, target of symbolic link {out} is not a regular file.",
+            infile = infile,
+            out = out
         ));
     } else if st & BINARY_FILE != 0 {
-        r.msg(&format!("Skipping binary file {infile}"));
+        r.msg(&tr!(
+            r.ctx,
+            "command.dos2unix.report.skip_binary",
+            "Skipping binary file {infile}",
+            infile = infile
+        ));
     } else if st & WRONG_CODEPAGE != 0 {
         let cp = r.f.conv_mode;
-        r.msg(&format!("code page {cp} is not supported."));
+        r.msg(&tr!(
+            r.ctx,
+            "command.dos2unix.error.codepage_unsupported",
+            "code page {cp} is not supported.",
+            cp = cp
+        ));
     } else if st & UNICODE_CONVERSION_ERROR != 0 {
         let line = r.f.line_nr;
-        r.msg(&format!(
-            "Skipping UTF-16 file {infile}, an UTF-16 conversion error occurred on line {line}."
+        r.msg(&tr!(
+            r.ctx,
+            "command.dos2unix.report.skip_utf16_error",
+            "Skipping UTF-16 file {infile}, an UTF-16 conversion error occurred on line {line}.",
+            infile = infile,
+            line = line
         ));
     } else if !conversion_error {
         let (informat, outformat) = formats(&r.f);
@@ -943,8 +1067,19 @@ fn print_messages(r: &mut Run, infile: &str, outfile: Option<&str>, conversion_e
         r.msg(&text);
     } else {
         match outfile {
-            Some(out) => r.msg(&format!("problems converting file {infile} to file {out}")),
-            None => r.msg(&format!("problems converting file {infile}")),
+            Some(out) => r.msg(&tr!(
+                r.ctx,
+                "command.dos2unix.error.convert_problems_to",
+                "problems converting file {infile} to file {out}",
+                infile = infile,
+                out = out
+            )),
+            None => r.msg(&tr!(
+                r.ctx,
+                "command.dos2unix.error.convert_problems",
+                "problems converting file {infile}",
+                infile = infile
+            )),
         }
     }
 }
@@ -952,14 +1087,26 @@ fn print_messages(r: &mut Run, infile: &str, outfile: Option<&str>, conversion_e
 fn print_messages_stdio(r: &mut Run) {
     let st = r.f.status;
     if st & BINARY_FILE != 0 {
-        r.msg("Skipping binary file stdin");
+        r.msg(&tr!(
+            r.ctx,
+            "command.dos2unix.report.skip_binary_stdin",
+            "Skipping binary file stdin"
+        ));
     } else if st & WRONG_CODEPAGE != 0 {
         let cp = r.f.conv_mode;
-        r.msg(&format!("code page {cp} is not supported."));
+        r.msg(&tr!(
+            r.ctx,
+            "command.dos2unix.error.codepage_unsupported",
+            "code page {cp} is not supported.",
+            cp = cp
+        ));
     } else if st & UNICODE_CONVERSION_ERROR != 0 {
         let line = r.f.line_nr;
-        r.msg(&format!(
-            "Skipping UTF-16 file stdin, an UTF-16 conversion error occurred on line {line}."
+        r.msg(&tr!(
+            r.ctx,
+            "command.dos2unix.report.skip_utf16_error_stdin",
+            "Skipping UTF-16 file stdin, an UTF-16 conversion error occurred on line {line}.",
+            line = line
         ));
     }
 }
@@ -969,10 +1116,18 @@ fn print_messages_info(r: &mut Run, infile: &str) {
         return;
     }
     if r.f.status & NO_REGFILE != 0 {
-        r.msg(&format!("Skipping {infile}, not a regular file."));
+        r.msg(&tr!(
+            r.ctx,
+            "command.dos2unix.report.skip_not_regular",
+            "Skipping {infile}, not a regular file.",
+            infile = infile
+        ));
     } else if r.f.status & INPUT_TARGET_NO_REGFILE != 0 {
-        r.msg(&format!(
-            "Skipping symbolic link {infile}, target is not a regular file."
+        r.msg(&tr!(
+            r.ctx,
+            "command.dos2unix.report.skip_symlink_target_not_regular",
+            "Skipping symbolic link {infile}, target is not a regular file.",
+            infile = infile
         ));
     }
 }
@@ -1010,7 +1165,13 @@ fn regfile(r: &mut Run, operand: &str) -> bool {
         Err(e) => {
             if r.f.verbose > 0 {
                 r.f.error = errno_of(&e);
-                r.msg(&format!("{operand}: {}", fsutil::reason(&e)));
+                r.msg(&tr!(
+                    &r.ctx,
+                    "command.dos2unix.error.file_reason",
+                    "{file}: {reason}",
+                    file = operand,
+                    reason = fsutil::reason(&e)
+                ));
             }
             false
         }
@@ -1024,7 +1185,13 @@ fn regfile_target(r: &mut Run, operand: &str) -> bool {
         Err(e) => {
             if r.f.verbose > 0 {
                 r.f.error = errno_of(&e);
-                r.msg(&format!("{operand}: {}", fsutil::reason(&e)));
+                r.msg(&tr!(
+                    &r.ctx,
+                    "command.dos2unix.error.file_reason",
+                    "{file}: {reason}",
+                    file = operand,
+                    reason = fsutil::reason(&e)
+                ));
             }
             false
         }
@@ -1134,7 +1301,13 @@ fn convert_new_file(r: &mut Run, infile: &str, outfile: &str) -> bool {
         Err(e) => {
             if r.f.verbose > 0 {
                 r.f.error = errno_of(&e);
-                r.msg(&format!("{infile}: {}", fsutil::reason(&e)));
+                r.msg(&tr!(
+                    r.ctx,
+                    "command.dos2unix.error.file_reason",
+                    "{file}: {reason}",
+                    file = infile,
+                    reason = fsutil::reason(&e)
+                ));
             }
             return false;
         }
@@ -1144,7 +1317,13 @@ fn convert_new_file(r: &mut Run, infile: &str, outfile: &str) -> bool {
         Err(e) => {
             if r.f.verbose > 0 {
                 r.f.error = errno_of(&e);
-                r.msg(&format!("{infile}: {}", fsutil::reason(&e)));
+                r.msg(&tr!(
+                    r.ctx,
+                    "command.dos2unix.error.file_reason",
+                    "{file}: {reason}",
+                    file = infile,
+                    reason = fsutil::reason(&e)
+                ));
             }
             return false;
         }
@@ -1165,7 +1344,12 @@ fn convert_new_file(r: &mut Run, infile: &str, outfile: &str) -> bool {
             }
             Err(_) => {
                 if r.f.verbose > 0 {
-                    r.msg(&format!("problems resolving symbolic link '{outfile}'"));
+                    r.msg(&tr!(
+                        r.ctx,
+                        "command.dos2unix.error.resolve_symlink",
+                        "problems resolving symbolic link '{outfile}'",
+                        outfile = outfile
+                    ));
                 }
                 ok = false;
             }
@@ -1179,9 +1363,11 @@ fn convert_new_file(r: &mut Run, infile: &str, outfile: &str) -> bool {
             Err(e) => {
                 if r.f.verbose > 0 {
                     r.f.error = errno_of(&e);
-                    r.msg(&format!(
-                        "Failed to open temporary output file: {}",
-                        fsutil::reason(&e)
+                    r.msg(&tr!(
+                        r.ctx,
+                        "command.dos2unix.error.temp_open_failed",
+                        "Failed to open temporary output file: {reason}",
+                        reason = fsutil::reason(&e)
                     ));
                 }
                 ok = false;
@@ -1202,10 +1388,12 @@ fn convert_new_file(r: &mut Run, infile: &str, outfile: &str) -> bool {
         if let Err(e) = file.write_all(&out).and_then(|_| file.flush()) {
             if r.f.verbose > 0 {
                 r.f.error = errno_of(&e);
-                r.msg(&format!(
-                    "Failed to write to temporary output file {}: {}",
-                    path.display(),
-                    fsutil::reason(&e)
+                r.msg(&tr!(
+                    r.ctx,
+                    "command.dos2unix.error.temp_write_failed",
+                    "Failed to write to temporary output file {file}: {reason}",
+                    file = path.display(),
+                    reason = fsutil::reason(&e)
                 ));
             }
             ok = false;
@@ -1221,7 +1409,13 @@ fn convert_new_file(r: &mut Run, infile: &str, outfile: &str) -> bool {
             if let Err(e) = file.set_times(times) {
                 if r.f.verbose > 0 {
                     r.f.error = errno_of(&e);
-                    r.msg(&format!("{}: {}", path.display(), fsutil::reason(&e)));
+                    r.msg(&tr!(
+                        r.ctx,
+                        "command.dos2unix.error.file_reason",
+                        "{file}: {reason}",
+                        file = path.display(),
+                        reason = fsutil::reason(&e)
+                    ));
                 }
                 ok = false;
             }
@@ -1242,10 +1436,12 @@ fn convert_new_file(r: &mut Run, infile: &str, outfile: &str) -> bool {
         if let Err(e) = result {
             if r.f.verbose > 0 {
                 r.f.error = errno_of(&e);
-                r.msg(&format!(
-                    "Failed to change the permissions of temporary output file {}: {}",
-                    temp_path.display(),
-                    fsutil::reason(&e)
+                r.msg(&tr!(
+                    r.ctx,
+                    "command.dos2unix.error.temp_chmod_failed",
+                    "Failed to change the permissions of temporary output file {file}: {reason}",
+                    file = temp_path.display(),
+                    reason = fsutil::reason(&e)
                 ));
             }
             ok = false;
@@ -1255,7 +1451,13 @@ fn convert_new_file(r: &mut Run, infile: &str, outfile: &str) -> bool {
         if let Err(e) = fs::remove_file(&temp_path) {
             if e.kind() != io::ErrorKind::NotFound && r.f.verbose > 0 {
                 r.f.error = errno_of(&e);
-                r.msg(&format!("{}: {}", temp_path.display(), fsutil::reason(&e)));
+                r.msg(&tr!(
+                    r.ctx,
+                    "command.dos2unix.error.file_reason",
+                    "{file}: {reason}",
+                    file = temp_path.display(),
+                    reason = fsutil::reason(&e)
+                ));
             }
         }
         return false;
@@ -1263,22 +1465,35 @@ fn convert_new_file(r: &mut Run, infile: &str, outfile: &str) -> bool {
     if let Err(e) = replace_file(&temp_path, &target) {
         if r.f.verbose > 0 {
             r.f.error = errno_of(&e);
-            r.msg(&format!(
-                "problems renaming '{}' to '{}': {}",
-                temp_path.display(),
-                target.display(),
-                fsutil::reason(&e)
+            r.msg(&tr!(
+                r.ctx,
+                "command.dos2unix.error.rename_failed",
+                "problems renaming '{from}' to '{to}': {reason}",
+                from = temp_path.display(),
+                to = target.display(),
+                reason = fsutil::reason(&e)
             ));
             if resolved_link {
                 let _ = writeln!(
                     r.io.stderr,
-                    "          which is the target of symbolic link '{outfile}'"
+                    "{}",
+                    tr!(
+                        r.ctx,
+                        "command.dos2unix.error.rename_failed_link_note",
+                        "          which is the target of symbolic link '{outfile}'",
+                        outfile = outfile
+                    )
                 );
             }
             let _ = writeln!(
                 r.io.stderr,
-                "          output file remains in '{}'",
-                temp_path.display()
+                "{}",
+                tr!(
+                    r.ctx,
+                    "command.dos2unix.error.rename_failed_remains",
+                    "          output file remains in '{file}'",
+                    file = temp_path.display()
+                )
             );
         }
         return false;
@@ -1303,7 +1518,13 @@ fn convert_to_stdout(r: &mut Run, infile: &str) -> bool {
         Err(e) => {
             if r.f.verbose > 0 {
                 r.f.error = errno_of(&e);
-                r.msg(&format!("{infile}: {}", fsutil::reason(&e)));
+                r.msg(&tr!(
+                    r.ctx,
+                    "command.dos2unix.error.file_reason",
+                    "{file}: {reason}",
+                    file = infile,
+                    reason = fsutil::reason(&e)
+                ));
             }
             return false;
         }
@@ -1323,9 +1544,11 @@ fn convert_stdio(r: &mut Run) -> bool {
     if let Err(e) = r.io.stdin.read_to_end(&mut data) {
         r.f.error = errno_of(&e);
         if r.f.verbose > 0 {
-            r.msg(&format!(
-                "can not read from input file: {}",
-                fsutil::reason(&e)
+            r.msg(&tr!(
+                r.ctx,
+                "command.dos2unix.error.stdin_read_failed",
+                "can not read from input file: {reason}",
+                reason = fsutil::reason(&e)
             ));
         }
         return false;
@@ -1506,7 +1729,13 @@ fn get_file_info(r: &mut Run, infile: &str) {
         Err(e) => {
             if r.f.verbose > 0 {
                 r.f.error = errno_of(&e);
-                r.msg(&format!("{infile}: {}", fsutil::reason(&e)));
+                r.msg(&tr!(
+                    r.ctx,
+                    "command.dos2unix.error.file_reason",
+                    "{file}: {reason}",
+                    file = infile,
+                    reason = fsutil::reason(&e)
+                ));
             }
             return;
         }
@@ -1599,7 +1828,12 @@ fn set_iso_mode(r: &mut Run) {
     let cp = query_con_codepage();
     r.f.conv_mode = cp;
     if r.f.verbose > 0 {
-        r.msg(&format!("active code page: {cp}"));
+        r.msg(&tr!(
+            r.ctx,
+            "command.dos2unix.report.active_codepage",
+            "active code page: {cp}",
+            cp = cp
+        ));
     }
     if cp < 2 {
         r.f.conv_mode = CONV_437;
@@ -1638,7 +1872,9 @@ fn parse_and_run(r: &mut Run, argv: &[String]) -> u32 {
             match arg {
                 "--" => process_options = false,
                 "-h" | "--help" => {
-                    let _ = r.io.stdout.write_all(usage_text(&prog, family).as_bytes());
+                    let _ =
+                        r.io.stdout
+                            .write_all(usage_text(r.ctx, &prog, family).as_bytes());
                     return r.f.error;
                 }
                 "-b" | "--keep-bom" => r.f.keep_bom = true,
@@ -1661,11 +1897,13 @@ fn parse_and_run(r: &mut Run, argv: &[String]) -> u32 {
                 "-F" | "--follow-symlink" => r.f.follow = Symlinks::Follow,
                 "-R" | "--replace-symlink" => r.f.follow = Symlinks::Replace,
                 "-V" | "--version" => {
-                    let _ = r.io.stdout.write_all(version_text(&prog).as_bytes());
+                    let _ = r.io.stdout.write_all(version_text(r.ctx, &prog).as_bytes());
                     return r.f.error;
                 }
                 "-L" | "--license" => {
-                    let _ = r.io.stdout.write_all(license_text(family).as_bytes());
+                    let _ =
+                        r.io.stdout
+                            .write_all(license_text(r.ctx, family).as_bytes());
                     return r.f.error;
                 }
                 "-ascii" => {
@@ -1703,14 +1941,24 @@ fn parse_and_run(r: &mut Run, argv: &[String]) -> u32 {
                             }
                             _ => {
                                 let shown = argv[idx].clone();
-                                r.msg(&format!("invalid {shown} conversion mode specified"));
+                                r.msg(&tr!(
+                                    r.ctx,
+                                    "command.dos2unix.error.invalid_convmode",
+                                    "invalid {shown} conversion mode specified",
+                                    shown = shown
+                                ));
                                 r.f.error = 1;
                                 should_exit = true;
                                 r.f.stdio_mode = false;
                             }
                         }
                     } else {
-                        r.msg(&format!("option '{arg}' requires an argument"));
+                        r.msg(&tr!(
+                            r.ctx,
+                            "command.dos2unix.error.option_requires_argument",
+                            "option '{arg}' requires an argument",
+                            arg = arg
+                        ));
                         r.f.error = 1;
                         should_exit = true;
                         r.f.stdio_mode = false;
@@ -1719,8 +1967,11 @@ fn parse_and_run(r: &mut Run, argv: &[String]) -> u32 {
                 "-o" | "--oldfile" | "-n" | "--newfile" | "-O" | "--to-stdout" => {
                     if !can_switch {
                         let unpaired = argv[idx - 1].clone();
-                        r.msg(&format!(
-                            "target of file {unpaired} not specified in new-file mode"
+                        r.msg(&tr!(
+                            r.ctx,
+                            "command.dos2unix.error.target_not_specified",
+                            "target of file {unpaired} not specified in new-file mode",
+                            unpaired = unpaired
                         ));
                         r.f.error = 1;
                         should_exit = true;
@@ -1749,12 +2000,19 @@ fn parse_and_run(r: &mut Run, argv: &[String]) -> u32 {
                     match info {
                         Some(flags) => {
                             if let Err(c) = get_info_options(flags, &mut r.f) {
-                                r.msg(&format!("wrong flag '{c}' for option -i or --info"));
+                                r.msg(&tr!(
+                                    r.ctx,
+                                    "command.dos2unix.error.wrong_info_flag",
+                                    "wrong flag '{c}' for option -i or --info",
+                                    c = c
+                                ));
                                 return 1;
                             }
                         }
                         None => {
-                            let _ = r.io.stdout.write_all(usage_text(&prog, family).as_bytes());
+                            let _ =
+                                r.io.stdout
+                                    .write_all(usage_text(r.ctx, &prog, family).as_bytes());
                             should_exit = true;
                             r.f.error = 1;
                             r.f.stdio_mode = false;
@@ -2091,11 +2349,13 @@ mod tests {
 
     #[test]
     fn option_errors_and_texts() {
+        let sc = ScratchCtx::new("d2u-help-texts");
+        let ctx = sc.ctx();
         let o = d2u(&["--bogus"], b"");
         assert_eq!(o.rc, 1);
         assert_eq!(
             String::from_utf8(o.out).unwrap(),
-            usage_text("dos2unix", Family::Dos2Unix)
+            usage_text(&ctx, "dos2unix", Family::Dos2Unix)
         );
         // No abbreviations: --verb is a wrong option, `-` too.
         assert_eq!(d2u(&["--verb"], b"").rc, 1);
