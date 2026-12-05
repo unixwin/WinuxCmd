@@ -141,3 +141,158 @@ none on niubash (channel 1).
   each POSIX operand's tail against the cwd-drive roots after every case
   (`landing=leak` → pending) and records the resolved landings in stdout for
   the audit (`realpath` rows).
+
+## `strings` oracle notes (binutils 2.42, Ubuntu 24.04)
+
+`strings` is the one ported command whose oracle is **binutils**, not
+coreutils, so the usual "coreutils 9.4" shorthand in this directory does not
+apply: the gate distro's `/usr/bin/strings --version` prints `GNU strings
+(GNU Binutils for Ubuntu) 2.42`. Every rule below was fixed from a probe on
+that binary, reproduced through channel 3 (a WSL shell file, not inline
+`-c`), and is what `gate/cases/strings.tsv` scores. The fixtures are made
+with `printf` octal escapes because the gate table runs the same setup on
+both Windows and GNU sides.
+
+### How to probe
+
+```sh
+# Fixture with embedded NULs (the portable way; no python on the exe side):
+printf 'abc\0defg\0hi' > s1        # NULs via octal escapes
+strings s1                          # -> defg
+strings -n 2 s1                     # -> abc / defg / hi
+```
+
+### Minimum length (`-n`/`--bytes` and the obsolete `-NUM`)
+
+Default 4, whole-file scan (this build has `DEFAULT_STRINGS_ALL`, so
+`-a/--all` is the documented default). `-n`, `--bytes=`, and a bare `-NUM`
+shorthand all run binutils' `set_string_min`, which is `strtoul(arg, &s, 0)`:
+base is auto-detected, so `0x8` = 8 and `010` = 8. It has **four** distinct
+fatal messages, each `strings: <msg>` and rc 1 (no usage block):
+
+| probe | stderr | rc |
+|---|---|---|
+| `strings -n 5x s1` | `invalid integer argument 5x` | 1 |
+| `strings -n 0 s1` | `minimum string length is too small: 0` | 1 |
+| `strings -n 4294967296 s1` | `minimum string length is too big: 4294967296` | 1 |
+| `strings -n 4294967295 s1` | `minimum string length 4294967295 is too big` | 1 |
+
+The last is the `string_min + 1 == 0` unsigned-wrap guard (PR 30595); 2^32-1
+is the only value that trips it, because 2^32 already fails the
+`(unsigned int)` round-trip one line earlier.
+
+**The `-NUM` argv-slot quirk (do not "fix" this).** `-NUM` is not parsed as a
+number where it appears. `strings.c` sets `numeric_opt = optind` each time
+getopt returns a digit option, and *after* the whole getopt run (post
+permutation) calls `set_string_min(argv[numeric_opt - 1] + 1)` — i.e. it takes
+the argv slot one before where the digit cluster ended up, drops its first
+byte, and parses the remainder. Whichever token lands in that slot decides
+the value, not the digits the user typed:
+
+```sh
+strings -5f s1         # -> invalid integer argument trings   (slot = argv[0]="strings")
+strings -f5 s1         # -> invalid integer argument f5        (slot = "-f5")
+strings -5 s1          # -> ok, min 5                         (slot = "-5" -> "5")
+strings s1 -5          # -> ok, prints strings >=1             (slot = "s1"  -> "1")
+strings a.bin -5       # -> invalid integer argument .bin      (slot = "a.bin")
+strings -54 s1         # -> ok, min 54                         (slot = "-54" -> "54")
+```
+
+The port therefore keeps a synthetic `argv[0] = "strings"` and runs glibc's
+`_getopt_internal` permutation faithfully rather than parsing the number
+where it appears; a naive "read the digits after `-`" would print the wrong
+runs for every shape above. `gate/cases/strings.tsv` `sg14-shorthand-cluster`
+pins `-5f` at `exit` (rc only, because the diagnostic text is stderr).
+
+### Radix offsets (`-t`/`--radix`, `-o`)
+
+`-t o|d|x` and `-o` (an exact alias for `-t o`) print `%7llo` / `%7llu` /
+`%7llx` followed by one space — a **minimum** width, not truncation. An
+offset wider than seven digits keeps every digit:
+
+```sh
+# a run at byte 0x200003
+strings -t x big   # -> " 200003 BINGO"  (width 7, single trailing space)
+strings -t o big   # -> "10000003 BINGO" (8 octal digits, no padding)
+strings -t d big   # -> "2097155 BINGO"
+```
+
+The radix argument must be exactly one character: `-t ox`, `-t q`, `-t ""`
+all print the full usage block on **stderr** with rc 1 (probed). stdout is
+empty and stderr is never gated, so an `exit` row scores these cleanly; they
+shipped as `win` out of caution, which measures less than the gate can (see
+the promotion table below).
+
+### Encoding families (`-e`/`--encoding`) and the one-byte re-align
+
+`-e s|S` are 1-byte (`S` also treats bytes > 0x7f as graphic), `b|l` are
+16-bit, `B|L` are 32-bit. A rejected 16/32-bit boundary is re-aligned the
+way `get_char`/`unget_part_char` do it in `strings.c`: the decode address
+advances by exactly one byte and the `width-1` trailing bytes of the rejected
+character are pushed back, so the scan resumes one byte later, not one
+character later:
+
+```sh
+# 61 00 62 63 64 00 65 00  (LE16)
+strings -e l -n 2 -t d mis   # -> "      4 de"   (restart at byte 4, not byte 2/6)
+```
+
+`gate/cases/strings.tsv` `sg35-e-misaligned` is `strict` on exactly this.
+
+### Unicode display (`-U`/`--unicode`)
+
+`-U` accepts `default|d locale|l escape|e invalid|i hex|x highlight|h`;
+the help text's `show` is **not** accepted — `strings -U show` prints
+`invalid argument to -U/--unicode: show`, rc 1. Non-default modes imply
+`-e S`. Escape fields are printed with `%02x`, a **minimum** width, and the
+4-byte form's first field is `(b0 & 7) << 6 | ...` over an `unsigned int`, so
+it reaches three hex digits — and the shift must widen to `u32` first or a
+`u8` shift truncates the high bits:
+
+```sh
+# 0xf6 0x96 0x94 0x91  (a valid 4-byte sequence)
+strings -U e -n 1 u4     # -> "\u1858511"   (three digits in field 1)
+strings -U hex -n 2 u8    # -> "<0xe4b8ad><0xe69687>"  (UTF-8 CJK)
+```
+
+`gate/cases/strings.tsv` `sg57-u-escape-wide` / `sg58-u-hex-wide` pin both;
+`sg57` caught a real `u8`-shift truncation in the first draft of the port.
+
+### `-` does not read stdin; `@file` expansion
+
+A `-` operand only disables `-d`; it never reads stdin (`strings.c` sets
+`datasection_only = false` and `continue`s). With no *real* file operand the
+run prints the usage block and exits 1:
+
+```sh
+printf abc | strings -   # -> usage block on stderr, rc 1 (stdin is NOT scanned)
+printf abc | strings     # -> "abc"  (no operand at all: stdin IS scanned)
+```
+
+`@file` response files follow libiberty `expandargv`/`buildargv`:
+whitespace-separated fields, `'`/`"` quoting, backslash escaping, recursive
+expansion, re-scanning inserted fields, and two hard errors
+(`error: @-file refers to a directory`, `error: too many @-files
+encountered`); a missing `@name` stays an operand and reports
+`'@name': No such file`. `gate/cases/strings.tsv` `sg50-at-file` /
+`sg51-at-missing` are `strict` on the output bytes.
+
+### `win` rows that were stricter than they needed to be
+
+The ledger's `r=g` column (Rust stdout vs GNU stdout, compared on every row
+including `win`) shows four of the five `strings` `win` rows were already
+byte-identical to GNU:
+
+| row | why it was `win` | ledger `r=g` | could it be `strict`/`exit`? |
+|---|---|---|---|
+| `sg20-t-bad` | usage body on stderr | yes | **yes** — rc 1 == 1 and stdout both empty; promote to `exit` |
+| `sg21-t-two-chars` | usage body on stderr | yes | **yes** — same, promote to `exit` |
+| `sg26-dash-usage` | usage body on stderr | yes | **yes** — same, promote to `exit` |
+| `sg56-version` | the driver prints the real GNU version block | yes | **yes** — `--version` bytes are byte-identical through the driver; promote to `strict` |
+| `sg55-help` | BFD target list is linked-BFD-specific | **no** | no — genuinely `win` |
+
+The first four are promotion candidates for the command lane: the `win`
+class there measures Rust-vs-C++ only, which is less than the gate could
+score. `sg55` stays `win` because the `strings --help` body prints a
+`strings: supported targets: …` line that is a property of the BFD this
+build does not link, so the port omits it rather than faking a target list.

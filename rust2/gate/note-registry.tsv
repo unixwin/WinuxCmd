@@ -2,6 +2,11 @@
 # Columns: cmd <TAB> case-id <TAB> expected deviation (free text, no tabs).
 # Every note-mode row in gate/cases/*.tsv must have an entry here; missing
 # entries are reported as UNDOCUMENTED by gate/qc_note_audit.py.
+# A win-mode row MAY also carry an entry when its verdict is not obvious
+# from the table (why GNU comparison is impossible rather than merely
+# unattempted). qc_note_audit.py only consumes note rows, so these entries
+# are pure documentation; the `strings` block below records the four win
+# rows that are in fact strict/exit-eligible and why they were left win.
 # df24 was promoted note -> exit in QC round 2 (2026-11-12): rc parity 0==0
 # across 3 probes, stdout is the platform-inherent listing — that is exactly
 # the exit-mode contract, so the row gates on exit status again and its
@@ -19,3 +24,8 @@ stat	st10-c-C	`stat -c %C reg` asks for the SELinux security context. No Windows
 test	ts43-help-flag	GNU test has no --help flag: the sole argument "--help" is a non-empty string operand, so it is silently true (rc 0, no output). The rust2 test follows GNU byte-for-byte (round-2 UPGRADE-STRICT); the 1.x C++ body prints a usage screen instead (deviation inherited-not-fixed, recorded via r=c). Promotion owned by the command lane.
 users	us17-short-help	`users -h` (round-2 re-probe): GNU reports "users: invalid option -- 'h'" + Try line on stderr and exits 1; the rust2 users treats -h silently rc 0 — live rc divergence under the note (MASKED-DIVERGENCE class: same missing invalid-short-option diagnostic as hostid ho12).
 factor	fa41-stdin-beyond-u64	GNU links GMP and factors arbitrary-precision stdin tokens (18446744073709551616 -> 64 twos, rc 0). This port's number theory is exact for 0..=u64::MAX only: the token is rejected with "is not a valid positive integer" rc 1. Deliberate capability boundary, tracked as the factor >u64 issue; recorded not gated.
+strings	sg20-t-bad	`strings -t q s2` (invalid radix): GNU and the rust2 body both reject the operand and print the full usage block to STDERR, rc 1, stdout empty. The row shipped `win` but the gate ledger records r=g:yes (Rust stdout == GNU stdout) and same rc, so it is `strict`/`exit`-eligible — promotion owned by the command lane. Evidence: PROBE-METHODOLOGY.md strings section.
+strings	sg21-t-two-chars	`strings -t ox s2` (radix argument is one character; `ox` is length 2): same shape as sg20 — usage block on stderr, rc 1, stdout empty on both sides. Ledger r=g:yes; strict/exit-eligible, left `win` for symmetry with the other usage-error rows. Promotion owned by the command lane.
+strings	sg26-dash-usage	`strings -` with no real file operand: a `-` operand does NOT read stdin (strings.c only clears datasection_only and continues), so the run prints the usage block on stderr and exits 1 — it does not scan the piped `abcd`. GNU and rust2 agree (ledger r=g:yes, rc 1/1); strict/exit-eligible, promotion owned by the command lane.
+strings	sg56-version	`strings --version`: the driver prints the real GNU binutils 2.42 version block byte-for-byte (ledger r=g:yes), so this row is `strict`-eligible. It shipped `win` only because the wired PRODUCT answers --version from the C++ dispatcher's branded surface, not because the library bytes differ. Promotion owned by the command lane.
+strings	sg55-help	`strings --help`: GENUINELY win, not a candidate. GNU binutils prints a `strings: supported targets: elf64-x86-64 ... plugin` line after the option table; that list is a property of the linked BFD, and this build links no libbfd, so the port omits the line rather than fake a target table. Ledger r=g:no (GNU stdout 1578 B vs 1346 B = the 232-byte target line). rc parity 0/0. This is the one strings row that must stay `win`.
