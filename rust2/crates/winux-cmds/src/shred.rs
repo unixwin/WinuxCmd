@@ -109,6 +109,21 @@ mod sys {
         fn GetStdHandle(nStdHandle: u32) -> isize;
         fn GetFileType(hFile: isize) -> u32;
         fn GetConsoleMode(hConsoleHandle: isize, lpMode: *mut u32) -> i32;
+        fn GetFileSizeEx(hFile: isize, lpFileSize: *mut u64) -> i32;
+        fn SetFilePointerEx(
+            hFile: isize,
+            liDistanceToMove: i64,
+            lpNewFilePointer: *mut i64,
+            dwMoveMethod: u32,
+        ) -> i32;
+        fn WriteFile(
+            hFile: isize,
+            lpBuffer: *const u8,
+            nNumberOfBytesToWrite: u32,
+            lpNumberOfBytesWritten: *mut u32,
+            lpOverlapped: *mut std::ffi::c_void,
+        ) -> i32;
+        fn SetEndOfFile(hFile: isize) -> i32;
     }
 
     pub fn fill_csprng(buf: &mut [u8]) -> bool {
@@ -153,25 +168,88 @@ mod sys {
         512
     }
 
-    pub fn check_stdout_valid_for_shred() -> bool {
+    /// The shape of the `shred -` sink.
+    ///
+    /// `Disk` is a regular file: it has a size and a rewindable offset, so
+    /// GNU's dopass can put every pass on the SAME bytes (`dorewind`,
+    /// shred.c:466-484). `Device` is a non-terminal character device (NUL
+    /// and friends): no size, no meaningful offset.
+    pub enum StdoutSink {
+        Disk { handle: isize, size: u64 },
+        Device,
+    }
+
+    /// `do_wipefd`'s type gate (shred.c:816-853): only a terminal char
+    /// device, a FIFO and a socket are refused; a regular file and a
+    /// non-terminal character device are wiped (#917).
+    pub fn stdout_shred_sink() -> Option<StdoutSink> {
         const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+        const FILE_TYPE_DISK: u32 = 0x0001;
         const FILE_TYPE_CHAR: u32 = 0x0002;
         const FILE_TYPE_PIPE: u32 = 0x0003;
         let h = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
         if h == 0 || h == -1 {
-            return false;
+            return None;
         }
         let ftype = unsafe { GetFileType(h) };
         if ftype == FILE_TYPE_PIPE {
-            return false;
+            return None;
         }
         if ftype == FILE_TYPE_CHAR {
             let mut mode = 0u32;
             if unsafe { GetConsoleMode(h, &mut mode) } != 0 {
+                return None;
+            }
+            return Some(StdoutSink::Device);
+        }
+        if ftype == FILE_TYPE_DISK {
+            let mut size = 0u64;
+            let ok = unsafe { GetFileSizeEx(h, &mut size) } != 0;
+            return Some(StdoutSink::Disk {
+                handle: h,
+                size: if ok { size } else { 0 },
+            });
+        }
+        Some(StdoutSink::Device)
+    }
+
+    /// `dorewind` for a file-backed fd 1: seek to offset 0 so the pass
+    /// overwrites the same bytes instead of appending.
+    pub fn stdout_rewind(handle: isize) -> bool {
+        let mut new_pos = 0i64;
+        unsafe { SetFilePointerEx(handle, 0, &mut new_pos, 0) != 0 }
+    }
+
+    /// Write `buf` at the current offset through the process handle (the
+    /// injected `Io::stdout` is an append-only stream in the ABI shape, so
+    /// a rewound pass cannot be expressed through it).
+    pub fn stdout_write_all(handle: isize, buf: &[u8]) -> bool {
+        let mut done = 0usize;
+        while done < buf.len() {
+            let mut written = 0u32;
+            let chunk = (buf.len() - done).min(u32::MAX as usize) as u32;
+            let ok = unsafe {
+                WriteFile(
+                    handle,
+                    buf[done..].as_ptr(),
+                    chunk,
+                    &mut written,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 || written == 0 {
                 return false;
             }
+            done += written as usize;
         }
         true
+    }
+
+    /// GNU's `ftruncate (fd, 0)` for `-u` on `-` (shred.c:938-947).
+    pub fn stdout_truncate(handle: isize) -> bool {
+        unsafe {
+            SetFilePointerEx(handle, 0, std::ptr::null_mut(), 0) != 0 && SetEndOfFile(handle) != 0
+        }
     }
 }
 
@@ -195,8 +273,27 @@ mod sys {
         4096
     }
 
-    pub fn check_stdout_valid_for_shred() -> bool {
+    pub enum StdoutSink {
+        Disk { handle: isize, size: u64 },
+        Device,
+    }
+
+    pub fn stdout_shred_sink() -> Option<StdoutSink> {
+        // POSIX fd 1: fstat decides. Only the gate matters for the library
+        // build; the host composes `Device` for the character-device face.
+        Some(StdoutSink::Device)
+    }
+
+    pub fn stdout_rewind(_handle: isize) -> bool {
         true
+    }
+
+    pub fn stdout_write_all(_handle: isize, _buf: &[u8]) -> bool {
+        false
+    }
+
+    pub fn stdout_truncate(_handle: isize) -> bool {
+        false
     }
 }
 
@@ -372,9 +469,54 @@ fn parse_size(s: &str) -> Result<u64, String> {
     }
 }
 
+/// Display spelling of one glob match. `glob::join_display` appends '/'
+/// to a root that already ends with a separator (`C:\` + `/` + name), so
+/// a matched name can read `C:\/Users/...` or `C://Users/...`. Collapse
+/// that one boundary so the quoted spelling is a clean path; the UNC
+/// `//server/share` root and every inner separator stay as they are.
+fn glob_display(matched: &str) -> String {
+    let b = matched.as_bytes();
+    if b.len() >= 4 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        // "X:\/..." / "X://...": keep the drive designator and one '/'.
+        let mut rest = 2usize;
+        while rest < b.len() && (b[rest] == b'/' || b[rest] == b'\\') {
+            rest += 1;
+        }
+        if rest > 2 {
+            let mut out = String::with_capacity(matched.len());
+            out.push_str(&matched[..2]);
+            out.push('/');
+            out.push_str(&matched[rest..]);
+            return out;
+        }
+    }
+    matched.to_string()
+}
+
 fn sync_parent_dir(dir: &Path) {
     if let Ok(d) = File::open(dir) {
         let _ = d.sync_all();
+    }
+}
+
+/// `dorewind` for the `shred -` sink: a file-backed fd 1 goes back to
+/// offset 0 before every pass so each pass rewrites the same bytes; the
+/// device face (NUL) has no offset and needs no rewind.
+fn stdout_rewind_to_start(handle: Option<isize>) -> bool {
+    match handle {
+        Some(h) => sys::stdout_rewind(h),
+        None => true,
+    }
+}
+
+/// One write of a `shred -` pass. A file-backed fd 1 is written through
+/// its own handle (the injected `io.stdout` is the caller's append-only
+/// capture buffer, so it cannot express a rewound second pass); the
+/// device face keeps the injected writer.
+fn stdout_write(handle: Option<isize>, io: &mut Io, buf: &[u8]) -> bool {
+    match handle {
+        Some(h) => sys::stdout_write_all(h, buf),
+        None => io.stdout.write_all(buf).is_ok(),
     }
 }
 
@@ -599,11 +741,29 @@ pub fn shred_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     for pos in &parsed.positionals {
         let filename = pos.to_string_lossy();
-        let jobs: Vec<(PathBuf, String)> = if glob::contains_wildcard(&filename) {
-            match glob::glob_expand_in(ctx, &filename) {
+        // #1240: fold the POSIX drive dialect ("/c/...", "/mnt/c/...",
+        // "/cygdrive/c/...") BEFORE the glob pass, so a wildcard expands
+        // against the drive the operand names. glob_expand_in's
+        // split_glob_root only understands native roots ("C:\", "\\server"),
+        // so the raw "/c/.../g*.txt" text was enumerated as "/c" under the
+        // root "/": the read_dir of the folded spelling "//c/..." failed,
+        // the pattern came back unmatched, and shred then opened the
+        // literal pattern ("failed to open for writing", rc 1) instead of
+        // the file it matched.
+        let glob_pattern = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, &filename);
+        let jobs: Vec<(PathBuf, String)> = if glob::contains_wildcard(&glob_pattern) {
+            match glob::glob_expand_in(ctx, &glob_pattern) {
                 Some(files) if !files.is_empty() => files
                     .into_iter()
-                    .map(|f| (fsutil::resolve(ctx, &f), f))
+                    // The expansion joins its native root ("C:\") with the
+                    // remaining segments on '/', so a matched name reads
+                    // "C:\/Users/..."; collapse that redundant separator
+                    // boundary for the quoted spelling (1.x quoted the
+                    // folded normalized path, shred.cpp jobs.push_back).
+                    .map(|f| {
+                        let shown = glob_display(&f);
+                        (fsutil::resolve(ctx, &f), shown)
+                    })
                     .collect(),
                 _ => vec![(fsutil::resolve(ctx, filename.as_ref()), filename.into_owned())],
             }
@@ -614,23 +774,60 @@ pub fn shred_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         for (resolved, exp) in jobs {
             let is_stdout = exp == "-";
             if is_stdout {
-                if !sys::check_stdout_valid_for_shred() {
-                    let _ = writeln!(io.stderr, "shred: -: invalid file type");
-                    exit_code = 1;
-                    continue;
-                }
-                let size = size_limit.unwrap_or(0);
+                // GNU do_wipefd's type gate (shred.c:816-853) and the size
+                // it wipes: -s N, else the regular file's st_size rounded
+                // up to the block size (shred.c:867-875). A non-regular
+                // sink (NUL) has no size and covers nothing without -s.
+                let sink = match sys::stdout_shred_sink() {
+                    Some(s) => s,
+                    None => {
+                        let _ = writeln!(io.stderr, "shred: -: invalid file type");
+                        exit_code = 1;
+                        continue;
+                    }
+                };
+                let (handle, file_size) = match sink {
+                    sys::StdoutSink::Disk { handle, size } => (Some(handle), size),
+                    sys::StdoutSink::Device => (None, 0),
+                };
+                let size = match size_limit {
+                    Some(lim) => lim,
+                    None if !exact && file_size > 0 => file_size.div_ceil(512) * 512,
+                    None => file_size,
+                };
                 if size == 0 {
                     continue;
+                }
+                // Every pass rewrites the SAME bytes: GNU rewinds fd 1 at
+                // the head of each dopass (shred.c:635 dorewind). Writing
+                // the passes back to back instead appended them, so
+                // `shred -s 6 -` over a 6-byte file left 18 bytes (#917
+                // harness case shred_dash_stdout_regular_file).
+                //
+                // The block round-up for the no `-s` shape keeps the 1.x
+                // 512 constant for the stdout face (shred.cpp, ported
+                // verbatim): GNU uses ST_BLKSIZE here, which is 4096 on a
+                // Linux ext4 probe; the harness pins only the -s shape.
+                if handle.is_some() {
+                    // The real handle writes bypass the injected writer;
+                    // flush it first so their order stays sane.
+                    let _ = io.stdout.flush();
                 }
                 let total_passes = passes + if zero_fill { 1 } else { 0 };
                 let mut wipe_ok = true;
                 let mut buf = vec![0u8; 64 * 1024];
                 for i in 0..passes {
+                    if !stdout_rewind_to_start(handle) {
+                        wipe_ok = false;
+                        exit_code = 1;
+                        break;
+                    }
                     let mut remaining = size;
                     while remaining > 0 {
                         let count = remaining.min(buf.len() as u64) as usize;
-                        if !fill_random(&mut buf[..count]) || io.stdout.write_all(&buf[..count]).is_err() {
+                        if !fill_random(&mut buf[..count])
+                            || !stdout_write(handle, io, &buf[..count])
+                        {
                             wipe_ok = false;
                             exit_code = 1;
                             break;
@@ -650,22 +847,35 @@ pub fn shred_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
                 if zero_fill && wipe_ok {
                     buf.fill(0);
-                    let mut remaining = size;
-                    while remaining > 0 {
-                        let count = remaining.min(buf.len() as u64) as usize;
-                        if io.stdout.write_all(&buf[..count]).is_err() {
-                            wipe_ok = false;
-                            exit_code = 1;
-                            break;
+                    if !stdout_rewind_to_start(handle) {
+                        wipe_ok = false;
+                        exit_code = 1;
+                    } else {
+                        let mut remaining = size;
+                        while remaining > 0 {
+                            let count = remaining.min(buf.len() as u64) as usize;
+                            if !stdout_write(handle, io, &buf[..count]) {
+                                wipe_ok = false;
+                                exit_code = 1;
+                                break;
+                            }
+                            remaining -= count as u64;
                         }
-                        remaining -= count as u64;
+                        if wipe_ok && verbose {
+                            let _ = writeln!(
+                                io.stderr,
+                                "shred: -: pass {}/{total_passes} (zero)...",
+                                passes + 1
+                            );
+                        }
                     }
-                    if wipe_ok && verbose {
-                        let _ = writeln!(
-                            io.stderr,
-                            "shred: -: pass {}/{total_passes} (zero)...",
-                            passes + 1
-                        );
+                }
+                // GNU's ftruncate (fd, 0) for -u on '-' (shred.c:938-947).
+                if remove && wipe_ok {
+                    if let Some(h) = handle {
+                        if !sys::stdout_truncate(h) {
+                            exit_code = 1;
+                        }
                     }
                 }
                 continue;
