@@ -577,7 +577,7 @@ jobs:
             commands: "cat head tail cut tr od paste uniq"
           - runner: windows-2025
             shard: text-fields
-            commands: "expand unexpand fold fmt tac rev seq csplit ptx"
+            commands: "dos2unix expand unexpand fold fmt tac rev seq csplit ptx unix2dos"
           - runner: windows-2025
             shard: sort-num
             commands: "sort join tsort shuf factor numfmt"
