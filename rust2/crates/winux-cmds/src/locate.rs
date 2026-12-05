@@ -98,6 +98,14 @@ const OPTS: &[OptSpec] = &[
         long: "wholename",
         takes_value: false,
     },
+    // -V is version, as both mlocate 0.26 (the help body below) and plocate
+    // 1.1.19 accept it (probed: `locate -V` rc 0 on both). Short-only so
+    // --version keeps resolving through the shared virtual option.
+    OptSpec {
+        short: Some('V'),
+        long: "",
+        takes_value: false,
+    },
 ];
 
 // `locate --help` verbatim from mlocate 0.26-5 `locate --help` (the
@@ -133,6 +141,16 @@ Search for entries in a mlocate database.
   -w, --wholename        match whole path name (default)
 
 Report bugs to mitr@redhat.com.
+"#;
+
+/// `locate --version` verbatim from mlocate 0.26 (the implementation the
+/// port's option set and help body follow; plocate prints a different banner,
+/// see the oracle-note in the gate table). Both accept `-V`.
+const LOCATE_VERSION: &str = r#"mlocate 0.26
+Copyright (C) 2007 Red Hat, Inc. All rights reserved.
+This software is distributed under the GPL v.2.
+
+This program is provided with NO WARRANTY, to the extent permitted by law.
 "#;
 
 fn default_database(ctx: &Ctx) -> String {
@@ -214,8 +232,12 @@ pub fn locate_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if which == argopt::HELP {
             write!(io.stdout, "{LOCATE_HELP}")?;
         } else {
-            writeln!(io.stdout, "locate (WinuxCmd) 0.2.0")?;
+            write!(io.stdout, "{LOCATE_VERSION}")?;
         }
+        return Ok(0);
+    }
+    if p.has("V") {
+        write!(io.stdout, "{LOCATE_VERSION}")?;
         return Ok(0);
     }
 
@@ -342,7 +364,11 @@ pub fn locate_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 Err(e) => {
                     if user_selected {
                         writeln!(io.stderr, "locate: '{element}': {}", fsutil::reason(&e))?;
-                        return Ok(0);
+                        // A user-selected database that cannot be read is a
+                        // failure (mlocate 0.26 and plocate both exit 1), but
+                        // -S only reports statistics, so it stays 0 after the
+                        // diagnostic (mlocate -S -d nosuch.db is rc 0).
+                        return Ok(if statistics { 0 } else { 1 });
                     }
                     break;
                 }
@@ -478,5 +504,44 @@ mod tests {
         .unwrap();
         assert_eq!(rc_c, 0);
         assert_eq!(io_c.out(), "1\n");
+    }
+
+    #[test]
+    fn version_short_and_unreadable_database_exit_like_mlocate() {
+        // Both mlocate 0.26 and plocate 1.1.19 accept `-V` as version.
+        let sc = ScratchCtx::new("locate-ver");
+        let mut v = MemIo::new("");
+        let rc = locate_cmd(&[OsString::from("-V")], &mut v.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(v.out(), LOCATE_VERSION);
+
+        // A user-selected database that cannot be read exits 1 (was 0, a real
+        // divergence from both oracles); -S still exits 0 after the
+        // diagnostic because it only reports statistics.
+        let mut m = MemIo::new("");
+        let rc_m = locate_cmd(
+            &[
+                OsString::from("-d"),
+                OsString::from("nosuch.db"),
+                OsString::from("pat"),
+            ],
+            &mut m.split(),
+            &sc.ctx(),
+        )
+        .unwrap();
+        assert_eq!(rc_m, 1);
+
+        let mut s = MemIo::new("");
+        let rc_s = locate_cmd(
+            &[
+                OsString::from("-S"),
+                OsString::from("-d"),
+                OsString::from("nosuch.db"),
+            ],
+            &mut s.split(),
+            &sc.ctx(),
+        )
+        .unwrap();
+        assert_eq!(rc_s, 0);
     }
 }

@@ -94,6 +94,36 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    "locate": [
+        "# locate gate cases (#1488) - TAB-separated",
+        "# Oracle note (this table is deliberately split): the port implements",
+        "# mlocate 0.26 semantics over a PLAIN-LINE database (one path per line),",
+        "# which is the format its replaced C++ body used. The only locate the",
+        "# gate's Ubuntu-24.04 distro ships is plocate 1.1.19, a different",
+        "# implementation: it reads a BINARY database, exposes a smaller option",
+        "# set, and prints its own help/version text. Neither plocate nor the",
+        "# Debian mlocate 0.26 binary can read a plain-line database, so NO",
+        "# search row can be compared with a real locate oracle.",
+        "#",
+        "# What that leaves honestly gateable:",
+        "#   loc01-loc09 are strict. They are the getopt diagnostics that plocate",
+        "#     and the port word identically and that exit before any database is",
+        "#     opened (missing pattern, unknown/ambiguous option, an option that",
+        "#     forbids an argument, an invalid/negative limit, an unreadable -d",
+        "#     database). stdout is empty on both sides and the status matches,",
+        "#     which is exactly the strict contract.",
+        "#   loc10-loc13 are win. --help/-h/--version/-V print this port's",
+        "#     mlocate-shaped text, which is not plocate's, so there is no GNU",
+        "#     comparison; the rows compare the Rust driver against the C++",
+        "#     dispatcher (echo.tsv ec29/ec30 precedent for a surface the oracle",
+        "#     cannot speak to).",
+        "#   loc14+ are win: the documented option surface run over a plain-line",
+        "#     database the setup column builds. They exist to prove every",
+        "#     documented flag is accepted and reaches the same status through",
+        "#     both product faces; the search SEMANTICS are pinned by the",
+        "#     locate.rs unit tests, not here, because no oracle can share the",
+        "#     plain-line format.",
+    ],
 }
 
 
@@ -6303,6 +6333,64 @@ mv_rows = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# locate (#1488 gate-unclaimed lane)
+#
+# mlocate 0.26 semantics over a plain-line database. The gate's installed
+# `locate` is plocate 1.1.19 (binary DB, smaller option set, different
+# help/version), so this table gates what both really share or compares the two
+# product faces:
+#   strict - getopt diagnostics that exit before a database is opened and that
+#            plocate words identically (stdout empty, rc equal).
+#   win    - help/version (this port's mlocate text) and the documented option
+#            surface over a setup-built plain-line database; Rust vs C++.
+LOC_DB = "printf 'proj/src/main.rs\\nproj/docs/README.md\\nproj/tests/a.rs\\n' > plain.db"
+
+
+def _l(cid, mode, args, setup=""):
+    return (cid, mode, setup, "", "", list(args))
+
+
+locate_rows = [
+    # ---- strict: diagnostics worded identically by plocate and mlocate ----
+    _l("loc01-no-pattern", "strict", []),
+    _l("loc02-bogus-long", "strict", ["--bogus"]),
+    _l("loc03-bogus-short", "strict", ["-Z"]),
+    _l("loc04-help-eq-arg", "strict", ["--help=x"]),
+    _l("loc05-limit-bad", "strict", ["-l", "x", "pat"]),
+    _l("loc06-limit-negative", "strict", ["-l", "-1", "pat"]),
+    _l("loc07-no-such-long", "strict", ["--no-such"]),
+    _l("loc08-db-missing", "strict", ["-d", "nosuch.db", "pat"]),
+    _l("loc09-db-missing-count", "strict", ["-c", "-d", "nosuch.db", "pat"]),
+    # ---- win: help/version text (mlocate shape; no plocate comparison) ----
+    _l("loc10-help", "win", ["--help"]),
+    _l("loc11-help-short", "win", ["-h"]),
+    _l("loc12-version", "win", ["--version"]),
+    _l("loc13-version-short", "win", ["-V"]),
+    # ---- win: documented option surface over a plain-line database ----
+    _l("loc14-search", "win", ["-d", "plain.db", "rs"], LOC_DB),
+    _l("loc15-count", "win", ["-c", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc16-basename", "win", ["-b", "-d", "plain.db", "main.rs"], LOC_DB),
+    _l("loc17-ignore-case", "win", ["-i", "-d", "plain.db", "readme"], LOC_DB),
+    _l("loc18-null", "win", ["-0", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc19-limit", "win", ["-l", "1", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc20-all", "win", ["-A", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc21-existing", "win", ["-e", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc22-non-existing", "win", ["-E", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc23-follow", "win", ["-L", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc24-mmap", "win", ["-m", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc25-nofollow", "win", ["-P", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc26-quiet", "win", ["-q", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc27-stdio", "win", ["-s", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc28-statistics", "win", ["-S", "-d", "plain.db"], LOC_DB),
+    _l("loc29-regexp", "win", ["-r", "-d", "plain.db", "a.rs$"], LOC_DB),
+    _l("loc30-wholename", "win", ["-w", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc31-print", "win", ["-p", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc32-dashdash-pattern", "win", ["-d", "plain.db", "--", "--help"], LOC_DB),
+]
+
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6363,6 +6451,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # gate-unclaimed lanes (#1488): locate is fs-meta (find/index family)
+        ("locate", locate_rows),
     ]
 
 

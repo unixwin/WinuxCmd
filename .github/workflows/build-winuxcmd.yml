@@ -568,7 +568,7 @@ jobs:
             commands: "mkdir rmdir touch truncate mktemp ln unlink readlink realpath"
           - runner: windows-2025
             shard: fs-meta
-            commands: "stat df du pathchk basename dirname"
+            commands: "stat df du pathchk basename dirname locate"
           - runner: windows-2025
             shard: fs-owner
             commands: "mknod mkfifo chmod chgrp chown chcon runcon"

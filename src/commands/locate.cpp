@@ -27,6 +27,14 @@ auto constexpr LOCATE_OPTIONS = std::array{
     OPTION("-e", "--existing", "print only entries that exist on disk"),
     OPTION("-E", "--non-existing",
            "print only entries that do not exist on disk"),
+    // -h/--help and -V/--version are documented by both mlocate 0.26 (the
+    // body the rust2 port follows) and plocate 1.1.19, and rust2
+    // locate_cmd answers `-h`/`-V` itself. Declaring them here keeps the
+    // dispatcher pre-pass from rejecting the short spellings as unknown
+    // options before the bridge runs: without them `locate -h`/`-V` were rc 1
+    // on the C++ face while the port returned 0, the Rust-vs-C++ divergence
+    // gate rows loc11/loc13 pin.
+    OPTION("-h", "--help", "print this help"),
     OPTION("-i", "--ignore-case", "ignore case in search"),
     OPTION("-l", "--limit", "limit results to at most N entries", UINT_TYPE),
     OPTION("-L", "--follow",
@@ -41,6 +49,7 @@ auto constexpr LOCATE_OPTIONS = std::array{
            "treat patterns as POSIX basic regular expressions"),
     OPTION("-S", "--statistics", "print database statistics"),
     OPTION("-s", "--stdio", "accepted for GNU compatibility; ignored"),
+    OPTION("-V", "--version", "print version information"),
     OPTION("-w", "--wholename",
            "match patterns against the whole path (default)")};
 
