@@ -3,8 +3,8 @@
 //! Ported from `src/commands/hexdump.cpp` (`std`-only, explicit `Io`/`Ctx`).
 
 use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs;
+use std::io::{self, Read, Write};
 
 use winux_core::{CmdResult, Ctx, Io};
 
@@ -1106,7 +1106,11 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     let mut length = 0usize;
+    // An explicit `-n 0` means "dump nothing" (GNU exits 0 with no output);
+    // only an ABSENT -n leaves the whole stream to be read.
+    let mut length_given = false;
     if let Some(len_opt) = parsed.value_of("n") {
+        length_given = true;
         match parse_size_value(len_opt) {
             Ok(v) => length = v,
             Err(e) => {
@@ -1144,24 +1148,61 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         files.push(arg.into_owned());
     }
 
+    // [GNU] `hexdump -n 0` dumps nothing and NEVER opens an operand —
+    // probed util-linux 2.39: `-n 0 nosuch` and `-n 0 <a fifo with no
+    // writer>` both exit 0 silently (no diagnostic, no rendezvous block).
+    // Format and offset errors still fire first (`-s bogus -n 0` -> rc 1),
+    // so this sits after both parses.
+    if length_given && length == 0 {
+        return Ok(0);
+    }
+
     let mut data: Vec<u8> = Vec::new();
     let mut read_result = 0u32;
     let mut files_attempted = 0usize;
     let mut files_failed = 0usize;
+    // Bound the slurp when -s/-n cap the dump (niubash#993 §5, the od
+    // read_cap rule): the synthesized /dev/* devices open through
+    // open_read_operand are infinite streams, and GNU hexdump stops as
+    // soon as skip+length bytes are in hand (`hexdump -n 8 /dev/zero`
+    // terminates). An ABSENT -n keeps GNU's no-limit default; an explicit
+    // `-n 0` caps at skip and dumps nothing.
+    let read_cap = if length_given {
+        Some(length.saturating_add(skip))
+    } else {
+        None
+    };
+
+    // Read `r` up to the remaining dump budget (None = unbounded).
+    fn slurp_capped(r: &mut dyn Read, data: &mut Vec<u8>, cap: Option<usize>) -> io::Result<()> {
+        let remaining = match cap {
+            Some(cap) => cap.saturating_sub(data.len()),
+            None => usize::MAX,
+        };
+        if remaining == 0 {
+            return Ok(());
+        }
+        r.take(remaining as u64).read_to_end(data)?;
+        Ok(())
+    }
 
     if files.is_empty() {
-        io.stdin.read_to_end(&mut data)?;
+        slurp_capped(&mut io.stdin, &mut data, read_cap)?;
     } else {
         for filename in &files {
             if filename.is_empty() || filename == "-" {
-                io.stdin.read_to_end(&mut data)?;
+                slurp_capped(&mut io.stdin, &mut data, read_cap)?;
                 continue;
             }
             files_attempted += 1;
-            let resolved = fsutil::resolve(ctx, filename);
-            match File::open(&resolved) {
+            // #1038 fifo bridge: a `!<fifo>` marker operand must rendezvous
+            // through the named pipe, exactly like the 1.x hexdump.cpp
+            // (file_io::open_binary_file) and the sibling od port. A plain
+            // File::open reads the 7 marker bytes and strands the writer
+            // (#1493, mkfifo.hexdump_dumps_fifo_payload).
+            match fsutil::open_read_operand(ctx, filename) {
                 Ok(mut f) => {
-                    let _ = f.read_to_end(&mut data);
+                    let _ = slurp_capped(&mut *f, &mut data, read_cap);
                 }
                 Err(_) => {
                     let _ = writeln!(
@@ -1187,7 +1228,7 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             data.drain(..skip);
         }
     }
-    if length > 0 && length < data.len() {
+    if length_given && length < data.len() {
         data.truncate(length);
     }
 
@@ -1240,5 +1281,44 @@ mod tests {
         assert!(io.out().contains("00000004  34 35"));
         assert!(io.out().contains("|45|"));
         assert!(io.out().contains("00000006\n"));
+    }
+
+    #[test]
+    fn explicit_zero_length_dumps_nothing_and_opens_no_operand() {
+        // GNU util-linux 2.39: `hexdump -n 0` exits 0 with no output and
+        // never opens an operand — probed `-n 0 nosuch`, `-n 0 dir` and
+        // `-n 0 <writer-less fifo>` all rc 0 silent. The port used to treat
+        // 0 as the absent default and slurp the whole stream (and routed a
+        // fifo operand into the rendezvous, which blocks forever).
+        let sc = ScratchCtx::new("hexdump-n0");
+        let ctx = sc.ctx();
+        let missing = sc.path("nosuch.bin");
+        let args = vec![
+            OsString::from("-n"),
+            OsString::from("0"),
+            missing.into_os_string(),
+        ];
+        let mut io = MemIo::new("");
+        assert_eq!(hexdump_cmd(&args, &mut io.split(), &ctx).unwrap(), 0);
+        assert_eq!(io.out(), "");
+        assert_eq!(io.err(), "");
+    }
+
+    #[test]
+    fn length_caps_an_infinite_synthesized_device() {
+        // -n must bound the slurp before EOF, or the synthesized /dev/zero
+        // reader (open_read_operand's infinite stream) never returns. GNU
+        // `hexdump -n 8 /dev/zero` terminates at 8 bytes.
+        let sc = ScratchCtx::new("hexdump-devzero");
+        let ctx = sc.ctx();
+        let args = vec![
+            OsString::from("-n"),
+            OsString::from("8"),
+            OsString::from("/dev/zero"),
+        ];
+        let mut io = MemIo::new("");
+        assert_eq!(hexdump_cmd(&args, &mut io.split(), &ctx).unwrap(), 0);
+        assert!(io.out().contains("0000 0000 0000 0000"), "{}", io.out());
+        assert!(io.out().contains("0000008"), "{}", io.out());
     }
 }
