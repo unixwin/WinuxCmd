@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.30.0)
+﻿cmake_minimum_required(VERSION 3.30.0)
 # CMake Module start from 3.30.0
 # Ignore some warnings
 set(CMAKE_SUPPRESS_DEVELOPER_WARNINGS ON CACHE BOOL "" FORCE)
@@ -77,7 +77,7 @@ endif()
 # source, three REGISTER_COMMANDs): the split-engine wire keeps grep.cpp
 # in the build for the -P/PCRE2 face even with rust2 ON, and the OFF
 # filter below drops all three applets together (no dual track).
-set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;cat;cksum;csplit;cut;date;df;dirname;du;echo;expand;factor;false;find;fmt;fold;getconf;grep;groups;head;hostid;hostname;id;join;ln;ls;md5sum;mkdir;mkfifo;mknod;mktemp;mv;nice;nohup;nproc;numfmt;od;paste;pinky;printenv;ptx;pwd;readlink;realpath;rev;rm;rmdir;sed;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shuf;sleep;sort;stat;sum;sync;tac;tail;tee;test;test_bracket;timeout;touch;tr;true;truncate;tsort;tty;uname;unexpand;uniq;unlink;users;who;whoami")
+set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;cat;cksum;csplit;cut;date;df;dirname;du;echo;expand;factor;false;find;fmt;fold;getconf;grep;groups;head;hostid;hostname;id;join;ln;ls;md5sum;mkdir;mkfifo;mknod;mktemp;mv;nice;nohup;nproc;numfmt;od;paste;pinky;pldd;printenv;ptx;pwd;readlink;realpath;rev;rm;rmdir;sed;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shuf;sleep;sort;stat;sum;sync;tac;tail;tee;test;test_bracket;timeout;touch;tr;true;truncate;tsort;tty;uname;unexpand;uniq;unlink;users;who;whoami")
 
 # Command-set edition shipped by this build (#1438, ruling of 2026-10-30):
 #   default - every registered command stays runnable through the multicall
@@ -731,7 +731,7 @@ endif()
 # (run_command_with_stdin_streaming): segmentation matrix vs the v1
 # whole-buffer entry, the 124 / -2 status paths, real-stdin byte equality
 # (pipe + redirected file), and the 64 MiB memory ledger. Defined in the
-# TOP-LEVEL tree — NOT tests/ — because tests/CMakeLists.txt re-enables
+# TOP-LEVEL tree 鈥?NOT tests/ 鈥?because tests/CMakeLists.txt re-enables
 # /EHsc while the bridge module world compiles without exceptions: a
 # consumer of the bridge/module BMIs must share the producing target's ABI
 # flags (no exceptions, static CRT, RTTI off).
