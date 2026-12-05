@@ -13,7 +13,7 @@ use std::io::{BufReader, Read, Write};
 use std::os::windows::process::CommandExt as _;
 use std::process::{Command, Stdio};
 
-use winux_core::{CmdResult, Ctx, Io};
+use winux_core::{usage_error, CmdResult, Ctx, Io};
 
 use crate::argopt::{self, OptSpec};
 use crate::{childproc, fsutil, glob, gnuhelp};
@@ -572,6 +572,22 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if let Some(v) = s.strip_prefix("---io-blksize=") {
             io_blksize_vals.push(v.to_string());
             i += 1;
+            continue;
+        }
+        // GNU's getopt_long accepts the three-dash form with a detached value
+        // too (`---io-blksize 4096`); only the `=` spelling used to work here.
+        if s == "---io-blksize" {
+            match args.get(i + 1) {
+                Some(v) => {
+                    io_blksize_vals.push(v.to_string_lossy().into_owned());
+                    i += 2;
+                }
+                None => {
+                    let msg = argopt::option_requires_argument(ctx, "---io-blksize");
+                    let _ = usage_error(ctx, io, "split", &msg);
+                    return Ok(1);
+                }
+            }
             continue;
         }
         if let Some(rest) = s.strip_prefix("--") {
@@ -1441,6 +1457,31 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 mod tests {
     use super::*;
     use winux_core::test_support::{MemIo, ScratchCtx};
+
+    #[test]
+    fn three_dash_blksize_accepts_a_detached_value() {
+        // GNU's getopt_long takes both `---io-blksize=4096` and
+        // `---io-blksize 4096`; only the first used to work here, and the
+        // detached form was rejected as an unrecognized option.
+        let sc = ScratchCtx::new("split-io-blksize");
+        let ctx = sc.ctx();
+        for args in [
+            vec!["-b", "1", "---io-blksize=4096", "-", "a_"],
+            vec!["-b", "1", "---io-blksize", "4096", "-", "b_"],
+        ] {
+            let mut io = MemIo::new("abcdefghij\n");
+            let argv: Vec<OsString> = args.iter().map(Into::into).collect();
+            assert_eq!(split_cmd(&argv, &mut io.split(), &ctx).unwrap(), 0, "{args:?}");
+        }
+        assert_eq!(std::fs::read_to_string(sc.path("a_aa")).unwrap(), "a");
+        assert_eq!(std::fs::read_to_string(sc.path("b_aa")).unwrap(), "a");
+
+        // A missing value is a usage error with GNU's wording.
+        let mut io = MemIo::new("");
+        let argv: Vec<OsString> = ["---io-blksize"].iter().map(Into::into).collect();
+        assert_eq!(split_cmd(&argv, &mut io.split(), &ctx).unwrap(), 1);
+        assert!(io.err().contains("option '---io-blksize' requires an argument"));
+    }
 
     #[test]
     fn lines_and_numeric_suffixes() {
