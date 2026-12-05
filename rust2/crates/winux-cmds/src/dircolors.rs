@@ -6,10 +6,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 
-use winux_core::{CmdResult, Ctx, Io};
+use winux_core::{tr, CmdResult, Ctx, Io};
 
 use crate::argopt::{self, OptSpec};
-use crate::{fsutil, gnuhelp};
+use crate::{fs_win, fsutil, gnuhelp};
 
 const OPTS: &[OptSpec] = &[
     OptSpec {
@@ -483,14 +483,69 @@ fn parse_db_line(line: &str) -> (&str, &str) {
     (keyword, &line[astart..aend])
 }
 
+/// How one database stream run ended. A read error is not a parse verdict:
+/// GNU reports it against the operand name (`<file>: read error: <reason>`,
+/// rc 1) and the caller owns both the name and the exit status.
+enum DbEnd {
+    /// End of file; the flag is the parse verdict (a bad line sets it false).
+    Eof(bool),
+    /// The stream itself failed; the parse stopped where the read did.
+    ReadError(std::io::Error),
+}
+
+/// GNU's `strerror (errno)` for a failed read: the Win32 error codes a
+/// Windows handle produces carry their own names, and everything else (a
+/// kind-only error, a POSIX errno off Windows) goes through the shared GNU
+/// reason table.
+fn read_reason(e: &std::io::Error) -> &'static str {
+    #[cfg(windows)]
+    if let Some(code) = e.raw_os_error() {
+        return fs_win::win32_reason(code as u32);
+    }
+    fsutil::reason(e)
+}
+
+/// `error (0, errno, _("%s: read error"), quotef (filename))`, probed
+/// byte-for-byte on coreutils 9.4: `dircolors: adir: read error: Is a
+/// directory`.
+fn report_read_error(ctx: &Ctx, stderr: &mut dyn Write, name: &str, reason: &str) {
+    let msg = tr!(
+        ctx,
+        "command.dircolors.error.read_error",
+        "{file}: read error",
+        file = fsutil::quotef(name)
+    );
+    let _ = writeln!(stderr, "dircolors: {msg}: {reason}");
+}
+
+/// `dc_parse_file` for the `-` operand: stdin, then GNU's `fclose (stdin)`.
+///
+/// A closed descriptor fails the read with EBADF and then fails the close
+/// with the same errno, so GNU prints two lines (`-: read error: Bad file
+/// descriptor` and `-: Bad file descriptor`, probed 9.4). Windows surfaces
+/// the closed handle as ERROR_INVALID_HANDLE, which is the same EBADF shape.
+fn parse_stdin(entries: &mut Vec<DbEntry>, io: &mut Io, ctx: &Ctx) -> bool {
+    match parse_db_stream(&mut *io.stdin, "-", false, entries, &mut *io.stderr, ctx) {
+        DbEnd::Eof(ok) => ok,
+        DbEnd::ReadError(e) => {
+            let reason = read_reason(&e);
+            report_read_error(ctx, &mut *io.stderr, "-", reason);
+            if e.raw_os_error() == Some(fs_win::ERROR_INVALID_HANDLE as i32) {
+                let _ = writeln!(io.stderr, "dircolors: -: {reason}");
+            }
+            false
+        }
+    }
+}
+
 fn parse_db_stream(
     reader: &mut dyn Read,
     filename: &str,
     internal: bool,
     entries: &mut Vec<DbEntry>,
-    io: &mut Io,
+    stderr: &mut dyn Write,
     ctx: &Ctx,
-) -> bool {
+) -> DbEnd {
     let term = ctx
         .env
         .get("TERM")
@@ -506,19 +561,35 @@ fn parse_db_stream(
     let mut state = TermState::Global;
     let mut ok = true;
     let shown_name = if internal { "<internal>" } else { filename };
-    let buf = BufReader::new(reader);
-    for (idx, line_res) in buf.lines().enumerate() {
-        let Ok(line) = line_res else {
-            break;
-        };
-        let line_number = idx + 1;
+    let mut buf = BufReader::new(reader);
+    // Byte-level lines, not `BufRead::lines`: GNU reads the database as
+    // bytes (a Latin-1 entry is legal data, not a decode error), and the
+    // only way to tell a genuine read failure from a bad byte sequence is
+    // to take the error `read_until` returns.
+    let mut raw: Vec<u8> = Vec::new();
+    let mut line_number = 0usize;
+    loop {
+        raw.clear();
+        match buf.read_until(b'\n', &mut raw) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => return DbEnd::ReadError(e),
+        }
+        line_number += 1;
+        if raw.ends_with(b"\n") {
+            raw.pop();
+            if raw.ends_with(b"\r") {
+                raw.pop();
+            }
+        }
+        let line = String::from_utf8_lossy(&raw);
         let (keyword, arg) = parse_db_line(&line);
         if keyword.is_empty() {
             continue;
         }
         if arg.is_empty() {
             let _ = writeln!(
-                io.stderr,
+                stderr,
                 "dircolors: {shown_name}:{line_number}: invalid line;  missing second token"
             );
             ok = false;
@@ -580,13 +651,54 @@ fn parse_db_stream(
 
         if unrecognized && matches!(state, TermState::TermSure | TermState::TermYes) {
             let _ = writeln!(
-                io.stderr,
+                stderr,
                 "dircolors: {shown_name}:{line_number}: unrecognized keyword {keyword}"
             );
             ok = false;
         }
     }
-    ok
+    DbEnd::Eof(ok)
+}
+
+/// `dc_parse_file` for a named operand: open, parse, and report. `Ok(flag)`
+/// is the parse verdict; `Err(rc)` means the operand never reached the
+/// parser and the caller must exit with `rc`.
+///
+/// A directory is caught at the open because Windows `CreateFile` rejects it
+/// where Linux `open` succeeds and the first `read` fails (EISDIR): both
+/// paths must land on GNU's `<file>: read error: Is a directory`. Every other
+/// open failure keeps GNU's open shape, `<file>: <strerror>`.
+fn parse_file(
+    filename: &str,
+    entries: &mut Vec<DbEntry>,
+    io: &mut Io,
+    ctx: &Ctx,
+) -> Result<bool, u32> {
+    let mut file = match fs::File::open(fsutil::resolve(ctx, filename)) {
+        Ok(f) => f,
+        Err(_) if fsutil::failed_open_is_directory(ctx, filename) => {
+            report_read_error(ctx, &mut *io.stderr, filename, "Is a directory");
+            return Err(1);
+        }
+        Err(e) => {
+            let _ = writeln!(
+                io.stderr,
+                "dircolors: {}: {}",
+                fsutil::quotef(filename),
+                fsutil::gnu_open_reason(ctx, filename, &e, false)
+            );
+            return Err(1);
+        }
+    };
+    Ok(
+        match parse_db_stream(&mut file, filename, false, entries, &mut *io.stderr, ctx) {
+            DbEnd::Eof(ok) => ok,
+            DbEnd::ReadError(e) => {
+                report_read_error(ctx, &mut *io.stderr, filename, read_reason(&e));
+                false
+            }
+        },
+    )
 }
 
 fn append_quoted(out: &mut String, s: &str, print_ls_colors: bool) {
@@ -729,22 +841,20 @@ pub fn dircolors_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut entries = Vec::new();
     let ok = if parsed.positionals.is_empty() {
         let mut cur = Cursor::new(DEFAULT_DATABASE.as_bytes());
-        parse_db_stream(&mut cur, "", true, &mut entries, io, ctx)
+        match parse_db_stream(&mut cur, "", true, &mut entries, &mut *io.stderr, ctx) {
+            DbEnd::Eof(ok) => ok,
+            // The compiled-in database is a byte cursor over a static
+            // string: it cannot fail to read.
+            DbEnd::ReadError(_) => false,
+        }
     } else {
         let filename = parsed.positionals[0].to_string_lossy();
         if filename == "-" {
-            let mut buf = Vec::new();
-            io.stdin.read_to_end(&mut buf)?;
-            let mut cur = Cursor::new(buf);
-            parse_db_stream(&mut cur, "-", false, &mut entries, io, ctx)
+            parse_stdin(&mut entries, io, ctx)
         } else {
-            let resolved = fsutil::resolve(ctx, filename.as_ref());
-            match fs::File::open(&resolved) {
-                Ok(mut f) => parse_db_stream(&mut f, &filename, false, &mut entries, io, ctx),
-                Err(e) => {
-                    let _ = writeln!(io.stderr, "dircolors: '{filename}': {}", fsutil::reason(&e));
-                    return Ok(1);
-                }
+            match parse_file(&filename, &mut entries, io, ctx) {
+                Ok(ok) => ok,
+                Err(rc) => return Ok(rc),
             }
         }
     };
@@ -806,6 +916,86 @@ mod tests {
         let mut io = MemIo::new("DIR 01;33\n.rs 00;32\n");
         let args = vec![OsString::from("-")];
         assert_eq!(dircolors_cmd(&args, &mut io.split(), &ctx).unwrap(), 0);
-        assert_eq!(io.out(), "LS_COLORS='di=01;33:*.rs=00;32:';\nexport LS_COLORS\n");
+        assert_eq!(
+            io.out(),
+            "LS_COLORS='di=01;33:*.rs=00;32:';\nexport LS_COLORS\n"
+        );
+    }
+
+    /// GNU 9.4, probed under WSL (chmod 000 as user `nobody`, and a
+    /// directory operand):
+    ///   `dircolors: db: Permission denied`              rc 1 (open fails)
+    ///   `dircolors: adir: read error: Is a directory`   rc 1 (read fails)
+    /// The port used to drop a directory's failure on the floor and exit 0
+    /// with the default (empty) LS_COLORS, which is the defect the shred lane
+    /// named at `dircolors.rs:511`.
+    #[test]
+    fn directory_operand_is_a_reported_read_error() {
+        let mut sc = ScratchCtx::new("dircolors-read-error");
+        sc.env.set("SHELL", "/bin/sh");
+        sc.env.set("TERM", "xterm");
+        std::fs::create_dir(sc.dir.join("adir")).unwrap();
+        let ctx = sc.ctx();
+
+        let mut io = MemIo::new("");
+        let args = vec![OsString::from("-b"), OsString::from("adir")];
+        assert_eq!(dircolors_cmd(&args, &mut io.split(), &ctx).unwrap(), 1);
+        assert_eq!(io.out(), "");
+        assert_eq!(io.err(), "dircolors: adir: read error: Is a directory\n");
+    }
+
+    /// A stream that fails mid-read must surface as `DbEnd::ReadError`, not
+    /// as a silent end of parse: `read_until`'s `Err` is the only signal that
+    /// separates "the file ended" from "the file could not be read".
+    #[test]
+    fn stream_read_error_stops_the_parse() {
+        struct Failing {
+            served: bool,
+        }
+        impl Read for Failing {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.served {
+                    return Err(std::io::Error::from_raw_os_error(5));
+                }
+                self.served = true;
+                buf[..5].copy_from_slice(b"DIR 0");
+                Ok(5)
+            }
+        }
+        let mut sc = ScratchCtx::new("dircolors-stream-error");
+        sc.env.set("TERM", "xterm");
+        let ctx = sc.ctx();
+        let mut entries = Vec::new();
+        let mut errout: Vec<u8> = Vec::new();
+        let mut reader = Failing { served: false };
+        match parse_db_stream(&mut reader, "db", false, &mut entries, &mut errout, &ctx) {
+            DbEnd::ReadError(e) => assert_eq!(e.raw_os_error(), Some(5)),
+            DbEnd::Eof(_) => panic!("a failing read must not look like EOF"),
+        }
+        assert_eq!(errout, b"");
+    }
+
+    /// Arbitrary bytes are database data, not a decode failure: GNU reads the
+    /// file as bytes, so a Latin-1 comment parses to the same LS_COLORS.
+    #[test]
+    fn latin1_database_bytes_are_data() {
+        let mut sc = ScratchCtx::new("dircolors-latin1");
+        sc.env.set("SHELL", "/bin/sh");
+        sc.env.set("TERM", "xterm");
+        let ctx = sc.ctx();
+        std::fs::write(
+            sc.dir.join("db"),
+            b"DIR 01;33\n# caf\xe9\n.x 01\n".as_slice(),
+        )
+        .unwrap();
+
+        let mut io = MemIo::new("");
+        let args = vec![OsString::from("-b"), OsString::from("db")];
+        assert_eq!(dircolors_cmd(&args, &mut io.split(), &ctx).unwrap(), 0);
+        assert_eq!(
+            io.out(),
+            "LS_COLORS='di=01;33:*.x=01:';\nexport LS_COLORS\n"
+        );
+        assert_eq!(io.err(), "");
     }
 }
