@@ -103,6 +103,29 @@ TABLE_NOTES = {
         "# unix2dos gate cases (#1972 on the #1969 rust2 port) — TAB-separated",
         "# ORACLE: upstream unix2dos 7.5.4 on the WSL PATH (not coreutils).",
     ],
+    "d2u": [
+        "# d2u gate cases — the Windows alias of the dos2unix 7.5.4 port (#1972)",
+        "# Every row is the dos2unix row named after it (d2u-d201-... <->",
+        "# dos2unix d201-...): the alias must reach the same implementation and",
+        "# emit the same bytes for the same input.",
+        "# ORACLE: upstream dos2unix 7.5.4 published under the name d2u",
+        "# (/usr/local/bin/d2u, the upstream alias form; see the workflow step).",
+        "# Name-bearing rows are `exit`: 7.5.4 hardcodes progname \"dos2unix\"",
+        "# (common.c only special-cases mac2unix/unix2mac), so the oracle prints",
+        "# the upstream name while WinuxCmd's alias prints its own — rc is the",
+        "# comparable fact and the alias text is pinned by the rust2 unit test",
+        "# alias_texts_differ_from_the_sibling_only_by_name.",
+    ],
+    "u2d": [
+        "# u2d gate cases — the Windows alias of the unix2dos 7.5.4 port (#1972)",
+        "# Every row is the unix2dos row named after it (u2d-u201-... <->",
+        "# unix2dos u201-...): the alias must reach the same implementation and",
+        "# emit the same bytes for the same input.",
+        "# ORACLE: upstream unix2dos 7.5.4 published under the name u2d",
+        "# (/usr/local/bin/u2d; see the workflow step). u2d-short-h/short-V",
+        "# cover the short spellings the unix2dos table never probed.",
+        "# Name-bearing rows are `exit` for the progname reason in the d2u note.",
+    ],
 }
 
 
@@ -6322,7 +6345,7 @@ mv_rows = [
 # put the bytes on stdout.
 # ---------------------------------------------------------------------------
 D2U_DOS = "printf 'a\\r\\nb\\r\\n' > f"
-d2u_rows = [
+dos2unix_rows = [
     ("d201-O-basic", "strict", D2U_DOS, "", "", ["-O", "f"]),
     ("d202-O-verbose", "strict", D2U_DOS, "", "", ["-v", "-O", "f"]),
     ("d203-O-mac", "strict", "printf 'a\\rb\\r\\nc\\n' > f", "", "", ["-c", "mac", "-O", "f"]),
@@ -6372,7 +6395,7 @@ d2u_rows = [
     ("d246-stdin-text", "strict", "", "", "abc", []),
 ]
 
-u2d_rows = [
+unix2dos_rows = [
     ("u201-O-basic", "strict", "printf 'a\\nb\\r\\nc\\n' > f", "", "", ["-O", "f"]),
     ("u202-O-verbose", "strict", "printf 'a\\nb\\r\\nc\\n' > f", "", "", ["-v", "-O", "f"]),
     ("u203-O-mac", "strict", "printf 'a\\nb\\r\\nc\\rd\\n' > f", "", "", ["-c", "mac", "-O", "f"]),
@@ -6389,6 +6412,51 @@ u2d_rows = [
     ("u214-empty-stdin", "strict", "", "", "", []),
     ("u215-info-convert", "strict", "printf 'a\\nb\\n' > f", "", "", ["-ic", "f"]),
     ("u216-O-lone-cr", "strict", "printf 'a\\r' > f", "", "", ["-O", "f"]),
+]
+
+# ---------------------------------------------------------------------------
+# d2u / u2d — the Windows alias names of the same port. Each row is the
+# dos2unix/unix2dos row named after it, with the same setup/stdin/args, so a
+# row here and its sibling row feed the alias and the upstream name the very
+# same input. The prose in TABLE_NOTES explains the oracle and the exit-mode
+# rows.
+#
+# Rows that put the program name on stdout cannot be `strict`: upstream
+# dos2unix 7.5.4 hardcodes progname "dos2unix" (common.c only special-cases
+# mac2unix/unix2mac), so an upstream binary published under the name d2u
+# still prints "dos2unix", while the WinuxCmd alias reports its own name.
+# The oracle therefore pins the exit status on those rows; the text itself is
+# pinned by rust2 unit test `alias_texts_differ_from_the_sibling_only_by_name`
+# and by the probed evidence in the lane report.
+# ---------------------------------------------------------------------------
+D2U_NAME_ROWS = frozenset(
+    ["d223-help", "d224-short-h", "d225-version", "d227-bogus",
+     "d228-no-abbrev", "d229-dash"]
+)
+U2D_NAME_ROWS = frozenset(["u210-help", "u211-version", "u213-bogus"])
+
+
+def _alias_rows(base, prefix, name_rows):
+    """Mirror `base` under an alias prefix, demoting name-bearing rows to exit."""
+    out = []
+    for cid, mode, setup, env, stdin, args in base:
+        out.append((prefix + cid,
+                    "exit" if cid in name_rows else mode,
+                    setup, env, stdin, args))
+    return out
+
+
+d2u_rows = _alias_rows(dos2unix_rows, "d2u-", D2U_NAME_ROWS) + [
+    # -V: the dos2unix table proves the long --version only; the alias also
+    # has to answer the short spelling its users type.
+    ("d2u-short-V", "exit", "", "", "", ["-V"]),
+]
+
+u2d_rows = _alias_rows(unix2dos_rows, "u2d-", U2D_NAME_ROWS) + [
+    # The unix2dos table never probed -h/-V: the alias rows close both short
+    # spellings the task requires.
+    ("u2d-short-h", "exit", "", "", "", ["-h"]),
+    ("u2d-short-V", "exit", "", "", "", ["-V"]),
 ]
 
 
@@ -6453,8 +6521,11 @@ def collect():
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
         # dos2unix family (#1972 on the #1969 port; dos2unix 7.5.4 oracle)
-        ("dos2unix", d2u_rows),
-        ("unix2dos", u2d_rows),
+        ("dos2unix", dos2unix_rows),
+        ("unix2dos", unix2dos_rows),
+        # their Windows alias names: same implementation, same bytes
+        ("d2u", d2u_rows),
+        ("u2d", u2d_rows),
     ]
 
 
