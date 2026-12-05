@@ -798,7 +798,7 @@ pub fn tail_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdin: &StdinMe
     // later token's parse-level diagnostic (unknown option, digit,
     // --help). The events pass below assigns state in the same order.
     let value_hook = |key: &str, v: &str, io: &mut Io, _ctx: &Ctx, _prog: &str| -> Option<u32> {
-        let q = |s: &str| format!("'{s}'");
+        let q = crate::fsutil::quoteaf;
         let errno_tail = |overflow: bool| {
             if overflow {
                 ": Value too large for defined data type"
@@ -890,7 +890,7 @@ pub fn tail_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdin: &StdinMe
     let mut header_mode = HeaderMode::Multiple;
     // ASCII quotes, like the 1.x C++ tail and the LC_ALL=C differential
     // oracle (GNU quote() renders curly only under a UTF-8 locale).
-    let q = |v: &str| format!("'{v}'");
+    let q = crate::fsutil::quoteaf;
     for ev in &p.events {
         match ev.key.as_str() {
             argopt::HELP | argopt::VERSION => break,

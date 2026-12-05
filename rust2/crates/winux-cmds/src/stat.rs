@@ -257,7 +257,7 @@ fn format_filetime(ft: &FileTime, ctx: &Ctx) -> String {
 }
 
 fn quote_name(s: &str) -> String {
-    format!("'{s}'")
+    winux_core::quoteaf(s)
 }
 
 /// [GNU] stat prints "UNKNOWN" where the group name cannot be resolved
