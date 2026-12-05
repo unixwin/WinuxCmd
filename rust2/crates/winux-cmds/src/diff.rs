@@ -566,6 +566,8 @@ fn output_unified_diff(
 }
 
 fn output_context_diff(
+    path1: &str,
+    path2: &str,
     lines1: &[String],
     lines2: &[String],
     edits: &[de::Edit],
@@ -573,15 +575,25 @@ fn output_context_diff(
     label1: &DiffLabel,
     label2: &DiffLabel,
     cfg: &PairConfig,
+    ctx: &Ctx,
     out: &mut String,
 ) {
     let hunks = build_diff_hunks(edits, lines1.len(), lines2.len(), context);
     if hunks.is_empty() {
         return;
     }
-    out.push_str(&cfg.colors.bold(&format!("*** {}", label1.text)));
+    // [GNU] the context header carries the same name-plus-mtime shape as the
+    // unified one (print_context_label in diffutils 3.10). Printing the bare
+    // label here dropped the timestamp the oracle always shows.
+    out.push_str(&cfg.colors.bold(&format!(
+        "*** {}",
+        diff_header_text(label1, path1, ctx)
+    )));
     out.push('\n');
-    out.push_str(&cfg.colors.bold(&format!("--- {}", label2.text)));
+    out.push_str(&cfg.colors.bold(&format!(
+        "--- {}",
+        diff_header_text(label2, path2, ctx)
+    )));
     out.push('\n');
 
     for hunk in &hunks {
@@ -1173,6 +1185,8 @@ fn compare_file_pair(
             out,
         ),
         OutputMode::Context => output_context_diff(
+            file1,
+            file2,
             &in1.lines,
             &in2.lines,
             &final_edits,
@@ -1180,6 +1194,7 @@ fn compare_file_pair(
             label1,
             label2,
             cfg,
+            ctx,
             out,
         ),
         OutputMode::SideBySide => {
@@ -2003,5 +2018,35 @@ mod tests {
         let (rc, _, err) = run(&sc, &["-u", "-c", "a.txt", "b.txt"]);
         assert_eq!(rc, 2);
         assert!(err.contains("conflicting output style options"));
+    }
+
+    // #1449 dialect pin. GNU diffutils compiles every `-I` argument with
+    // re_compile_pattern under RE_SYNTAX_GREP, i.e. grep's BRE: `\+`, `\?`,
+    // `\|` and `\{m,n\}` are the operators, while a bare `+`, `?`, `|` or
+    // `{m,n}` is a literal. Probed against diffutils 3.10:
+    //   diff -I 'x+'  a b  ->  "2d1 < x" rc 1   (literal, does not match "x")
+    //   diff -I 'x\+' a b  ->  no output  rc 0   (quantifier, matches "x")
+    // The shared engine must stay on winux_regex Syntax::Basic for this. The
+    // sdiff lane has the same pin; it lives here as well because `diff` is the
+    // command that ships the divergence and nothing else covers it.
+    #[test]
+    fn ignore_matching_lines_uses_the_grep_bre_dialect() {
+        // Deleting the line "ab-1" lets -I decide the whole hunk: a matching
+        // pattern suppresses it, a non-matching one reports it.
+        let sc = ScratchCtx::new("diff_ignore_bre");
+        fs::write(sc.path("a.txt"), b"keep\nab-1\nend\n").unwrap();
+        fs::write(sc.path("b.txt"), b"keep\nab-2\nend\n").unwrap();
+
+        // Escaped plus repeats, so "^ab\+" matches "ab-1" and the change is
+        // ignored: GNU exits 0 with no output.
+        let (rc, out, err) = run(&sc, &["-I", r"^ab\+", "a.txt", "b.txt"]);
+        assert_eq!(rc, 0, "escaped plus must suppress the hunk: out={out} err={err}");
+        assert!(out.is_empty(), "suppressed hunk printed output: {out}");
+
+        // A bare plus is the LITERAL string, so "^ab+" does not match "ab-1"
+        // and GNU reports the change and exits 1.
+        let (rc, out, _err) = run(&sc, &["-I", "^ab+", "a.txt", "b.txt"]);
+        assert_eq!(rc, 1, "bare plus must stay literal: out={out}");
+        assert!(out.contains("ab-1"), "expected the hunk to be reported: {out}");
     }
 }
