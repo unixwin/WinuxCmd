@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-04T09:36:29.943139+00:00",
+  "recorded_at": "2026-12-05T06:11:38.471896+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here.",
   "locales": {
     "zh-CN": {
@@ -9,6 +9,9 @@
         "command.env.error.chdir_failed",
         "command.env.error.exec_failed",
         "command.env.error.shebang_hint",
+        "command.look.error.bad_usage",
+        "command.look.error.invalid_argument",
+        "command.look.error.no_such_device",
         "legacy.222df790951f4e9c",
         "legacy.24d1d5a52ccd8e7a",
         "legacy.2da57d42de900279",
@@ -39,6 +42,7 @@
         "command.cat.error.is_a_directory",
         "command.chgrp.option.from",
         "command.factor.error.invalid_positive_integer",
+        "command.look.option.version",
         "command.rm.prompt.descend_directory",
         "command.rm.prompt.descend_write_protected_directory",
         "command.rm.prompt.remove_directory",
@@ -214,6 +218,9 @@
         "legacy.fcaaa04efd6c264e",
         "legacy.ff27302691463f1c",
         "legacy.ff8321636bcc3e32"
+      ],
+      "placeholder_mismatch": [
+        "command.look.synopsis"
       ]
     }
   }
