@@ -568,7 +568,7 @@ jobs:
             commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath"
           - runner: windows-2025
             shard: fs-meta
-            commands: "stat df du pathchk basename dirname"
+            commands: "stat df du pathchk basename dirname locate"
           - runner: windows-2025
             shard: fs-owner
             commands: "mknod mkfifo chmod chgrp chown chcon runcon"
@@ -704,6 +704,42 @@ jobs:
           # the hostid GNU leg, which win-mode rows do not score anyway.
           wsl -d Ubuntu-24.04 -u root -- sh -c "printf 'G2H!' > /etc/hostid && chmod 0644 /etc/hostid"
           if ($LASTEXITCODE -ne 0) { Write-Host 'hostid /etc/hostid seed failed (non-fatal); continuing' }
+
+      # The fs-meta shard scores `locate`, and Ubuntu 24.04 ships no locate
+      # at all: the preflight below resolves every claimed program in the
+      # distro and exits 3 on a MISSING one, so the shard died before a single
+      # row was scored (#1937, run 47516631333). plocate provides
+      # /usr/bin/locate and is the implementation the locate table documents
+      # as its GNU-side oracle (see TABLE_NOTES["locate"]: no search row can be
+      # compared with it, only the getopt diagnostics that exit before a
+      # database is opened).
+      - name: Install plocate (fs-meta oracle)
+        if: matrix.shard == 'fs-meta'
+        shell: pwsh
+        run: |
+          # The fs-meta shard scores `locate` and Ubuntu 24.04 ships none, so
+          # the preflight would exit 3 (#1937, run 47516631333). plocate is the
+          # implementation TABLE_NOTES["locate"] documents as the other face.
+          #
+          # Two runs taught the shape of this step:
+          #   47525666113 - an unbounded apt-get update ate the 15-minute job
+          #                 budget and the shard was cancelled;
+          #   47530552957 - the install itself succeeded, then plocate's
+          #                 postinst started "Initializing plocate database",
+          #                 scanned the whole filesystem through 9p (/mnt/c) and
+          #                 was killed at the 120s bound (exit 124).
+          # The gate only needs the binary: every locate row is a getopt
+          # diagnostic that exits before a database is opened. So skip the
+          # short-circuit, seed /etc/updatedb.conf first - dpkg keeps an
+          # existing conffile, and plocate's updatedb honours PRUNEPATHS - so
+          # the postinst database build skips the 9p Windows mounts - and keep
+          # each apt call under its own timeout.
+          wsl -d Ubuntu-24.04 -- sh -c 'command -v locate >/dev/null 2>&1'
+          if ($LASTEXITCODE -eq 0) { Write-Host 'locate is already present'; exit 0 }
+          wsl -d Ubuntu-24.04 -u root -- sh -c 'set -e; printf "PRUNE_BIND_MOUNTS=\"yes\"\nPRUNEFS=\"9p cifs nfs smbfs\"\nPRUNEPATHS=\"/mnt /media /proc /sys /dev /run /tmp\"\n" > /etc/updatedb.conf; DEBIAN_FRONTEND=noninteractive timeout 180 apt-get update -qq -o Acquire::Retries=2 -o Acquire::http::Timeout=15; DEBIAN_FRONTEND=noninteractive timeout 240 apt-get install -y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold plocate'
+          if ($LASTEXITCODE -ne 0) { throw "plocate install failed ($LASTEXITCODE); the fs-meta shard scores locate as its oracle" }
+          wsl -d Ubuntu-24.04 -- sh -c 'locate --version | head -1'
+          if ($LASTEXITCODE -ne 0) { throw 'locate is not runnable after installing plocate' }
 
       # Fail loud BEFORE any row is scored: every program this shard drives
       # must resolve in the distro, and the distro's tools must actually be
