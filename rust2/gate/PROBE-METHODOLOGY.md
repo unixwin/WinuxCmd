@@ -1,5 +1,19 @@
 # gate/PROBE-METHODOLOGY.md — probe channels for POSIX-spelling probes (#1488)
 
+> **Scope limit: the gate does not compare stderr.** `gate/run-gate.sh`
+> decides every row on **stdout bytes + exit status**. Diagnostics on stderr
+> are captured but never compared, so a GREEN row is *not* evidence that the
+> message wording matches GNU. Measured 2026-12-05 with a shadow compare
+> (`gate/STDERR-SHADOW.md`): 66 of 1059 currently-green rows in the three
+> text shards differ on stderr, 57 of those only in the ASCII-vs-curly quote
+> glyph and 6 with real content deltas. Two harnesses pin different oracle
+> locales (`tests/differential/runner.sh` ORACLE_LOCALE=C vs this gate's
+> `GATE_GNU_LOCALE` default C.UTF-8), which is why the glyph convention never
+> settled; treat any "wording verified" claim as unproven until stderr is
+> gated. The shadow comparison writes `target/gate/shadow-stderr.tsv` and
+> never changes a verdict (`GATE_SHADOW_STDERR=0` reproduces today's ledger
+> byte for byte).
+
 The gate's posix round probes the shell-namespace contract: rubash hands its
 own applets POSIX spellings **verbatim** (niubash#346 boundary; the C++
 mapper is `src/utils/native_path.cppm:shell_tree_map_w`) and the applets must
