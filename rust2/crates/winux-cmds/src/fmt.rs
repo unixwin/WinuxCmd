@@ -540,10 +540,13 @@ impl<'a> Fmt<'a> {
     }
 }
 
-/// xdectoumax(text, 0, MAXCHARS/2, "invalid width", 0): non-numbers give
+/// xdectoumax(text, 0, limit, "invalid width", 0): non-numbers give
 /// `invalid width: 'x'` with no suffix; numbers above the limit give
 /// `invalid width: 'N': Numerical result out of range`. 0 is allowed.
-fn parse_width_arg(ctx: &Ctx, text: &str) -> Result<usize, String> {
+/// `limit` is `None` for -g, whose range is checked later against the
+/// final max_width (fmt.c validates max_width first, then the goal), so a
+/// goal is never range-rejected while its -w is still being parsed.
+fn parse_width_arg(ctx: &Ctx, text: &str, limit: Option<usize>) -> Result<usize, String> {
     if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
         return Err(tr!(
             ctx,
@@ -552,15 +555,16 @@ fn parse_width_arg(ctx: &Ctx, text: &str) -> Result<usize, String> {
             width = text
         ));
     }
-    match text.parse::<u128>() {
-        Ok(v) if v <= MAX_WIDTH_LIMIT as u128 => Ok(v as usize),
-        _ => Err(tr!(
+    let value = text.parse::<u128>().unwrap_or(u128::MAX);
+    if limit.map_or(false, |l| value > l as u128) {
+        return Err(tr!(
             ctx,
             "command.fmt.error.invalid_width_range",
             "invalid width: '{width}': Numerical result out of range",
             width = text
-        )),
+        ));
     }
+    Ok(value.min(usize::MAX as u128) as usize)
 }
 
 pub fn fmt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
@@ -581,7 +585,7 @@ pub fn fmt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut rest = &strs[..];
     if let Some(first) = strs.first() {
         if first.starts_with('-') && first.len() > 1 && first.as_bytes()[1].is_ascii_digit() {
-            match parse_width_arg(ctx, &first[1..]) {
+            match parse_width_arg(ctx, &first[1..], Some(MAX_WIDTH_LIMIT)) {
                 Ok(w) => {
                     max_width = w;
                     max_width_given = true;
@@ -638,7 +642,7 @@ pub fn fmt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             }
                         }
                     };
-                    match parse_width_arg(ctx, &v) {
+                    match parse_width_arg(ctx, &v, Some(MAX_WIDTH_LIMIT)) {
                         Ok(w) => {
                             max_width = w;
                             max_width_given = true;
@@ -668,7 +672,7 @@ pub fn fmt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             }
                         }
                     };
-                    match parse_width_arg(ctx, &v) {
+                    match parse_width_arg(ctx, &v, None) {
                         Ok(g) => goal_width = Some(g),
                         Err(msg) => {
                             let _ = writeln!(io.stderr, "fmt: {msg}");
@@ -740,7 +744,7 @@ pub fn fmt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         }
                     };
                     match c {
-                        'w' => match parse_width_arg(ctx, &v) {
+                        'w' => match parse_width_arg(ctx, &v, Some(MAX_WIDTH_LIMIT)) {
                             Ok(w) => {
                                 max_width = w;
                                 max_width_given = true;
@@ -750,7 +754,7 @@ pub fn fmt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                                 return Ok(1);
                             }
                         },
-                        'g' => match parse_width_arg(ctx, &v) {
+                        'g' => match parse_width_arg(ctx, &v, None) {
                             Ok(g) => goal_width = Some(g),
                             Err(msg) => {
                                 let _ = writeln!(io.stderr, "fmt: {msg}");
@@ -784,7 +788,10 @@ pub fn fmt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
         i += if consumed_next { 2 } else { 1 };
     }
-    // goal resolution (fmt.c main lines 393-412)
+    // goal resolution (fmt.c main lines 393-412): the goal is range-checked
+    // against the FINAL max_width with xdectoumax, so a goal above the
+    // width is a "Numerical result out of range" failure of the goal
+    // operand, and a bare -g sets max_width from the goal only afterwards.
     let goal = match goal_width {
         Some(g) => {
             if g > max_width {
@@ -793,8 +800,8 @@ pub fn fmt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     "fmt: {}",
                     tr!(
                         ctx,
-                        "command.fmt.error.invalid_width",
-                        "invalid width: '{width}'",
+                        "command.fmt.error.invalid_width_range",
+                        "invalid width: '{width}': Numerical result out of range",
                         width = g
                     )
                 );
@@ -1185,9 +1192,22 @@ mod tests {
         assert!(e.contains("invalid width: 'x'"));
         let (r, _, _) = run(&["-w", "2501"], "abc\n");
         assert_eq!(r, 1);
-        // goal above width
-        let (r, _, _) = run(&["-w", "10", "-g", "20"], "abc\n");
+        // goal above width: GNU range-checks -g against the FINAL max_width
+        // with xdectoumax, so -w 10 -g 20 is the "Numerical result out of
+        // range" failure of the GOAL operand, rc 1 (probed coreutils 9.4,
+        // C.UTF-8). The shadow-stderr pass flagged exactly this row
+        // (fmt/fm23-goal-gt) while the port still said "invalid width:
+        // '20'" with no suffix. The port keeps the ASCII quote glyph
+        // (LC_ALL=C convention); the suffix is the content this pins.
+        let (r, _, e) = run(&["-w", "10", "-g", "20"], "abc\n");
         assert_eq!(r, 1);
+        assert_eq!(
+            e.trim_end(),
+            "fmt: invalid width: '20': Numerical result out of range"
+        );
+        // a goal at the width is accepted (fmt/fm23's boundary; GNU rc 0)
+        let (r, _, e) = run(&["-w", "10", "-g", "10"], "abc\n");
+        assert_eq!((r, e.as_str()), (0, ""));
         assert_eq!(run(&["--bogus"], "x\n").0, 1);
         assert_eq!(run(&["--help"], "").0, 0);
     }

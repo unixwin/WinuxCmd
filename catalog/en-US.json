@@ -2695,7 +2695,6 @@
   "command.sync.description": "Synchronize cached writes to persistent storage.\n\nIf one or more files are specified, sync only those files.\n  -d, --data         sync only file data, no unneeded metadata\n  -f, --file-system  sync the file systems that contain the files\nOtherwise, all file system buffers are synchronized.\n\nNote: On Windows, this uses FlushFileBuffers to flush file buffers.",
   "command.sync.synopsis": "sync [OPTION]... [FILE]...",
   "command.tac.description": "Concatenate and print files in reverse.\n\nWrite each FILE to standard output, last line first.\nWith no FILE, or when FILE is -, read standard input.\n\nRecords are separated by newline by default. Use -s to choose another separator,\n-b to attach separators before records, and -r to treat the separator as a regex.\n",
-  "command.tac.error.invalid_regex": "Invalid regular expression",
   "command.tac.error.open_failed": "failed to open '{file}' for reading: {reason}",
   "command.tac.error.read_error": "{file}: read error",
   "command.tac.error.read_error_directory": "{file}: read error: Is a directory",
