@@ -18,7 +18,19 @@ const OPTS: &[OptSpec] = &[
     OptSpec { short: Some('T'), long: "test", takes_value: false },
     OptSpec { short: Some('u'), long: "unquoted", takes_value: false },
     OptSpec { short: Some('a'), long: "alternative", takes_value: false },
+    // -V is version, as util-linux 2.39.3 documents in the help body below
+    // (`-V, --version  display version`). Short-only so --version keeps
+    // resolving through argopt's virtual option.
+    OptSpec {
+        short: Some('V'),
+        long: "",
+        takes_value: false,
+    },
 ];
+
+/// util-linux release the port's output is pinned to (measured: `getopt
+/// --version` on the oracle prints exactly `getopt from util-linux 2.39.3`).
+const UTIL_LINUX_VERSION: &str = "2.39.3";
 
 // `getopt --help` verbatim from util-linux 2.39.3 `getopt --help` under WSL
 // (Ubuntu 24.04, 2026-12-05), leading blank line included.
@@ -523,8 +535,13 @@ pub fn getopt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if which == argopt::HELP {
             write!(io.stdout, "{GETOPT_HELP}")?;
         } else {
-            writeln!(io.stdout, "getopt (WinuxCmd) 1.0")?;
+            writeln!(io.stdout, "getopt from util-linux {UTIL_LINUX_VERSION}")?;
         }
+        return Ok(0);
+    }
+    // -V is version (the help table lists it next to --version).
+    if p.has("V") {
+        writeln!(io.stdout, "getopt from util-linux {UTIL_LINUX_VERSION}")?;
         return Ok(0);
     }
 
@@ -597,7 +614,7 @@ pub fn getopt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winux_core::test_support::{MemIo, ScratchCtx};
+    use winux_core::test_support::{os, MemIo, ScratchCtx};
 
     #[test]
     fn parses_short_and_compatible_modes() {
@@ -639,5 +656,27 @@ mod tests {
         let mut io_t = MemIo::new("");
         let rc_t = getopt_cmd(&[OsString::from("-T")], &mut io_t.split(), &sc.ctx()).unwrap();
         assert_eq!(rc_t, 4);
+    }
+
+    #[test]
+    fn version_switches_match_util_linux() {
+        // util-linux 2.39.3 prints `getopt from util-linux 2.39.3` for both
+        // --version and -V, and the help body for -h/--help.
+        let sc = ScratchCtx::new("getopt-version");
+        for argv in [["--version"], ["-V"]] {
+            let mut io = MemIo::new("");
+            let rc = getopt_cmd(&os(&argv), &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rc, 0, "{argv:?}");
+            assert_eq!(
+                io.out(),
+                format!("getopt from util-linux {UTIL_LINUX_VERSION}\n")
+            );
+        }
+        for argv in [["--help"], ["-h"]] {
+            let mut io = MemIo::new("");
+            let rc = getopt_cmd(&os(&argv), &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rc, 0, "{argv:?}");
+            assert_eq!(io.out(), GETOPT_HELP);
+        }
     }
 }
