@@ -279,6 +279,18 @@ fn split_lines(raw: &str) -> (Vec<TLine>, bool) {
     (lines, crlf)
 }
 
+/// A line without a trailing newline can only ever be the last line of a file,
+/// so appending anything after one has to give it a newline first (this is what
+/// GNU does when a hunk adds a line after a `\ No newline at end of file` one).
+fn push_out_line(out: &mut Vec<TLine>, line: TLine) {
+    if let Some(prev) = out.last_mut() {
+        if !prev.nl {
+            prev.nl = true;
+        }
+    }
+    out.push(line);
+}
+
 fn join_lines(lines: &[TLine], crlf: bool) -> String {
     let eol = if crlf { "\r\n" } else { "\n" };
     let mut out = String::new();
@@ -662,9 +674,15 @@ fn try_hunk(
     let context = prefix_context.max(suffix_context);
     let eff_max = maxfuzz.min(if context < 0 { 0 } else { context });
     if pat.is_empty() {
+        // A pattern-less hunk inserts. Its `-<line>,0` names the line the new
+        // text goes *after*, so the anchor is `old_start` itself, not the
+        // zero-based index of a pattern line that does not exist (`-0,0` at the
+        // top of the file lands at 0 either way). Using `old_start - 1` here put
+        // every pure insertion one line high, which `diff -U0` produces
+        // routinely.
         return Attempt {
             ok: true,
-            where0: hint - 1 + st.in_offset,
+            where0: (hint + st.in_offset).max(0),
             offset: 0,
             fuzz: 0,
             pf: 0,
@@ -1430,6 +1448,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let mut oc = 0i64;
         let mut nc = 0i64;
         let mut last_tag = '\0';
+        let mut marker_tag = '\0';
         let mut cur_format = PatchFormat::Unified;
         let mut normal_delta = 0i64;
         let mut scan_li = 0usize;
@@ -1459,6 +1478,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     oc = 0;
                     nc = 0;
                     last_tag = '\0';
+                    marker_tag = '\0';
                     group_end_li = scan_li;
                 }
             };
@@ -1665,6 +1685,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 oc = 0;
                 nc = 0;
                 last_tag = '\0';
+                marker_tag = '\0';
                 li += 1;
                 continue;
             }
@@ -1682,11 +1703,29 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     }
                     _ => {}
                 }
+                // The marker only describes the line it follows. Remember which
+                // line that was so a following hunk line can retract it: a file
+                // only ends once, so a marked line with more lines after it has a
+                // newline after all (GNU reads the marker that way too).
+                marker_tag = last_tag;
                 li += 1;
                 continue;
             }
             if oc < cur_hunk.old_count || nc < cur_hunk.new_count {
                 let tag = line.chars().next().unwrap_or(' ');
+                if marker_tag != '\0' {
+                    // Whichever side the incoming line belongs to keeps going,
+                    // so the marked line only ends the other side.
+                    match tag {
+                        '+' => cur_hunk.new_no_newline = false,
+                        '-' => cur_hunk.old_no_newline = false,
+                        _ => {
+                            cur_hunk.old_no_newline = false;
+                            cur_hunk.new_no_newline = false;
+                        }
+                    }
+                    marker_tag = '\0';
+                }
                 let text = if line.is_empty() {
                     String::new()
                 } else {
@@ -2249,7 +2288,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             let window_start = where0 + att.pf;
             let window_len = (pat.len() as i64) - att.pf - att.sf;
             for i in st.copy_ptr..window_start {
-                st.out.push(st.input[i as usize].clone());
+                let line = st.input[i as usize].clone();
+                push_out_line(&mut st.out, line);
             }
             let mut win = 0i64;
             let mut pidx = 0i64;
@@ -2261,7 +2301,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         pidx += 1;
                         continue;
                     }
-                    st.out.push(st.input[(window_start + win) as usize].clone());
+                    let line = st.input[(window_start + win) as usize].clone();
+                    push_out_line(&mut st.out, line);
                     last_out = Some(st.out.len() - 1);
                     pidx += 1;
                     win += 1;
@@ -2269,10 +2310,13 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     pidx += 1;
                     win += 1;
                 } else {
-                    st.out.push(TLine {
-                        text: pl.text.clone(),
-                        nl: true,
-                    });
+                    push_out_line(
+                        &mut st.out,
+                        TLine {
+                            text: pl.text.clone(),
+                            nl: true,
+                        },
+                    );
                     last_out = Some(st.out.len() - 1);
                 }
             }
@@ -2307,7 +2351,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
 
         for i in st.copy_ptr..(st.input.len() as i64) {
-            st.out.push(st.input[i as usize].clone());
+            let line = st.input[i as usize].clone();
+            push_out_line(&mut st.out, line);
         }
 
         if argv_missing {
@@ -2568,6 +2613,52 @@ mod tests {
         assert!(out.contains("succeeded at 2 (offset 1 line)"));
         assert_eq!(std::fs::read_to_string(sc.path("a.txt")).unwrap(), "zero\none\nTWO\nthree\n");
         assert_eq!(std::fs::read_to_string(sc.path("a.txt.orig")).unwrap(), "zero\none\ntwo\nthree\n");
+    }
+
+    #[test]
+    fn two_hunk_unified_patch_applies_both_hunks() {
+        let sc = ScratchCtx::new("patch-two-hunk");
+        std::fs::write(sc.path("t.txt"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n").unwrap();
+        let diff = "--- a/t.txt\n+++ b/t.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n@@ -6,3 +6,3 @@\n six\n-seven\n+SEVEN\n eight\n";
+        let (rc, out, err) = run_in(&sc, &["-p1"], diff);
+        assert_eq!(rc, 0, "stderr: {err}");
+        assert!(!out.contains("offset"), "no hunk may need an offset: {out}");
+        assert_eq!(
+            std::fs::read_to_string(sc.path("t.txt")).unwrap(),
+            "one\nTWO\nthree\nfour\nfive\nsix\nSEVEN\neight\n"
+        );
+    }
+
+    #[test]
+    fn zero_context_insertions_land_after_the_named_old_line() {
+        // `diff -U0` emits pattern-less hunks whose `-<line>,0` names the line
+        // the insertion goes AFTER. `-0,0` is the top of the file. Both must
+        // match GNU patch 2.7.6, which puts `zero` first and `X` after `b`.
+        let sc = ScratchCtx::new("patch-u0-insert");
+        std::fs::write(sc.path("n.txt"), "a\nb\nc\n").unwrap();
+        let diff = "--- a/n.txt\n+++ b/n.txt\n@@ -0,0 +1 @@\n+zero\n@@ -2,0 +3 @@\n+X\n";
+        let (rc, _, err) = run_in(&sc, &["-p1"], diff);
+        assert_eq!(rc, 0, "stderr: {err}");
+        assert_eq!(
+            std::fs::read_to_string(sc.path("n.txt")).unwrap(),
+            "zero\na\nb\nX\nc\n"
+        );
+    }
+
+    #[test]
+    fn no_newline_marker_is_retracted_when_a_later_line_is_added() {
+        // `\ No newline at end of file` describes the line it follows. When the
+        // hunk then adds a line, GNU splices a newline in instead of running the
+        // two texts together, and the file ends with a newline again.
+        let sc = ScratchCtx::new("patch-noeol-append");
+        std::fs::write(sc.path("e.txt"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight").unwrap();
+        let diff = "--- a/e.txt\n+++ b/e.txt\n@@ -6,3 +6,4 @@\n six\n seven\n eight\n\\ No newline at end of file\n+nine\n";
+        let (rc, _, err) = run_in(&sc, &["-p1"], diff);
+        assert_eq!(rc, 0, "stderr: {err}");
+        assert_eq!(
+            std::fs::read_to_string(sc.path("e.txt")).unwrap(),
+            "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n"
+        );
     }
 
     #[test]
