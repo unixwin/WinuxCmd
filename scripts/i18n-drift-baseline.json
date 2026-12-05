@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-04T12:49:30.868106+00:00",
+  "recorded_at": "2026-12-05T22:45:34.320505+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here.",
   "locales": {
     "zh-CN": {
@@ -9,6 +9,17 @@
         "command.env.error.chdir_failed",
         "command.env.error.exec_failed",
         "command.env.error.shebang_hint",
+        "command.logger.error.connect_failed",
+        "command.logger.error.journald_unsupported",
+        "command.logger.error.open_file",
+        "command.logger.error.parse_size",
+        "command.logger.error.resolve_failed",
+        "command.logger.error.sd_id_not_unique",
+        "command.logger.error.sd_param_without_id",
+        "command.logger.error.socket_errors_invalid",
+        "command.logger.error.unix_sockets_unsupported",
+        "command.logger.error.unknown_facility",
+        "command.logger.error.unknown_priority",
         "legacy.222df790951f4e9c",
         "legacy.24d1d5a52ccd8e7a",
         "legacy.2da57d42de900279",

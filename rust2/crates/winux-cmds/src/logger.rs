@@ -6,12 +6,13 @@
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
+#[cfg(not(windows))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::argopt::{self, OptSpec};
 use crate::fsutil;
 use crate::gnuhelp;
-use winux_core::{win32_env_get, CmdResult, Ctx, Io};
+use winux_core::{tr, win32_env_get, CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
     OptSpec { short: Some('i'), long: "id", takes_value: false },
@@ -119,7 +120,7 @@ fn parse_small_int(text: &str, max_val: i32) -> Option<i32> {
     }
 }
 
-fn parse_priority(text: &str) -> Result<i32, String> {
+fn parse_priority(ctx: &Ctx, text: &str) -> Result<i32, String> {
     if let Some(whole) = parse_small_int(text, 191) {
         return Ok(whole);
     }
@@ -134,7 +135,12 @@ fn parse_priority(text: &str) -> Result<i32, String> {
     } else if let Some(f) = parse_small_int(facility_part, 23) {
         f
     } else {
-        return Err(format!("logger: unknown facility name: {facility_part}"));
+        return Err(tr!(
+            ctx,
+            "command.logger.error.unknown_facility",
+            "unknown facility name: {name}",
+            name = facility_part
+        ));
     };
     if let Some(s) = severity_value(severity_part) {
         return Ok(facility * 8 + s);
@@ -142,7 +148,12 @@ fn parse_priority(text: &str) -> Result<i32, String> {
     if let Some(s) = parse_small_int(severity_part, 7) {
         return Ok(facility * 8 + s);
     }
-    Err(format!("logger: unknown priority name: {severity_part}"))
+    Err(tr!(
+        ctx,
+        "command.logger.error.unknown_priority",
+        "unknown priority name: {name}",
+        name = severity_part
+    ))
 }
 
 #[cfg(windows)]
@@ -308,6 +319,7 @@ fn rfc5424_timestamp() -> String {
 }
 
 fn send_remote(
+    ctx: &Ctx,
     server: &str,
     port: &str,
     use_tcp: bool,
@@ -316,33 +328,42 @@ fn send_remote(
 ) -> Result<(), String> {
     let resolved_port = if port == "syslog" { "514" } else { port };
     let addr_str = format!("{server}:{resolved_port}");
-    let mut addrs = addr_str
-        .to_socket_addrs()
-        .map_err(|_| format!("logger: failed to resolve name {server} port {resolved_port}"))?;
+    let resolve_failed = || {
+        tr!(
+            ctx,
+            "command.logger.error.resolve_failed",
+            "failed to resolve name {server} port {port}",
+            server = server,
+            port = resolved_port
+        )
+    };
+    let connect_failed = || {
+        tr!(
+            ctx,
+            "command.logger.error.connect_failed",
+            "failed to connect to {server} port {port}",
+            server = server,
+            port = resolved_port
+        )
+    };
+    let mut addrs = addr_str.to_socket_addrs().map_err(|_| resolve_failed())?;
     let Some(addr) = addrs.next() else {
-        return Err(format!(
-            "logger: failed to resolve name {server} port {resolved_port}"
-        ));
+        return Err(resolve_failed());
     };
     if use_tcp {
-        let mut stream = TcpStream::connect(addr).map_err(|_| {
-            format!("logger: failed to connect to {server} port {resolved_port}")
-        })?;
+        let mut stream = TcpStream::connect(addr).map_err(|_| connect_failed())?;
         let framed = if octet_count {
             format!("{} {wire}", wire.len())
         } else {
             format!("{wire}\n")
         };
-        stream.write_all(framed.as_bytes()).map_err(|_| {
-            format!("logger: failed to connect to {server} port {resolved_port}")
-        })?;
+        stream
+            .write_all(framed.as_bytes())
+            .map_err(|_| connect_failed())?;
     } else {
-        let sock = UdpSocket::bind("0.0.0.0:0").map_err(|_| {
-            format!("logger: failed to connect to {server} port {resolved_port}")
-        })?;
-        sock.send_to(wire.as_bytes(), addr).map_err(|_| {
-            format!("logger: failed to connect to {server} port {resolved_port}")
-        })?;
+        let sock = UdpSocket::bind("0.0.0.0:0").map_err(|_| connect_failed())?;
+        sock.send_to(wire.as_bytes(), addr)
+            .map_err(|_| connect_failed())?;
     }
     Ok(())
 }
@@ -401,11 +422,27 @@ pub fn logger_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     if p.has("socket") {
-        writeln!(io.stderr, "logger: unix sockets are not supported on Windows")?;
+        writeln!(
+            io.stderr,
+            "logger: {}",
+            tr!(
+                ctx,
+                "command.logger.error.unix_sockets_unsupported",
+                "unix sockets are not supported on Windows"
+            )
+        )?;
         return Ok(1);
     }
     if p.has("journald") {
-        writeln!(io.stderr, "logger: --journald is not supported on Windows")?;
+        writeln!(
+            io.stderr,
+            "logger: {}",
+            tr!(
+                ctx,
+                "command.logger.error.journald_unsupported",
+                "--journald is not supported on Windows"
+            )
+        )?;
         return Ok(1);
     }
 
@@ -429,7 +466,13 @@ pub fn logger_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             _ => {
                 writeln!(
                     io.stderr,
-                    "logger: invalid argument: {mode}: using automatic errors"
+                    "logger: {}",
+                    tr!(
+                        ctx,
+                        "command.logger.error.socket_errors_invalid",
+                        "invalid argument: {value}: using automatic errors",
+                        value = mode
+                    )
                 )?;
             }
         }
@@ -439,7 +482,16 @@ pub fn logger_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     for (k, v) in &p.values {
         if k == "sd-id" {
             if elements.iter().any(|(id, _)| id == v) {
-                writeln!(io.stderr, "logger: structured data ID '{v}' is not unique")?;
+                writeln!(
+                    io.stderr,
+                    "logger: {}",
+                    tr!(
+                        ctx,
+                        "command.logger.error.sd_id_not_unique",
+                        "structured data ID '{id}' is not unique",
+                        id = v
+                    )
+                )?;
                 return Ok(1);
             }
             elements.push((v.clone(), Vec::new()));
@@ -449,7 +501,13 @@ pub fn logger_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             } else {
                 writeln!(
                     io.stderr,
-                    "logger: --sd-id was not specified for --sd-param {v}"
+                    "logger: {}",
+                    tr!(
+                        ctx,
+                        "command.logger.error.sd_param_without_id",
+                        "--sd-id was not specified for --sd-param {param}",
+                        param = v
+                    )
                 )?;
                 return Ok(1);
             }
@@ -482,10 +540,10 @@ pub fn logger_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         .to_string();
 
     let priority_text = p.value_of("priority").unwrap_or("user.notice");
-    let default_pri = match parse_priority(priority_text) {
+    let default_pri = match parse_priority(ctx, priority_text) {
         Ok(v) => v,
         Err(e) => {
-            writeln!(io.stderr, "{e}")?;
+            writeln!(io.stderr, "logger: {e}")?;
             return Ok(1);
         }
     };
@@ -512,7 +570,16 @@ pub fn logger_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             if let Some(sz) = parsed {
                 max_size = sz;
             } else {
-                writeln!(io.stderr, "logger: failed to parse size: '{size_text}'")?;
+                writeln!(
+                    io.stderr,
+                    "logger: {}",
+                    tr!(
+                        ctx,
+                        "command.logger.error.parse_size",
+                        "failed to parse size: '{value}'",
+                        value = size_text
+                    )
+                )?;
                 return Ok(1);
             }
         }
@@ -537,7 +604,17 @@ pub fn logger_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 collect_stream_entries(&data, default_pri, prio_prefix, skip_empty, &mut entries);
             }
             Err(e) => {
-                writeln!(io.stderr, "logger: {file}: {}", fsutil::reason(&e))?;
+                writeln!(
+                    io.stderr,
+                    "logger: {}",
+                    tr!(
+                        ctx,
+                        "command.logger.error.open_file",
+                        "{file}: {reason}",
+                        file = file,
+                        reason = fsutil::reason(&e)
+                    )
+                )?;
                 return Ok(1);
             }
         }
@@ -597,8 +674,8 @@ pub fn logger_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         text
                     )
                 };
-                if let Err(e) = send_remote(&server, &port, use_tcp, octet_count, &wire) {
-                    writeln!(io.stderr, "{e}")?;
+                if let Err(e) = send_remote(ctx, &server, &port, use_tcp, octet_count, &wire) {
+                    writeln!(io.stderr, "logger: {e}")?;
                     status = 1;
                     break;
                 }
