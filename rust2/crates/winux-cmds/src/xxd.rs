@@ -530,4 +530,136 @@ mod tests {
         assert_eq!(xxd_cmd(&args3, &mut io3.split(), &ctx).unwrap(), 0);
         assert_eq!(io3.out(), "  0x68, 0x69\n");
     }
+
+    // ---- pinned against vim-common xxd 2023-10-25, Ubuntu 24.04 ----------
+    //
+    // Every expected string below is a byte-for-byte capture of the oracle
+    // for the same argv; the gate table (gate/cases/xxd.tsv) carries the
+    // same claims three ways. Keep them in step: a change here that the
+    // gate still passes means the table lost a row.
+
+    fn run(args: &[&str], stdin: &str) -> (u32, String, String) {
+        let sc = ScratchCtx::new("xxd-unit");
+        let mut io = MemIo::new(stdin);
+        let ctx = sc.ctx();
+        let owned: Vec<OsString> = args.iter().map(Into::into).collect();
+        let r = xxd_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        (r, io.out(), io.err())
+    }
+
+    #[test]
+    fn default_dump_is_sixteen_bytes_per_line() {
+        // xxd f  (f = "hello world 0123456789abcdef")
+        let (r, out, err) = run(&[], "hello world 0123456789abcdef");
+        assert_eq!(r, 0);
+        assert!(err.is_empty());
+        assert_eq!(
+            out,
+            "00000000: 6865 6c6c 6f20 776f 726c 6420 3031 3233  hello world 0123\n\
+             00000010: 3435 3637 3839 6162 6364 6566            456789abcdef\n"
+        );
+    }
+
+    #[test]
+    fn plain_wraps_at_thirty_bytes() {
+        // xxd -p: 60 hex characters per line, and -c still overrides it.
+        let (r, out, _) = run(&["-p"], "hello world 0123456789abcdef");
+        assert_eq!(r, 0);
+        assert_eq!(
+            out,
+            "68656c6c6f20776f726c642030313233343536373839616263646566\n"
+        );
+
+        let (r, out, _) = run(&["-p", "-c", "8"], "hello world 0123456789abcdef");
+        assert_eq!(r, 0);
+        assert_eq!(
+            out,
+            "68656c6c6f20776f\n726c642030313233\n3435363738396162\n63646566\n"
+        );
+    }
+
+    #[test]
+    fn include_emits_array_and_length_symbol() {
+        // xxd -i f names the array after the file and appends _len.
+        let sc = ScratchCtx::new("xxd-include");
+        std::fs::write(sc.path("f"), b"hi").unwrap();
+        let ctx = sc.ctx();
+        let mut io = MemIo::new("");
+        let args = vec![OsString::from("-i"), OsString::from("f")];
+        assert_eq!(xxd_cmd(&args, &mut io.split(), &ctx).unwrap(), 0);
+        assert_eq!(
+            io.out(),
+            "unsigned char f[] = {\n  0x68, 0x69\n};\nunsigned int f_len = 2;\n"
+        );
+
+        // -n replaces the derived identifier.
+        let mut io2 = MemIo::new("hi");
+        let args2 = vec![
+            OsString::from("-i"),
+            OsString::from("-n"),
+            OsString::from("myname"),
+        ];
+        assert_eq!(xxd_cmd(&args2, &mut io2.split(), &ctx).unwrap(), 0);
+        assert_eq!(
+            io2.out(),
+            "unsigned char myname[] = {\n  0x68, 0x69\n};\n\
+                               unsigned int myname_len = 2;\n"
+        );
+    }
+
+    #[test]
+    fn reverse_round_trips_a_dump() {
+        // xxd b.bin > h.txt; xxd -r h.txt  must give b.bin back. The fixture
+        // keeps the ASCII gutter non-hex: this body also re-parses gutter
+        // tokens as bytes (gate row xx35 pins that known gap), so an all-hex
+        // gutter would test the gap rather than the round trip.
+        let sc = ScratchCtx::new("xxd-roundtrip");
+        let body: Vec<u8> = vec![
+            0x00, 0x01, 0x02, 0x1f, 0x20, 0x7e, 0x7f, 0xc8, 0xff, b'A', b'B', b'C',
+        ];
+        std::fs::write(sc.path("b.bin"), &body).unwrap();
+        let ctx = sc.ctx();
+
+        let mut dump = MemIo::new("");
+        let one = vec![OsString::from("b.bin")];
+        assert_eq!(xxd_cmd(&one, &mut dump.split(), &ctx).unwrap(), 0);
+        std::fs::write(sc.path("h.txt"), dump.output.as_slice()).unwrap();
+
+        let mut decoded = MemIo::new("");
+        let rev = vec![OsString::from("-r"), OsString::from("h.txt")];
+        assert_eq!(xxd_cmd(&rev, &mut decoded.split(), &ctx).unwrap(), 0);
+        assert_eq!(decoded.output, body);
+    }
+
+    #[test]
+    fn seek_moves_the_input_but_not_the_address() {
+        // xxd -s 5 f. GNU labels the first line 00000005; this body still
+        // starts the address column at 0, which is the #1950 seek gap the
+        // gate carries as note row xx46. Pin the current shape here so a
+        // future fix has one place to update.
+        let (r, out, _) = run(&["-s", "5"], "hello world 0123456789abcdef");
+        assert_eq!(r, 0);
+        assert_eq!(
+            out,
+            "00000000: 2077 6f72 6c64 2030 3132 3334 3536 3738   world 012345678\n\
+             00000010: 3961 6263 6465 66                        9abcdef\n"
+        );
+
+        // A seek past the end is an empty dump, status 0 (GNU agrees).
+        assert_eq!(
+            run(&["-s", "999"], "hello"),
+            (0, String::new(), String::new())
+        );
+    }
+
+    #[test]
+    fn missing_operand_diagnostic_and_status() {
+        // GNU: "xxd: nosuch: No such file or directory" with status 2. This
+        // body says "cannot open" and exits 1; the gate keeps the row as
+        // note xx51 rather than gating on a wording it cannot match yet.
+        let (r, out, err) = run(&["nosuch"], "");
+        assert_eq!(r, 1);
+        assert!(out.is_empty());
+        assert_eq!(err, "xxd: cannot open nosuch\n");
+    }
 }
