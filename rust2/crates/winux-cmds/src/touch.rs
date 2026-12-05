@@ -48,12 +48,13 @@
 //! unit/touch/touch_unit_test.cpp, all GNU-rc-probed where GNU has an
 //! opinion): `-` retimes standard output (POSIX; GNU touch.c:127-128) and
 //! does NOT name a literal file. Retiming the host's stdout is a
-//! process-handle side effect, so it is INJECTED ([`StdoutTimes`], the
-//! `tail::StdinMeta` precedent): the library never asks for
-//! `STD_OUTPUT_HANDLE` (#1487 red line). The registry default has no host
-//! stdout (an ABI capture buffer is untimable, GNU's EINVAL shape); the
-//! CLI driver supplies the real handle's implementation. A wildcard
-//! operand (`*?[`) expands over
+//! process-handle side effect, so the HOST performs it
+//! ([`winux_core::host::HostServices::set_stdout_times`] through
+//! `ctx.host`): the library
+//! never asks for `STD_OUTPUT_HANDLE` (#1487 red line). The default host
+//! has no settable stdout (an ABI capture buffer is untimable, GNU's
+//! EINVAL shape); the CLI driver's host retimes its real handle. A
+//! wildcard operand (`*?[`) expands over
 //! the named directory like the 1.x utils glob (unmatched patterns stay
 //! literal, the GNU glob default); a trailing separator fails with GNU's
 //! "setting times of '<op>': <reason>" on a non-directory and succeeds on
@@ -73,17 +74,6 @@ use winux_core::{usage_error, CmdResult, Ctx, Io};
 
 const OPTS_HELP: &str = "";
 
-/// The host's stdout retiming face (POSIX `touch -`).
-///
-/// GNU calls `utimensat(1, ...)`; the operation belongs to whoever owns
-/// the process handle, so the command receives it as an injected
-/// capability instead of reaching for `GetStdHandle` itself. `Err` is a
-/// Win32 error code, rendered by [`fs_win::win32_reason`] like every other
-/// touch failure.
-pub trait StdoutTimes {
-    fn set_times(&mut self, atime: Option<FileTime>, mtime: Option<FileTime>) -> Result<(), u32>;
-}
-
 struct TouchOpts {
     change_atime: bool,
     change_mtime: bool,
@@ -95,22 +85,13 @@ struct TouchOpts {
     time_word: Option<String>,
 }
 
+/// `touch` — the `-` operand retimes the host's stdout through
+/// [`winux_core::host::HostServices::set_stdout_times`]. The default
+/// host's stdout is a
+/// capture buffer with no settable times, so `touch -` reports the
+/// setting-times failure GNU reports for an untimable handle (rc 1,
+/// "Invalid argument"); the CLI driver's host retimes its real handle.
 pub fn touch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    touch_with_stdout(args, io, ctx, None)
-}
-
-/// `touch_cmd` with the host's stdout retiming face injected (`-`).
-///
-/// `None` is the ABI/library shape: stdout is a capture buffer with no
-/// settable times, so `touch -` reports the setting-times failure GNU
-/// reports for an untimable handle (rc 1, "Invalid argument"). The CLI
-/// driver passes `Some` and retimes its real stdout handle.
-pub fn touch_with_stdout(
-    args: &[OsString],
-    io: &mut Io,
-    ctx: &Ctx,
-    mut stdout_times: Option<&mut dyn StdoutTimes>,
-) -> CmdResult {
     let mut opts = TouchOpts {
         change_atime: false,
         change_mtime: false,
@@ -439,15 +420,14 @@ pub fn touch_with_stdout(
         let atime = if change_atime { want_atime } else { None };
         let mtime = if change_mtime { want_mtime } else { None };
         // [GNU] touch.c:127-128: the '-' operand retimes standard output
-        // (POSIX) instead of naming a literal file. Retiming is the
-        // injected host capability; without one (the ABI capture buffer)
-        // it reports the untimable-handle failure GNU reports for a pipe
-        // or console (ERROR_INVALID_HANDLE renders "Invalid argument").
+        // (POSIX) instead of naming a literal file. Retiming is the host's
+        // operation; the default host (the ABI capture buffer) answers the
+        // untimable-handle failure GNU reports for a pipe or console
+        // (ERROR_INVALID_PARAMETER renders "Invalid argument").
         if op == "-" {
-            let r = match stdout_times.as_mut() {
-                Some(t) => t.set_times(atime, mtime),
-                None => Err(87), // ERROR_INVALID_PARAMETER -> EINVAL
-            };
+            let r = ctx
+                .host
+                .set_stdout_times(atime.map(|t| t.as_u64()), mtime.map(|t| t.as_u64()));
             if let Err(e) = r {
                 let _ = writeln!(
                     io.stderr,
@@ -2025,18 +2005,13 @@ mod tests {
     /// Scripted `touch -` host: records each retime call.
     #[derive(Default)]
     struct RecordingStdout {
-        calls: Vec<(Option<u64>, Option<u64>)>,
+        calls: std::cell::RefCell<Vec<(Option<u64>, Option<u64>)>>,
         result: Option<u32>,
     }
 
-    impl StdoutTimes for RecordingStdout {
-        fn set_times(
-            &mut self,
-            atime: Option<FileTime>,
-            mtime: Option<FileTime>,
-        ) -> Result<(), u32> {
-            self.calls
-                .push((atime.map(|t| t.as_u64()), mtime.map(|t| t.as_u64())));
+    impl winux_core::host::HostServices for RecordingStdout {
+        fn set_stdout_times(&self, atime: Option<u64>, mtime: Option<u64>) -> Result<(), u32> {
+            self.calls.borrow_mut().push((atime, mtime));
             match self.result {
                 Some(e) => Err(e),
                 None => Ok(()),
@@ -2044,40 +2019,37 @@ mod tests {
         }
     }
 
+    /// `touch_cmd` with `host` answering for stdout.
+    fn run_host(sc: &ScratchCtx, host: &RecordingStdout, args: &[&str]) -> (u32, String, String) {
+        let mut io = MemIo::new("");
+        let ctx = Ctx::with_host(sc.dir.clone(), &sc.env, host);
+        let owned: Vec<OsString> = args.iter().map(Into::into).collect();
+        let r = touch_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        (r, io.out(), io.err())
+    }
+
     #[test]
     fn dash_operand_retimes_injected_stdout() {
         // GNU touch.c:127-128: `-` targets fd 1. The library asks the
-        // injected host face, never GetStdHandle (the #1487 red line).
+        // host through ctx, never GetStdHandle (the #1487 red line).
         let sc = ScratchCtx::new("touch-dash");
-        let mut host = RecordingStdout::default();
-        let mut io = MemIo::new("");
-        let ctx = sc.ctx();
-        let owned: Vec<OsString> = ["-d", "@1000000000", "-m", "-"]
-            .iter()
-            .map(Into::into)
-            .collect();
-        let r = touch_with_stdout(&owned, &mut io.split(), &ctx, Some(&mut host)).unwrap();
+        let host = RecordingStdout::default();
+        let (r, out, err) = run_host(&sc, &host, &["-d", "@1000000000", "-m", "-"]);
         assert_eq!(r, 0);
-        assert!(io.out().is_empty());
-        assert!(io.err().is_empty());
-        assert_eq!(host.calls.len(), 1);
-        let (a, m) = host.calls[0];
+        assert!(out.is_empty());
+        assert!(err.is_empty());
+        assert_eq!(host.calls.borrow().len(), 1);
+        let (a, m) = host.calls.borrow()[0];
         // -m selects only the modification time; the access field is
         // untouched (None maps to SetFileTime's NULL).
         assert_eq!(a, None);
         let want = FileTime::from_epoch(1_000_000_000, 0).as_u64();
         assert_eq!(m, Some(want));
         // -a is the mirror image.
-        let mut host = RecordingStdout::default();
-        let mut io = MemIo::new("");
-        let owned: Vec<OsString> = ["-d", "@1000000000", "-a", "-"]
-            .iter()
-            .map(Into::into)
-            .collect();
-        let r = touch_with_stdout(&owned, &mut io.split(), &ctx, Some(&mut host)).unwrap();
+        let host = RecordingStdout::default();
+        let (r, _, _) = run_host(&sc, &host, &["-d", "@1000000000", "-a", "-"]);
         assert_eq!(r, 0);
-        assert_eq!(host.calls[0].0, Some(want));
-        assert_eq!(host.calls[0].1, None);
+        assert_eq!(host.calls.borrow()[0], (Some(want), None));
     }
 
     #[test]
@@ -2096,17 +2068,14 @@ mod tests {
     #[test]
     fn dash_host_failure_propagates_and_later_operands_run() {
         let sc = ScratchCtx::new("touch-dash-err");
-        let mut host = RecordingStdout {
-            calls: Vec::new(),
+        let host = RecordingStdout {
             result: Some(5), // ERROR_ACCESS_DENIED -> "Permission denied"
+            ..RecordingStdout::default()
         };
-        let mut io = MemIo::new("");
-        let ctx = sc.ctx();
-        let owned: Vec<OsString> = ["-", "later"].iter().map(Into::into).collect();
-        let r = touch_with_stdout(&owned, &mut io.split(), &ctx, Some(&mut host)).unwrap();
+        let (r, _, err) = run_host(&sc, &host, &["-", "later"]);
         assert_eq!(r, 1);
-        assert!(io.err().contains("setting times of '-': Permission denied"));
-        assert_eq!(host.calls.len(), 1);
+        assert!(err.contains("setting times of '-': Permission denied"));
+        assert_eq!(host.calls.borrow().len(), 1);
         // touch processes every operand (rc is the worst outcome).
         assert!(sc.path("later").exists());
     }
@@ -2461,22 +2430,20 @@ mod tests {
         // change_times mask; both set = both fields written (probed
         // `touch -a -m -d @0` -> atime AND mtime 0).
         let sc = ScratchCtx::new("touch-am");
-        let mut host = RecordingStdout::default();
-        let mut io = MemIo::new("");
-        let ctx = sc.ctx();
+        let host = RecordingStdout::default();
         for argv in [
             vec!["-d", "@1000000000", "-a", "-m", "-"],
             vec!["-d", "@1000000000", "-m", "-a", "-"],
             vec!["-d", "@1000000000", "-am", "-"],
             vec!["-d", "@1000000000", "--time=atime", "--time=mtime", "-"],
         ] {
-            let owned: Vec<OsString> = argv.iter().map(Into::into).collect();
-            let r = touch_with_stdout(&owned, &mut io.split(), &ctx, Some(&mut host)).unwrap();
+            let (r, _, _) = run_host(&sc, &host, &argv);
             assert_eq!(r, 0, "argv={argv:?}");
         }
         let want = FileTime::from_epoch(1_000_000_000, 0).as_u64();
-        assert_eq!(host.calls.len(), 4);
-        for (a, m) in &host.calls {
+        let calls = host.calls.borrow();
+        assert_eq!(calls.len(), 4);
+        for (a, m) in calls.iter() {
             assert_eq!((*a, *m), (Some(want), Some(want)));
         }
     }

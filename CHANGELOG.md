@@ -10,6 +10,10 @@ repository release tags.
 
 - **Multibyte characters in the shared regex (#1907, #1909, #1910, PR #1921)**: grep, sed and find treat a multibyte character as one unit — bracket expressions match whole characters (`[^：]`, `[一-龥]`), `-i` / sed `I` folds non-ASCII letters (`É`/`é`, `ς`/`Σ`), and a quantifier repeats the character instead of its last byte (`é+`). A byte that is not valid UTF-8 matches only that byte, never the Latin-1 character with the same value. Under `LC_ALL=C` and other non-UTF-8 locales, grep and sed treat every byte as one character like GNU, so `sed 's/[\x80-\xff]//g'` strips non-ASCII text and `.` matches a single byte.
 
+### Changed
+
+- **rust2: the Rust `Ctx`/`Io` API is the canonical command surface (#1998)**: `winux_cmds::run(name, args, &mut Io, &Ctx)` is now the one dispatch every host uses — the gate driver, Rust hosts that link the crates, and the C ABI inside `winuxcmd.exe`. The panic/broken-handle contract (status 125) lives in that Rust call, and the host's stream facts (terminal classes, stdin class, `touch -` stdout retiming) reach commands through `Ctx`'s host instead of per-command metadata entry points. `winuxcmd-ffi` is now a thin, fully panic-contained C shell that only decodes its C arguments and hands back the captured output. Its C symbols and version (2) are unchanged, and the unused cdylib build was dropped (staticlib + rlib remain).
+
 ## [1.2.4] - 2026-12-02
 
 ### Added
