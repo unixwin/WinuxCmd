@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-11-30T12:26:37.077600+00:00",
+  "recorded_at": "2026-12-04T12:36:39.581055+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here.",
   "locales": {
     "zh-CN": {
@@ -39,6 +39,9 @@
         "command.cat.error.is_a_directory",
         "command.chgrp.option.from",
         "command.factor.error.invalid_positive_integer",
+        "command.infocmp.error.compare_unsupported",
+        "command.infocmp.error.couldnt_open",
+        "command.infocmp.error.no_term",
         "command.rm.prompt.descend_directory",
         "command.rm.prompt.descend_write_protected_directory",
         "command.rm.prompt.remove_directory",
@@ -97,6 +100,7 @@
         "legacy.457475575d068eca",
         "legacy.463c6873b0d666a3",
         "legacy.4b1e4d2fdbc79d0d",
+        "legacy.4b67565df2784a0a",
         "legacy.4bfe283810ff598e",
         "legacy.4dbbce1043aa1df9",
         "legacy.4f9521bc41d4fffc",
