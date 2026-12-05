@@ -8,7 +8,6 @@ use std::ffi::OsString;
 use std::io::Write;
 
 use crate::argopt;
-use crate::gnuhelp;
 use winux_core::{usage_error, CmdResult, Ctx, Io};
 
 const PIDOF_HELP: &str = "\
@@ -20,7 +19,6 @@ Find the process ID of a running program.
 Options:
   -x, --exact    exact match only
   -h, --help     display this help and exit
-  -V, --version  output version information and exit
 ";
 
 fn basename_without_exe(s: &str) -> &str {
@@ -141,14 +139,10 @@ pub fn pidof_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 io.stdout.write_all(PIDOF_HELP.as_bytes())?;
                 return Ok(0);
             }
-            if s == "-V" || s == "--version" {
-                write!(
-                    io.stdout,
-                    "{}",
-                    gnuhelp::coreutils_version("pidof", "WinuxCmd")
-                )?;
-                return Ok(0);
-            }
+            // pidof is sysvinit, not coreutils: neither GNU pidof nor the C++
+            // implementation this port replaces has a version switch, and GNU
+            // exits 1 on `-V`/`--version`. Adding one here made the port the
+            // only binary that answered, which the pidof gate row caught.
             if s == "-x" || s == "--exact" {
                 continue;
             }
@@ -223,5 +217,27 @@ mod tests {
         .unwrap();
         assert_eq!(rc2, 1);
         assert!(io2.out().is_empty());
+    }
+
+    #[test]
+    fn help_is_supported_but_version_is_not() {
+        // GNU pidof (sysvinit) exits 1 on -V/--version; the only switch it and
+        // the C++ implementation share is the usage text.
+        let sc = ScratchCtx::new("pidof-help-version");
+        let ctx = sc.ctx();
+        for args in [["-V"], ["--version"]] {
+            let mut io = MemIo::new("");
+            let argv: Vec<OsString> = args.iter().map(Into::into).collect();
+            let rc = pidof_cmd(&argv, &mut io.split(), &ctx).unwrap();
+            assert_eq!(rc, 1, "{args:?}: no version switch");
+            assert!(io.out().is_empty(), "{args:?}: nothing on stdout");
+        }
+        for args in [["-h"], ["--help"]] {
+            let mut io = MemIo::new("");
+            let argv: Vec<OsString> = args.iter().map(Into::into).collect();
+            let rc = pidof_cmd(&argv, &mut io.split(), &ctx).unwrap();
+            assert_eq!(rc, 0, "{args:?}: help");
+            assert!(io.out().contains("pidof [OPTION]... PROGRAM..."));
+        }
     }
 }
