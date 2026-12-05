@@ -726,9 +726,12 @@ df_rows = [
     # -t/-x same type: hard error before statting (df.c:1749-1767)
     ('df51-type-sel-excl', 'strict', '', '', '', ['-t', 'ext4', '-x', 'ext4']),
     ('df52-type-excl-sel', 'strict', '', '', '', ['-x', 'ext4', '-t', 'ext4']),
-    # -F is the -t synonym; "ntfs" never matches a live fstype on either
-    # side (case-sensitive) -> both report no file systems processed
-    ('df53-F-ntfs-nomatch', 'strict', '', '', '', ['-F', 'ntfs', '.']),
+    # -F is the -t synonym. The type must be impossible on BOTH sides: the
+    # gate runs the GNU leg on WSL (drvfs) but the port on Windows, where the
+    # operand's own volume really is NTFS -- so "-F ntfs ." matched on the
+    # port (rc 0) and not on the oracle (rc 1) and the row could never hold.
+    # An unnameable type is a no-match everywhere.
+    ('df53-F-nomatch', 'strict', '', '', '', ['-F', 'zzz-nomatch', '.']),
     ('df54-t-ntfs-nomatch', 'strict', '', '', '', ['-t', 'ntfs', '.']),
     ('df55-B-empty', 'strict', '', '', '', ['-B', '@EMPTY@']),
     ('df56-B-1X-suffix', 'strict', '', '', '', ['-B', '1X']),
