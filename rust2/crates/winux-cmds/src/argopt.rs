@@ -270,15 +270,28 @@ fn match_long<'a>(opts: &'a [OptSpec], name: &str) -> LongMatch<'a> {
     // Unambiguous abbreviation. Candidates keep registration order so the
     // ambiguity message lists them the way glibc does; help/version join
     // last, as coreutils places them last in its longopts tables.
-    let mut candidates: Vec<&str> = opts
+    //
+    // #1970 R3(e) (less #1997 R3f): a command that registers its OWN
+    // "version" spec must not also see the virtual VERSION entry as a
+    // second candidate. glibc matches each longopts row once, so two
+    // spellings of the same name are ONE candidate; without the dedup
+    // `--ver` reported "possibilities: '--version' '--version'" and exited
+    // 1 while the command (and the C++ dispatcher, which dedups too) ran
+    // the version. Same for a command that registers "help".
+    let own = |name: &str| opts.iter().any(|o| !o.long.is_empty() && o.long == name);
+    let mut candidates: Vec<&str> = Vec::new();
+    for o in opts
         .iter()
         .filter(|o| !o.long.is_empty() && o.long.starts_with(name))
-        .map(|o| o.long)
-        .collect();
-    if HELP.starts_with(name) {
+    {
+        if !candidates.contains(&o.long) {
+            candidates.push(o.long);
+        }
+    }
+    if HELP.starts_with(name) && !own(HELP) {
         candidates.push(HELP);
     }
-    if VERSION.starts_with(name) {
+    if VERSION.starts_with(name) && !own(VERSION) {
         candidates.push(VERSION);
     }
     if candidates.len() == 1 {
@@ -382,14 +395,25 @@ pub fn parse_ex(
                         // empty long name, and the empty prefix matches every
                         // registered long — getopt_long reports the whole
                         // token as ambiguous over the full table, not
-                        // "unrecognized".
-                        let mut candidates: Vec<String> = opts
-                            .iter()
-                            .filter(|o| !o.long.is_empty())
-                            .map(|o| format!("'--{}'", o.long))
-                            .collect();
-                        candidates.push(format!("'--{HELP}'"));
-                        candidates.push(format!("'--{VERSION}'"));
+                        // "unrecognized". Deduped like match_long, so a table
+                        // that registers its own "version"/"help" lists the
+                        // name once.
+                        let mut candidates: Vec<String> = Vec::new();
+                        let push = |v: &mut Vec<String>, long: &str| {
+                            let item = format!("'--{long}'");
+                            if !v.contains(&item) {
+                                v.push(item);
+                            }
+                        };
+                        for o in opts.iter().filter(|o| !o.long.is_empty()) {
+                            push(&mut candidates, o.long);
+                        }
+                        if !opts.iter().any(|o| o.long == HELP) {
+                            push(&mut candidates, HELP);
+                        }
+                        if !opts.iter().any(|o| o.long == VERSION) {
+                            push(&mut candidates, VERSION);
+                        }
                         ambiguous_option(ctx, &format!("--{rest}"), &candidates.join(" "))
                     } else if opts
                         .iter()
@@ -397,16 +421,24 @@ pub fn parse_ex(
                         || HELP.starts_with(&name)
                         || VERSION.starts_with(&name)
                     {
-                        let mut candidates: Vec<String> = opts
+                        let mut candidates: Vec<String> = Vec::new();
+                        let push = |v: &mut Vec<String>, long: &str| {
+                            let item = format!("'--{long}'");
+                            if !v.contains(&item) {
+                                v.push(item);
+                            }
+                        };
+                        for o in opts
                             .iter()
                             .filter(|o| !o.long.is_empty() && o.long.starts_with(&name))
-                            .map(|o| format!("'--{}'", o.long))
-                            .collect();
-                        if HELP.starts_with(&name) {
-                            candidates.push(format!("'--{HELP}'"));
+                        {
+                            push(&mut candidates, o.long);
                         }
-                        if VERSION.starts_with(&name) {
-                            candidates.push(format!("'--{VERSION}'"));
+                        if HELP.starts_with(&name) && !opts.iter().any(|o| o.long == HELP) {
+                            push(&mut candidates, HELP);
+                        }
+                        if VERSION.starts_with(&name) && !opts.iter().any(|o| o.long == VERSION) {
+                            push(&mut candidates, VERSION);
                         }
                         ambiguous_option(ctx, &format!("--{name}"), &candidates.join(" "))
                     } else {
@@ -612,6 +644,84 @@ mod tests {
         assert!(p.has("help"));
         let p = run(&["--vers"]).unwrap();
         assert!(p.has("version"));
+    }
+
+    /// #1970 R3(e) / less #1997 R3(f): a table that registers its OWN
+    /// `--version` (real users: less, rev, users; C++ dispatcher dedups the
+    /// same way) must resolve `--ver` to that one option, not report
+    /// "possibilities: '--version' '--version'". Probed GNU: `rev --ver` and
+    /// `users --ver` print the version rc 0, `less --ver` prints less 710.
+    #[test]
+    fn own_version_spec_is_not_a_duplicate_candidate() {
+        let opts = [
+            OptSpec {
+                short: Some('V'),
+                long: "version",
+                takes_value: false,
+            },
+            OptSpec {
+                short: Some('n'),
+                long: "net",
+                takes_value: false,
+            },
+        ];
+        let sc = winux_core::test_support::ScratchCtx::new("argopt-ver");
+        for token in ["--ver", "--vers", "--v"] {
+            let owned: Vec<std::ffi::OsString> = vec![token.into()];
+            let mut io = MemIo::new("");
+            // One candidate -> a real spec match, so no usage error and the
+            // canonical key records.
+            let p = parse("prog", &owned, &opts, &mut io.split(), &sc.ctx(), 1).unwrap();
+            assert!(p.has("version"), "{token}: {}", io.err());
+            assert!(io.err().is_empty(), "{token}: {}", io.err());
+        }
+        // A genuine ambiguity still errors, and names each spelling once.
+        let opts2 = [
+            OptSpec {
+                short: Some('V'),
+                long: "version",
+                takes_value: false,
+            },
+            OptSpec {
+                short: Some('s'),
+                long: "version-sort",
+                takes_value: false,
+            },
+        ];
+        let owned: Vec<std::ffi::OsString> = vec!["--vers".into()];
+        let mut io = MemIo::new("");
+        let r = parse("prog", &owned, &opts2, &mut io.split(), &sc.ctx(), 2);
+        assert_eq!(r.unwrap_err(), 2);
+        assert_eq!(
+            io.err(),
+            "prog: option '--vers' is ambiguous; possibilities: '--version' '--version-sort'\n\
+             Try 'prog --help' for more information.\n"
+        );
+    }
+
+    /// The full-table ambiguity (`--=v`) lists an owned help/version once.
+    #[test]
+    fn empty_long_name_lists_owned_version_once() {
+        let opts = [
+            OptSpec {
+                short: Some('V'),
+                long: "version",
+                takes_value: false,
+            },
+            OptSpec {
+                short: Some('z'),
+                long: "zero",
+                takes_value: false,
+            },
+        ];
+        let owned: Vec<std::ffi::OsString> = vec!["--=v".into()];
+        let mut io = MemIo::new("");
+        let sc = winux_core::test_support::ScratchCtx::new("argopt-empty-long");
+        let _ = parse("prog", &owned, &opts, &mut io.split(), &sc.ctx(), 1);
+        let err = io.err();
+        assert_eq!(err.matches("'--version'").count(), 1, "{err}");
+        assert!(err.contains("'--zero'"), "{err}");
+        assert!(err.contains("'--help'"), "{err}");
     }
 
     #[test]

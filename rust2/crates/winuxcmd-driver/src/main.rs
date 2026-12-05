@@ -142,6 +142,81 @@ fn stdio_meta() -> StdioMeta {
     StdioMeta::with_tty(tty)
 }
 
+/// The stdout console window size, for the pager's page geometry.
+///
+/// GNU less asks the terminal (`GetConsoleScreenBufferInfo` srWindow /
+/// ioctl TIOCGWINSZ) and falls back to LINES/COLUMNS; the library cannot ask,
+/// so the driver measures and injects (the `stdio_meta` precedent). A failed
+/// probe returns `unknown()` and the library resolves LINES/COLUMNS itself,
+/// which is exactly GNU's own fallback order.
+#[cfg(windows)]
+fn console_size() -> winux_cmds::less::ConsoleSize {
+    type Handle = *mut c_void;
+    #[repr(C)]
+    #[derive(Default)]
+    struct Coord {
+        x: i16,
+        y: i16,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct SmallRect {
+        left: i16,
+        top: i16,
+        right: i16,
+        bottom: i16,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct Csbi {
+        size: Coord,
+        cursor: Coord,
+        attrs: u16,
+        window: SmallRect,
+        max_window: Coord,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(which: u32) -> Handle;
+        fn GetConsoleScreenBufferInfo(h: Handle, info: *mut Csbi) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
+    let mut csbi = Csbi::default();
+    let h = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    if unsafe { GetConsoleScreenBufferInfo(h, &mut csbi) } == 0 {
+        return winux_cmds::less::ConsoleSize::unknown();
+    }
+    let width = (csbi.window.right - csbi.window.left + 1).max(0) as usize;
+    let height = (csbi.window.bottom - csbi.window.top + 1).max(0) as usize;
+    winux_cmds::less::ConsoleSize::new(width, height)
+}
+
+#[cfg(not(windows))]
+fn console_size() -> winux_cmds::less::ConsoleSize {
+    extern "C" {
+        fn ioctl(fd: i32, request: u64, ...) -> i32;
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct Winsize {
+        rows: u16,
+        cols: u16,
+        xpixel: u16,
+        ypixel: u16,
+    }
+    // TIOCGWINSZ is 0x5413 on Linux (x86 and arm).
+    const TIOCGWINSZ: u64 = 0x5413;
+    let mut w = Winsize::default();
+    for fd in [1i32, 0] {
+        if unsafe { ioctl(fd, TIOCGWINSZ, &mut w as *mut Winsize) } == 0 {
+            if w.rows > 0 && w.cols > 0 {
+                return winux_cmds::less::ConsoleSize::new(w.cols as usize, w.rows as usize);
+            }
+        }
+    }
+    winux_cmds::less::ConsoleSize::unknown()
+}
+
 /// rm's stdin tty classification (rm_option_init's isatty(STDIN_FILENO)):
 /// the console-attached check GNU uses to decide whether the default
 /// RMI_SOMETIMES mode prompts for write-protected entries. Reads the same
@@ -339,6 +414,17 @@ fn run_direct(argv: &[std::ffi::OsString]) -> i32 {
         "nohup" => {
             let meta = stdio_meta();
             match winux_cmds::nohup::nohup_with_meta(&args, &mut io, &ctx, &meta) {
+                Ok(s) => s as i32,
+                Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
+            }
+        }
+        // less's tty faces need both the isatty facts AND the page geometry
+        // (GNU scrsize(): the console size, then LINES/COLUMNS, then 24x80).
+        // The driver is the process-IO tier; the library sees only the
+        // injected values.
+        "less" => {
+            let meta = stdio_meta();
+            match winux_cmds::less::less_with_console(&args, &mut io, &ctx, &meta, console_size()) {
                 Ok(s) => s as i32,
                 Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
             }
