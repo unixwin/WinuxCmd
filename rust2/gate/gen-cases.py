@@ -6444,6 +6444,17 @@ diff_rows = [
     ("d13-ignore-case", "strict",
      "printf 'Hello\\n' > a.txt; printf 'HELLO\\n' > b.txt", "", "",
      ["-i", "a.txt", "b.txt"]),
+    # -U/-C are short-only VALUE options (no long form), which is the
+    # exact shape #2032 fixed in argopt: with the empty-key bug the value
+    # is dropped and the run silently falls back to normal-diff output.
+    ("d14-unified-context-1", "strict",
+     "seq 1 9 > a.txt; seq 1 9 | sed '5s/.*/X/' > b.txt; "
+     "touch -d @1577836800 a.txt b.txt", "", "",
+     ["-U", "1", "a.txt", "b.txt"]),
+    ("d15-context-context-1", "strict",
+     "seq 1 9 > a.txt; seq 1 9 | sed '5s/.*/X/' > b.txt; "
+     "touch -d @1577836800 a.txt b.txt", "", "",
+     ["-C", "1", "a.txt", "b.txt"]),
 ]
 
 sdiff_rows = [
