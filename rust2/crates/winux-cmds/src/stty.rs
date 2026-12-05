@@ -12,9 +12,21 @@ use crate::argopt::{self, OptSpec};
 use crate::{fsutil, gnuhelp};
 
 const OPTS: &[OptSpec] = &[
-    OptSpec { short: Some('a'), long: "all", takes_value: false },
-    OptSpec { short: Some('g'), long: "save", takes_value: false },
-    OptSpec { short: Some('F'), long: "file", takes_value: true },
+    OptSpec {
+        short: Some('a'),
+        long: "all",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('g'),
+        long: "save",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('F'),
+        long: "file",
+        takes_value: true,
+    },
 ];
 
 const HELP: &str = "\
@@ -88,6 +100,12 @@ mod sys {
             hConsoleOutput: isize,
             lpConsoleScreenBufferInfo: *mut ConsoleScreenBufferInfo,
         ) -> i32;
+        fn SetConsoleWindowInfo(
+            hConsoleOutput: isize,
+            bAbsolute: i32,
+            lpConsoleWindow: *const SmallRect,
+        ) -> i32;
+        fn SetConsoleScreenBufferSize(hConsoleOutput: isize, dwSize: Coord) -> i32;
         fn GetLastError() -> u32;
     }
 
@@ -115,6 +133,19 @@ mod sys {
         }
     }
 
+    /// The *output* console, which owns the screen buffer. `TIOCGWINSZ` reads
+    /// the terminal, so `stty size` and the `-a` header must ask this handle,
+    /// not stdin (the stdin handle has no screen buffer, which is why `size`
+    /// used to fail and `-a` fell back to `rows 0; columns 0`).
+    pub fn open_stdout_console() -> HandleGuard {
+        const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+        let h = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+        HandleGuard {
+            handle: h,
+            close_on_drop: false,
+        }
+    }
+
     pub fn open_device_console(path: &Path) -> Result<HandleGuard, u32> {
         const GENERIC_READ: u32 = 0x8000_0000;
         const GENERIC_WRITE: u32 = 0x4000_0000;
@@ -122,6 +153,11 @@ mod sys {
         const FILE_SHARE_WRITE: u32 = 0x0000_0002;
         const OPEN_EXISTING: u32 = 3;
         const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+        // A directory must open (and then fail the console query with the
+        // ioctl diagnostic) instead of failing the open with "Permission
+        // denied"; console device names like `CONIN$` are character devices
+        // that a `Path::exists()` probe cannot see.
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 
         let wide: Vec<u16> = OsStr::new(path.as_os_str())
             .encode_wide()
@@ -134,7 +170,7 @@ mod sys {
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 std::ptr::null(),
                 OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS,
                 0,
             )
         };
@@ -150,7 +186,7 @@ mod sys {
 
     pub fn get_console_mode(h: isize) -> Option<u32> {
         let mut mode = 0u32;
-        if unsafe { GetConsoleMode(h, &mut mode) } != 0 {
+        if h != -1 && unsafe { GetConsoleMode(h, &mut mode) } != 0 {
             Some(mode)
         } else {
             None
@@ -162,13 +198,80 @@ mod sys {
     }
 
     pub fn console_window_size(h: isize) -> Option<(i32, i32)> {
+        if let Some(size) = query_window_size(h) {
+            return Some(size);
+        }
+        // A redirected stdout has no screen buffer; CONOUT$ names this
+        // process's console regardless of stream redirection, which is the
+        // terminal GNU's TIOCGWINSZ would read.
+        let conout = open_console_out()?;
+        query_window_size(conout.handle)
+    }
+
+    pub fn set_console_window(h: isize, rows: i32, cols: i32) -> bool {
+        // CONOUT$ is opened read/write and must stay open until the ioctl
+        // pair is done, so the guard lives in this binding rather than in the
+        // match arm.
+        let conout;
+        let target = if query_window_size(h).is_some() {
+            h
+        } else {
+            match open_console_out() {
+                Some(g) => {
+                    conout = g;
+                    conout.handle
+                }
+                None => return false,
+            }
+        };
+        let Some((cur_rows, cur_cols)) = query_window_size(target) else {
+            return false;
+        };
+        // A console window must stay inside the screen buffer, so the order of
+        // the two calls depends on the direction: grow the buffer before the
+        // window, shrink the window before the buffer. That pair is what makes
+        // `stty rows R cols C` take effect on a ConPTY, where both start at the
+        // pty's own dimensions (measured with pywinpty).
+        let grow = cols.max(1) > cur_cols || rows.max(1) > cur_rows;
+        let buffer = Coord {
+            x: cols.max(1) as i16,
+            y: rows.max(1) as i16,
+        };
+        let rect = SmallRect {
+            left: 0,
+            top: 0,
+            right: cols.max(1) as i16 - 1,
+            bottom: rows.max(1) as i16 - 1,
+        };
+        unsafe {
+            if grow {
+                SetConsoleScreenBufferSize(target, buffer);
+                let ok = SetConsoleWindowInfo(target, 1, &rect) != 0;
+                if !ok {
+                    return false;
+                }
+            } else {
+                if SetConsoleWindowInfo(target, 1, &rect) == 0 {
+                    return false;
+                }
+                SetConsoleScreenBufferSize(target, buffer);
+            }
+        }
+        true
+    }
+
+    fn query_window_size(h: isize) -> Option<(i32, i32)> {
         let mut csbi = ConsoleScreenBufferInfo::default();
-        if unsafe { GetConsoleScreenBufferInfo(h, &mut csbi) } == 0 {
+        if h == -1 || unsafe { GetConsoleScreenBufferInfo(h, &mut csbi) } == 0 {
             return None;
         }
         let cols = (csbi.sr_window.right - csbi.sr_window.left + 1) as i32;
         let rows = (csbi.sr_window.bottom - csbi.sr_window.top + 1) as i32;
         Some((rows, cols))
+    }
+
+    fn open_console_out() -> Option<HandleGuard> {
+        open_device_console(Path::new("CONOUT$")).ok()
     }
 }
 
@@ -189,6 +292,10 @@ mod sys {
         HandleGuard { handle: -1 }
     }
 
+    pub fn open_stdout_console() -> HandleGuard {
+        HandleGuard { handle: -1 }
+    }
+
     pub fn open_device_console(_path: &Path) -> Result<HandleGuard, u32> {
         Err(2)
     }
@@ -204,6 +311,44 @@ mod sys {
     pub fn console_window_size(_h: isize) -> Option<(i32, i32)> {
         None
     }
+
+    pub fn set_console_window(_h: isize, _rows: i32, _cols: i32) -> bool {
+        false
+    }
+}
+
+/// `stty rows N` / `cols N`: GNU issues `TIOCSWINSZ`, which changes what the
+/// terminal reports. The nearest Windows operation is resizing the console
+/// window, and `SetConsoleWindowInfo` is the call that takes effect on a
+/// ConPTY (a bare `SetConsoleScreenBufferSize` is rejected with
+/// ERROR_INVALID_PARAMETER while the window is wider than the request —
+/// measured with pywinpty). `-1` leaves that dimension alone.
+#[cfg(windows)]
+fn resize(rows: Option<i32>, cols: Option<i32>) -> bool {
+    let out = sys::open_stdout_console();
+    let Some((cur_rows, cur_cols)) = sys::console_window_size(out.handle) else {
+        return false;
+    };
+    let want_cols = if cols.is_some() {
+        cols.unwrap_or(-1).max(1)
+    } else {
+        cur_cols.max(1)
+    };
+    let want_rows = if rows.is_some() {
+        rows.unwrap_or(-1).max(1)
+    } else {
+        cur_rows.max(1)
+    };
+    // Grow the screen buffer first so the window can be set: on a ConPTY the
+    // buffer and the window start the same size, and a window cannot exceed
+    // the buffer. Then move the window, then shrink the buffer back so a
+    // smaller request really is smaller.
+    sys::set_console_window(out.handle, want_rows, want_cols)
+}
+
+#[cfg(not(windows))]
+fn resize(_rows: Option<i32>, _cols: Option<i32>) -> bool {
+    false
 }
 
 fn normalized_setting_name(setting: &str) -> &str {
@@ -257,6 +402,31 @@ fn is_decimal_token(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// `integer_arg`: base 0 (decimal, `0x` hex, leading-`0` octal) with GNU's
+/// `b`/`B` 512 multiplier, rejected outside `u32`/`i32`.
+fn integer_arg(arg: &str) -> Option<i32> {
+    if arg.is_empty() {
+        return None;
+    }
+    let (body, mult) = match arg.strip_suffix(['b', 'B']) {
+        Some(rest) => (rest, 512i64),
+        None => (arg, 1i64),
+    };
+    let (radix, digits) =
+        if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+            (16u32, hex)
+        } else if body.len() > 1 && body.starts_with('0') {
+            (8u32, &body[1..])
+        } else {
+            (10u32, body)
+        };
+    if digits.is_empty() || !digits.bytes().all(|b| (b as char).is_digit(radix)) {
+        return None;
+    }
+    let v = i64::from_str_radix(digits, radix).ok()? * mult;
+    i32::try_from(v).ok()
+}
+
 fn is_reversible_setting(name: &str) -> bool {
     matches!(
         name,
@@ -268,6 +438,7 @@ fn is_reversible_setting(name: &str) -> bool {
             | "cread"
             | "clocal"
             | "crtscts"
+            | "cmspar"
             | "ignbrk"
             | "brkint"
             | "ignpar"
@@ -359,6 +530,12 @@ fn is_known_noarg_setting(name: &str) -> bool {
         )
 }
 
+/// A `-g`-style argument: four flag words followed by the 32 `cc` values,
+/// i.e. 36 hex fields. The value ranges are GNU's `recover_mode` rules
+/// (`strtoul_tcflag_t` for the flag words, `strtoul_cc_t` for the `cc`
+/// values), which is what makes the predecessor's 38-field
+/// `...:<17 cc>:<12 zero>:38400:38400` string invalid: `38400` is 0x38400,
+/// far past a `cc_t`, so GNU reports "invalid argument" (probed).
 fn is_recover_form(setting: &str) -> bool {
     if !setting.contains(':') {
         return false;
@@ -367,9 +544,29 @@ fn is_recover_form(setting: &str) -> bool {
     if fields.len() != 36 {
         return false;
     }
-    fields
-        .iter()
-        .all(|f| !f.is_empty() && f.len() <= 8 && f.bytes().all(|b| b.is_ascii_hexdigit()))
+    fields.iter().enumerate().all(|(i, f)| {
+        is_hex_field(f)
+            && hex_fits(
+                f,
+                if i < 4 {
+                    u32::MAX as u64
+                } else {
+                    u8::MAX as u64
+                },
+            )
+    })
+}
+
+/// A non-empty, all-hex field (no separators or sign).
+fn is_hex_field(field: &str) -> bool {
+    !field.is_empty() && field.len() <= 8 && field.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The field's value fits `max` (GNU's `tcflag_t`/`cc_t` width check).
+fn hex_fits(field: &str, max: u64) -> bool {
+    u64::from_str_radix(field, 16)
+        .map(|v| v <= max)
+        .unwrap_or(false)
 }
 
 fn print_try_help(ctx: &Ctx, io: &mut Io) {
@@ -460,22 +657,26 @@ fn validate_settings(settings: &[String], io: &mut Io, ctx: &Ctx) -> bool {
 /// it broke `stty -a` (the catalog renders `" echo"` as `" 回显"`). The
 /// state-bearing tokens are bindings, so a translation can rearrange the line
 /// but cannot restate which mode is on.
-fn console_settings_text(mode: u32, rows: i32, cols: i32, ctx: &Ctx) -> String {
-    let processed = (mode & sys::ENABLE_PROCESSED_INPUT) != 0;
-    let echo = (mode & sys::ENABLE_ECHO_INPUT) != 0;
+///
+/// The line set and order are GNU's (`display_all`, stty.c 9.4:2002): the
+/// speed header first, then the control characters, then the control /
+/// input / output / local flag groups. Probed on a pty: the cflag row is
+/// `-parenb -parodd -cmspar cs8 -hupcl -cstopb cread -clocal -crtscts`, and
+/// the trailing `sane -icanon` the predecessor printed does not exist.
+fn console_settings_text(t: Termios, rows: i32, cols: i32, ctx: &Ctx) -> String {
+    let processed = t.processed;
+    let line_input = t.line_input;
+    let echo = t.echo;
+    let canonical = processed && line_input;
+    let state = |on: bool, name: &'static str| {
+        if on {
+            name.to_string()
+        } else {
+            format!("-{name}")
+        }
+    };
     let mut out = String::new();
     for line in [
-        tr!(
-            ctx,
-            "command.stty.mode.special_chars",
-            "intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; eol = <undef>; eol2 = <undef>; swtch = <undef>; start = ^Q; stop = ^S; susp = ^Z; rprnt = ^R; werase = ^W; lnext = ^V; discard = ^O; "
-        ),
-        tr!(
-            ctx,
-            "command.stty.mode.min_time",
-            "min = {value}; time = 0; ",
-            value = if processed { 1 } else { 0 }
-        ),
         tr!(
             ctx,
             "command.stty.mode.speed",
@@ -485,35 +686,204 @@ fn console_settings_text(mode: u32, rows: i32, cols: i32, ctx: &Ctx) -> String {
         ),
         tr!(
             ctx,
-            "command.stty.mode.iflag",
-            " {ignbrk} -brkint -parmrk -istrip -inlcr -igncr {icrnl} -ixon -ixoff -iuclc -ixany -imaxbel -iutf8",
-            ignbrk = if processed { "-ignbrk" } else { "ignbrk" },
-            icrnl = if processed { "icrnl" } else { "-icrnl" }
+            "command.stty.mode.special_chars",
+            "intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; eol = <undef>; eol2 = <undef>; swtch = <undef>; start = ^Q; stop = ^S; susp = ^Z; rprnt = ^R; werase = ^W; lnext = ^V; discard = ^O; "
         ),
+        tr!(
+            ctx,
+            "command.stty.mode.min_time",
+            "min = {value}; time = 0; ",
+            value = if canonical { 1 } else { 0 }
+        ),
+        // The whole control line was absent before; GNU prints it on every
+        // `-a`.
+        tr!(
+            ctx,
+            "command.stty.mode.cflag",
+            "-parenb -parodd -cmspar cs8 -hupcl -cstopb cread -clocal -crtscts"
+        ),
+        // The input line gains `-ignpar`/`-inpck`, and the tokens that used
+        // to be pinned (`-ixon`, `-imaxbel`, `-iutf8`) now follow the state.
+        // `iutf8` is on whenever the console is: it is bit `IUTF8` in the same
+        // `-g` iflag.
+        tr!(
+            ctx,
+            "command.stty.mode.iflag",
+            " {ignbrk} -brkint -ignpar -parmrk -inpck -istrip -inlcr -igncr {icrnl} {ixon} -ixoff -iuclc -ixany {imaxbel} {iutf8}",
+            ignbrk = state(!processed, "ignbrk"),
+            icrnl = state(processed, "icrnl"),
+            ixon = state(processed, "ixon"),
+            imaxbel = state(true, "imaxbel"),
+            iutf8 = state(true, "iutf8")
+        ),
+        // `-opost`/`onlcr` were pinned off; they now follow the same state and
+        // match the `-g` oflag (`opost ... onlcr`).
         tr!(
             ctx,
             "command.stty.mode.oflag",
-            " -opost -olcuc -ocrnl -onlcr -onocr -onlret -ofill -ofdel nl0 cr0 tab0 bs0 vt0 ff0"
+            " {opost} -olcuc -ocrnl {onlcr} -onocr -onlret -ofill -ofdel nl0 cr0 tab0 bs0 vt0 ff0",
+            opost = state(true, "opost"),
+            onlcr = state(true, "onlcr")
         ),
+        // `isig`, `icanon`, `iexten` and `-xcase` were missing, and `-echoe`
+        // was pinned; all now follow the console bits and agree with `-g`.
         tr!(
             ctx,
             "command.stty.mode.lflag",
-            " {echo} -echoe {echok} -echonl -noflsh -tostop {echoctl} -echoprt {echoke} -flusho -extproc",
-            echo = if echo { "echo" } else { "-echo" },
-            echok = if (mode & sys::ENABLE_LINE_INPUT) != 0 {
-                "echok"
-            } else {
-                "-echok"
-            },
-            echoctl = if echo { "echoctl" } else { "-echoctl" },
-            echoke = if echo { "echoke" } else { "-echoke" }
+            " {isig} {icanon} {iexten} {echo} {echoe} {echok} -echonl -noflsh -xcase -tostop {echoctl} -echoprt {echoke} -flusho -extproc",
+            isig = state(processed, "isig"),
+            icanon = state(line_input, "icanon"),
+            iexten = state(canonical, "iexten"),
+            echo = state(echo, "echo"),
+            echoe = state(echo, "echoe"),
+            echok = state(line_input, "echok"),
+            echoctl = state(echo, "echoctl"),
+            echoke = state(echo, "echoke")
         ),
-        tr!(ctx, "command.stty.mode.sane", "sane -icanon"),
     ] {
         out.push_str(&line);
         out.push('\n');
     }
     out
+}
+
+/// Bare `stty` (`display_changed`, stty.c 9.4:1911): the speed/line header and
+/// only the settings that deviate from `stty sane`. A fully cooked console is
+/// sane, so it prints just the header — that is the probed GNU shape
+/// (`stty sane; stty` -> `speed 38400 baud; line = 0;`), and it is what makes
+/// bare `stty` different from `stty -a`.
+fn console_changed_text(mode: u32, ctx: &Ctx) -> String {
+    let processed = (mode & sys::ENABLE_PROCESSED_INPUT) != 0;
+    let line_input = (mode & sys::ENABLE_LINE_INPUT) != 0;
+    let echo = (mode & sys::ENABLE_ECHO_INPUT) != 0;
+    let mut out = String::new();
+    out.push_str(&tr!(
+        ctx,
+        "command.stty.mode.changed_header",
+        "speed 38400 baud; line = 0;"
+    ));
+    out.push('\n');
+    // GNU prints the min/time row only when the line discipline is off.
+    if !(processed && line_input) {
+        out.push_str(&tr!(
+            ctx,
+            "command.stty.mode.changed_min_time",
+            "min = {value}; time = 0;",
+            value = if processed { 1 } else { 0 }
+        ));
+        out.push('\n');
+    }
+    // The setting names are tokens, not prose; the R1 rationale for the `-a`
+    // listing applies here too (`" -brkint"` is a name, and translating it
+    // broke the listing).
+    let mut groups: [Vec<&str>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    if !processed {
+        groups[0].extend(["-brkint", "-icrnl", "-ixon"]);
+        groups[1].push("-opost");
+        groups[2].push("-isig");
+    }
+    if !line_input {
+        groups[2].push("-icanon");
+    }
+    if !echo {
+        groups[2].push("-echo");
+    }
+    for tokens in groups {
+        if tokens.is_empty() {
+            continue;
+        }
+        out.push_str(&tokens.join(" "));
+        out.push('\n');
+    }
+    out
+}
+
+/// The termios view of a Windows console mode.
+///
+/// `-a` and `-g` are two renderings of the *same* device state, so both are
+/// derived from this struct: before this, `-g` computed its flags in one place
+/// and the `-a` listing printed its tokens in another, and they disagreed
+/// (the listing showed `echoe`/`ixon`/`opost` that the `-g` lflag cleared —
+/// exactly the contradiction the review flagged). Every bit here therefore has
+/// to be expressed by both renderings.
+///
+/// The mapping follows what the console bits *mean*: processed input is
+/// cooked input (BRKINT, ICRNL, IXON, IMAXBEL, ISIG, IEXTEN), line
+/// input is canonical mode (ICANON, ECHOK, IEXTEN), echo is ECHO and the echo
+/// helpers (ECHOE, ECHOCTL, ECHOKE). OPOST|ONLCR and CREAD|CS8|B38400 are the
+/// console's fixed output/control shape. `IUTF8` is what a modern console is,
+/// so `sane`'s `iutf8` appears here as well.
+#[derive(Clone, Copy)]
+struct Termios {
+    iflag: u32,
+    oflag: u32,
+    cflag: u32,
+    lflag: u32,
+    /// `c_cc` in Linux slot order (see the `V*` constants).
+    cc: [u8; 32],
+    processed: bool,
+    line_input: bool,
+    echo: bool,
+}
+
+// termios flag bits (Linux asm-generic values, the layout `-g` prints).
+// Only the bits this port actually sets are named here; a constant for a bit
+// the console never has would be dead weight (and a `dead_code` warning).
+const BRKINT: u32 = 0o000002;
+const ICRNL: u32 = 0o000400;
+const IXON: u32 = 0o002000;
+const IMAXBEL: u32 = 0o020000;
+const IUTF8: u32 = 0o040000;
+const OPOST: u32 = 0o000001;
+const ONLCR: u32 = 0o000004;
+const ISIG: u32 = 0o000001;
+const ICANON: u32 = 0o000002;
+const ECHO: u32 = 0o000010;
+const ECHOE: u32 = 0o000020;
+const ECHOK: u32 = 0o000040;
+const ECHOCTL: u32 = 0o001000;
+const ECHOKE: u32 = 0o004000;
+const IEXTEN: u32 = 0o100000;
+
+impl Termios {
+    /// `from_console` maps the three console bits onto the termios bits that
+    /// describe the same behaviour, so `-a` and `-g` can never disagree.
+    fn from_console(mode: u32) -> Termios {
+        let processed = (mode & sys::ENABLE_PROCESSED_INPUT) != 0;
+        let line_input = (mode & sys::ENABLE_LINE_INPUT) != 0;
+        let echo = (mode & sys::ENABLE_ECHO_INPUT) != 0;
+        let mut iflag = IMAXBEL | IUTF8;
+        let mut lflag = 0;
+        if processed {
+            iflag |= BRKINT | ICRNL | IXON;
+            lflag |= ISIG;
+        }
+        if line_input {
+            lflag |= ICANON | ECHOK;
+        }
+        if processed && line_input {
+            lflag |= IEXTEN;
+        }
+        if echo {
+            lflag |= ECHO | ECHOE | ECHOCTL | ECHOKE;
+        }
+        // 17 named slots in Linux order (VINTR..VEOL2), disabled elsewhere.
+        let mut cc = [0u8; 32];
+        let named: [u8; 17] = [
+            0o3, 0o34, 0x7f, 0o25, 0o4, 0, 1, 0, 0o21, 0o23, 0o32, 0, 0o22, 0o17, 0o27, 0o26, 0,
+        ];
+        cc[..17].copy_from_slice(&named);
+        Termios {
+            iflag,
+            oflag: OPOST | ONLCR,
+            cflag: 0o17 | 0o60 | 0o200, // B38400 | CS8 | CREAD
+            lflag,
+            cc,
+            processed,
+            line_input,
+            echo,
+        }
+    }
 }
 
 fn print_console_settings(h: isize, io: &mut Io, ctx: &Ctx) {
@@ -529,43 +899,37 @@ fn print_console_settings(h: isize, io: &mut Io, ctx: &Ctx) {
         );
         return;
     };
-    let (rows, cols) = sys::console_window_size(h).unwrap_or((0, 0));
+    let (rows, cols) = {
+        let out = sys::open_stdout_console();
+        sys::console_window_size(out.handle).unwrap_or((0, 0))
+    };
     let _ = write!(
         io.stdout,
         "{}",
-        console_settings_text(mode, rows, cols, ctx)
+        console_settings_text(Termios::from_console(mode), rows, cols, ctx)
     );
 }
 
+/// `display_recoverable` (stty.c 9.4:2105-2113): `iflag:oflag:cflag:lflag`
+/// followed by the 32 `cc` values — 36 fields, all hex, with no `line` field
+/// and no speeds. That is the only shape `recover_mode` parses, so this is
+/// what makes `stty "$(stty -g)"` round-trip; the predecessor's
+/// `...:0(line):<17 cc>:<12 zero>:38400:38400` form is rejected by GNU with
+/// "invalid argument" (probed: 38400 overflows a `cc_t`).
+///
+/// The cc slot order is Linux's: VINTR VQUIT VERASE VKILL VEOF VTIME VMIN
+/// VSWTC VSTART VSTOP VSUSP VEOL VREPRINT VDISCARD VWERASE VLNEXT VEOL2 then
+/// the unused tail. VSTART is `0x11` (^Q, matching the `-a` listing's
+/// `start = ^Q`) and a disabled slot is `0` (`_POSIX_VDISABLE`), not `ff`.
 fn print_machine_readable(h: isize, io: &mut Io) {
     let Some(mode) = sys::get_console_mode(h) else {
         return;
     };
-    let processed = (mode & sys::ENABLE_PROCESSED_INPUT) != 0;
-    let line_input = (mode & sys::ENABLE_LINE_INPUT) != 0;
-    let echo_input = (mode & sys::ENABLE_ECHO_INPUT) != 0;
-
-    let iflag: u32 = if processed { 0x100 } else { 0 };
-    let oflag: u32 = 0;
-    let cflag: u32 = 0x30 | 0x80;
-    let mut lflag: u32 = 0;
-    if processed {
-        lflag |= 0x1;
+    let t = Termios::from_console(mode);
+    let mut out = format!("{:x}:{:x}:{:x}:{:x}", t.iflag, t.oflag, t.cflag, t.lflag);
+    for cc in t.cc.iter() {
+        out.push_str(&format!(":{cc:x}"));
     }
-    if line_input {
-        lflag |= 0x2 | 0x40;
-    }
-    if echo_input {
-        lflag |= 0x8 | 0x200 | 0x800;
-    }
-    let min_cc = if processed { "1" } else { "0" };
-    let mut out = format!(
-        "{iflag:x}:{oflag:x}:{cflag:x}:{lflag:x}:0:3:1c:7f:15:4:0:{min_cc}:ff:13:13:1a:ff:12:f:17:16:ff:"
-    );
-    for _ in 0..12 {
-        out.push_str("0:");
-    }
-    out.push_str("38400:38400");
     let _ = writeln!(io.stdout, "{out}");
 }
 
@@ -592,10 +956,7 @@ fn apply_setting(h: isize, setting: &str) -> bool {
             );
         }
         "cbreak" => {
-            return sys::set_console_mode(
-                h,
-                sys::ENABLE_PROCESSED_INPUT | sys::ENABLE_ECHO_INPUT,
-            );
+            return sys::set_console_mode(h, sys::ENABLE_PROCESSED_INPUT | sys::ENABLE_ECHO_INPUT);
         }
         _ => {}
     }
@@ -643,7 +1004,9 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut i = 0usize;
     let mut all = false;
     let mut save = false;
-    let mut device = String::new();
+    // `-F`'s presence, tracked apart from its value so `--file=` (an empty
+    // device name) is the ENOENT case instead of the stdin path.
+    let mut device_arg: Option<String> = None;
 
     while i < args.len() {
         let s = args[i].to_string_lossy();
@@ -652,7 +1015,12 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             continue;
         }
         if s == "--help" {
-            let _ = write!(io.stdout, "{}", i18n::text(ctx, "command.stty.usage", HELP));
+            let _ = write!(
+                io.stdout,
+                "{}{}",
+                i18n::text(ctx, "command.stty.usage", HELP),
+                gnuhelp::footer("stty", "stty invocation")
+            );
             return Ok(0);
         }
         if s == "--version" {
@@ -662,12 +1030,58 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             // orphaned literals - the predecessor's catalog never carried it.
             // A key here would let a translation restate the version number
             // and the license, so the generated English text stays literal.
+            // The author line is GNU's (probed 9.4: "Written by David
+            // MacKenzie."), not the suite brand.
             let _ = write!(
                 io.stdout,
                 "{}",
-                gnuhelp::coreutils_version("stty", "WinuxCmd")
+                gnuhelp::coreutils_version("stty", "David MacKenzie")
             );
             return Ok(0);
+        }
+        // Short-option clusters: GNU's getopt takes `-ag`, `-ga` and `-aF
+        // <dev>` / `-aFdev` as clusters of the three flags. The rest of the
+        // token is re-examined after each flag, and `-F` consumes the rest of
+        // its cluster (or the next argument) as the device. Any other
+        // character means the token is not an option at all: it falls through
+        // to the settings pass, which is how `-echo` and `-icanon` stay
+        // settings.
+        if s.len() > 1 && s.starts_with('-') && !s.starts_with("--") {
+            let chars: Vec<char> = s.chars().skip(1).collect();
+            let mut ci = 0usize;
+            let mut consumed_next = false;
+            let mut as_setting = false;
+            while ci < chars.len() {
+                match chars[ci] {
+                    'a' => all = true,
+                    'g' => save = true,
+                    'F' => {
+                        let rest: String = chars[ci + 1..].iter().collect();
+                        if !rest.is_empty() {
+                            device_arg = Some(rest);
+                        } else if i + 1 < args.len() {
+                            device_arg = Some(args[i + 1].to_string_lossy().into_owned());
+                            consumed_next = true;
+                        } else {
+                            // A bare `-F` is not an option GNU recognizes
+                            // without a value; it becomes a setting, which
+                            // the settings pass rejects.
+                            as_setting = true;
+                        }
+                        ci = chars.len();
+                    }
+                    _ => {
+                        as_setting = true;
+                        ci = chars.len();
+                    }
+                }
+                ci += 1;
+            }
+            if as_setting {
+                extra_settings.push(s.into_owned());
+            }
+            i += if consumed_next { 2 } else { 1 };
+            continue;
         }
         if s == "-a" || s == "--all" {
             all = true;
@@ -681,7 +1095,7 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
         if s == "-F" || s == "--file" {
             if i + 1 < args.len() {
-                device = args[i + 1].to_string_lossy().into_owned();
+                device_arg = Some(args[i + 1].to_string_lossy().into_owned());
                 i += 2;
                 continue;
             }
@@ -691,10 +1105,20 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
         if let Some(v) = s.strip_prefix("--file=").or_else(|| s.strip_prefix("-F")) {
             if s.starts_with("--file=") || s.len() > 2 {
-                device = v.to_string();
+                device_arg = Some(v.to_string());
                 i += 1;
                 continue;
             }
+        }
+        // `--` ends option parsing: the rest is settings (GNU's getopt returns
+        // here and its second pass judges every following token). So
+        // `stty -- --help` prints the changed listing, not stty's help.
+        if s == "--" {
+            let rest: Vec<OsString> = args[i + 1..].to_vec();
+            for arg in rest {
+                extra_settings.push(arg.to_string_lossy().into_owned());
+            }
+            break;
         }
         if s.starts_with("--") && s != "--" {
             pre_args.push(args[i].clone());
@@ -717,7 +1141,7 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             save = true;
         }
         if let Some(f) = parsed.value_of("file") {
-            device = f.to_string();
+            device_arg = Some(f.to_string());
         }
     }
 
@@ -783,9 +1207,13 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(1);
     }
 
-    let guard = if !device.is_empty() {
-        let resolved = fsutil::resolve(ctx, &device);
-        if !Path::new(&resolved).exists() {
+    // `-F`/`--file` presence is tracked separately from the value: GNU's
+    // `file_name` is non-NULL for `--file=` too, so the empty string is a
+    // device name (ENOENT, `stty: '': No such file or directory`) rather than
+    // "no device, use stdin". Probed against coreutils 9.4.
+    let guard = if let Some(device) = device_arg.as_deref() {
+        let resolved = fsutil::resolve(ctx, device);
+        if resolved.as_os_str().is_empty() || !Path::new(&resolved).exists() {
             let _ = writeln!(
                 io.stderr,
                 "{}",
@@ -793,7 +1221,7 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     ctx,
                     "command.stty.error.no_such_device",
                     "stty: {device}: No such file or directory",
-                    device = fsutil::quotef(&device)
+                    device = fsutil::quotef(device)
                 )
             );
             return Ok(1);
@@ -826,7 +1254,7 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 ctx,
                 "command.stty.error.ioctl",
                 "stty: '{target}': Inappropriate ioctl for device",
-                target = target_label(ctx, &device)
+                target = target_label(ctx, device_arg.as_deref().unwrap_or(""))
             )
         );
         return Ok(1);
@@ -839,6 +1267,37 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             let s = &settings[j];
             let name = normalized_setting_name(s);
             if is_value_setting(name) {
+                // Value settings used to be skipped outright, which made
+                // `stty rows 24 cols 80` a silent no-op. `rows`/`cols` now
+                // resize the console window (GNU's `TIOCSWINSZ`); the rest
+                // have no Windows counterpart but are still accepted with
+                // their argument consumed, exactly as before.
+                let value = settings.get(j + 1).cloned().unwrap_or_default();
+                if matches!(name, "rows" | "cols" | "columns") {
+                    let rows = if name == "rows" {
+                        integer_arg(&value).map(|v| v as i32)
+                    } else {
+                        None
+                    };
+                    let cols = if name == "rows" {
+                        None
+                    } else {
+                        integer_arg(&value).map(|v| v as i32)
+                    };
+                    if !resize(rows, cols) {
+                        let _ = writeln!(
+                            io.stderr,
+                            "{}",
+                            tr!(
+                                ctx,
+                                "command.stty.error.ioctl_unquoted",
+                                "stty: {target}: Inappropriate ioctl for device",
+                                target = target_label(ctx, device_arg.as_deref().unwrap_or(""))
+                            )
+                        );
+                        ok = false;
+                    }
+                }
                 j += 2;
                 continue;
             }
@@ -852,7 +1311,12 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     if size_req {
-        let Some((rows, cols)) = sys::console_window_size(guard.handle) else {
+        // `TIOCGWINSZ` reads the terminal, i.e. the *output* side; the input
+        // handle has no screen buffer. Passing the stdin handle here is why
+        // `stty size` used to fail on a real console with an ioctl error,
+        // while the `-a` path hid the same failure behind `unwrap_or((0,0))`.
+        let out = sys::open_stdout_console();
+        let Some((rows, cols)) = sys::console_window_size(out.handle) else {
             let _ = writeln!(
                 io.stderr,
                 "{}",
@@ -860,7 +1324,7 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     ctx,
                     "command.stty.error.ioctl_unquoted",
                     "stty: {target}: Inappropriate ioctl for device",
-                    target = target_label(ctx, &device)
+                    target = target_label(ctx, device_arg.as_deref().unwrap_or(""))
                 )
             );
             return Ok(1);
@@ -881,7 +1345,17 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(0);
     }
 
-    print_console_settings(guard.handle, io, ctx);
+    // Bare `stty` is not `stty -a`: GNU's `display_changed` prints the
+    // speed/line header plus only the settings that deviate from `stty sane`,
+    // while `-a`'s `display_all` prints every setting. The predecessor's
+    // single template made the two byte-identical.
+    if all {
+        print_console_settings(guard.handle, io, ctx);
+    } else {
+        if let Some(mode) = sys::get_console_mode(guard.handle) {
+            let _ = write!(io.stdout, "{}", console_changed_text(mode, ctx));
+        }
+    }
     Ok(0)
 }
 
@@ -913,17 +1387,28 @@ mod tests {
 
     #[test]
     fn recover_form_validation() {
+        // GNU's recover_mode takes 4 flag words + 32 cc values = 36 fields.
         assert!(!is_recover_form("0:0:0:0:0:0:0:0:0:0"));
-        let valid = "100:0:bf:8a3b:0:3:1c:7f:15:4:0:1:ff:13:13:1a:ff:12:f:17:16:ff:0:0:0:0:0:0:0:0:0:0:0:0:38400:38400";
+        // The probed GNU 9.4 `-g` shape (VSTART 0x11, disabled cc 0).
+        let valid = "500:5:bf:8a3b:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0";
         assert!(is_recover_form(valid));
+        // The predecessor's 38-field string with line + speeds is rejected
+        // by GNU ("invalid argument": 38400 overflows cc_t) and stays
+        // rejected here.
+        let old = "100:0:bf:8a3b:0:3:1c:7f:15:4:0:1:ff:13:13:1a:ff:12:f:17:16:ff:0:0:0:0:0:0:0:0:0:0:0:0:38400:38400";
+        assert!(!is_recover_form(old));
     }
 
-    /// The `-a` template is a fixed GNU listing: every console-mode
-    /// combination must render the predecessor's bytes, not just the common
-    /// one. `origin/main:src/commands/stty.cpp` prints these lines with the
-    /// same `if (mode & FLAG)` choices.
+    /// The `-a` listing follows GNU's `display_all`: speed header, control
+    /// characters, then the control/input/output/local flag groups. Every
+    /// console-mode combination is covered, because each group's tokens are
+    /// state-driven. The expected bytes are the pty probe of coreutils 9.4
+    /// (`speed 38400 baud; rows 0; columns 0; line = 0;` + the cc line +
+    /// `-parenb -parodd -cmspar cs8 -hupcl -cstopb cread -clocal -crtscts` +
+    /// the iflag/oflag/lflag groups), with `rows`/`columns` pinned here so the
+    /// assertion does not depend on the host console.
     #[test]
-    fn console_settings_bytes_match_predecessor() {
+    fn console_settings_bytes_match_gnu_display_all() {
         use winux_core::test_support::ScratchCtx;
         let sc = ScratchCtx::new("stty-a-template");
         let ctx = sc.ctx();
@@ -939,40 +1424,159 @@ mod tests {
                 .enumerate()
                 .filter(|(i, _)| bits & (1 << i) != 0)
                 .fold(0, |acc, (_, flag)| acc | flag);
-            let text = console_settings_text(mode, 24, 80, &ctx);
+            let text = console_settings_text(Termios::from_console(mode), 24, 80, &ctx);
             let processed = bits & 1 != 0;
             let line_input = bits & 2 != 0;
             let echo = bits & 4 != 0;
+            let canonical = processed && line_input;
+            let on = |state: bool, name: &str| {
+                if state {
+                    name.to_string()
+                } else {
+                    format!("-{name}")
+                }
+            };
             let expected = format!(
                 concat!(
+                    "speed 38400 baud; rows 24; columns 80; line = 0;\n",
                     "intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; ",
                     "eol = <undef>; eol2 = <undef>; swtch = <undef>; ",
                     "start = ^Q; stop = ^S; susp = ^Z; rprnt = ^R; ",
                     "werase = ^W; lnext = ^V; discard = ^O; \n",
                     "min = {}; time = 0; \n",
-                    "speed 38400 baud; rows 24; columns 80; line = 0;\n",
-                    " {} -brkint -parmrk -istrip -inlcr -igncr {} -ixon -ixoff ",
-                    "-iuclc -ixany -imaxbel -iutf8\n",
-                    " -opost -olcuc -ocrnl -onlcr -onocr -onlret -ofill -ofdel ",
+                    "-parenb -parodd -cmspar cs8 -hupcl -cstopb cread -clocal -crtscts\n",
+                    " {} -brkint -ignpar -parmrk -inpck -istrip -inlcr -igncr {} {} ",
+                    "-ixoff -iuclc -ixany imaxbel iutf8\n",
+                    " opost -olcuc -ocrnl onlcr -onocr -onlret -ofill -ofdel ",
                     "nl0 cr0 tab0 bs0 vt0 ff0\n",
-                    " {} -echoe {} -echonl -noflsh -tostop {} -echoprt {} ",
-                    "-flusho -extproc\n",
-                    "sane -icanon\n"
+                    " {} {} {} {} {} {} -echonl -noflsh -xcase -tostop {} -echoprt {} ",
+                    "-flusho -extproc\n"
                 ),
-                if processed { 1 } else { 0 },
-                if processed { "-ignbrk" } else { "ignbrk" },
-                if processed { "icrnl" } else { "-icrnl" },
-                if echo { "echo" } else { "-echo" },
-                if line_input { "echok" } else { "-echok" },
-                if echo { "echoctl" } else { "-echoctl" },
-                if echo { "echoke" } else { "-echoke" },
+                if canonical { 1 } else { 0 },
+                on(!processed, "ignbrk"),
+                on(processed, "icrnl"),
+                on(processed, "ixon"),
+                on(processed, "isig"),
+                on(line_input, "icanon"),
+                on(canonical, "iexten"),
+                on(echo, "echo"),
+                on(echo, "echoe"),
+                on(line_input, "echok"),
+                on(echo, "echoctl"),
+                on(echo, "echoke"),
             );
             assert_eq!(text, expected, "mode bits {bits:03b}");
             // The listing is fixed output, never localized to Chinese.
             assert!(!text.contains("回显"));
+            // The predecessor's bogus trailing line is gone.
+            assert!(!text.contains("sane -icanon"));
             combinations += 1;
         }
         assert_eq!(combinations, 8);
+    }
+
+    /// `-a` and `-g` are two views of one state: every flag the listing shows
+    /// as on must be set in the `-g` word, and every `-flag` cleared. This is
+    /// the review's "the listing contradicts the `-g` lflag" face.
+    #[test]
+    fn listing_agrees_with_recoverable_word() {
+        use winux_core::test_support::ScratchCtx;
+        let sc = ScratchCtx::new("stty-agree");
+        let ctx = sc.ctx();
+        for mode in [
+            0,
+            sys::ENABLE_ECHO_INPUT,
+            sys::ENABLE_LINE_INPUT,
+            sys::ENABLE_PROCESSED_INPUT,
+            sys::ENABLE_PROCESSED_INPUT | sys::ENABLE_LINE_INPUT | sys::ENABLE_ECHO_INPUT,
+        ] {
+            let t = Termios::from_console(mode);
+            let text = console_settings_text(t, 0, 0, &ctx);
+            let words: std::collections::HashMap<&str, u32> = [
+                ("isig", ISIG),
+                ("icanon", ICANON),
+                ("iexten", IEXTEN),
+                ("echo", ECHO),
+                ("echoe", ECHOE),
+                ("echok", ECHOK),
+                ("echoctl", ECHOCTL),
+                ("echoke", ECHOKE),
+                ("ixon", IXON),
+                ("icrnl", ICRNL),
+                ("opost", OPOST),
+                ("onlcr", ONLCR),
+            ]
+            .into_iter()
+            .collect();
+
+            for (name, bit) in &words {
+                let lflag_row = matches!(
+                    name,
+                    &"isig"
+                        | &"icanon"
+                        | &"iexten"
+                        | &"echo"
+                        | &"echoe"
+                        | &"echok"
+                        | &"echoctl"
+                        | &"echoke"
+                );
+                let iflag_row = matches!(name, &"ixon" | &"icrnl");
+                // Only check the rows this listing renders as a bare token
+                // (the cflag/cc rows are fixed text).
+                if !(lflag_row || iflag_row || *bit == OPOST || *bit == ONLCR) {
+                    continue;
+                }
+                let shown_on = text.contains(&format!(" {name} "));
+                let shown_off = text.contains(&format!(" -{name} "));
+                let bit_set = match *name {
+                    "ixon" | "icrnl" => t.iflag,
+                    "opost" | "onlcr" => t.oflag,
+                    _ => t.lflag,
+                } & bit
+                    != 0;
+                assert_eq!(
+                    shown_on, bit_set,
+                    "mode {mode:#x}: {name} shown_on={shown_on} but -g bit_set={bit_set}\n{text}"
+                );
+                assert!(
+                    shown_on ^ shown_off,
+                    "mode {mode:#x}: {name} shown as neither/both: on={shown_on} off={shown_off}"
+                );
+            }
+        }
+    }
+
+    /// Bare `stty` renders `display_changed`: the speed/line header plus only
+    /// the settings that deviate from `stty sane`. A cooked console is sane,
+    /// so only the header prints (probed: `stty sane; stty` on a pty).
+    #[test]
+    fn bare_stty_prints_changed_settings_only() {
+        use winux_core::test_support::ScratchCtx;
+        let sc = ScratchCtx::new("stty-changed");
+        let ctx = sc.ctx();
+        let cooked = sys::ENABLE_PROCESSED_INPUT | sys::ENABLE_LINE_INPUT | sys::ENABLE_ECHO_INPUT;
+        assert_eq!(
+            console_changed_text(cooked, &ctx),
+            "speed 38400 baud; line = 0;\n"
+        );
+        // --raw console: every group deviates, and `min`/`time` prints.
+        assert_eq!(
+            console_changed_text(0, &ctx),
+            concat!(
+                "speed 38400 baud; line = 0;\n",
+                "min = 0; time = 0;\n",
+                "-brkint -icrnl -ixon\n",
+                "-opost\n",
+                "-isig -icanon -echo\n"
+            )
+        );
+        // `-echo` alone: the local group carries one token.
+        let no_echo = cooked & !sys::ENABLE_ECHO_INPUT;
+        assert_eq!(
+            console_changed_text(no_echo, &ctx),
+            "speed 38400 baud; line = 0;\n-echo\n"
+        );
     }
 
     /// Every routed message must keep the predecessor's exact bytes when the
@@ -1006,33 +1610,40 @@ mod tests {
         let mut host = MapHost::default();
         host.messages.insert(
             "command.stty.mode.iflag".to_string(),
-            "[in] {ignbrk} {icrnl}".to_string(),
+            "[in] {ignbrk} {icrnl} {ixon} {imaxbel} {iutf8}".to_string(),
         );
         host.messages.insert(
             "command.stty.mode.lflag".to_string(),
-            "[local] {echo} {echok} {echoctl} {echoke}".to_string(),
+            "[local] {isig} {icanon} {iexten} {echo} {echoe} {echok} {echoctl} {echoke}"
+                .to_string(),
         );
         let env = MapEnv::new();
         let ctx = Ctx::with_host(sc.dir.clone(), &env, &host);
 
         // ECHO on, processed input off: the translated wrapper is selected,
-        // and the bindings still supply the four state tokens.
-        let text = console_settings_text(sys::ENABLE_ECHO_INPUT, 0, 0, &ctx);
-        assert!(text.contains("\n[in] ignbrk -icrnl\n"), "{text}");
+        // and the bindings still supply the state tokens.
+        let text = console_settings_text(Termios::from_console(sys::ENABLE_ECHO_INPUT), 0, 0, &ctx);
         assert!(
-            text.contains("\n[local] echo -echok echoctl echoke\n"),
+            text.contains("[in] ignbrk -icrnl -ixon imaxbel iutf8"),
             "{text}"
         );
-        // Processed input flips both iflag bindings; canonical mode flips echok.
+        assert!(
+            text.contains("[local] -isig -icanon -iexten echo echoe -echok echoctl echoke"),
+            "{text}"
+        );
+        // Processed input flips the iflag bindings and enables isig/ixon.
         let text = console_settings_text(
-            sys::ENABLE_PROCESSED_INPUT | sys::ENABLE_LINE_INPUT,
+            Termios::from_console(sys::ENABLE_PROCESSED_INPUT | sys::ENABLE_LINE_INPUT),
             0,
             0,
             &ctx,
         );
-        assert!(text.contains("\n[in] -ignbrk icrnl\n"), "{text}");
         assert!(
-            text.contains("\n[local] -echo echok -echoctl -echoke\n"),
+            text.contains("[in] -ignbrk icrnl ixon imaxbel iutf8"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[local] isig icanon iexten -echo -echoe echok -echoctl -echoke"),
             "{text}"
         );
         // A key the catalog does not carry still renders English.
