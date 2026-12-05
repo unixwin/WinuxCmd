@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-04T13:00:52.815780+00:00",
+  "recorded_at": "2026-12-05T23:36:31.852034+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here.",
   "locales": {
     "zh-CN": {
@@ -9,7 +9,18 @@
         "command.env.error.chdir_failed",
         "command.env.error.exec_failed",
         "command.env.error.shebang_hint",
+        "command.printf_cmd.error.expected_numeric",
+        "command.printf_cmd.error.invalid_conversion",
+        "command.printf_cmd.error.invalid_field_width",
+        "command.printf_cmd.error.invalid_precision",
+        "command.printf_cmd.error.invalid_universal",
+        "command.printf_cmd.error.missing_hex_in_escape",
+        "command.printf_cmd.error.not_fully_converted",
+        "command.printf_cmd.error.out_of_range",
+        "command.printf_cmd.error.write_error",
         "command.printf_cmd.option.v",
+        "command.printf_cmd.warn.chars_after_constant",
+        "command.printf_cmd.warn.excess_arguments",
         "legacy.222df790951f4e9c",
         "legacy.24d1d5a52ccd8e7a",
         "legacy.2da57d42de900279",
@@ -215,9 +226,6 @@
         "legacy.fcaaa04efd6c264e",
         "legacy.ff27302691463f1c",
         "legacy.ff8321636bcc3e32"
-      ],
-      "placeholder_mismatch": [
-        "command.printf_cmd.description"
       ]
     }
   }
