@@ -83,6 +83,7 @@ pub mod shuf;
 pub mod sleep;
 pub mod sort;
 pub mod stat;
+pub mod stty;
 pub mod sum;
 pub mod sync;
 pub mod tac;
@@ -175,6 +176,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("seq", seq::seq_cmd),
         ("tee", tee::tee_cmd),
         ("stat", stat::stat_cmd),
+        ("stty", stty::stty_cmd),
         ("touch", touch::touch_cmd),
         ("ln", ln::ln_cmd),
         ("join", join::join_cmd),
