@@ -395,12 +395,15 @@ Mandatory arguments to long options are mandatory for short options too.
   -i, --ignore-garbage  when decoding, ignore non-alphabet characters
   -w, --wrap=COLS       wrap encoded lines after COLS character (default 76).
                           Use 0 to disable line wrapping
-
       --z85             ascii85-like encoding (ZeroMQ spec:32/Z85);
                         when encoding, input length must be a multiple of 4;
                         when decoding, input length must be a multiple of 5
       --help        display this help and exit
       --version     output version information and exit
+
+When decoding, the input may contain newlines in addition to the bytes of
+the formal alphabet.  Use --ignore-garbage to attempt to recover
+from any other non-alphabet bytes in the encoded stream.
 
 "#;
 
@@ -686,7 +689,7 @@ pub fn basenc_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 write!(
                     io.stdout,
                     "{}",
-                    gnuhelp::coreutils_version("basenc", "Simon Josefsson")
+                    gnuhelp::coreutils_version("basenc", "Simon Josefsson and Assaf Gordon")
                 )?;
                 0
             }

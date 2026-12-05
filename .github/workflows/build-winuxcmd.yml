@@ -583,7 +583,12 @@ jobs:
             commands: "sort join tsort shuf factor numfmt"
           - runner: windows-2025
             shard: digest
-            commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum"
+            # basenc rides here: it is the encoder family shard (base32 and
+            # base64 already run in it) and the port reuses b64core.rs, so a
+            # decoder regression is scored in one place. Inserted between
+            # base64 and sum to keep the token order alphabetical; no existing
+            # token moved.
+            commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 basenc sum"
           - runner: windows-2025
             shard: process
             commands: "xargs timeout nice nohup sleep tee"
