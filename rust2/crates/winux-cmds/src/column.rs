@@ -7,9 +7,8 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read, Write};
 
-use winux_core::{CmdResult, Ctx, Io, StdioMeta};
+use winux_core::{i18n, tr, CmdResult, Ctx, Io, StdioMeta};
 
 use crate::argopt::{self, OptSpec};
 use crate::{fsutil, glob};
@@ -162,14 +161,60 @@ fn split_commas(s: &str) -> Vec<String> {
     s.split(',').map(str::to_string).collect()
 }
 
-fn prescan(args: &[OsString], io: &mut Io) -> Option<u32> {
+/// `column: invalid columns argument: 'x'` / the `--table-columns-limit`
+/// spelling of the same diagnostic, catalogue-backed so the zh-CN catalog
+/// reaches it through the `tr!` seam.
+fn invalid_columns_arg(ctx: &Ctx, io: &mut Io, value: &str, is_limit: bool) -> u32 {
+    let msg = if is_limit {
+        tr!(
+            ctx,
+            "command.column.error.invalid_columns_limit",
+            "column: invalid columns limit argument: '{value}'",
+            value = value
+        )
+    } else {
+        tr!(
+            ctx,
+            "command.column.error.invalid_columns",
+            "column: invalid columns argument: '{value}'",
+            value = value
+        )
+    };
+    let _ = writeln!(io.stderr, "{msg}");
+    1
+}
+
+fn columns_limit_zero(ctx: &Ctx, io: &mut Io) -> u32 {
+    let _ = writeln!(
+        io.stderr,
+        "{}",
+        tr!(
+            ctx,
+            "command.column.error.columns_limit_zero",
+            "column: columns limit must be greater than zero"
+        )
+    );
+    1
+}
+
+fn prescan(args: &[OsString], io: &mut Io, ctx: &Ctx) -> Option<u32> {
     let mut seen_c = false;
     let mut seen_n = false;
     let mut seen_j = false;
     let mut seen_x = false;
     let mut seen_t = false;
     let exclusive = |io: &mut Io, a: &str, b: &str| -> u32 {
-        let _ = writeln!(io.stderr, "column: mutually exclusive arguments: {a} {b}");
+        let _ = writeln!(
+            io.stderr,
+            "{}",
+            tr!(
+                ctx,
+                "command.column.error.mutually_exclusive",
+                "column: mutually exclusive arguments: {first} {second}",
+                first = a,
+                second = b
+            )
+        );
         1
     };
     const VALUE_SHORTS: &str = "CcEHilNnOopRrsTW";
@@ -180,11 +225,19 @@ fn prescan(args: &[OsString], io: &mut Io) -> Option<u32> {
             break;
         }
         if tok == "--version" {
-            let _ = writeln!(io.stdout, "column (WinuxCmd) 1.0");
+            let _ = writeln!(
+                io.stdout,
+                "{}",
+                tr!(ctx, "command.column.version", "column (WinuxCmd) 1.0")
+            );
             return Some(0);
         }
         if tok == "--help" {
-            let _ = write!(io.stdout, "{USAGE}");
+            let _ = write!(
+                io.stdout,
+                "{}",
+                i18n::text(ctx, "command.column.usage", USAGE)
+            );
             return Some(0);
         }
         if tok == "--table-column" {
@@ -241,19 +294,8 @@ fn prescan(args: &[OsString], io: &mut Io) -> Option<u32> {
                 continue;
             }
             match parse_u32(&val) {
-                None => {
-                    let msg = if is_limit {
-                        "invalid columns limit argument: '"
-                    } else {
-                        "invalid columns argument: '"
-                    };
-                    let _ = writeln!(io.stderr, "column: {msg}{val}'");
-                    return Some(1);
-                }
-                Some(0) if is_limit => {
-                    let _ = writeln!(io.stderr, "column: columns limit must be greater than zero");
-                    return Some(1);
-                }
+                None => return Some(invalid_columns_arg(ctx, io, &val, is_limit)),
+                Some(0) if is_limit => return Some(columns_limit_zero(ctx, io)),
                 _ => {}
             }
             i += 2;
@@ -270,19 +312,8 @@ fn prescan(args: &[OsString], io: &mut Io) -> Option<u32> {
                 continue;
             }
             match parse_u32(val) {
-                None => {
-                    let msg = if is_limit {
-                        "invalid columns limit argument: '"
-                    } else {
-                        "invalid columns argument: '"
-                    };
-                    let _ = writeln!(io.stderr, "column: {msg}{val}'");
-                    return Some(1);
-                }
-                Some(0) if is_limit => {
-                    let _ = writeln!(io.stderr, "column: columns limit must be greater than zero");
-                    return Some(1);
-                }
+                None => return Some(invalid_columns_arg(ctx, io, val, is_limit)),
+                Some(0) if is_limit => return Some(columns_limit_zero(ctx, io)),
                 _ => {}
             }
             i += 1;
@@ -316,11 +347,19 @@ fn prescan(args: &[OsString], io: &mut Io) -> Option<u32> {
             while j < chars.len() {
                 let c = chars[j];
                 if c == 'V' {
-                    let _ = writeln!(io.stdout, "column (WinuxCmd) 1.0");
+                    let _ = writeln!(
+                        io.stdout,
+                        "{}",
+                        tr!(ctx, "command.column.version", "column (WinuxCmd) 1.0")
+                    );
                     return Some(0);
                 }
                 if c == 'h' {
-                    let _ = write!(io.stdout, "{USAGE}");
+                    let _ = write!(
+                        io.stdout,
+                        "{}",
+                        i18n::text(ctx, "command.column.usage", USAGE)
+                    );
                     return Some(0);
                 }
                 match c {
@@ -373,20 +412,10 @@ fn prescan(args: &[OsString], io: &mut Io) -> Option<u32> {
                             if !(c == 'c' && val == "unlimited") {
                                 match parse_u32(&val) {
                                     None => {
-                                        let msg = if c == 'l' {
-                                            "invalid columns limit argument: '"
-                                        } else {
-                                            "invalid columns argument: '"
-                                        };
-                                        let _ = writeln!(io.stderr, "column: {msg}{val}'");
-                                        return Some(1);
+                                        return Some(invalid_columns_arg(ctx, io, &val, c == 'l'))
                                     }
                                     Some(0) if c == 'l' => {
-                                        let _ = writeln!(
-                                            io.stderr,
-                                            "column: columns limit must be greater than zero"
-                                        );
-                                        return Some(1);
+                                        return Some(columns_limit_zero(ctx, io))
                                     }
                                     _ => {}
                                 }
@@ -821,7 +850,7 @@ fn print_table(cfg: &Config, mut cols: Vec<ColDef>, rows: &[Vec<String>], io: &m
 }
 
 pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    if let Some(rc) = prescan(args, io) {
+    if let Some(rc) = prescan(args, io, ctx) {
         return Ok(rc);
     }
 
@@ -943,18 +972,36 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if !cfg.tree.is_empty() && (cfg.tree_id.is_empty() || cfg.tree_parent.is_empty()) {
         let _ = writeln!(
             io.stderr,
-            "column: options --tree-id and --tree-parent are required for tree formatting"
+            "{}",
+            tr!(
+                ctx,
+                "command.column.error.tree_needs_id_parent",
+                "column: options --tree-id and --tree-parent are required for tree formatting"
+            )
         );
         return Ok(1);
     }
     if cfg.mode != Mode::Table && cfg.any_table_option {
-        let _ = writeln!(io.stderr, "column: option --table required for all --table-*");
+        let _ = writeln!(
+            io.stderr,
+            "{}",
+            tr!(
+                ctx,
+                "command.column.error.table_option_needs_table",
+                "column: option --table required for all --table-*"
+            )
+        );
         return Ok(1);
     }
     if cfg.coldefs.is_empty() && cfg.json {
         let _ = writeln!(
             io.stderr,
-            "column: option --table-columns or --table-column required for --json"
+            "{}",
+            tr!(
+                ctx,
+                "command.column.error.json_needs_columns",
+                "column: option --table-columns or --table-column required for --json"
+            )
         );
         return Ok(1);
     }
@@ -973,7 +1020,15 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             let resolved = fsutil::resolve(ctx, file);
             if fs::metadata(&resolved).is_ok_and(|m| m.is_dir()) {
-                let _ = writeln!(io.stderr, "column: read failed: Is a directory");
+                let _ = writeln!(
+                    io.stderr,
+                    "{}",
+                    tr!(
+                        ctx,
+                        "command.column.error.read_failed_is_directory",
+                        "column: read failed: Is a directory"
+                    )
+                );
                 return Ok(1);
             }
             match fs::read(&resolved) {
@@ -982,7 +1037,16 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     lines.extend(split_lines(&content));
                 }
                 Err(_) => {
-                    let _ = writeln!(io.stderr, "column: {file}: No such file or directory");
+                    let _ = writeln!(
+                        io.stderr,
+                        "{}",
+                        tr!(
+                            ctx,
+                            "command.column.error.cannot_open",
+                            "column: {file}: No such file or directory",
+                            file = file
+                        )
+                    );
                     eval += 1;
                 }
             }
@@ -1005,9 +1069,14 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 if cfg.json && !hide_unnamed {
                     let _ = writeln!(
                         io.stderr,
-                        "column: line {}: for JSON the name of the column {} is required",
-                        rows.len() + 1,
-                        cols.len() + 1
+                        "{}",
+                        tr!(
+                            ctx,
+                            "command.column.error.json_column_name_required",
+                            "column: line {line}: for JSON the name of the column {column} is required",
+                            line = rows.len() + 1,
+                            column = cols.len() + 1
+                        )
                     );
                     return Ok(1);
                 }
