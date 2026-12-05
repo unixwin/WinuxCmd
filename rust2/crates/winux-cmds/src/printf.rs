@@ -6,14 +6,17 @@
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
 
-use winux_core::{CmdResult, Ctx, Io};
+use winux_core::{tr, CmdResult, Ctx, Io};
 
 use crate::{fsutil, gnuhelp, ls};
 
+// `--help` body verbatim from `printf --help` under WSL coreutils 9.4
+// (Ubuntu 24.04), minus the shared gnuhelp::footer tail. `%%` is escaped for
+// the Rust format! expansion the product path applies.
 const HELP: &str = "\
 Usage: printf FORMAT [ARGUMENT]...
   or:  printf OPTION
-Format and print ARGUMENT(s) according to FORMAT, or execute according to OPTION:
+Print ARGUMENT(s) according to FORMAT, or execute according to OPTION:
 
       --help        display this help and exit
       --version     output version information and exit
@@ -40,13 +43,52 @@ FORMAT controls the output as in C printf.  Interpreted sequences are:
           except that octal escapes are of the form \\0 or \\0NNN
   %q      ARGUMENT is printed in a format that can be reused as shell input,
           escaping non-printable characters with the proposed POSIX $'' syntax.
+
+and all C format specifications ending with one of diouxXfeEgGcs, with
+ARGUMENTs converted to proper type first.  Variable widths are handled.
+
+NOTE: your shell may have its own version of printf, which usually supersedes
+the version described here.  Please refer to your shell's documentation
+for details about the options it supports.
+
 ";
+
+/// The two escapes GNU treats as fatal (`error (EXIT_FAILURE, ...)`), i.e.
+/// not "print something and continue": a `\x` with no hex digit and a
+/// surrogate `\u`/`\U` code point. Both still flush the bytes produced
+/// before the escape, exactly like coreutils' unbuffered writes did.
+enum EscapeFatal {
+    MissingHex,
+    InvalidUniversal { esc: char, value: u32 },
+}
+
+impl EscapeFatal {
+    fn render(&self, ctx: &Ctx) -> String {
+        match *self {
+            Self::MissingHex => tr!(
+                ctx,
+                "command.printf_cmd.error.missing_hex_in_escape",
+                "missing hexadecimal number in escape"
+            ),
+            Self::InvalidUniversal { esc, value } => {
+                let digits = if esc == 'u' { 4 } else { 8 };
+                let name = format!("\\{esc}{value:0digits$x}");
+                tr!(
+                    ctx,
+                    "command.printf_cmd.error.invalid_universal",
+                    "invalid universal character name {name}",
+                    name = name
+                )
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 struct EscapeResult {
     text: Vec<u8>,
     stop_output: bool,
-    bad_unicode: bool,
+    fatal: Option<EscapeFatal>,
 }
 
 #[derive(Default)]
@@ -69,6 +111,10 @@ struct RenderResult {
     stop_output: bool,
     consumed_argument: bool,
     had_argument_directive: bool,
+    /// A `\c` escape ran. GNU's `print_esc_char` calls `exit(EXIT_SUCCESS)`
+    /// on the spot, so the process status is 0 even when an earlier numeric
+    /// conversion already failed (`%d\c abc` -> "0" on stdout, status 0).
+    stopped_by_escape_c: bool,
 }
 
 fn hex_value(b: u8) -> Option<u32> {
@@ -84,6 +130,16 @@ fn append_utf8(out: &mut Vec<u8>, cp: u32) {
     if let Some(ch) = char::from_u32(cp) {
         let mut buf = [0u8; 4];
         out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+    }
+}
+
+/// `print_unicode_char`'s fallback spelling for a code point gnulib's
+/// `u8_uctomb` rejects (above U+10FFFF): the literal escape, uppercase.
+fn push_unicode_fallback(out: &mut Vec<u8>, cp: u32) {
+    if cp < 0x1_0000 {
+        out.extend_from_slice(format!("\\u{cp:04X}").as_bytes());
+    } else {
+        out.extend_from_slice(format!("\\U{cp:08X}").as_bytes());
     }
 }
 
@@ -238,6 +294,11 @@ fn hex_mantissa(body: &str) -> (BigUint, i64) {
     (mant, exp10.saturating_sub(4 * frac_nibbles))
 }
 
+/// One `\` escape, byte-for-byte `print_esc` (coreutils printf.c): the
+/// recognised shapes are `\x` + 1-2 hex digits (zero digits is fatal),
+/// octals (3 digits, or `\0`+3 in `%b` mode), the `"\\abcefnrtv` set,
+/// `\u`+4 / `\U`+8 hex digits (fewer is fatal, a surrogate is fatal), and
+/// everything else echoes the backslash *and* the character verbatim.
 fn interpret_escape_at(input: &[u8], i: &mut usize, percent_b_mode: bool) -> EscapeResult {
     let mut res = EscapeResult::default();
     if input[*i] != b'\\' {
@@ -250,6 +311,42 @@ fn interpret_escape_at(input: &[u8], i: &mut usize, percent_b_mode: bool) -> Esc
     }
     *i += 1;
     let esc = input[*i];
+    if esc == b'x' {
+        let mut val = 0u32;
+        let mut digits = 0;
+        while *i + 1 < input.len() && digits < 2 {
+            if let Some(h) = hex_value(input[*i + 1]) {
+                *i += 1;
+                val = val * 16 + h;
+                digits += 1;
+            } else {
+                break;
+            }
+        }
+        if digits == 0 {
+            res.fatal = Some(EscapeFatal::MissingHex);
+        } else {
+            res.text.push((val & 0xFF) as u8);
+        }
+        return res;
+    }
+    if (b'0'..=b'7').contains(&esc) {
+        // `\ooo` normally; in `%b` mode the documented form is `\0ooo`, but
+        // `\ooo` (esc != '0') is kept as the bash-compatible extension.
+        let mut val = 0u32;
+        let mut digits = 0;
+        if !(percent_b_mode && esc == b'0') {
+            val = u32::from(esc - b'0');
+            digits = 1;
+        }
+        while *i + 1 < input.len() && digits < 3 && (b'0'..=b'7').contains(&input[*i + 1]) {
+            *i += 1;
+            val = val * 8 + u32::from(input[*i] - b'0');
+            digits += 1;
+        }
+        res.text.push((val & 0xFF) as u8);
+        return res;
+    }
     match esc {
         b'a' => res.text.push(0x07),
         b'b' => res.text.push(0x08),
@@ -257,75 +354,50 @@ fn interpret_escape_at(input: &[u8], i: &mut usize, percent_b_mode: bool) -> Esc
             res.stop_output = true;
             return res;
         }
-        b'e' | b'E' => res.text.push(0x1B),
+        b'e' => res.text.push(0x1B),
         b'f' => res.text.push(0x0C),
         b'n' => res.text.push(b'\n'),
         b'r' => res.text.push(b'\r'),
         b't' => res.text.push(b'\t'),
         b'v' => res.text.push(0x0B),
         b'\\' => res.text.push(b'\\'),
-        b'\'' => res.text.push(b'\''),
         b'"' => res.text.push(b'"'),
-        b'?' => res.text.push(b'?'),
-        b'x' => {
-            let mut val = 0u32;
-            let mut digits = 0;
-            while *i + 1 < input.len() && digits < 2 {
-                if let Some(h) = hex_value(input[*i + 1]) {
-                    *i += 1;
-                    val = val * 16 + h;
-                    digits += 1;
-                } else {
-                    break;
-                }
-            }
-            if digits == 0 {
-                res.text.push(b'x');
-            } else {
-                res.text.push((val & 0xFF) as u8);
-            }
-        }
         b'u' | b'U' => {
             let wanted = if esc == b'u' { 4 } else { 8 };
             let mut val = 0u32;
             let mut digits = 0;
-            while *i + 1 < input.len() && digits < wanted {
-                if let Some(h) = hex_value(input[*i + 1]) {
-                    *i += 1;
-                    val = val * 16 + h;
-                    digits += 1;
-                } else {
-                    break;
+            while digits < wanted {
+                match input.get(*i + 1).and_then(|b| hex_value(*b)) {
+                    Some(h) => {
+                        *i += 1;
+                        val = val.wrapping_mul(16).wrapping_add(h);
+                        digits += 1;
+                    }
+                    None => {
+                        res.fatal = Some(EscapeFatal::MissingHex);
+                        return res;
+                    }
                 }
             }
-            if digits < wanted {
-                res.bad_unicode = true;
+            if (0xD800..=0xDFFF).contains(&val) {
+                res.fatal = Some(EscapeFatal::InvalidUniversal {
+                    esc: esc as char,
+                    value: val,
+                });
                 return res;
             }
-            if !(0xD800..=0xDFFF).contains(&val) && val <= 0x10_FFFF {
-                append_utf8(&mut res.text, val);
+            if val > 0x10_FFFF {
+                // gnulib `print_unicode_char` falls back to the literal
+                // escape spelling (uppercase digits) instead of a code point.
+                push_unicode_fallback(&mut res.text, val);
             } else {
-                res.text.push(b'\\');
-                res.text.push(esc);
+                append_utf8(&mut res.text, val);
             }
         }
-        _ => {
-            if (b'0'..=b'7').contains(&esc) && (!percent_b_mode || esc == b'0') {
-                let mut val = if percent_b_mode {
-                    0
-                } else {
-                    u32::from(esc - b'0')
-                };
-                let mut digits = if percent_b_mode { 0 } else { 1 };
-                while *i + 1 < input.len() && digits < 3 && (b'0'..=b'7').contains(&input[*i + 1]) {
-                    *i += 1;
-                    val = val * 8 + u32::from(input[*i] - b'0');
-                    digits += 1;
-                }
-                res.text.push((val & 0xFF) as u8);
-            } else {
-                res.text.push(esc);
-            }
+        other => {
+            // GNU's fallback branch: keep the backslash, then the character.
+            res.text.push(b'\\');
+            res.text.push(other);
         }
     }
     res
@@ -342,8 +414,8 @@ fn interpret_escapes(input: &[u8], percent_b_mode: bool) -> EscapeResult {
         }
         let esc = interpret_escape_at(input, &mut i, percent_b_mode);
         res.text.extend_from_slice(&esc.text);
-        if esc.bad_unicode {
-            res.bad_unicode = true;
+        if let Some(fatal) = esc.fatal {
+            res.fatal = Some(fatal);
             return res;
         }
         if esc.stop_output {
@@ -358,10 +430,7 @@ fn interpret_escapes(input: &[u8], percent_b_mode: bool) -> EscapeResult {
 fn is_known_conversion(c: char) -> bool {
     matches!(
         c,
-        '%' | 's'
-            | 'b'
-            | 'q'
-            | 'c'
+        's' | 'c'
             | 'd'
             | 'i'
             | 'u'
@@ -379,19 +448,68 @@ fn is_known_conversion(c: char) -> bool {
     )
 }
 
+/// coreutils' `ok[]` legality table (printf.c print_formatted): the flag and
+/// precision chars that turn an otherwise legal conversion into
+/// `invalid conversion specification`. `b`, `q` and `%` never reach it -
+/// they are only legal as the bare two-character directive.
+fn conversion_is_legal(conversion: char, flags: &str, has_precision: bool) -> bool {
+    if !is_known_conversion(conversion) {
+        return false;
+    }
+    let group = |set: &str| set.contains(conversion);
+    if flags.contains('\'') || flags.contains('I') {
+        // Quote/`I` flags: only d i u f F g G survive.
+        if group("aAceEosxX") {
+            return false;
+        }
+    }
+    if flags.contains('#') && group("cdisu") {
+        return false;
+    }
+    if flags.contains('0') && group("cs") {
+        return false;
+    }
+    if has_precision && conversion == 'c' {
+        return false;
+    }
+    true
+}
+
+/// Parse one `%` directive starting at `*pos` (the `%`). On return `*pos`
+/// is the index of the last byte the directive occupies, so the diagnostic
+/// can quote `format[start..=end]` exactly like GNU's `speclen`.
 fn parse_format_spec(format: &[u8], pos: &mut usize) -> FormatSpec {
     let mut spec = FormatSpec::default();
-    let mut i = *pos + 1;
+    let start = *pos;
+    let mut i = start + 1;
+
+    // `%%`, `%b` and `%q` are handled before any flag/width parsing.
+    if i < format.len() {
+        match format[i] {
+            b'%' => {
+                spec.conversion = '%';
+                spec.valid = true;
+                *pos = i;
+                return spec;
+            }
+            b'b' | b'q' => {
+                spec.conversion = format[i] as char;
+                spec.valid = true;
+                spec.consumes_argument = true;
+                *pos = i;
+                return spec;
+            }
+            _ => {}
+        }
+    }
 
     while i < format.len() {
         let c = format[i];
-        if matches!(c, b'-' | b'+' | b' ' | b'#' | b'0') {
+        if matches!(c, b'-' | b'+' | b' ' | b'#' | b'0' | b'\'' | b'I') {
             spec.flags.push(c as char);
             if c == b'-' {
                 spec.left_adjust = true;
             }
-            i += 1;
-        } else if c == b'\'' {
             i += 1;
         } else {
             break;
@@ -427,17 +545,20 @@ fn parse_format_spec(format: &[u8], pos: &mut usize) -> FormatSpec {
     }
 
     if i >= format.len() {
-        *pos = format.len().saturating_sub(1);
+        // GNU reads the terminating NUL as the conversion, which is never
+        // legal; the quoted directive then stops at the last real byte.
+        *pos = if format.len() > start {
+            format.len() - 1
+        } else {
+            start
+        };
         return spec;
     }
 
-    spec.conversion = format[i] as char;
-    spec.valid = true;
-    *pos = i;
+    let conversion = format[i] as char;
     spec.consumes_argument = matches!(
-        spec.conversion,
-        'b' | 'c'
-            | 'd'
+        conversion,
+        'c' | 'd'
             | 'i'
             | 'u'
             | 'o'
@@ -452,16 +573,26 @@ fn parse_format_spec(format: &[u8], pos: &mut usize) -> FormatSpec {
             | 'a'
             | 'A'
             | 's'
-            | 'q'
     );
+    spec.valid = conversion_is_legal(conversion, &spec.flags, spec.has_precision);
+    spec.conversion = conversion;
+    *pos = i;
     spec
 }
+
+/// A width/precision resolved from the format text. GNU feeds these to
+/// `printf(3)` as an `int`, so the value is bounded; cap it so a hostile
+/// `%2000000000d` cannot ask for a multi-GB `" ".repeat` allocation.
+const MAX_FIELD: usize = 1_000_000;
 
 fn parse_count(text: &str, fallback: usize) -> usize {
     if text.is_empty() {
         return fallback;
     }
-    text.parse::<usize>().unwrap_or(fallback)
+    match text.parse::<usize>() {
+        Ok(v) => v.min(MAX_FIELD),
+        Err(_) => fallback.min(MAX_FIELD),
+    }
 }
 
 fn format_string_bytes(mut value: Vec<u8>, spec: &FormatSpec) -> Vec<u8> {
@@ -491,8 +622,41 @@ fn posixly_correct_enabled(ctx: &Ctx) -> bool {
     ctx.env.get("POSIXLY_CORRECT").is_some()
 }
 
-fn warn_numeric(arg: &str, msg: &str, had_error: &mut bool, io: &mut Io) {
-    let _ = writeln!(io.stderr, "printf: '{arg}': {msg}");
+/// The three `verify_numeric` outcomes, each its own catalog key so a
+/// translation can carry the argument's position.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NumericIssue {
+    Expected,
+    NotFullyConverted,
+    OutOfRange,
+}
+
+fn numeric_issue_message(ctx: &Ctx, issue: NumericIssue, arg: &str) -> String {
+    match issue {
+        NumericIssue::Expected => tr!(
+            ctx,
+            "command.printf_cmd.error.expected_numeric",
+            "{arg}: expected a numeric value",
+            arg = arg
+        ),
+        NumericIssue::NotFullyConverted => tr!(
+            ctx,
+            "command.printf_cmd.error.not_fully_converted",
+            "{arg}: value not completely converted",
+            arg = arg
+        ),
+        NumericIssue::OutOfRange => tr!(
+            ctx,
+            "command.printf_cmd.error.out_of_range",
+            "{arg}: Numerical result out of range",
+            arg = arg
+        ),
+    }
+}
+
+fn warn_numeric(arg: &str, issue: NumericIssue, had_error: &mut bool, ctx: &Ctx, io: &mut Io) {
+    let msg = numeric_issue_message(ctx, issue, arg);
+    let _ = writeln!(io.stderr, "printf: {msg}");
     *had_error = true;
 }
 
@@ -502,16 +666,18 @@ fn consume_char_constant(arg: &str, had_error: &mut bool, ctx: &Ctx, io: &mut Io
         return None;
     }
     if bytes.len() < 2 {
-        warn_numeric(arg, "expected a numeric value", had_error, io);
+        warn_numeric(arg, NumericIssue::Expected, had_error, ctx, io);
         return Some(0);
     }
     let val = i64::from(bytes[1]);
     if bytes.len() > 2 && !posixly_correct_enabled(ctx) {
-        let _ = writeln!(
-            io.stderr,
-            "printf: warning: {}: character(s) following character constant have been ignored",
-            &arg[2..]
+        let msg = tr!(
+            ctx,
+            "command.printf_cmd.warn.chars_after_constant",
+            "warning: {rest}: character(s) following character constant have been ignored",
+            rest = &arg[2..]
         );
+        let _ = writeln!(io.stderr, "printf: {msg}");
     }
     Some(val)
 }
@@ -535,7 +701,7 @@ fn parse_signed_arg(
 
     let trimmed = arg.trim_start();
     if trimmed.is_empty() {
-        warn_numeric(arg, "expected a numeric value", had_error, io);
+        warn_numeric(arg, NumericIssue::Expected, had_error, ctx, io);
         return 0;
     }
     let (neg, rest) = if let Some(r) = trimmed.strip_prefix('-') {
@@ -568,7 +734,7 @@ fn parse_signed_arg(
                 return 0;
             }
         }
-        warn_numeric(arg, "expected a numeric value", had_error, io);
+        warn_numeric(arg, NumericIssue::Expected, had_error, ctx, io);
         return 0;
     }
     let num_part = &digits_str[..end_idx];
@@ -579,7 +745,7 @@ fn parse_signed_arg(
         Ok(m) => {
             if neg {
                 if m > (i64::MAX as u64) + 1 {
-                    warn_numeric(arg, "Numerical result out of range", had_error, io);
+                    warn_numeric(arg, NumericIssue::OutOfRange, had_error, ctx, io);
                     return i64::MIN;
                 }
                 if m == (i64::MAX as u64) + 1 {
@@ -588,19 +754,19 @@ fn parse_signed_arg(
                     -(m as i64)
                 }
             } else if m > i64::MAX as u64 {
-                warn_numeric(arg, "Numerical result out of range", had_error, io);
+                warn_numeric(arg, NumericIssue::OutOfRange, had_error, ctx, io);
                 return i64::MAX;
             } else {
                 m as i64
             }
         }
         Err(_) => {
-            warn_numeric(arg, "Numerical result out of range", had_error, io);
+            warn_numeric(arg, NumericIssue::OutOfRange, had_error, ctx, io);
             return if neg { i64::MIN } else { i64::MAX };
         }
     };
     if !trailing.is_empty() {
-        warn_numeric(arg, "value not completely converted", had_error, io);
+        warn_numeric(arg, NumericIssue::NotFullyConverted, had_error, ctx, io);
     }
     val
 }
@@ -624,7 +790,7 @@ fn parse_unsigned_arg(
 
     let trimmed = arg.trim_start();
     if trimmed.is_empty() {
-        warn_numeric(arg, "expected a numeric value", had_error, io);
+        warn_numeric(arg, NumericIssue::Expected, had_error, ctx, io);
         return 0;
     }
     let (neg, rest) = if let Some(r) = trimmed.strip_prefix('-') {
@@ -655,7 +821,7 @@ fn parse_unsigned_arg(
         if radix == 8 && digits_str.is_empty() {
             return 0;
         }
-        warn_numeric(arg, "expected a numeric value", had_error, io);
+        warn_numeric(arg, NumericIssue::Expected, had_error, ctx, io);
         return 0;
     }
     let num_part = &digits_str[..end_idx];
@@ -670,12 +836,12 @@ fn parse_unsigned_arg(
             }
         }
         Err(_) => {
-            warn_numeric(arg, "Numerical result out of range", had_error, io);
+            warn_numeric(arg, NumericIssue::OutOfRange, had_error, ctx, io);
             return u64::MAX;
         }
     };
     if !trailing.is_empty() {
-        warn_numeric(arg, "value not completely converted", had_error, io);
+        warn_numeric(arg, NumericIssue::NotFullyConverted, had_error, ctx, io);
     }
     val
 }
@@ -1684,14 +1850,14 @@ fn parse_ext80_arg(
     }
 
     let Some(parsed) = Ext80::parse(arg) else {
-        warn_numeric(arg, "expected a numeric value", had_error, io);
+        warn_numeric(arg, NumericIssue::Expected, had_error, ctx, io);
         return Ext80::from_i64(0);
     };
     if parsed.range_error {
-        warn_numeric(arg, "Numerical result out of range", had_error, io);
+        warn_numeric(arg, NumericIssue::OutOfRange, had_error, ctx, io);
     }
     if parsed.used < arg.len() {
-        warn_numeric(arg, "value not completely converted", had_error, io);
+        warn_numeric(arg, NumericIssue::NotFullyConverted, had_error, ctx, io);
     }
     parsed.val
 }
@@ -1855,6 +2021,7 @@ fn render_directive(
     arg_index: &mut usize,
     had_error: &mut bool,
     stop_output: &mut bool,
+    escape_c: &mut bool,
     ctx: &Ctx,
     io: &mut Io,
 ) -> Vec<u8> {
@@ -1879,12 +2046,14 @@ fn render_directive(
                 b""
             };
             let esc = interpret_escapes(raw, true);
-            if esc.bad_unicode {
+            if let Some(fatal) = esc.fatal {
                 *had_error = true;
                 *stop_output = true;
-                let _ = writeln!(io.stderr, "printf: missing hexadecimal number in escape");
+                let msg = fatal.render(ctx);
+                let _ = writeln!(io.stderr, "printf: {msg}");
             } else {
                 *stop_output = esc.stop_output;
+                *escape_c |= esc.stop_output;
             }
             format_string_bytes(esc.text, spec)
         }
@@ -1895,7 +2064,7 @@ fn render_directive(
             let val = &args[*arg_index];
             *arg_index += 1;
             let quoted = ls::shell_escape_quote_display_name(val, false);
-            format_string_bytes(quoted.into_bytes(), spec)
+            quoted.into_bytes()
         }
         'c' => {
             let ch = if *arg_index < args.len() {
@@ -1905,7 +2074,20 @@ fn render_directive(
             } else {
                 0
             };
-            format_string_bytes(vec![ch], spec)
+            // `%c` takes only a field width: precision (and every other
+            // flag) already failed the legality table, so no truncation.
+            let width = parse_count(&spec.width, 0);
+            if width <= 1 {
+                vec![ch]
+            } else if spec.left_adjust {
+                let mut v = vec![ch];
+                v.resize(width, b' ');
+                v
+            } else {
+                let mut v = vec![b' '; width - 1];
+                v.push(ch);
+                v
+            }
         }
         'd' | 'i' => {
             let v = parse_signed_arg(args, arg_index, had_error, ctx, io);
@@ -1941,14 +2123,16 @@ fn render_once(
         if format[i] == b'\\' {
             let esc = interpret_escape_at(format, &mut i, false);
             res.text.extend_from_slice(&esc.text);
-            if esc.bad_unicode {
+            if let Some(fatal) = esc.fatal {
                 *had_error = true;
                 res.stop_output = true;
-                let _ = writeln!(io.stderr, "printf: missing hexadecimal number in escape");
+                let msg = fatal.render(ctx);
+                let _ = writeln!(io.stderr, "printf: {msg}");
                 return res;
             }
             if esc.stop_output {
                 res.stop_output = true;
+                res.stopped_by_escape_c = true;
                 return res;
             }
             i += 1;
@@ -1962,22 +2146,36 @@ fn render_once(
 
         let spec_start = i;
         let mut spec = parse_format_spec(format, &mut i);
-        if !spec.valid || !is_known_conversion(spec.conversion) {
-            let directive =
-                String::from_utf8_lossy(&format[spec_start..=(i.min(format.len() - 1))]);
-            let d = if directive.is_empty() {
-                "%"
-            } else {
-                directive.as_ref()
-            };
+        if !spec.valid {
+            let directive = String::from_utf8_lossy(&format[spec_start..=i]);
             *had_error = true;
             res.stop_output = true;
-            let _ = writeln!(io.stderr, "printf: {d}: invalid conversion specification");
+            let msg = tr!(
+                ctx,
+                "command.printf_cmd.error.invalid_conversion",
+                "{directive}: invalid conversion specification",
+                directive = directive.as_ref()
+            );
+            let _ = writeln!(io.stderr, "printf: {msg}");
             return res;
         }
 
         if spec.dynamic_width {
             let w = parse_signed_arg(args, arg_index, had_error, ctx, io);
+            if !(i64::from(i32::MIN)..=i64::from(i32::MAX)).contains(&w) {
+                // GNU validates the `*` value as an int and exits fatally.
+                let raw = args.get(arg_index.wrapping_sub(1)).map(String::as_str);
+                let msg = tr!(
+                    ctx,
+                    "command.printf_cmd.error.invalid_field_width",
+                    "invalid field width: '{value}'",
+                    value = raw.unwrap_or("")
+                );
+                *had_error = true;
+                res.stop_output = true;
+                let _ = writeln!(io.stderr, "printf: {msg}");
+                return res;
+            }
             if w < 0 {
                 spec.left_adjust = true;
                 spec.width = w.unsigned_abs().to_string();
@@ -1987,6 +2185,19 @@ fn render_once(
         }
         if spec.dynamic_precision {
             let p = parse_signed_arg(args, arg_index, had_error, ctx, io);
+            if p > i64::from(i32::MAX) {
+                let raw = args.get(arg_index.wrapping_sub(1)).map(String::as_str);
+                let msg = tr!(
+                    ctx,
+                    "command.printf_cmd.error.invalid_precision",
+                    "invalid precision: '{value}'",
+                    value = raw.unwrap_or("")
+                );
+                *had_error = true;
+                res.stop_output = true;
+                let _ = writeln!(io.stderr, "printf: {msg}");
+                return res;
+            }
             if p >= 0 {
                 spec.has_precision = true;
                 spec.precision = p.to_string();
@@ -2004,11 +2215,25 @@ fn render_once(
         }
 
         let mut dir_stopped = false;
-        let rendered =
-            render_directive(&spec, args, arg_index, had_error, &mut dir_stopped, ctx, io);
+        let mut escape_c = false;
+        let rendered = render_directive(
+            &spec,
+            args,
+            arg_index,
+            had_error,
+            &mut dir_stopped,
+            &mut escape_c,
+            ctx,
+            io,
+        );
         res.text.extend_from_slice(&rendered);
         if dir_stopped {
             res.stop_output = true;
+            return res;
+        }
+        if escape_c {
+            res.stop_output = true;
+            res.stopped_by_escape_c = true;
             return res;
         }
         i += 1;
@@ -2023,14 +2248,18 @@ pub fn printf_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         .collect();
     if pos.len() == 1 {
         if pos[0] == "--help" {
-            let _ = write!(io.stdout, "{HELP}");
+            let _ = write!(
+                io.stdout,
+                "{HELP}{}",
+                gnuhelp::footer("printf", "printf invocation")
+            );
             return Ok(0);
         }
         if pos[0] == "--version" {
             let _ = write!(
                 io.stdout,
                 "{}",
-                gnuhelp::coreutils_version("printf", "WinuxCmd")
+                gnuhelp::coreutils_version("printf", "David MacKenzie")
             );
             return Ok(0);
         }
@@ -2047,10 +2276,8 @@ pub fn printf_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     if pos.is_empty() {
-        let _ = writeln!(
-            io.stderr,
-            "printf: missing operand\nTry 'printf --help' for more information."
-        );
+        let msg = tr!(ctx, "common.error.missing_operand", "missing operand");
+        let _ = winux_core::usage_error(ctx, io, "printf", &msg);
         return Ok(1);
     }
 
@@ -2058,12 +2285,14 @@ pub fn printf_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut arg_index = 1usize;
     let mut had_error = false;
     let mut format_stopped = false;
+    let mut stopped_by_escape_c = false;
     let mut result = Vec::new();
 
     loop {
         let rendered = render_once(&format, &pos, &mut arg_index, &mut had_error, ctx, io);
         result.extend_from_slice(&rendered.text);
         format_stopped = rendered.stop_output;
+        stopped_by_escape_c |= rendered.stopped_by_escape_c;
         if rendered.stop_output || !rendered.had_argument_directive || !rendered.consumed_argument {
             break;
         }
@@ -2076,18 +2305,30 @@ pub fn printf_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if e.kind() == ErrorKind::BrokenPipe {
             return Ok(141);
         }
-        let _ = writeln!(io.stderr, "printf: write error: {}", fsutil::reason(&e));
+        let msg = tr!(
+            ctx,
+            "command.printf_cmd.error.write_error",
+            "write error: {reason}",
+            reason = fsutil::reason(&e)
+        );
+        let _ = writeln!(io.stderr, "printf: {msg}");
         return Ok(1);
     }
 
     if !format_stopped && arg_index < pos.len() {
-        let _ = writeln!(
-            io.stderr,
-            "printf: warning: ignoring excess arguments, starting with '{}'",
-            pos[arg_index]
+        let msg = tr!(
+            ctx,
+            "command.printf_cmd.warn.excess_arguments",
+            "warning: ignoring excess arguments, starting with '{arg}'",
+            arg = pos[arg_index]
         );
+        let _ = writeln!(io.stderr, "printf: {msg}");
     }
 
+    // `\c` is `exit(EXIT_SUCCESS)`: it wins over an earlier numeric warning.
+    if stopped_by_escape_c {
+        return Ok(0);
+    }
     Ok(u32::from(had_error))
 }
 
@@ -2178,6 +2419,120 @@ mod tests {
         let (rc2, out2, _) = run(&["%s\\n", "-v", "x"]);
         assert_eq!(rc2, 0);
         assert_eq!(out2, "-v\nx\n");
+    }
+
+    // coreutils print_esc: an unrecognised escape echoes the backslash AND
+    // the character (`\q` is `\q`), `\x` with no hex digit is fatal, and a
+    // surrogate `\u` is fatal with the escape spelled back at the user.
+    #[test]
+    fn unknown_escapes_keep_the_backslash_and_x_without_digits_is_fatal() {
+        let (rc, out, err) = run(&["a\\qb\\?\\'\\%\\ \\8"]);
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "a\\qb\\?\\'\\%\\ \\8");
+
+        let (rc2, out2, err2) = run(&["a\\xg"]);
+        assert_eq!(rc2, 1);
+        assert_eq!(out2, "a");
+        assert!(
+            err2.contains("missing hexadecimal number in escape"),
+            "err={err2}"
+        );
+
+        let (rc3, _, err3) = run(&["\\ud800"]);
+        assert_eq!(rc3, 1);
+        assert!(
+            err3.contains("invalid universal character name \\ud800"),
+            "err={err3}"
+        );
+
+        // Above U+10FFFF gnulib prints the literal escape, not a code point.
+        let (rc4, out4, _) = run(&["\\U00110000"]);
+        assert_eq!(rc4, 0);
+        assert_eq!(out4, "\\U00110000");
+    }
+
+    // `%b` shares print_esc with octal_0 set: `\0ooo` and `\ooo` both mean
+    // the same bytes (the documented bash-compatible extension).
+    #[test]
+    fn percent_b_octal_forms_and_unknown_escape() {
+        let (rc, out, err) = run(&["%b", "\\0101|\\101|\\1|\\q"]);
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "A|A|\u{1}|\\q");
+    }
+
+    // coreutils' ok[] table: a flag or a precision that the conversion does
+    // not take is `invalid conversion specification`, not a render.
+    #[test]
+    fn directive_legality_table_matches_coreutils() {
+        for spec in ["%#s", "%#c", "%#d", "%0s", "%0c", "%.0c", "%'x", "%'s"] {
+            let (rc, out, err) = run(&[spec, "x"]);
+            assert_eq!(rc, 1, "{spec} should be fatal");
+            assert!(out.is_empty(), "{spec} printed {out:?}");
+            assert!(
+                err.contains(&format!("{spec}: invalid conversion specification")),
+                "{spec}: err={err}"
+            );
+        }
+        // `%b`/`%q`/`%%` are legal only as the bare pair.
+        for spec in ["%5b", "%.2q", "%5%"] {
+            let (rc, _, err) = run(&[spec, "ab"]);
+            assert_eq!(rc, 1, "{spec} should be fatal");
+            assert!(
+                err.contains("invalid conversion specification"),
+                "{spec}: err={err}"
+            );
+        }
+        // And the surviving shapes really render.
+        let (rc, out, _) = run(&["%'5d|%#5x|%5c|% d", "42", "255", "x", "7"]);
+        assert_eq!(rc, 0);
+        assert_eq!(out, "   42| 0xff|    x| 7");
+    }
+
+    // GNU's `*` width is validated as an int and a huge `*` value is fatal;
+    // a huge literal width is capped instead of attempting a GB allocation.
+    #[test]
+    fn huge_widths_are_bounded() {
+        let (rc, _, err) = run(&["%*d", "2147483648", "1"]);
+        assert_eq!(rc, 1);
+        assert!(
+            err.contains("invalid field width: '2147483648'"),
+            "err={err}"
+        );
+
+        let (rc2, _, err2) = run(&["%.*f", "2147483648", "1.5"]);
+        assert_eq!(rc2, 1);
+        assert!(
+            err2.contains("invalid precision: '2147483648'"),
+            "err={err2}"
+        );
+
+        let (rc3, out3, _) = run(&["%2000000d", "7"]);
+        assert_eq!(rc3, 0);
+        assert_eq!(out3.len(), 1_000_000);
+    }
+
+    // `\c` is GNU's exit(EXIT_SUCCESS): it overrides an earlier numeric
+    // warning and stops the format immediately.
+    #[test]
+    fn escape_c_forces_status_zero() {
+        let (rc, out, err) = run(&["%d%s\\c%s", "abc", "z", "tail"]);
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "0z");
+        assert!(err.contains("expected a numeric value"), "err={err}");
+    }
+
+    // The export_block.c names come straight from the dispatcher: a failure
+    // after a partial write still reports the GNU write-error diagnostic.
+    #[test]
+    fn missing_operand_uses_the_usage_shape() {
+        let (rc, out, err) = run(&[]);
+        assert_eq!(rc, 1);
+        assert!(out.is_empty());
+        assert!(err.starts_with("printf: missing operand\n"), "err={err}");
+        assert!(
+            err.contains("Try 'printf --help' for more information."),
+            "err={err}"
+        );
     }
 
     #[test]
