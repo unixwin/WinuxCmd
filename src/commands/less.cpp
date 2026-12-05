@@ -46,7 +46,7 @@ auto constexpr LESS_OPTIONS = std::array{
     OPTION("", "--no-init",
            "accepted placeholder; terminal init/deinit sequences are not used",
            BOOL_TYPE),
-    OPTION("-z", "--window", "set scrolling window size", INT_TYPE),
+    OPTION("-z", "--window", "set scrolling window size", STRING_TYPE),
     OPTION("-NUM", "", "same as -z NUM", INT_TYPE),
     OPTION("", "--file-size", "display the size of the file in the prompt",
            BOOL_TYPE),
@@ -54,7 +54,7 @@ auto constexpr LESS_OPTIONS = std::array{
            BOOL_TYPE),
     OPTION("", "--incsearch", "incremental search", BOOL_TYPE),
     OPTION("", "--line-num-width", "set the width of the line number field",
-           INT_TYPE),
+           STRING_TYPE),
     OPTION("", "--mouse", "enable mouse support (wheel scrolling)", BOOL_TYPE),
     OPTION("", "--no-histdups",
            "do not keep duplicate entries in the search history", BOOL_TYPE),
@@ -62,6 +62,13 @@ auto constexpr LESS_OPTIONS = std::array{
            "accepted placeholder; no keypad init strings are sent", BOOL_TYPE),
     OPTION("", "--rscroll", "set the character used to mark chopped lines",
            STRING_TYPE),
+    // [GNU] less owns --help and --version (the SUMMARY OF LESS COMMANDS
+    // screen and the 710 version block the rust2 body embeds). The
+    // dispatcher's own-help policy (#1997 R3b, same as find) hands both
+    // tokens to the handler, so no extra --help row is declared here: the
+    // virtual --help/--version entries already drive abbreviation
+    // classification (`--hel`/`--ver`), and a real row would add a
+    // command.less.option.help catalog key with no distinct meaning.
     OPTION("-V", "--version", "output version information and exit")};
 
 REGISTER_COMMAND(

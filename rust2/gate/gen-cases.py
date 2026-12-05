@@ -47,6 +47,48 @@ TABLE_NOTES = {
     # so those rows are `win` (Rust vs C++ status only) exactly like
     # rev/echo/grep; the wired product's bytes for them are covered by the
     # old-vs-new matrix (gate c), not by the GNU oracle.
+    "less": [
+        "# less gate cases (#1997 R2) — TAB-separated",
+        "# less is a pager, standalone upstream (Mark Nudelman), not coreutils/",
+        "# util-linux/procps. The port keeps two faces, and the rows split the",
+        "# same way:",
+        "#",
+        "#   strict — the NON-TTY face. With stdout redirected GNU less is a",
+        "#     byte passthrough (`less FILE` == `cat FILE`), and every documented",
+        "#     option is accepted but has no non-tty effect. These rows compare",
+        "#     stdout bytes AND rc against the WSL oracle, so the passthrough",
+        "#     contract (raw bytes, CRLF, 0xFF, NUL, no trailing newline, -NUM,",
+        "#     -z shapes, --rscroll, --line-num-width, the whole option set) is",
+        "#     really gated. ls01-ls31 pass today; ls32 is the only non-strict",
+        "#     non-note row: GNU prints the option AFTER a file operand as a",
+        "#     second file name (the port permutes it), recorded as `exit`: the",
+        "#     rc still matches, only the stray '-N: No such file' line differs.",
+        "#",
+        "#   win — the INSIDE-pager faces and the metadata surface, where no GNU",
+        "#     comparison exists:",
+        "#       * --help / --version print the less 710 blocks (R3a/R3b). The",
+        "#         WSL oracle is less 590, a DIFFERENT release, so its bytes are",
+        "#         not comparable; the Rust-vs-C++ pair IS the contract (the",
+        "#         product path must render the same 710 text), and the 710",
+        "#         bytes themselves are pinned by less.rs unit tests.",
+        "#       * `--help=1`/`--version=1` carry a no-argument diagnostic in both",
+        "#         product faces, worded the same on both (win), where GNU 710",
+        "#         says 'The --help=1 option should not be followed by =' rc 0.",
+        "#       * the missing-file and unknown-option faces carry the",
+        "#         predecessor's wording, not GNU's; both faces agree, which is",
+        "#         the win contract, and the wording gap is the documented",
+        "#         predecessor-gap list, not this table's target.",
+        "#   note — three shapes where the two oracles themselves disagree and",
+        "#     the port follows 710 (the review's oracle): `-z` and `--rscroll`",
+        "#     with no value exit 1 on 710 but 0 on the distro's 590, and bare",
+        "#     `-h` is argopt's framework -h->--help hijack (#1970 R3e, named",
+        "#     in the review and deliberately not fixed in less.rs). Recorded",
+        "#     via gate/note-registry.tsv, never gated.",
+        "#",
+        "# Probed 2026-12-06: Rust driver at target/debug/winuxcmd-driver.exe,",
+        "# C++ dispatcher build-vs/usr/bin/winuxcmd.exe, GNU less 590 in the",
+        "# gate's Ubuntu-24.04 distro.",
+    ],
     "cut": [
         "# cut gate cases (#1488 wave4a + wave-W2 wire)",
         "# ct32/ct33 --help/--version are win: brand interception stays C++",
@@ -6303,6 +6345,115 @@ mv_rows = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# less (#1997 R2 — the gate table the pager never had)
+#
+# less is standalone upstream (Mark Nudelman), so it belongs to no coreutils/
+# findutils family shard; the table is claimed by the new `pager` shard beside
+# `more` when that port lands.
+#
+# The table splits on the two faces the port keeps (see less.rs module docs):
+#   strict — non-tty passthrough, where GNU less is byte-for-byte `cat`.
+#   win    — the pager's own metadata (710 help/version) and the faces where
+#            the port carries the predecessor's wording; Rust status vs C++.
+#   note   — documented deviations with no gate (must be in
+#            gate/note-registry.tsv; qc_note_audit.py checks that).
+# Probed 2026-12-06 against less 710 (R3 oracle) and the distro's less 590
+# (the gate oracle); see the TABLE_NOTES block for the per-row reasons.
+# ---------------------------------------------------------------------------
+LESS_TWO = "printf 'alpha\\nbeta\\n' > two.txt"
+LESS_FIVE = "printf 'a\\nb\\nc\\nd\\ne\\n' > five.txt"
+
+
+def _ls(cid, mode, args, setup="", stdin=""):
+    return (cid, mode, setup, "", stdin, list(args))
+
+
+less_rows = [
+    # ---- strict: non-tty passthrough (GNU less is `cat` with options) ----
+    # The stdin column is one line by corpus rule (no embedded newlines), so
+    # the stdin rows carry a single record and the file rows below cover the
+    # multi-line / raw-byte shapes.
+    _ls("ls01-file", "strict", ["two.txt"], LESS_TWO),
+    _ls("ls02-stdin-implicit", "strict", [], stdin="alpha"),
+    _ls("ls03-stdin-dash", "strict", ["-"], stdin="alpha"),
+    _ls("ls04-two-files", "strict", ["two.txt", "five.txt"], LESS_TWO + "; " + LESS_FIVE),
+    _ls("ls05-empty-file", "strict", ["empty.txt"], "printf '' > empty.txt"),
+    _ls("ls06-no-trailing-newline", "strict", ["nonl.txt"], "printf 'no-nl-at-end' > nonl.txt"),
+    _ls("ls07-crlf-bytes", "strict", ["crlf.txt"], "printf 'crlf\\r\\nline2\\r\\n' > crlf.txt"),
+    _ls("ls08-high-byte", "strict", ["hi.bin"], "printf 'a\\377b\\n' > hi.bin"),
+    _ls("ls09-nul-byte", "strict", ["nul.bin"], "printf '\\000\\001\\002\\n' > nul.bin"),
+    _ls("ls10-long-line", "strict", ["long.txt"],
+        "printf '%02000d\\n' 0 | tr 0 x > long.txt"),
+    _ls("ls11-tab", "strict", ["tab.txt"], "printf 'tab\\there\\n' > tab.txt"),
+    _ls("ls12-dashdash", "strict", ["--", "two.txt"], LESS_TWO),
+    _ls("ls13-dash-twice", "strict", ["-", "-"], stdin=""),
+    _ls("ls14-N-nontty", "strict", ["-N", "two.txt"], LESS_TWO),
+    _ls("ls15-S-nontty", "strict", ["-S", "two.txt"], LESS_TWO),
+    _ls("ls16-F-nontty", "strict", ["-F", "five.txt"], LESS_FIVE),
+    _ls("ls17-n-lowercase", "strict", ["-n", "two.txt"], LESS_TWO),
+    _ls("ls18-e-E-i-I", "strict", ["-e", "-E", "-i", "-I", "two.txt"], LESS_TWO),
+    _ls("ls19-K-q-r-R", "strict", ["-K", "-q", "-r", "-R", "two.txt"], LESS_TWO),
+    _ls("ls20-long-passthrough", "strict",
+        ["--file-size", "--follow-name", "--incsearch", "--mouse",
+         "--no-histdups", "--no-keypad", "--no-init", "two.txt"], LESS_TWO),
+    _ls("ls21-z-space", "strict", ["-z", "5", "two.txt"], LESS_TWO),
+    _ls("ls22-z-attached", "strict", ["-z5", "two.txt"], LESS_TWO),
+    _ls("ls23-z-eq", "strict", ["--window=5", "two.txt"], LESS_TWO),
+    _ls("ls24-z-zero", "strict", ["-z", "0", "two.txt"], LESS_TWO),
+    _ls("ls25-z-max", "strict", ["-z", "2147483647", "two.txt"], LESS_TWO),
+    _ls("ls26-num-window", "strict", ["-5", "five.txt"], LESS_FIVE),
+    _ls("ls27-z-negative", "strict", ["-z", "-5", "two.txt"], LESS_TWO),
+    _ls("ls28-z-trailing-junk", "strict", ["-z", "5x", "two.txt"], LESS_TWO),
+    _ls("ls29-z-bad-warns", "strict", ["-z", "abc", "two.txt"], LESS_TWO),
+    _ls("ls30-z-plus-warns", "strict", ["-z", "+5", "two.txt"], LESS_TWO),
+    _ls("ls31-lnw", "strict", ["--line-num-width=3", "-N", "two.txt"], LESS_TWO),
+    # GNU does NOT permute options past a file operand: `less two.txt -N`
+    # treats -N as a SECOND file and prints "-N: No such file or directory"
+    # on stdout, rc 0. The port (argopt, shared) permutes and shows only
+    # two.txt. rc matches (0), stdout does not -> `exit`.
+    _ls("ls32-option-after-file", "exit", ["two.txt", "-N"], LESS_TWO),
+    # ---- win: the 710 metadata surface (R3a/R3b) ----
+    _ls("ls33-version", "win", ["--version"]),
+    _ls("ls34-version-V", "win", ["-V"]),
+    _ls("ls35-version-abbrev", "win", ["--ver"]),
+    _ls("ls36-help", "win", ["--help"]),
+    _ls("ls37-help-abbrev", "win", ["--hel"]),
+    # GNU less does not permute a stray --help=1/--version=1 either: it reads
+    # `--help=1` as "no argument allowed" rc 0 (less 710: "The --help=1 option
+    # should not be followed by ="). The port's argopt reports it as a usage
+    # error rc 1. Both faces agree (win), GNU differs -> documented here.
+    _ls("ls38-help-inline-value", "win", ["--help=1", "two.txt"], LESS_TWO),
+    _ls("ls39-version-inline-value", "win", ["--version=1", "two.txt"], LESS_TWO),
+    # ---- win: predecessor-wording faces (both product faces agree) ----
+    _ls("ls40-missing-file", "win", ["nosuch.txt"]),
+    _ls("ls41-directory-operand", "win", ["adir"], "mkdir adir"),
+    _ls("ls42-multi-with-missing", "win", ["two.txt", "nosuch.txt"], LESS_TWO),
+    _ls("ls43-unknown-long", "win", ["--bogus", "two.txt"], LESS_TWO),
+    _ls("ls44-unknown-short", "win", ["-Y", "two.txt"], LESS_TWO),
+    _ls("ls45-lnw-negative", "win", ["--line-num-width=-1", "two.txt"], LESS_TWO),
+    _ls("ls46-lnw-bad", "win", ["--line-num-width=abc", "two.txt"], LESS_TWO),
+    _ls("ls47-lnw-plus", "win", ["--line-num-width=+3", "two.txt"], LESS_TWO),
+    # bare -h is argopt's framework -h -> --help hijack (#1970 R3e, shared
+    # across the suite; the review names it and asks not to fix it in
+    # less.rs). GNU 710 reads -h as --max-back-scroll and wants a value (rc 1
+    # bare), 590 warns and runs rc 0. The two product faces themselves
+    # disagree (Rust hijacks, C++ rejects as an unknown short), so the pair
+    # is recorded, and R3e owns the shared fix.
+    _ls("ls48-h-bare", "note", ["-h"]),
+    _ls("ls49-h-with-value", "note", ["-h", "5", "two.txt"], LESS_TWO),
+    # ---- note: no gate at all, registered in gate/note-registry.tsv ----
+    # `--rscroll` with no value: GNU 710 exits 1 with "Value is required
+    # after --rscroll", the distro's 590 warns and exits 0; the port follows
+    # 710's rc. The oracle the row would compare against (590) says 0, so
+    # the row is a note.
+    _ls("ls50-rscroll-bare", "note", ["--rscroll"]),
+    # `-z` at end of argv with no value: same 710-vs-590 split (710 rc 1,
+    # 590 rc 0); the port follows 710.
+    _ls("ls51-z-bare", "note", ["-z"]),
+]
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6363,6 +6514,9 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # less (#1997 R2): the pager shard (its own family — less is
+        # standalone upstream, not coreutils/findutils)
+        ("less", less_rows),
     ]
 
 
