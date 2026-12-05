@@ -444,7 +444,7 @@ fn run_create(cfg: &Config, input: &str, existing: &[u8], io: &mut Io, ctx: &Ctx
                 io.stderr,
                 "cpio: cannot find the archive trailer; refusing to append"
             )?;
-            return Ok(1);
+            return Ok(2);
         };
         existing[..trailer].to_vec()
     } else {
@@ -571,7 +571,7 @@ fn run_create(cfg: &Config, input: &str, existing: &[u8], io: &mut Io, ctx: &Ctx
         let out_path = fsutil::resolve(ctx, &cfg.file);
         if fs::write(&out_path, &archive).is_err() {
             writeln!(io.stderr, "cpio: cannot open archive '{}'", cfg.file)?;
-            return Ok(1);
+            return Ok(2);
         }
     } else {
         io.stdout.write_all(&archive)?;
@@ -594,7 +594,7 @@ fn run_extract(cfg: &Config, archive: &[u8], io: &mut Io, ctx: &Ctx) -> CmdResul
                     io.stderr,
                     "cpio: unsupported archive format (bad magic number)"
                 )?;
-                return Ok(1);
+                return Ok(2);
             }
             break;
         };
@@ -790,7 +790,7 @@ fn run_list(cfg: &Config, archive: &[u8], io: &mut Io) -> CmdResult {
                     io.stderr,
                     "cpio: unsupported archive format (bad magic number)"
                 )?;
-                return Ok(1);
+                return Ok(2);
             }
             break;
         };
@@ -862,14 +862,14 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             io.stdout,
             "Usage: cpio -o | cpio -i | cpio -t | cpio -p dest"
         )?;
-        return Ok(1);
+        return Ok(2);
     }
     if list && (create || pass_through) {
         writeln!(
             io.stderr,
             "cpio: --list is meaningless with --create/--pass-through"
         )?;
-        return Ok(1);
+        return Ok(2);
     }
     if list {
         extract = true;
@@ -878,12 +878,12 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let block_bytes = if let Some(bs) = p.value_of("block-size") {
         if bs.is_empty() || !bs.bytes().all(|b| b.is_ascii_digit()) {
             writeln!(io.stderr, "cpio: invalid block size")?;
-            return Ok(1);
+            return Ok(2);
         }
         let units = bs.parse::<u64>().unwrap_or(0);
         if units == 0 {
             writeln!(io.stderr, "cpio: invalid block size")?;
-            return Ok(1);
+            return Ok(2);
         }
         units * 512
     } else {
@@ -898,7 +898,7 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     io.stderr,
                     "cpio: copy-pass mode requires a destination directory"
                 )?;
-                return Ok(1);
+                return Ok(2);
             }
         }
     } else {
@@ -912,14 +912,14 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             io.stderr,
             "cpio: --append can only be used with --create (-o)"
         )?;
-        return Ok(1);
+        return Ok(2);
     }
     if append && file.is_empty() {
         writeln!(
             io.stderr,
             "cpio: --append is used but no archive file name is given (use -F or -O options)"
         )?;
-        return Ok(1);
+        return Ok(2);
     }
 
     let mut crc_format = false;
@@ -933,7 +933,7 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 io.stderr,
                 "cpio: invalid archive format `{fmt}'; valid formats are:\ncrc newc odc bin ustar tar (all-caps also recognized)"
             )?;
-            return Ok(1);
+            return Ok(2);
         }
         if lower != "newc" && lower != "crc" {
             let op = if create { "--create" } else { "reading" };
@@ -974,7 +974,7 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             Ok(b) => b,
             Err(_) => {
                 writeln!(io.stderr, "cpio: cannot open archive '{}'", cfg.file)?;
-                return Ok(1);
+                return Ok(2);
             }
         }
     } else {
@@ -1028,5 +1028,73 @@ mod tests {
         let rc2 = cpio_cmd(&os(&["-t", "--quiet", "-F", "out.cpio"]), &mut io2, &ctx).unwrap();
         assert_eq!(rc2, 0);
         assert_eq!(h2.out(), "hello.txt\n");
+    }
+
+    /// The default output format is `newc` (070701), a deliberate product
+    /// decision, not an inheritance: see DOCS/cpio-default-format.md. GNU
+    /// cpio's own default is the legacy `bin` (070707), which it points
+    /// users away from with `-H newc`; newc is what every modern archiver
+    /// writes, and interop was measured both ways (GNU extracts and lists
+    /// this port's default archives; the port extracts GNU's `-H newc`).
+    ///
+    /// This test pins the magic so a refactor cannot change the default
+    /// silently. If it ever needs to change, change the DOCS entry first.
+    #[test]
+    fn default_format_is_newc() {
+        let sb = ScratchCtx::new("cpio-default");
+        fs::write(sb.path("f"), b"x").unwrap();
+        let ctx = sb.ctx();
+
+        // no -H at all: the decision under test
+        let mut h = MemIo::new("f\n");
+        let mut io = h.split();
+        let rc = cpio_cmd(&os(&["-o", "--quiet", "-F", "d.cpio"]), &mut io, &ctx).unwrap();
+        assert_eq!(rc, 0);
+
+        let bytes = fs::read(sb.path("d.cpio")).unwrap();
+        assert_eq!(
+            &bytes[..6],
+            b"070701",
+            "default archive magic must be newc (070701)"
+        );
+        // and explicitly asking for crc still yields 070702
+        let mut h2 = MemIo::new("f\n");
+        let mut io2 = h2.split();
+        assert_eq!(
+            cpio_cmd(&os(&["-o", "-H", "crc", "--quiet", "-F", "c.cpio"]), &mut io2, &ctx)
+                .unwrap(),
+            0
+        );
+        let crc = fs::read(sb.path("c.cpio")).unwrap();
+        assert_eq!(&crc[..6], b"070702");
+    }
+
+    /// Fatal usage/format/archive errors exit 2, matching cpio 2.15
+    /// (`initialize_exit_failure(2)`). A blanket change to 1 was the old
+    /// behaviour at 13 sites; this pins two of them and the one site that
+    /// deliberately differs.
+    #[test]
+    fn fatal_errors_exit_two() {
+        let sb = ScratchCtx::new("cpio-exit");
+        let ctx = sb.ctx();
+
+        // no -o/-i/-t/-p mode
+        let mut h = MemIo::new("");
+        assert_eq!(cpio_cmd(&os(&[]), &mut h.split(), &ctx).unwrap(), 2);
+
+        // unknown -H name
+        let mut h2 = MemIo::new("");
+        assert_eq!(
+            cpio_cmd(&os(&["-o", "-H", "nosuch"]), &mut h2.split(), &ctx).unwrap(),
+            2
+        );
+
+        // known-but-unimplemented -H is a refusal, not an error GNU agrees
+        // with; it stays 1 until a bin writer exists.
+        let mut h3 = MemIo::new("");
+        assert_eq!(
+            cpio_cmd(&os(&["-o", "-H", "bin", "--quiet"]), &mut h3.split(), &ctx).unwrap(),
+            1
+        );
     }
 }
