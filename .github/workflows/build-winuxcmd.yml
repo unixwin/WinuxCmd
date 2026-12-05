@@ -705,6 +705,23 @@ jobs:
           wsl -d Ubuntu-24.04 -u root -- sh -c "printf 'G2H!' > /etc/hostid && chmod 0644 /etc/hostid"
           if ($LASTEXITCODE -ne 0) { Write-Host 'hostid /etc/hostid seed failed (non-fatal); continuing' }
 
+      # The fs-meta shard scores `locate`, and Ubuntu 24.04 ships no locate
+      # at all: the preflight below resolves every claimed program in the
+      # distro and exits 3 on a MISSING one, so the shard died before a single
+      # row was scored (#1937, run 47516631333). plocate provides
+      # /usr/bin/locate and is the implementation the locate table documents
+      # as its GNU-side oracle (see TABLE_NOTES["locate"]: no search row can be
+      # compared with it, only the getopt diagnostics that exit before a
+      # database is opened).
+      - name: Install plocate (fs-meta oracle)
+        if: matrix.shard == 'fs-meta'
+        shell: pwsh
+        run: |
+          wsl -d Ubuntu-24.04 -u root -- sh -c 'set -e; apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq plocate'
+          if ($LASTEXITCODE -ne 0) { throw "plocate install failed ($LASTEXITCODE); the fs-meta shard scores locate as its oracle" }
+          wsl -d Ubuntu-24.04 -- sh -c 'locate --version | head -1'
+          if ($LASTEXITCODE -ne 0) { throw 'locate is not runnable after installing plocate' }
+
       # Fail loud BEFORE any row is scored: every program this shard drives
       # must resolve in the distro, and the distro's tools must actually be
       # GNU. The script runs as a FILE inside WSL (the probe-methodology
