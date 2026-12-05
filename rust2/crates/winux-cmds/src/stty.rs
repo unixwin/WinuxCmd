@@ -8,40 +8,165 @@ use std::path::Path;
 
 use winux_core::{i18n, tr, CmdResult, Ctx, Io};
 
-use crate::argopt::{self, OptSpec};
 use crate::{fsutil, gnuhelp};
 
-const OPTS: &[OptSpec] = &[
-    OptSpec {
-        short: Some('a'),
-        long: "all",
-        takes_value: false,
-    },
-    OptSpec {
-        short: Some('g'),
-        long: "save",
-        takes_value: false,
-    },
-    OptSpec {
-        short: Some('F'),
-        long: "file",
-        takes_value: true,
-    },
-];
-
 const HELP: &str = "\
-Usage: stty [-a|--all] [-g|--save] [SETTING...]
+Usage: stty [-F DEVICE | --file=DEVICE] [SETTING]...
+  or:  stty [-F DEVICE | --file=DEVICE] [-a|--all]
+  or:  stty [-F DEVICE | --file=DEVICE] [-g|--save]
 Print or change terminal characteristics.
 
-Handle the tty line connected to standard input, or the device named
-by -F/--file.  With no arguments, prints all terminal settings in
-human-readable form.
+Mandatory arguments to long options are mandatory for short options too.
+  -a, --all          print all current settings in human-readable form
+  -g, --save         print all current settings in a stty-readable form
+  -F, --file=DEVICE  open and use the specified DEVICE instead of stdin
+      --help        display this help and exit
+      --version     output version information and exit
 
-  -a, --all     print all current settings in human-readable form
-  -g, --save    print all current settings in a stty-readable form
-  -F, --file    open and use the specified device instead of stdin
-      --help    display this help and exit
-      --version output version information and exit
+Optional - before SETTING indicates negation.  An * marks non-POSIX
+settings.  The underlying system defines which settings are available.
+
+Special characters:
+ * discard CHAR  CHAR will toggle discarding of output
+   eof CHAR      CHAR will send an end of file (terminate the input)
+   eol CHAR      CHAR will end the line
+ * eol2 CHAR     alternate CHAR for ending the line
+   erase CHAR    CHAR will erase the last character typed
+   intr CHAR     CHAR will send an interrupt signal
+   kill CHAR     CHAR will erase the current line
+ * lnext CHAR    CHAR will enter the next character quoted
+   quit CHAR     CHAR will send a quit signal
+ * rprnt CHAR    CHAR will redraw the current line
+   start CHAR    CHAR will restart the output after stopping it
+   stop CHAR     CHAR will stop the output
+   susp CHAR     CHAR will send a terminal stop signal
+ * swtch CHAR    CHAR will switch to a different shell layer
+ * werase CHAR   CHAR will erase the last word typed
+
+Special settings:
+   N             set the input and output speeds to N bauds
+ * cols N        tell the kernel that the terminal has N columns
+ * columns N     same as cols N
+ * [-]drain      wait for transmission before applying settings (on by default)
+   ispeed N      set the input speed to N
+ * line N        use line discipline N
+   min N         with -icanon, set N characters minimum for a completed read
+   ospeed N      set the output speed to N
+ * rows N        tell the kernel that the terminal has N rows
+ * size          print the number of rows and columns according to the kernel
+   speed         print the terminal speed
+   time N        with -icanon, set read timeout of N tenths of a second
+
+Control settings:
+   [-]clocal     disable modem control signals
+   [-]cread      allow input to be received
+ * [-]crtscts    enable RTS/CTS handshaking
+   csN           set character size to N bits, N in [5..8]
+   [-]cstopb     use two stop bits per character (one with '-')
+   [-]hup        send a hangup signal when the last process closes the tty
+   [-]hupcl      same as [-]hup
+   [-]parenb     generate parity bit in output and expect parity bit in input
+   [-]parodd     set odd parity (or even parity with '-')
+ * [-]cmspar     use \"stick\" (mark/space) parity
+
+Input settings:
+   [-]brkint     breaks cause an interrupt signal
+   [-]icrnl      translate carriage return to newline
+   [-]ignbrk     ignore break characters
+   [-]igncr      ignore carriage return
+   [-]ignpar     ignore characters with parity errors
+ * [-]imaxbel    beep and do not flush a full input buffer on a character
+   [-]inlcr      translate newline to carriage return
+   [-]inpck      enable input parity checking
+   [-]istrip     clear high (8th) bit of input characters
+ * [-]iutf8      assume input characters are UTF-8 encoded
+ * [-]iuclc      translate uppercase characters to lowercase
+ * [-]ixany      let any character restart output, not only start character
+   [-]ixoff      enable sending of start/stop characters
+   [-]ixon       enable XON/XOFF flow control
+   [-]parmrk     mark parity errors (with a 255-0-character sequence)
+   [-]tandem     same as [-]ixoff
+
+Output settings:
+ * bsN           backspace delay style, N in [0..1]
+ * crN           carriage return delay style, N in [0..3]
+ * ffN           form feed delay style, N in [0..1]
+ * nlN           newline delay style, N in [0..1]
+ * [-]ocrnl      translate carriage return to newline
+ * [-]ofdel      use delete characters for fill instead of NUL characters
+ * [-]ofill      use fill (padding) characters instead of timing for delays
+ * [-]olcuc      translate lowercase characters to uppercase
+ * [-]onlcr      translate newline to carriage return-newline
+ * [-]onlret     newline performs a carriage return
+ * [-]onocr      do not print carriage returns in the first column
+   [-]opost      postprocess output
+ * tabN          horizontal tab delay style, N in [0..3]
+ * tabs          same as tab0
+ * -tabs         same as tab3
+ * vtN           vertical tab delay style, N in [0..1]
+
+Local settings:
+   [-]crterase   echo erase characters as backspace-space-backspace
+ * crtkill       kill all line by obeying the echoprt and echoe settings
+ * -crtkill      kill all line by obeying the echoctl and echok settings
+ * [-]ctlecho    echo control characters in hat notation ('^c')
+   [-]echo       echo input characters
+ * [-]echoctl    same as [-]ctlecho
+   [-]echoe      same as [-]crterase
+   [-]echok      echo a newline after a kill character
+ * [-]echoke     same as [-]crtkill
+   [-]echonl     echo newline even if not echoing other characters
+ * [-]echoprt    echo erased characters backward, between '\\' and '/'
+ * [-]extproc    enable \"LINEMODE\"; useful with high latency links
+ * [-]flusho     discard output
+   [-]icanon     enable special characters: erase, kill, werase, rprnt
+   [-]iexten     enable non-POSIX special characters
+   [-]isig       enable interrupt, quit, and suspend special characters
+   [-]noflsh     disable flushing after interrupt and quit special characters
+ * [-]prterase   same as [-]echoprt
+ * [-]tostop     stop background jobs that try to write to the terminal
+ * [-]xcase      with icanon, escape with '\\' for uppercase characters
+
+Combination settings:
+ * [-]LCASE      same as [-]lcase
+   cbreak        same as -icanon
+   -cbreak       same as icanon
+   cooked        same as brkint ignpar istrip icrnl ixon opost isig
+                 icanon, eof and eol characters to their default values
+   -cooked       same as raw
+   crt           same as echoe echoctl echoke
+   dec           same as echoe echoctl echoke -ixany intr ^c erase 0177
+                 kill ^u
+ * [-]decctlq    same as [-]ixany
+   ek            erase and kill characters to their default values
+   evenp         same as parenb -parodd cs7
+   -evenp        same as -parenb cs8
+ * [-]lcase      same as xcase iuclc olcuc
+   litout        same as -parenb -istrip -opost cs8
+   -litout       same as parenb istrip opost cs7
+   nl            same as -icrnl -onlcr
+   -nl           same as icrnl -inlcr -igncr onlcr -ocrnl -onlret
+   oddp          same as parenb parodd cs7
+   -oddp         same as -parenb cs8
+   [-]parity     same as [-]evenp
+   pass8         same as -parenb -istrip cs8
+   -pass8        same as parenb istrip cs7
+   raw           same as -ignbrk -brkint -ignpar -parmrk -inpck -istrip
+                 -inlcr -igncr -icrnl -ixon -ixoff -icanon -opost
+                 -isig -iuclc -ixany -imaxbel -xcase min 1 time 0
+   -raw          same as cooked
+   sane          same as cread -ignbrk brkint -inlcr -igncr icrnl
+                 icanon iexten echo echoe echok -echonl -noflsh
+                 -ixoff -iutf8 -iuclc -ixany imaxbel -xcase -olcuc -ocrnl
+                 opost -ofill onlcr -onocr -onlret nl0 cr0 tab0 bs0 vt0 ff0
+                 isig -tostop -ofdel -echoprt echoctl echoke -extproc -flusho,
+                 all special characters to their default values
+
+Handle the tty line connected to standard input.  Without arguments,
+prints baud rate, line discipline, and deviations from stty sane.  In
+settings, CHAR is taken literally, or coded as in ^c, 0x37, 0177 or
+127; special values ^- or undef used to disable special characters.
+
 ";
 
 #[cfg(windows)]
@@ -996,10 +1121,51 @@ fn apply_setting(h: isize, setting: &str) -> bool {
     is_known_noarg_setting(name) || is_value_setting(name) || is_decimal_token(setting)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Long {
+    All,
+    Save,
+    File,
+    Debug,
+    Help,
+    Version,
+}
+
+/// `getopt_long` lookup over stty's own table plus the virtual `--help` and
+/// `--version`, with unique-prefix abbreviation (probed: GNU accepts
+/// `--hel`, `--he`, `--h`, `--ver`, `--ve`, `--v`). Ambiguous or unknown
+/// names return None and fall through to the settings pass, which is what
+/// makes `--sav`, `--all=x` and `--debug` report `invalid argument` the way
+/// GNU does rather than an option error.
+fn long_option(name: &str) -> Option<Long> {
+    const TABLE: &[(&str, Long)] = &[
+        ("all", Long::All),
+        ("save", Long::Save),
+        ("file", Long::File),
+        ("-debug", Long::Debug),
+        ("help", Long::Help),
+        ("version", Long::Version),
+    ];
+    if let Some((_, l)) = TABLE.iter().find(|(n, _)| *n == name) {
+        return Some(*l);
+    }
+    if name.is_empty() {
+        return None;
+    }
+    let mut hits = TABLE.iter().filter(|(n, _)| n.starts_with(name));
+    match (hits.next(), hits.next()) {
+        (Some((_, l)), None) => Some(*l),
+        _ => None,
+    }
+}
+
 pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    // Strip hidden ---debug before argopt::parse, and stop option parsing
-    // on negative settings like `-echo` / `-icanon` by passing them as positionals.
-    let mut pre_args: Vec<OsString> = Vec::with_capacity(args.len());
+    // stty has no positional option/operand split that `argopt` models: every
+    // token is either one of its three options (`-a`/`-g`/`-F`, plus the
+    // virtual `--help`/`--version` and the hidden `---debug`) or a *setting*.
+    // A token that is not one of those is a setting, and GNU's second pass
+    // judges it — which is why `--debug` is `invalid argument`, not an option
+    // error. So this scan decides everything and `argopt` is not used here.
     let mut extra_settings: Vec<String> = Vec::new();
     let mut i = 0usize;
     let mut all = false;
@@ -1014,30 +1180,69 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             i += 1;
             continue;
         }
-        if s == "--help" {
-            let _ = write!(
-                io.stdout,
-                "{}{}",
-                i18n::text(ctx, "command.stty.usage", HELP),
-                gnuhelp::footer("stty", "stty invocation")
-            );
-            return Ok(0);
-        }
-        if s == "--version" {
-            // Not routed through `tr!` on purpose: the block is built by
-            // `gnuhelp::coreutils_version` (GNU coreutils 9.4 stanza, the
-            // version number and the license text), and it is not one of the
-            // orphaned literals - the predecessor's catalog never carried it.
-            // A key here would let a translation restate the version number
-            // and the license, so the generated English text stays literal.
-            // The author line is GNU's (probed 9.4: "Written by David
-            // MacKenzie."), not the suite brand.
-            let _ = write!(
-                io.stdout,
-                "{}",
-                gnuhelp::coreutils_version("stty", "David MacKenzie")
-            );
-            return Ok(0);
+        if let Some(rest) = s.strip_prefix("--") {
+            if rest.is_empty() {
+                // `--` ends option parsing: the remainder is settings, so
+                // `stty -- --help` prints the listing, not stty's help.
+                for arg in args[i + 1..].to_vec() {
+                    extra_settings.push(arg.to_string_lossy().into_owned());
+                }
+                break;
+            }
+            let (name, inline) = match rest.split_once('=') {
+                Some((n, v)) => (n, Some(v.to_string())),
+                None => (rest, None),
+            };
+            match long_option(&name) {
+                Some(Long::Help) if inline.is_none() => {
+                    let _ = write!(
+                        io.stdout,
+                        "{}{}",
+                        i18n::text(ctx, "command.stty.usage", HELP),
+                        gnuhelp::footer("stty", "stty invocation")
+                    );
+                    return Ok(0);
+                }
+                Some(Long::Version) if inline.is_none() => {
+                    // Not routed through `tr!` on purpose: the block is built
+                    // by `gnuhelp::coreutils_version` (GNU coreutils 9.4
+                    // stanza) and is not one of the orphaned literals; a key
+                    // would let a translation restate the version number and
+                    // the license. The author line is GNU's (probed 9.4).
+                    let _ = write!(
+                        io.stdout,
+                        "{}",
+                        gnuhelp::coreutils_version("stty", "David MacKenzie")
+                    );
+                    return Ok(0);
+                }
+                Some(Long::All) if inline.is_none() => all = true,
+                Some(Long::Save) if inline.is_none() => save = true,
+                Some(Long::File) => {
+                    let value = match inline {
+                        Some(v) => Some(v),
+                        None if i + 1 < args.len() => {
+                            i += 1;
+                            Some(args[i].to_string_lossy().into_owned())
+                        }
+                        // A bare `--file` is not an option GNU recognises
+                        // without a value; it becomes a setting the settings
+                        // pass rejects.
+                        None => None,
+                    };
+                    match value {
+                        Some(v) => device_arg = Some(v),
+                        None => extra_settings.push(s.into_owned()),
+                    }
+                }
+                Some(Long::Debug) if inline.is_none() => {}
+                // Unknown or ambiguous long: GNU's own getopt leaves it to the
+                // settings pass (invalid argument '--debug'), not an option
+                // error, so it goes where -cs8 goes.
+                _ => extra_settings.push(s.into_owned()),
+            }
+            i += 1;
+            continue;
         }
         // Short-option clusters: GNU's getopt takes `-ag`, `-ga` and `-aF
         // <dev>` / `-aFdev` as clusters of the three flags. The rest of the
@@ -1083,66 +1288,8 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             i += if consumed_next { 2 } else { 1 };
             continue;
         }
-        if s == "-a" || s == "--all" {
-            all = true;
-            i += 1;
-            continue;
-        }
-        if s == "-g" || s == "--save" {
-            save = true;
-            i += 1;
-            continue;
-        }
-        if s == "-F" || s == "--file" {
-            if i + 1 < args.len() {
-                device_arg = Some(args[i + 1].to_string_lossy().into_owned());
-                i += 2;
-                continue;
-            }
-            pre_args.push(args[i].clone());
-            i += 1;
-            continue;
-        }
-        if let Some(v) = s.strip_prefix("--file=").or_else(|| s.strip_prefix("-F")) {
-            if s.starts_with("--file=") || s.len() > 2 {
-                device_arg = Some(v.to_string());
-                i += 1;
-                continue;
-            }
-        }
-        // `--` ends option parsing: the rest is settings (GNU's getopt returns
-        // here and its second pass judges every following token). So
-        // `stty -- --help` prints the changed listing, not stty's help.
-        if s == "--" {
-            let rest: Vec<OsString> = args[i + 1..].to_vec();
-            for arg in rest {
-                extra_settings.push(arg.to_string_lossy().into_owned());
-            }
-            break;
-        }
-        if s.starts_with("--") && s != "--" {
-            pre_args.push(args[i].clone());
-            i += 1;
-            continue;
-        }
         extra_settings.push(s.into_owned());
         i += 1;
-    }
-
-    if !pre_args.is_empty() {
-        let parsed = match argopt::parse("stty", &pre_args, OPTS, io, ctx, 1) {
-            Ok(p) => p,
-            Err(rc) => return Ok(rc),
-        };
-        if parsed.has("all") {
-            all = true;
-        }
-        if parsed.has("save") {
-            save = true;
-        }
-        if let Some(f) = parsed.value_of("file") {
-            device_arg = Some(f.to_string());
-        }
     }
 
     let mut size_req = false;
@@ -1383,6 +1530,55 @@ mod tests {
         let args3 = vec![OsString::from("-a"), OsString::from("echo")];
         assert_eq!(stty_cmd(&args3, &mut io3.split(), &ctx).unwrap(), 1);
         assert!(io3.err().contains("modes may not be set"));
+    }
+
+    /// GNU's getopt_long resolves abbreviated long options, so `--hel`,
+    /// `--he`, `--h`, `--ver`, `--ve` and `--v` all reach help/version (probed
+    /// 9.4: rc 0, the same 160/7-line blocks). The port's scan used to match
+    /// only the exact tokens, so these fell through to the settings pass.
+    #[test]
+    fn long_option_abbreviations_resolve_like_getopt() {
+        assert!(matches!(long_option("help"), Some(Long::Help)));
+        for abbr in ["hel", "he", "h"] {
+            assert!(
+                matches!(long_option(abbr), Some(Long::Help)),
+                "--{abbr} should resolve to help"
+            );
+        }
+        assert!(matches!(long_option("version"), Some(Long::Version)));
+        for abbr in ["ver", "ve", "v"] {
+            assert!(
+                matches!(long_option(abbr), Some(Long::Version)),
+                "--{abbr} should resolve to version"
+            );
+        }
+        assert!(matches!(long_option("all"), Some(Long::All)));
+        assert!(matches!(long_option("sa"), Some(Long::Save)));
+        assert!(matches!(long_option("f"), Some(Long::File)));
+        // Unknown and empty names are settings / ambiguous, never options.
+        assert!(long_option("bogus").is_none());
+        assert!(long_option("").is_none());
+    }
+
+    /// A long token stty does not know is a *setting*, so GNU reports
+    /// `invalid argument` (probed: `--debug`, `--bogus`, `--all=x`), not an
+    /// option error. This is the argopt fall-through the port used to take.
+    #[test]
+    fn unknown_long_tokens_are_invalid_settings_not_option_errors() {
+        use winux_core::test_support::ScratchCtx;
+        let sc = ScratchCtx::new("stty-long-unknown");
+        let ctx = sc.ctx();
+        for token in ["--debug", "--bogus", "--all=x", "--save=x"] {
+            let mut io = MemIo::new("");
+            let args = vec![OsString::from(token)];
+            let rc = stty_cmd(&args, &mut io.split(), &ctx).unwrap();
+            assert_eq!(rc, 1, "{token}");
+            assert!(
+                io.err().contains(&format!("invalid argument '{token}'")),
+                "{token}: {}",
+                io.err()
+            );
+        }
     }
 
     #[test]

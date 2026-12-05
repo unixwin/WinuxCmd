@@ -7,7 +7,7 @@
 # precede the device read) and stdout is empty on all of them. The console
 # faces (-a/-g/bare listings, rows/cols, mode writes) are unit-tested in
 # winux-cmds and probed under ConPTY (rust2/target/probe/conpty_*.py).
-# st38/st52/st53 are win: --help/--version reach the product's own handler.
+# st38/st52/st53 are win: the sole --help/--version reach the product's own handler.
 st01-bare	strict			
 st02-neg-nonrev	strict				-cs8
 st03-neg-value	strict				-intr
@@ -61,5 +61,17 @@ st50-style-twice	strict				-g	-g
 st51-all-twice	strict				-a	-a
 st52-help	win				--help
 st53-version	win				--version
+st58-help-abbrev	strict				--hel
+st59-version-abbrev	strict				--ver
+st60-help-abbrev-2	strict				--he
+st61-version-abbrev-2	strict				--ve
+st62-help-abbrev-1	strict				--h
+st63-version-abbrev-1	strict				--v
+st64-long-debug	strict				--debug
+st65-long-unknown	strict				--bogus
+st66-long-value-on-flag	strict				--all=x
+st67-long-save-eq	strict				--save=x
+st68-help-eq	strict				--help=1
+st69-version-eq	strict				--version=1
 st56-piped-size	strict			x	size
 st57-piped-speed	strict			x	speed

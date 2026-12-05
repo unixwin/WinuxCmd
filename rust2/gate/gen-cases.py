@@ -92,7 +92,7 @@ TABLE_NOTES = {
         "# precede the device read) and stdout is empty on all of them. The console",
         "# faces (-a/-g/bare listings, rows/cols, mode writes) are unit-tested in",
         "# winux-cmds and probed under ConPTY (rust2/target/probe/conpty_*.py).",
-        "# st38/st52/st53 are win: --help/--version reach the product's own handler.",
+        "# st38/st52/st53 are win: the sole --help/--version reach the product's own handler.",
     ],
     "mv": [
         "# mv gate cases (rust2 mv lane, WP-J) — TAB-separated",
@@ -4107,13 +4107,32 @@ stty_rows = [
     # sole --help/--version: the product's own handler (see the note above).
     ("st52-help", "win", "", "", "", ["--help"]),
     ("st53-version", "win", "", "", "", ["--version"]),
-    # No --hel/--ver rows here: the dispatcher's abbreviation-expansion
-    # pre-pass rewrites an abbreviated long option before an own-help command
-    # sees it, so the abbreviation reaches stty's handler as the full
-    # spelling and the driver (which has no such pre-pass) would exit 1 where
-    # the product exits 0. `find`, the other own-help command, has no
-    # abbreviation rows for the same reason; the handler's own behaviour on
-    # GNU's token is covered by the unit tests.
+    # Abbreviated long options: GNU's getopt_long resolves --hel/--ver/--he/
+    # --ve to help/version (probed: rc 0, the same blocks), so the gate can
+    # compare them. The driver prints them byte-for-byte; the product's
+    # dispatcher answers the same way through its own pre-pass, so these are
+    # `strict` (stdout + rc) rather than `win`.
+    ("st58-help-abbrev", "strict", "", "", "", ["--hel"]),
+    ("st59-version-abbrev", "strict", "", "", "", ["--ver"]),
+    ("st60-help-abbrev-2", "strict", "", "", "", ["--he"]),
+    ("st61-version-abbrev-2", "strict", "", "", "", ["--ve"]),
+    ("st62-help-abbrev-1", "strict", "", "", "", ["--h"]),
+    ("st63-version-abbrev-1", "strict", "", "", "", ["--v"]),
+    # Unknown long tokens are settings in GNU (`invalid argument '--debug'`),
+    # not option errors, which is where the old argopt fall-through differed.
+    ("st64-long-debug", "strict", "", "", "", ["--debug"]),
+    ("st65-long-unknown", "strict", "", "", "", ["--bogus"]),
+    ("st66-long-value-on-flag", "strict", "", "", "", ["--all=x"]),
+    ("st67-long-save-eq", "strict", "", "", "", ["--save=x"]),
+    ("st68-help-eq", "strict", "", "", "", ["--help=1"]),
+    ("st69-version-eq", "strict", "", "", "", ["--version=1"]),
+    # The bare (non-sole) help/version tokens: GNU's getopt_long resolves
+    # them here and prints the block, so the driver's bytes are comparable
+    # only when the token is NOT the sole argument either. `--hel`/`--ver`
+    # are getopt_long abbreviations of --help/--version (probed 9.4: rc 0,
+    # same 160/7-line blocks), so they are `win` in the product (the
+    # dispatcher answers the sole form) but the driver's own body is strict
+    # against the oracle.
     # host-neutral: the piped-stdin ioctl refusal is the same bytes both sides
     ("st56-piped-size", "strict", "", "", "x", ["size"]),
     ("st57-piped-speed", "strict", "", "", "x", ["speed"]),
