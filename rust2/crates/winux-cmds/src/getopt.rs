@@ -20,6 +20,33 @@ const OPTS: &[OptSpec] = &[
     OptSpec { short: Some('a'), long: "alternative", takes_value: false },
 ];
 
+// `getopt --help` verbatim from util-linux 2.39.3 `getopt --help` under WSL
+// (Ubuntu 24.04, 2026-12-05), leading blank line included.
+const GETOPT_HELP: &str = r#"
+Usage:
+ getopt <optstring> <parameters>
+ getopt [options] [--] <optstring> <parameters>
+ getopt [options] -o|--options <optstring> [options] [--] <parameters>
+
+Parse command options.
+
+Options:
+ -a, --alternative             allow long options starting with single -
+ -l, --longoptions <longopts>  the long options to be recognized
+ -n, --name <progname>         the name under which errors are reported
+ -o, --options <optstring>     the short options to be recognized
+ -q, --quiet                   disable error reporting by getopt(3)
+ -Q, --quiet-output            no normal output
+ -s, --shell <shell>           set quoting conventions to those of <shell>
+ -T, --test                    test for getopt(1) version
+ -u, --unquoted                do not quote the output
+
+ -h, --help                    display this help
+ -V, --version                 display version
+
+For more details see getopt(1).
+"#;
+
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum ArgKind {
     None,
@@ -494,10 +521,7 @@ pub fn getopt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         .find(|f| f.as_str() == argopt::HELP || f.as_str() == argopt::VERSION)
     {
         if which == argopt::HELP {
-            writeln!(
-                io.stdout,
-                "Usage: getopt [options] <optstring> <parameters>\nParse command options and print a normalized list."
-            )?;
+            write!(io.stdout, "{GETOPT_HELP}")?;
         } else {
             writeln!(io.stdout, "getopt (WinuxCmd) 1.0")?;
         }
