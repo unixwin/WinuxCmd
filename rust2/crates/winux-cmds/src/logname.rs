@@ -12,9 +12,7 @@ use crate::gnuhelp;
 use crate::winsys;
 use winux_core::{usage_error, CmdResult, Ctx, Io};
 
-const OPTS: &[OptSpec] = &[];
-
-const LOGNAME_HELP_BODY: &str = r#"Usage: logname [OPTION]...
+const LOGNAME_HELP_BODY: &str = r#"Usage: logname [OPTION]
 Print the user's login name.
 
       --help        display this help and exit
@@ -23,14 +21,20 @@ Print the user's login name.
 "#;
 
 pub fn logname_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    if args.iter().any(|a| a.to_string_lossy() == "-h") {
-        let _ = usage_error(ctx, io, "logname", &argopt::invalid_option(ctx, "h"));
-        return Ok(1);
-    }
-    let p = match argopt::parse("logname", args, OPTS, io, ctx, 1) {
+    // GNU logname registers no -h short option, so a bare `-h` is getopt's
+    // "invalid option -- 'h'" rc 1 (logname.c, empty optstring), not --help.
+    // The marker spec keeps argopt's bare-h -> --help mapping from firing,
+    // and the rejection is reported AFTER parse so the sequential getopt
+    // contract holds (#1573): `--help -h` prints help rc 0, `-h --help`
+    // fails rc 1, and `-- -h` is the extra-operand path, not an option.
+    let opts: [OptSpec; 1] = [argopt::H_REJECT_SPEC];
+    let p = match argopt::parse("logname", args, &opts, io, ctx, 1) {
         Ok(p) => p,
         Err(s) => return Ok(s),
     };
+    if let Some(status) = argopt::rejected_short_h(ctx, io, "logname", &p, 1) {
+        return Ok(status);
+    }
     if let Some(which) = p
         .flags
         .iter()
@@ -115,6 +119,7 @@ mod tests {
         let args: Vec<OsString> = vec!["-h".into()];
         let r = super::logname_cmd(&args, &mut io.split(), &ctx).unwrap();
         assert_eq!(r, 1);
+        assert!(io.err().contains("invalid option -- 'h'"));
 
         let mut io = MemIo::new("");
         let args: Vec<OsString> = vec!["--help".into()];
@@ -127,5 +132,57 @@ mod tests {
         let r = super::logname_cmd(&args, &mut io.split(), &ctx).unwrap();
         assert_eq!(r, 0);
         assert!(io.out().contains("logname (GNU coreutils) 9.4"));
+    }
+
+    // #2020 R2/R3: the -h pre-scan used to run ahead of argopt, so `-- -h`
+    // was diagnosed as an option and `--help -h` failed. GNU 9.4 probed:
+    // `-- -h` -> extra operand '-h' rc 1; `--help -h` -> help rc 0.
+    #[test]
+    fn help_usage_line_has_no_ellipsis() {
+        let mut io = MemIo::new("");
+        let sc = ScratchCtx::new("logname4");
+        let ctx = sc.ctx();
+        let args: Vec<OsString> = vec!["--help".into()];
+        let r = super::logname_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 0);
+        assert!(io.out().starts_with("Usage: logname [OPTION]\n"));
+        assert!(!io.out().contains("Usage: logname [OPTION]..."));
+    }
+
+    #[test]
+    fn dashdash_h_is_extra_operand() {
+        let mut io = MemIo::new("");
+        let sc = ScratchCtx::new("logname5");
+        let ctx = sc.ctx();
+        let args: Vec<OsString> = vec!["--".into(), "-h".into()];
+        let r = super::logname_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 1);
+        assert!(io.out().is_empty());
+        assert!(io.err().contains("extra operand '-h'"));
+        assert!(!io.err().contains("invalid option"));
+    }
+
+    #[test]
+    fn help_then_h_prints_help() {
+        let mut io = MemIo::new("");
+        let sc = ScratchCtx::new("logname6");
+        let ctx = sc.ctx();
+        let args: Vec<OsString> = vec!["--help".into(), "-h".into()];
+        let r = super::logname_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 0);
+        assert!(io.out().contains("Usage: logname"));
+        assert!(io.err().is_empty());
+    }
+
+    #[test]
+    fn h_then_help_fails() {
+        let mut io = MemIo::new("");
+        let sc = ScratchCtx::new("logname7");
+        let ctx = sc.ctx();
+        let args: Vec<OsString> = vec!["-h".into(), "--help".into()];
+        let r = super::logname_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 1);
+        assert!(io.out().is_empty());
+        assert!(io.err().contains("invalid option -- 'h'"));
     }
 }
