@@ -651,9 +651,13 @@ chown_rows = [
 # the committed table had drifted; this restores generator-backedness).
 # Value model: GNU prints device names over mounts; Windows prints drive
 # letters / UNC roots and has no inode counts — no-operand listings stay
-# `win`. Operand rows are strict: GNU df stats each operand as given
-# (df.c), so drive-letter forms take the quotef'd missing-path branch
-# (rc 1, empty stdout) — see df.rs `is_drive_letter_form`.
+# `win`. Drive-letter operands are `win` as well: the WSL oracle cannot
+# stat a Windows spelling at all (`df 'C:\'` -> "No such file or
+# directory", rc 1, even with /mnt/c mounted), while the port stats it
+# natively — a deliberate product choice since a297cf8e ("stat native
+# absolute operands instead of rejecting drive letters"), so the row is
+# platform-inherent (Rust vs C++ status) rather than GNU-gated. POSIX
+# operands stay strict: GNU df stats each operand as given (df.c).
 # NOTE rows (df24/df33) are documented in gate/note-registry.tsv.
 df_rows = [
     ('df01-missing-path', 'strict', '', '', '', ['/definitely-missing-xyz']),
@@ -662,15 +666,15 @@ df_rows = [
     ('df04-listing', 'win', '', '', '', []),
     ('df05-human', 'win', '', '', '', ['-h']),
     ('df06-posix', 'win', '', '', '', ['-P']),
-    ('df07-c-drive', 'strict', '', '', '', ['C:\\']),
+    ('df07-c-drive', 'win', '', '', '', ['C:\\']),
     ('df08-dot', 'exit', '', '', '', ['.']),
-    ('df09-h-drive', 'strict', '', '', '', ['-h', 'C:\\']),
+    ('df09-h-drive', 'win', '', '', '', ['-h', 'C:\\']),
     ('df10-si', 'win', '', '', '', ['-H']),
     ('df11-all-flag', 'win', '', '', '', ['-a']),
     ('df12-output-all-columns', 'win', '', '', '', ['--output']),
-    ('df13-drive-path', 'strict', '', '', '', ['C:\\Windows']),
+    ('df13-drive-path', 'win', '', '', '', ['C:\\Windows']),
     ('df14-relative-deep', 'exit', 'mkdir -p sub/deep', '', '', ['sub/deep']),
-    ('df15-block-size-k', 'strict', '', '', '', ['-k', 'C:\\']),
+    ('df15-block-size-k', 'win', '', '', '', ['-k', 'C:\\']),
     ('df16-output-unknown-field', 'strict', '', '', '', ['--output=bogus']),
     ('df17-output-dup-field', 'strict', '', '', '', ['--output=source,source']),
     ('df18-output-empty-list', 'strict', '', '', '', ['--output=']),
@@ -696,7 +700,7 @@ df_rows = [
     ('df33-symlink-operand', 'note', 'ln -s . l', '', '', ['l']),
     ('df34-kP-combined', 'exit', '', '', '', ['-kP', '.']),
     ('df35-output-total', 'exit', '', '', '', ['--output=size,used,avail,pcent', '--total', '.']),
-    ("df36-output-source-drive", "strict", "", "", "", ["--output=source", 'C:\\']),
+    ("df36-output-source-drive", "win", "", "", "", ["--output=source", 'C:\\']),
     # ---- wave: option-depth + #1657 byte-shape rows (probed on WSL
     # GNU coreutils 9.4, 2026-11; df-9.4.c + probes 6-9) ----
     # #1657 byte shape: --output=file is the ONLY df output byte-stable
