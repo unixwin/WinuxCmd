@@ -1745,6 +1745,10 @@ placeholder drift, so this re-land adds no catalog entry and
 already replaced `command.cp.warning.no_clobber_deprecated` with
 `command.cp.error.not_replacing`/`command.cp.error.backup_and_no_clobber`,
 both present. `scripts/i18n-drift-baseline.json` is byte-identical to main;
-the remaining `i18n-drift` red (`command.dos2unix.*`, `command.strings.*`,
-`command.unix2dos.*`) is pre-existing on main — it measures identically with
-this branch's `cp.cpp`/`CMakeLists.txt` stashed.
+the remaining `i18n-drift` red is pre-existing on main and this branch adds
+none of it — run against the same published catalog (`VERSION 0.6.59`), a
+pristine `63329ffe` tree and this branch produce the same 78 drift lines, key
+for key. The families are `command.dos2unix.*` (41), `command.strings.*` (11),
+`command.unix2dos.*` (3), 21 `legacy.*` source keys, and two
+`command.cpio.*` placeholder mismatches that arrived with the catalog's own
+0.6.59 commit; `cpio` is a different applet.
