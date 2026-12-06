@@ -1,6 +1,6 @@
 //! winuxcmd-ffi: the C ABI surface for in-process (host-side) invocation.
 //!
-//! ABI rules per #1488 ("ABI 面只传显式句柄/缓冲，不传环境状态"):
+//! ABI rules per #1488 ("ABI 闈㈠彧浼犳樉寮忓彞鏌?缂撳啿锛屼笉浼犵幆澧冪姸鎬?):
 //! * everything the command sees arrives as arguments: argv array, an
 //!   explicit `envp` array (`name=value`), an explicit cwd string, and
 //!   explicit buffers (v1: stdin whole-buffer; v2: a streaming pull
@@ -8,7 +8,7 @@
 //! * the boundary is `catch_unwind`-guarded: a panicking command is
 //!   converted to status [`winux_core::ABI_FAILURE_STATUS`] (125) instead of
 //!   unwinding into a foreign caller;
-//! * no CRT fd binding, no process stdio access, no thread-locals — the
+//! * no CRT fd binding, no process stdio access, no thread-locals 鈥?the
 //!   #1487 lesson. The streaming entry (v2) keeps the same red line: the
 //!   host reads its own console/pipe and hands over plain byte buffers
 //!   through the callback; Rust sees only buffer contents.
@@ -19,7 +19,7 @@
 //!
 //! Versioning: `winuxcmd_abi_version()` stayed 1 while v2 was additive; it
 //! is 2 since the C++ bridge adopted `winuxcmd_run_stream` (#1488 streaming
-//! ABI v2 bridge adoption) — rust2_abi.h + rust2_bridge.cppm bumped in the
+//! ABI v2 bridge adoption) 鈥?rust2_abi.h + rust2_bridge.cppm bumped in the
 //! same commit, per the header's own rule. See rust2/README.md.
 
 use std::ffi::{c_char, c_int, CStr};
@@ -32,6 +32,7 @@ use winux_core::{Ctx, Io, MapEnv};
 
 #[cfg(test)]
 mod boundary_tests;
+mod panic_tests;
 #[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
@@ -140,6 +141,8 @@ fn dispatch_and_collect(
             stdout: &mut out,
             stderr: &mut err_out,
         };
+        #[cfg(test)]
+        panic_tests::maybe_panic(&h.name, &mut io);
         match winux_cmds::dispatch(&h.name, &h.args, &mut io, &ctx) {
             None => return Err(()),
             Some(Ok(s)) => s,
@@ -205,7 +208,7 @@ pub unsafe extern "C" fn winuxcmd_run(
 /// (ABI v2, additive; #1488 #1550). See the module docs and
 /// rust2/README.md "Streaming stdin ABI" for the full contract.
 ///
-/// * `stdin_read`/`stdin_user_data` — the host's "fill this buffer"
+/// * `stdin_read`/`stdin_user_data` 鈥?the host's "fill this buffer"
 ///   callback and its opaque context. NULL `stdin_read` means empty stdin
 ///   (same as `stdin_buf == NULL` in v1). The callback returns bytes
 ///   filled (partial reads legal), 0 on EOF, -1 when the host stops
@@ -297,7 +300,7 @@ pub extern "C" fn winuxcmd_has_command(name: *const c_char) -> c_int {
 }
 
 /// Host argv span (`argc` NUL-terminated UTF-8 strings, argv[0] NOT
-/// included) as owned OsStrings. `Err(())` on a NULL slot — the same rule
+/// included) as owned OsStrings. `Err(())` on a NULL slot 鈥?the same rule
 /// parse_host_inputs applies for the run entries.
 ///
 /// # Safety
@@ -323,14 +326,14 @@ unsafe fn host_args(
 /// Routing query for the grep wire (WinuxCmd #1488 grep lane): 1 when this
 /// grep/egrep/fgrep argument vector selects the Perl matcher (`-P`,
 /// `--perl-regexp` or `-X perl` as OPTIONS, judged with grep's own
-/// getopt_long grammar — GNU argument permutation, `--` ends options,
+/// getopt_long grammar 鈥?GNU argument permutation, `--` ends options,
 /// POSIXLY_CORRECT stops at the first operand), else 0.
 ///
 /// The C++ handler routes such invocations to its PCRE2 face
-/// (DOCS/2.0-regex-engine-decision.md §6 owner point 2: Perl matching
+/// (DOCS/2.0-regex-engine-decision.md 搂6 owner point 2: Perl matching
 /// stays C++); every other shape reaches the rust2 library, which
 /// implements the BRE/ERE/-F surface. `posixly_correct` is the host's
-/// POSIXLY_CORRECT presence — the same flag the library derives from the
+/// POSIXLY_CORRECT presence 鈥?the same flag the library derives from the
 /// injected env (grep/mod.rs run), so both engines scan argv identically.
 ///
 /// Additive export (no run-contract change): `winuxcmd_abi_version()`
