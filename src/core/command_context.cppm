@@ -168,6 +168,21 @@ export auto option_policy_for_command(std::string_view command)
   if (command == "sed") {
     policy.all_args_are_positionals = true;
   }
+  // [GNU] users owns its argv the same way #2030 argued for cmp: the wired
+  // rust2 body (rust2/crates/winux-cmds/src/users.rs) is a getopt_long run
+  // that reports an empty or ambiguous long name itself. The registration
+  // table declares no real long option (only the virtual help/version), so
+  // the generic pre-parse found no candidate for `--=v`, ended the parse
+  // early, and answered the whole token with "unrecognized option '--=v'"
+  // where GNU says "option '--=v' is ambiguous; possibilities: '--help'
+  // '--version'". That is reachable on main, where users is already wired
+  // (probed on the built 63329ffe product binary 2026-12-06), so this is an
+  // Item200 product-path fix rather than a col-side one: with the flag the
+  // token reaches the Rust body and the declared and undeclared table shapes
+  // (col, users) agree.
+  if (command == "users") {
+    policy.all_args_are_positionals = true;
+  }
   // [GNU] echo.c also never calls getopt (its hand-rolled scan consumes
   // only leading [-neE]-only tokens and treats everything else — "-0",
   // "-x", "--upper", "--repeat", a non-sole "--help" — as data). The
