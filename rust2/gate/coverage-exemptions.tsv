@@ -1,0 +1,8 @@
+# Commands that ship as rust2 replacements but are not scored by their own
+# case table, with the reason. Read by rust2/gate/coverage-inverse.py.
+#
+# Format: <command><TAB><reason>. No entry without a reason; the list is
+# printed with its size on every run and is expected to shrink. Adding a line
+# is a visible diff, which is the point - the previous guard could not see a
+# command that shipped with no table at all, so absence was free.
+test_bracket	The `[` invocation is the same dispatcher entry as `test`; its rows live in cases/test.tsv (the row ids there carry the closing-bracket form).
