@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use crate::argopt::{self, OptSpec};
 use crate::fsutil::{reason, resolve, split_slashes};
 use crate::modemap;
-use winux_core::{q, usage_error, CmdResult, Ctx, Io};
+use winux_core::{quoteaf, usage_error, CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
     OptSpec {
@@ -72,7 +72,7 @@ pub fn mkdir_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             // [GNU] mkdir.c:290: invalid mode is a RUNTIME operand error,
             // not a usage error - no Try hint (probed 9.4: exactly one
             // stderr line, rc 1).
-            let _ = writeln!(io.stderr, "mkdir: invalid mode {}", q(&bad));
+            let _ = writeln!(io.stderr, "mkdir: invalid mode {}", quoteaf(&bad));
             return Ok(1);
         }
     }
@@ -119,12 +119,12 @@ fn mkdir_fold(ctx: &Ctx, effective: &str) -> Option<String> {
 }
 
 fn report_error(io: &mut Io, shown: &str, e: &io::Error) {
-    let msg = format!("cannot create directory {}: {}", q(shown), reason(e));
+    let msg = format!("cannot create directory {}: {}", quoteaf(shown), reason(e));
     let _ = writeln!(io.stderr, "mkdir: {msg}");
 }
 
 fn verbose_created(io: &mut Io, shown: &str) {
-    let _ = writeln!(*io.stdout, "mkdir: created directory {}", q(shown));
+    let _ = writeln!(*io.stdout, "mkdir: created directory {}", quoteaf(shown));
 }
 
 fn create_one(

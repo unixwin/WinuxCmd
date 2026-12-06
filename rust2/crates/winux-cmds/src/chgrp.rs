@@ -256,7 +256,7 @@ pub fn chgrp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             ctx,
                             "command.chgrp.error.failed_get_attributes",
                             "failed to get attributes of {file}",
-                            file = winux_core::q(rfile)
+                            file = winux_core::quoteaf(rfile)
                         ),
                         "No such file or directory"
                     );
@@ -275,7 +275,7 @@ pub fn chgrp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         ctx,
                         "command.chgrp.error.failed_get_attributes",
                         "failed to get attributes of {file}",
-                        file = winux_core::q(rfile)
+                        file = winux_core::quoteaf(rfile)
                     ),
                     "No such file or directory"
                 );
