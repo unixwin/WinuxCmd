@@ -590,8 +590,8 @@ jobs:
             commands: "stat df du pathchk basename dirname updatedb locate"
           - runner: windows-latest
             shard: fs-owner
-            commands: "mknod mkfifo chmod chgrp chown chcon runcon"
-          - runner: windows-latest
+          - runner: windows-2025
+            commands: "mknod mkfifo chmod chgrp chown chcon runcon chattr lsattr"
             shard: text-lines
             # wc rides here: it is the counting member of the same
             # line-oriented text family and it shares the text-lines

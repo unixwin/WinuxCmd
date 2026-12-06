@@ -13,6 +13,7 @@ pub mod basenc;
 pub mod bre;
 pub mod canon;
 pub mod cat;
+pub mod chattr;
 pub mod chcon;
 pub mod chgrp;
 pub mod childproc;
@@ -265,6 +266,8 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("whereis", whereis::whereis_cmd),
         ("namei", namei::namei_cmd),
         ("getfacl", getfacl::getfacl_cmd),
+        ("chattr", chattr::chattr_cmd),
+        ("lsattr", chattr::lsattr_cmd),
         ("timeout", timeout::timeout_cmd),
         ("expand", expand::expand_cmd),
         ("expr", expr::expr_cmd),
