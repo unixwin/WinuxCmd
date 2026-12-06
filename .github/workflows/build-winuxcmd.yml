@@ -627,13 +627,13 @@ jobs:
           - runner: windows-2025
             commands: "xargs timeout nice nohup sleep tee top pldd time w"
             shard: system-id
-            # more rides here: it is the util-linux applet alongside the
-            # procfs/util-linux id family this shard already carries (uname,
-            # hostid, tty), and its 28 rows are milliseconds each. Appended
-            # after tty; no existing token moved. (The review's R2 named this
-            # shard for the util-linux family convention.)
-          - runner: windows-latest
-            commands: "uname hostname whoami nproc arch hostid tty tzset more infocmp tput free" commands: "uname logger clear reset"
+            # uptime joined here with its procps-ng 4.0.4 oracle table
+            # (cases/uptime.tsv, #2026): it is the same "identify this
+            # machine" family as uname/hostname and its table was uncovered
+            # until then. preflight-gnu.sh resolves `uptime` through the
+            # distro's own PATH, so the oracle must be procps, not coreutils.
+          - runner: windows-2025
+            commands: "uname hostname whoami nproc arch hostid tty tzset more infocmp tput free" commands: "uname logger clear reset uptime"
             shard: system-accounts
           # `locale` is a glibc program, not coreutils, and none of the family
           # shards above describe it (system-accounts carries getconf, another
