@@ -99,6 +99,71 @@ def runtime_meta_path(source: Path) -> Path:
     return source.parent / "core" / "cmd_meta.cppm"
 
 
+SYMBOL_KEY = re.compile(r"command\.([A-Za-z0-9_]+_cmd)\.")
+SOURCE_SUFFIXES = {".cpp", ".cppm", ".h", ".hpp", ".rs"}
+# Build output, vendored dependencies and gate scratch trees hold generated
+# sources and symlink fixtures; scanning them is both slow and wrong.
+SKIP_DIRS = frozenset({"target", "build", "build-vs", "node_modules", ".git",
+                       "scratch", "out", ".wpm"})
+
+
+def registered_command_names(batch, source: Path) -> set[str]:
+    names = set()
+    for path in sorted(source.glob("*.cpp")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for body in batch.calls(text, "REGISTER_COMMAND"):
+            args = batch.split_args(body)
+            if len(args) >= 4:
+                try:
+                    names.add(registered_name(args, path))
+                except ValueError:
+                    continue
+    return names
+
+
+def symbol_key_prefixes(batch, source: Path, messages: dict) -> list[str]:
+    """No key may be spelled command.<symbol>_cmd.* instead of command.<name>.*.
+
+    The extractor bug had a second life: the printf port copied the
+    extractor's symbol-keyed output into its own tr! call sites, so
+    command.printf_cmd.error.* became a real runtime lookup nobody reads -
+    the runtime asks for command.printf.error.*. Catching the prefix in the
+    source is what that leak needs, because the extractor cannot: a literal
+    tr! key is extracted exactly as written.
+    """
+    names = registered_command_names(batch, source)
+    failures = []
+    for key in sorted(messages):
+        match = SYMBOL_KEY.match(key)
+        if match and match.group(1) not in names:
+            failures.append(f"catalog key {key} uses the C++ symbol "
+                            f"{match.group(1)!r} as the command name")
+    tree = source.parent
+    roots = [tree]
+    if (tree.parent / "rust2" / "crates").is_dir():
+        roots.append(tree.parent / "rust2" / "crates")
+    for root in roots:
+        for path in sorted(root.rglob("*")):
+            if any(part in SKIP_DIRS for part in path.relative_to(root).parts):
+                continue
+            if not path.is_file() or path.suffix not in SOURCE_SUFFIXES:
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for match in SYMBOL_KEY.finditer(text):
+                if match.group(1) in names:
+                    continue
+                line = text.count("\n", 0, match.start()) + 1
+                failures.append(
+                    f"{path.relative_to(root.parent)}:{line}: runtime key uses "
+                    f"the C++ symbol {match.group(1)!r} as the command name; "
+                    f"the runtime looks up "
+                    f"{match.group(1)[:-len('_cmd')]}")
+    return sorted(set(failures))
+
+
 def registered_name(args: list[str], path: Path) -> str:
     """REGISTER_COMMAND's cmd_name (second argument) for one call.
 
@@ -131,6 +196,7 @@ def command_name_drift(batch, source: Path, base: dict) -> list[str]:
     the registration arguments so that regression cannot come back unnoticed.
     """
     failures = runtime_lookup_shape(runtime_meta_path(source))
+    failures += symbol_key_prefixes(batch, source, base["messages"])
     registered: dict[str, str] = {}
     for path in sorted(source.glob("*.cpp")):
         text = path.read_text(encoding="utf-8", errors="replace")

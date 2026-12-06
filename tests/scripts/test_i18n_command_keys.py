@@ -154,5 +154,83 @@ class DriftGateTests(unittest.TestCase):
                             in item for item in failures), failures)
 
 
+class SymbolPrefixTests(unittest.TestCase):
+    """command.<symbol>_cmd.* must not survive in a key or a runtime lookup.
+
+    The printf port copied the extractor's symbol-keyed output into its tr!
+    calls, so command.printf_cmd.error.* became a runtime key nobody reads.
+    The extractor cannot see that (a literal tr! key is extracted as written),
+    which is why the drift gate scans the source too.
+    """
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="winux-i18n-sym-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.source = self.root / "src" / "commands"
+        self.source.mkdir(parents=True)
+        self.meta = self.root / "src" / "core" / "cmd_meta.cppm"
+        self.meta.parent.mkdir(parents=True)
+        self.meta.write_text(RUNTIME_SHAPE, encoding="utf-8")
+        self.register("printf.cpp", "printf_cmd", "printf")
+
+    def register(self, file, symbol, name):
+        (self.source / file).write_text(
+            OPTIONS + REGISTRATION.format(symbol=symbol, name=name),
+            encoding="utf-8")
+
+    def catalog(self):
+        """Only this tree's registrations - batch.extract also walks the whole
+        repository (src/ plus every rust2 crate), which is the expensive part
+        and irrelevant here."""
+        messages = {}
+        for path in sorted(self.source.glob("*.cpp")):
+            messages.update(batch.registration_messages(
+                path.read_text(encoding="utf-8"), path))
+        return {"schema": 1, "locale": "en-US", "messages": messages}
+
+    def check(self, catalog=None):
+        base = catalog or self.catalog()
+        return drift.symbol_key_prefixes(batch, self.source, base["messages"])
+
+    def test_clean_tree_passes(self):
+        self.assertEqual(self.check(), [])
+
+    def test_symbol_keyed_catalog_entry_fails(self):
+        catalog = self.catalog()
+        catalog["messages"]["command.printf_cmd.synopsis"] = (
+            catalog["messages"].pop("command.printf.synopsis"))
+        failures = self.check(catalog)
+        self.assertTrue(any("command.printf_cmd.synopsis" in item
+                            for item in failures), failures)
+
+    def test_symbol_keyed_rust_lookup_fails(self):
+        rust = self.root / "rust2" / "crates" / "winux-cmds" / "src"
+        rust.mkdir(parents=True)
+        (rust / "printf.rs").write_text(
+            'fn f(ctx: &Ctx) { tr!(ctx, "command.printf_cmd.error.bad", "x"); }\n',
+            encoding="utf-8")
+        failures = self.check()
+        self.assertTrue(any("printf.rs" in item and "printf_cmd" in item
+                            for item in failures), failures)
+
+    def test_symbol_keyed_cpp_literal_fails(self):
+        (self.source / "printf.cpp").write_text(
+            OPTIONS
+            + REGISTRATION.format(symbol="printf_cmd", name="printf")
+            + '\nconstexpr auto KEY = "command.printf_cmd.error.bad";\n',
+            encoding="utf-8")
+        failures = self.check()
+        self.assertTrue(any("printf.cpp" in item and "printf_cmd" in item
+                            for item in failures), failures)
+
+    def test_a_real_command_named_with_cmd_suffix_is_not_flagged(self):
+        # A command genuinely called `foo_cmd` registers its own name, so the
+        # prefix is legitimate and must not be reported.
+        self.register("foo.cpp", "foo_cmd", "foo_cmd")
+        failures = self.check()
+        self.assertFalse(any("foo_cmd" in item for item in failures), failures)
+
+
 if __name__ == "__main__":
     unittest.main()
