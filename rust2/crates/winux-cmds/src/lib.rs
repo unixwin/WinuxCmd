@@ -64,6 +64,7 @@ pub mod hostid;
 pub mod hostname;
 pub mod id;
 pub mod join;
+pub mod ldd;
 pub mod line_endings;
 pub mod less;
 pub mod killall;
@@ -268,6 +269,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("getfacl", getfacl::getfacl_cmd),
         ("chattr", chattr::chattr_cmd),
         ("lsattr", chattr::lsattr_cmd),
+        ("ldd", ldd::ldd_cmd),
         ("timeout", timeout::timeout_cmd),
         ("expand", expand::expand_cmd),
         ("expr", expr::expr_cmd),

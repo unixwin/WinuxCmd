@@ -587,8 +587,8 @@ jobs:
             commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath cygpath tree dd"
           - runner: windows-latest
             shard: fs-meta
-            commands: "stat df du pathchk basename dirname updatedb locate"
-          - runner: windows-latest
+          - runner: windows-2025
+            commands: "stat df du pathchk basename dirname updatedb locate ldd"
             shard: fs-owner
           - runner: windows-2025
             commands: "mknod mkfifo chmod chgrp chown chcon runcon chattr lsattr"
