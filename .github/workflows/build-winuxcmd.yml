@@ -646,7 +646,7 @@ jobs:
             # filesystem read on two operands (the same shape ls/mv/cp drive),
             # and its rows open, stat and seek real files rather than parse
             # text fields. 85 rows, measured cheap next to the four engines.
-            commands: "ls mv cp cmp"
+            commands: "ls mv cp cmp dir vdir"
           - runner: windows-2025
             shard: posix
             commands: "--posix-mode"
