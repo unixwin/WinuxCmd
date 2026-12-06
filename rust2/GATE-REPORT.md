@@ -1701,14 +1701,28 @@ note rows are the recorded `.deb`-oracle shapes (cp32/cp34 `-n`, cp88-cp90
 file-symlink creation). `r=c`: 107/107 yes only because `CPP_BIN` was the
 wired exe in this pass; the real old-vs-new matrix is the section above.
 
+### Gate on the privileged runner (CI, `engines-fs` shard)
+
+Same table on `windows-2025`, where `symlink-capability=yes`: **107/107 cp
+rows GNU-gated PASS, 0 FAIL, 0 skipped**, same split (101 `strict` + 6
+`note`, and the six `note` ids are exactly cp32/cp34/cp39/cp88/cp89/cp90).
+`r=g:no` is only cp39, the `.deb` record-only row described above. So cp88
+and cp89 — the two the local host can only skip — gate and pass there too.
+Whole shard: 383 GNU-gated PASS / 0 FAIL, 28 win-only PASS / 0 FAIL.
+
 ### ctest
 
-`ctest -R '^cp\.'` = **86/86 PASS** on the wired exe. Full suite (4098 tests,
+`ctest -R '^cp\.'` = **86/86 PASS** on the wired exe, locally **and** on the
+CI x64-default Release leg (4098/4098, `100% tests passed`, where the six
+native-symlink cells run rather than skip). Full local suite (4098 tests,
 `--parallel 8`): **56 failed**, none of them cp: `ls` 18 and `rm` 2 and `find`
 8 (junction/symlink fixtures plus their wired paths), `stdbuf` 8, `tail` 5,
 `nice` 2, `time` 1, `xargs` 2, `winuxcmd` 2, and the `lsof` ×4 / `rust2-stream-*`
 ×4 lanes that this host cannot run (hangs / lanes only built by the CI stream
-job). Same families the pre-wire baseline carries.
+job). Same families the pre-wire baseline carries, measured by building
+`63329ffe` and diffing the sets: identical, minus
+`grep.grep_perl_regexp_requires_pcre2_when_disabled` (only the PCRE2=OFF
+baseline build can produce it) and the four lsof timeouts.
 
 ### I18N
 
