@@ -7491,6 +7491,129 @@ time_rows = [
 #   xp73-xp79  the invalid-expression surface, all rc 2
 #   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
 
+cygpath_rows = [
+    # ---- path conversions: -u / -w / -m / default ----
+    ("cg01-u-drive", "win", "", "", "", ["-u", r"C:\Users\Alice\file.txt"]),
+    ("cg02-u-lower-drive", "win", "", "", "", ["-u", r"d:\work\a.txt"]),
+    ("cg03-default-windows-to-unix", "win", "", "", "", [r"C:\Users\Alice"]),
+    ("cg04-u-posix-passthrough", "win", "", "", "", ["-u", "/already/posix"]),
+    ("cg05-u-extended-prefix", "win", "", "", "", ["-u", r"\\?\C:\x\y"]),
+    ("cg06-u-extended-unc", "win", "", "", "", ["-u", r"\\?\UNC\srv\share\x"]),
+    ("cg07-w-posix", "win", "", "", "", ["-w", "/c/Users/Alice/file.txt"]),
+    ("cg08-w-cygdrive", "win", "", "", "", ["-w", "/cygdrive/d/work/a.txt"]),
+    ("cg09-w-relative", "win", "", "", "", ["-w", "relative/path"]),
+    ("cg10-m-cygdrive", "win", "", "", "", ["-m", "/cygdrive/d/work/a.txt"]),
+    ("cg11-m-posix", "win", "", "", "", ["-m", "/c/Users/Alice/file.txt"]),
+    ("cg12-long-unix", "win", "", "", "", ["--unix", r"C:\Users\Alice"]),
+    ("cg13-long-windows", "win", "", "", "", ["--windows", "/c/x"]),
+    ("cg14-long-mixed", "win", "", "", "", ["--mixed", "/c/x"]),
+    # ---- -a absolute (its output embeds the per-side cwd, so only the
+    # status is gated: an rc that depends on the cwd would be a harness bug) ----
+    ("cg15-a-relative", "win", "", "", "", ["-a", "foo/bar"]),
+    ("cg16-a-drive-already-absolute", "win", "", "", "", ["-a", r"C:\already\absolute"]),
+    ("cg17-a-posix-relative", "win", "", "", "", ["-a", "rel/x"]),
+    ("cg18-long-absolute", "win", "", "", "", ["--absolute", "/c/x"]),
+    # ---- -d short form and -l / -s name forms ----
+    ("cg19-d-drive", "win", "", "", "", ["-d", r"C:\Users\Alice"]),
+    ("cg20-d-long-path", "win", "", "", "", ["-d", r"C:\Program Files"]),
+    ("cg21-long-dos", "win", "", "", "", ["--dos", r"C:\Program Files"]),
+    ("cg22-l-long-name", "win", "", "", "", ["-l", r"C:\Windows"]),
+    ("cg23-s-short-name", "win", "", "", "", ["-s", r"C:\Program Files"]),
+    ("cg24-d-and-l-combined", "win", "", "", "", ["-dl", r"C:\Users\Alice"]),
+    ("cg25-long-long-name", "win", "", "", "", ["--long-name", "/c/Users/Alice"]),
+    ("cg26-long-short-name", "win", "", "", "", ["--short-name", "/c/Users/Alice"]),
+    # ---- list forms ----
+    ("cg27-p-windows-list", "win", "", "", "", ["-p", r"C:\a;C:\b"]),
+    ("cg28-p-unix-list", "win", "", "", "", ["-u", "-p", "/c/a:/c/b"]),
+    ("cg29-p-empty-component", "win", "", "", "", ["-p", r"C:\a;;C:\b"]),
+    ("cg30-p-trailing-sep", "win", "", "", "", ["-p", r"C:\a;"]),
+    ("cg31-long-path-list", "win", "", "", "", ["-w", "--path", "/c/a:/c/b"]),
+    # ---- special folders: each prints one directory and takes no operand ----
+    ("cg32-A-allusers-no-operand", "win", "", "", "", ["-A"]),
+    ("cg33-D-desktop", "win", "", "", "", ["-D"]),
+    ("cg34-W-windir", "win", "", "", "", ["-W"]),
+    ("cg35-U-proc-cygdrive", "win", "", "", "", ["-U", r"C:\Users\Alice"]),
+    ("cg36-U-with-desktop", "win", "", "", "", ["-U", "-D"]),
+    ("cg37-H-homeroot", "win", "", "", "", ["-H"]),
+    ("cg38-S-sysdir", "win", "", "", "", ["-S"]),
+    ("cg39-long-desktop", "win", "", "", "", ["--desktop"]),
+    ("cg40-long-windir", "win", "", "", "", ["--windir"]),
+    ("cg41-allusers-desktop", "win", "", "", "", ["--allusers", "--desktop"]),
+    # ---- -t type / -C codepage ----
+    ("cg42-t-windows", "win", "", "", "", ["-t", "windows", "/c/x"]),
+    ("cg43-t-mixed", "win", "", "", "", ["-t", "mixed", "/c/x"]),
+    ("cg44-t-dos", "win", "", "", "", ["-t", "dos", "/c/x"]),
+    ("cg45-t-unix", "win", "", "", "", ["-t", "unix", r"C:\x"]),
+    ("cg46-t-upper-case", "win", "", "", "", ["-t", "WINDOWS", "/c/x"]),
+    ("cg47-t-bogus", "win", "", "", "", ["-t", "bogus", "/c/x"]),
+    ("cg48-t-empty-value", "win", "", "", "", ["-t", "", "/c/x"]),
+    ("cg49-long-type-eq", "win", "", "", "", ["--type=windows", "/c/x"]),
+    ("cg50-C-codepage", "win", "", "", "", ["-C", "65001", "/c/x"]),
+    ("cg51-C-missing-value", "win", "", "", "", ["-C"]),
+    ("cg52-lowercase-c-invalid", "win", "", "", "", ["-c", "65001", "/c/x"]),
+    # ---- -f file input (setup materialises the list on each side) ----
+    # The setup keeps the C++ body's one-path-per-line format; both faces read
+    # the same file. -f - takes the list from stdin (the C++ bridge's
+    # run_command_with_stdin path).
+    ("cg53-f-file", "win",
+     "printf 'C:\\\\work\\\\a.txt\\nD:\\\\work\\\\b.txt\\n' > paths.txt",
+     "", "", ["-f", "paths.txt"]),
+    ("cg54-f-stdin-dash", "win", "", "", r"C:\from\stdin", ["-f", "-"]),
+    ("cg55-long-file-eq", "win",
+     "printf 'C:\\\\work\\\\a.txt\\n' > paths.txt", "", "", ["--file=paths.txt"]),
+    ("cg56-f-missing-file", "win", "", "", "", ["-f", "no-such-file"]),
+    # ---- -i ignore and the empty-operand contract ----
+    ("cg57-i-no-operand", "win", "", "", "", ["-i"]),
+    ("cg58-i-empty-operand", "win", "", "", "", ["-i", "@EMPTY@"]),
+    ("cg59-empty-operand", "win", "", "", "", ["@EMPTY@"]),
+    ("cg60-missing-operand", "win", "", "", "", []),
+    # ---- -M mode / -o / -F / output-type exclusivity ----
+    ("cg61-M-mode", "win", "", "", "", ["-M", "/c/x"]),
+    ("cg62-M-two-operands", "win", "", "", "", ["-M", "/c/a", "/c/b"]),
+    ("cg63-o-option", "win", "", "", "", ["-o", "/c/x"]),
+    ("cg64-F-folder", "win", "", "", "", ["-F", "5"]),
+    ("cg65-long-option", "win", "", "", "", ["--option", "/c/x"]),
+    ("cg66-long-folder-eq", "win", "", "", "", ["--folder=5"]),
+    ("cg67-two-output-types", "win", "", "", "", ["-u", "-w", r"C:\x"]),
+    ("cg68-three-output-types", "win", "", "", "", ["-u", "-w", "-m", "/c/x"]),
+    ("cg69-type-and-unix", "win", "", "", "", ["-t", "windows", "-u", "/c/x"]),
+    ("cg70-combined-uw-cluster", "win", "", "", "", ["-uw", r"C:\x"]),
+    # ---- help / version / diagnostics ----
+    ("cg71-help-long", "win", "", "", "", ["--help"]),
+    ("cg72-help-extra", "win", "", "", "", ["--help", "extra"]),
+    ("cg73-help-abbrev", "win", "", "", "", ["--hel"]),
+    ("cg74-help-eq-arg", "win", "", "", "", ["--help=x"]),
+    ("cg75-version-long", "win", "", "", "", ["--version"]),
+    ("cg76-version-abbrev", "win", "", "", "", ["--vers"]),
+    ("cg77-version-extra", "win", "", "", "", ["--version", "extra"]),
+    ("cg78-V-uppercase-invalid", "win", "", "", "", ["-V"]),
+    ("cg79-unknown-long", "win", "", "", "", ["--bogus"]),
+    ("cg80-unknown-short", "win", "", "", "", ["-Z"]),
+    ("cg81-unknown-long-eq-arg", "win", "", "", "", ["--bogus=x"]),
+    # ---- operands / delimiters ----
+    ("cg82-two-operands", "win", "", "", "", ["-u", r"C:\a", r"D:\b"]),
+    ("cg83-dashdash-operand", "win", "", "", "", ["-u", "--", r"C:\x"]),
+    ("cg84-dashdash-alone", "win", "", "", "", ["--"]),
+    ("cg85-dash-operand", "win", "", "", "", ["-u", "-"]),
+    # ---- the known divergence: bare -h (see the table note) ----
+    ("cg86-h-short", "note", "", "", "", ["-h"]),
+]
+
+# expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
+# Row map:
+#   xp01-xp17  arithmetic: + - * / %, trunc-toward-zero, bignum, precedence,
+#              parentheses (BigInt == GMP, no 64-bit overflow)
+#   xp18-xp19  division by zero for / and %, rc 2 "division by zero"
+#   xp20-xp33  comparisons: numeric vs lexicographic, == and =, <=>=, rc 0/1
+#   xp34-xp40  logical | and &: value semantics and short-circuiting
+#   xp41-xp48  ':' BRE matching: anchored, capture, no-match, empty capture,
+#              'match' keyword form
+#   xp49-xp59  substr/index/length, POS/LENGTH saturation, UTF-8 char units
+#   xp60-xp68  '+ TOKEN' quoting, keyword prefixes, parenthesised keyword
+#   xp69-xp72  '--' handling
+#   xp73-xp79  the invalid-expression surface, all rc 2
+#   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
+
 if __name__ == "__main__":
 
     if "--coverage" in sys.argv:
