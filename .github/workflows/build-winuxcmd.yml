@@ -674,7 +674,12 @@ jobs:
             commands: "grep egrep fgrep"
           - runner: windows-2025
             shard: engines-fs
-            commands: "ls mv cp"
+            # dir and vdir are ls built under another name (GNU builds all
+            # three from one ls program; the Rust port forwards through
+            # ls::run_as), so their case tables belong to the family that
+            # already exercises ls. Appended alphabetically after the
+            # existing tokens, which are left in place (#1922).
+            commands: "ls mv cp dir vdir"
           - runner: windows-2025
             shard: posix
             commands: "--posix-mode"
