@@ -164,17 +164,10 @@ fn atoi(s: &str) -> i64 {
 }
 
 /// Multibyte (UTF-8) locale unless the effective LC_CTYPE names another.
+/// The rule lives in [`winux_core::locale::locale_is_utf8`]; this name is
+/// the call site's.
 fn utf8_locale(ctx: &Ctx) -> bool {
-    for key in ["LC_ALL", "LC_CTYPE", "LANG"] {
-        if let Some(v) = ctx.env.get(key) {
-            let v = v.to_string_lossy().to_ascii_lowercase();
-            if v.is_empty() {
-                continue;
-            }
-            return v.contains("utf-8") || v.contains("utf8");
-        }
-    }
-    true
+    winux_core::locale::locale_is_utf8(ctx.env)
 }
 
 enum Opt {

@@ -137,26 +137,18 @@ pub fn rev_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
 /// True when the effective LC_CTYPE locale (LC_ALL > LC_CTYPE > LANG,
 /// default C) means single-byte C/POSIX semantics: byte-wise reversal.
+///
+/// The precedence lives in [`winux_core::locale::effective_locale`]; only
+/// the unset default differs from the rest of the tree, and it does so on
+/// purpose: util-linux `rev` falls back to the C locale (gate row
+/// `rv25-default-ascii`), unlike the diagnostics surface.
 fn byte_locale(ctx: &Ctx) -> bool {
-    let val = |key: &str| {
-        ctx.env
-            .get(key)
-            .map(|v| v.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    };
-    let lc_all = val("LC_ALL");
-    let effective = if !lc_all.is_empty() {
-        lc_all
-    } else {
-        let lc_ctype = val("LC_CTYPE");
-        if !lc_ctype.is_empty() {
-            lc_ctype
-        } else {
-            val("LANG")
-        }
-    };
+    let effective = winux_core::locale::effective_locale(ctx.env);
     // setlocale(LC_ALL, "") with none of the three set falls back to "C"
-    effective.is_empty() || effective == "C" || effective == "POSIX"
+    match effective {
+        None => true,
+        Some(v) => v == winux_core::locale::DEFAULT_CODESET || v == "POSIX",
+    }
 }
 
 /// Reverse each record of `data` into `out`. A record's trailing
