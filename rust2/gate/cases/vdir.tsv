@@ -1,0 +1,23 @@
+# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+# GNU oracle: WSL coreutils 9.4 (C.UTF-8); every row replayed 2026-12-05.
+#
+# vdir is `ls -l -b` (GNU vdir_options = {long_format,'l'}, {escape,'b'}).
+# The table this replaces was VACUOUS for the same reason as dir.tsv: its
+# setup column was `mkdir:sub;touch:a.txt`, not shell syntax, so every row
+# ran on an empty directory. Fixing the fixture exposed a real port bug: the
+# Rust vdir applied only the -l default and never the -b one, so
+# `vdir -1 f` printed a raw space where GNU prints `sp\ ace.txt`. vd02 and
+# vd04-vd07 are the rows that catch it.
+#
+# vd01 is `exit` mode for the same owner/block reason as dir's dr03.
+vd01-basic	exit	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			f
+vd02-single-col	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			-1	f
+vd03-dir-only	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			-1	-d	f	f/d1
+vd04-all	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			-1	-a	f
+vd05-almost-all	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			-1	-A	f
+vd06-columns	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			-C	f
+vd07-format-single	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			--format=single-column	f
+vd08-missing	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			nosuch
+vd09-zero	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			-1	--zero	f
+vd10-help	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			--help
+vd11-version	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			--version

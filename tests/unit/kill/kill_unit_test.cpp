@@ -81,6 +81,34 @@ ScopedProcess start_sleep_child() {
   return ScopedProcess(process_info);
 }
 
+// A PID that is guaranteed not to name a live process when a test uses it:
+// spawn a trivial child, reap it, and keep its retired PID. Windows assigns
+// PIDs from a monotonically increasing counter, so a reaped ID is not handed
+// out again during the run. The invalid-signal tests below used to hard-code
+// 1234 as "dead"; on a runner where a live process already owned 1234 the
+// probe reached that target and answered EINVAL/EPERM instead of ESRCH, which
+// is how kill.invalid_signal_name/-number failed on the Windows CI runners.
+DWORD reaped_pid() {
+  wchar_t system_dir[MAX_PATH]{};
+  UINT len = GetSystemDirectoryW(system_dir, MAX_PATH);
+  if (len == 0 || len >= MAX_PATH) return 0;
+
+  std::wstring cmd_line = std::wstring(system_dir) + L"\\cmd.exe /d /c exit 0";
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process_info{};
+  BOOL ok = CreateProcessW(nullptr, cmd_line.data(), nullptr, nullptr, FALSE,
+                           CREATE_NO_WINDOW, nullptr, nullptr, &startup,
+                           &process_info);
+  if (!ok) return 0;
+
+  WaitForSingleObject(process_info.hProcess, 5000);
+  DWORD pid = process_info.dwProcessId;
+  CloseHandle(process_info.hThread);
+  CloseHandle(process_info.hProcess);
+  return pid;
+}
+
 }  // namespace
 
 TEST(kill, list_signals) {
@@ -321,12 +349,19 @@ TEST(kill, invalid_pid) {
 
 // [GNU] procps never validates -s at parse time: the failed signal only
 // surfaces at delivery, and a dead pid reports ESRCH first --
-// "kill: (1234): No such process" (probed on the /usr/bin/kill oracle).
+// "kill: (PID): No such process" (probed on the /usr/bin/kill oracle).
+// The PID must be one that is genuinely not in use, not a fixed low value:
+// a hard-coded 1234 can belong to a live process on a CI runner, and then
+// the live-target path answers EINVAL instead of ESRCH.
 TEST(kill, invalid_signal_name) {
-  Pipeline p;
-  p.add(L"kill.exe", {L"-s", L"INVALID", L"1234"});
+  const DWORD dead_pid = reaped_pid();
+  ASSERT_NE(dead_pid, 0U);
+  const std::wstring pid_arg = std::to_wstring(dead_pid);
 
-  TEST_LOG_CMD_LIST("kill.exe", L"-s", L"INVALID", L"1234");
+  Pipeline p;
+  p.add(L"kill.exe", {L"-s", L"INVALID", pid_arg});
+
+  TEST_LOG_CMD_LIST("kill.exe", L"-s", L"INVALID", pid_arg);
 
   auto r = p.run();
 
@@ -334,15 +369,19 @@ TEST(kill, invalid_signal_name) {
   TEST_LOG("kill.exe -s INVALID stderr", r.stderr_text);
 
   EXPECT_NE(r.exit_code, 0);
-  EXPECT_TRUE(r.stderr_text.find("kill: (1234): No such process") !=
-              std::string::npos);
+  EXPECT_TRUE(r.stderr_text.find("kill: (" + std::to_string(dead_pid) +
+                                 "): No such process") != std::string::npos);
 }
 
 TEST(kill, invalid_signal_number) {
-  Pipeline p;
-  p.add(L"kill.exe", {L"-s", L"999", L"1234"});
+  const DWORD dead_pid = reaped_pid();
+  ASSERT_NE(dead_pid, 0U);
+  const std::wstring pid_arg = std::to_wstring(dead_pid);
 
-  TEST_LOG_CMD_LIST("kill.exe", L"-s", L"999", L"1234");
+  Pipeline p;
+  p.add(L"kill.exe", {L"-s", L"999", pid_arg});
+
+  TEST_LOG_CMD_LIST("kill.exe", L"-s", L"999", pid_arg);
 
   auto r = p.run();
 
@@ -352,8 +391,8 @@ TEST(kill, invalid_signal_number) {
   EXPECT_NE(r.exit_code, 0);
   // Same deferred shape as invalid_signal_name: ESRCH outranks the
   // invalid signal for a dead pid on the procps oracle.
-  EXPECT_TRUE(r.stderr_text.find("kill: (1234): No such process") !=
-              std::string::npos);
+  EXPECT_TRUE(r.stderr_text.find("kill: (" + std::to_string(dead_pid) +
+                                 "): No such process") != std::string::npos);
 }
 
 TEST(kill, no_pid_specified) {

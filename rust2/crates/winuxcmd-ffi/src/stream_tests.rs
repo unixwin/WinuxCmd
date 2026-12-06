@@ -164,6 +164,10 @@ fn run_v2(name: &str, args: &[&str], feeder: &mut Feeder) -> (i32, Vec<u8>, Vec<
             feeder as *mut Feeder as *mut c_void,
             &mut out,
             &mut err,
+            // No page source (the supported default for non-man runs).
+            None,
+            None,
+            std::ptr::null_mut(),
         )
     };
     (status, drain(&mut out), drain(&mut err))
@@ -186,6 +190,10 @@ fn run_v2_none(name: &str, args: &[&str]) -> (i32, Vec<u8>, Vec<u8>) {
             std::ptr::null_mut(),
             &mut out,
             &mut err,
+            // No page source (the supported default for non-man runs).
+            None,
+            None,
+            std::ptr::null_mut(),
         )
     };
     (status, drain(&mut out), drain(&mut err))
@@ -376,6 +384,10 @@ fn bigger_than_cap_return_is_clamped_not_overread() {
             &mut feeder as *mut Feeder as *mut c_void,
             &mut out,
             &mut err,
+            // No page source (the supported default for non-man runs).
+            None,
+            None,
+            std::ptr::null_mut(),
         )
     };
     let stdout = drain(&mut out);
