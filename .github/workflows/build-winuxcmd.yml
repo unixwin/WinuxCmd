@@ -843,6 +843,16 @@ jobs:
           python3 rust2/gate/matrix-summary.py gates --out gate-dashboard.md \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # The ledger merge starts from the tables that exist, so a command that
+      # ships with no table at all is invisible to it. This inverts the
+      # question: every name in WINUXCMD_RUST2_COMMANDS must be scored by a
+      # case table or exempt with a reason in coverage-exemptions.tsv.
+      - name: "Coverage: every shipped rust2 command is scored or exempt"
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 rust2/gate/coverage-inverse.py | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Upload gate dashboard
         if: always()
         uses: actions/upload-artifact@v7
