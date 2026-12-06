@@ -580,7 +580,7 @@ jobs:
             commands: "cat head tail cut tr od paste uniq"
           - runner: windows-2025
             shard: text-fields
-            commands: "expand unexpand fold fmt tac rev seq csplit ptx"
+            commands: "dos2unix expand unexpand fold fmt tac rev seq csplit ptx unix2dos"
           - runner: windows-2025
             shard: sort-num
             commands: "sort join tsort shuf factor numfmt"
@@ -707,6 +707,22 @@ jobs:
           # the hostid GNU leg, which win-mode rows do not score anyway.
           wsl -d Ubuntu-24.04 -u root -- sh -c "printf 'G2H!' > /etc/hostid && chmod 0644 /etc/hostid"
           if ($LASTEXITCODE -ne 0) { Write-Host 'hostid /etc/hostid seed failed (non-fatal); continuing' }
+
+      # The text-fields shard scores dos2unix/unix2dos tables, so the oracle
+      # must be the release the port implements. Ubuntu 24.04's package is
+      # 7.5.1, while src/line_endings.rs is a byte-for-byte port of upstream
+      # 7.5.4 (its --help/--version/--license texts and the -O/-o behaviours
+      # are 7.5.4's); installing the package scored a version gap as 15 port
+      # bugs (run 47485792461: 318 pass / 15 fail, every red a dos2unix row).
+      # Build the pinned release for this shard only.
+      - name: Install dos2unix 7.5.4 (text-fields oracle)
+        if: matrix.shard == 'text-fields'
+        shell: pwsh
+        run: |
+          wsl -d Ubuntu-24.04 -u root -- sh -c 'set -e; apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential gettext curl ca-certificates; curl -fsSL -o /tmp/dos2unix-7.5.4.tar.gz https://downloads.sourceforge.net/project/dos2unix/dos2unix/7.5.4/dos2unix-7.5.4.tar.gz; cd /tmp; tar xzf dos2unix-7.5.4.tar.gz; cd dos2unix-7.5.4; make -s; make -s install'
+          if ($LASTEXITCODE -ne 0) { throw "dos2unix 7.5.4 build failed ($LASTEXITCODE); the text-fields shard scores it as the oracle" }
+          wsl -d Ubuntu-24.04 -- sh -c 'dos2unix --version | head -1; unix2dos --version | head -1'
+          if ($LASTEXITCODE -ne 0) { throw 'dos2unix/unix2dos are not runnable after the build' }
 
       # Fail loud BEFORE any row is scored: every program this shard drives
       # must resolve in the distro, and the distro's tools must actually be
