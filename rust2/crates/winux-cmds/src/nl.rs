@@ -975,4 +975,60 @@ mod tests {
         assert_eq!(r, 1);
         assert_eq!(err, "nl: 'a b': No such file or directory\n");
     }
+
+    // #2029 R1: GNU reports a closed stdin TWICE — once at read time and
+    // again from main()'s `have_read_stdin && fclose (stdin) == EOF` tail:
+    //
+    //     nl: -: Bad file descriptor
+    //     nl: -: Bad file descriptor
+    //
+    // This port emits the read-time report ONCE and nothing else, and that
+    // is the recorded decision (gate/note-registry.tsv, nl81/nl82), not an
+    // accident: the library never owns fd 0 (`Io.stdin` is an injected
+    // `dyn Read`, the #1487 red line) and never closes it, so GNU's
+    // close-time report has no event to attach to. Fabricating a second
+    // line would also miscount the multi-operand forms (`nl - - <&-` is
+    // THREE lines on GNU — one read report per "-" plus the one fclose —
+    // which a naive per-failure doubling turns into four).
+    //
+    // The count asserted here is what the library can honestly produce for
+    // a failing stdin read: exactly one diagnostic, rc 1. The reason word
+    // comes from fsutil::reason; a bare host read failure arrives as
+    // ErrorKind::Other (winux-core's StreamReader), which maps to
+    // "Invalid argument" — a wording gap tracked separately from R1's
+    // count (GNU's word for a closed descriptor is "Bad file descriptor").
+    #[test]
+    fn closed_stdin_reports_once() {
+        struct Failing(std::io::Error);
+        impl Read for Failing {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(self.0.kind(), self.0.to_string()))
+            }
+        }
+
+        let sc = ScratchCtx::new("nl-closed-stdin");
+        let ctx = sc.ctx();
+        for args in [&[][..], &["-"][..]] {
+            let owned: Vec<OsString> = args.iter().map(Into::into).collect();
+            let mut fail = Failing(std::io::Error::from_raw_os_error(6));
+            let mut out: Vec<u8> = Vec::new();
+            let mut errout: Vec<u8> = Vec::new();
+            let mut io = Io {
+                stdin: &mut fail,
+                stdout: &mut out,
+                stderr: &mut errout,
+            };
+            let rc = nl_cmd(&owned, &mut io, &ctx).unwrap();
+            let err = String::from_utf8_lossy(&errout);
+            assert_eq!(rc, 1, "{args:?}");
+            assert!(out.is_empty(), "{args:?}");
+            let lines: Vec<&str> = err.lines().collect();
+            assert_eq!(
+                lines.len(),
+                1,
+                "{args:?}: GNU prints two lines (read + fclose), the port one: {err:?}"
+            );
+            assert!(lines[0].starts_with("nl: -: "), "{args:?}: {err:?}");
+        }
+    }
 }

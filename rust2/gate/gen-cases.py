@@ -67,10 +67,11 @@ TABLE_NOTES = {
     ],
     "nl": [
         "# nl gate cases (#2029 port + wire) — TAB-separated",
-        "# Every row is `strict`: this oracle's bytes are platform-independent",
-        "# (no device names, no directory order, no account rendering), and",
-        "# the driver serves GNU's own --help/--version text, so even the",
-        "# help surface compares byte-for-byte.",
+        "# Every row is `strict` except the two closed-stdin `note` rows: this",
+        "# oracle's bytes are platform-independent (no device names, no",
+        "# directory order, no account rendering), and the driver serves GNU's",
+        "# own --help/--version text, so even the help surface compares",
+        "# byte-for-byte.",
         "# Probed against WSL coreutils 9.4 with argv handed over by Python",
         "# subprocess (the channel that never lets an MSYS layer rewrite an",
         "# operand), setup run in each side's scratch dir.",
@@ -80,13 +81,20 @@ TABLE_NOTES = {
         "# The 2 GiB-field width case (-w 2147483647) is deliberately absent:",
         "# GNU itself needs >10 s to emit that field, past the harness's",
         "# per-case timeout, so it cannot be gated here.",
-        "# stderr: `bash gate/stderr-check.sh nl` reports 79/80 byte-identical.",
-        "# The one DIFF is nl14 (and its siblings on the same keys): GNU quotes",
-        "# the rejected value with the locale's curly marks (U+2018/U+2019),",
-        "# while these fallbacks keep straight quotes because the keys are",
-        "# shared with the C++ catalog and i18n_rust's merge requires identical",
-        "# literal shapes. That is the same stderr-only divergence the cut/tr",
-        "# value-quoting keys carry; stdout and rc still gate strictly.",
+        "# stderr: of the 82 rows, 68 are byte-identical, 12 differ only in the",
+        "# value-quoting style below, and nl81/nl82 differ by the recorded",
+        "# closed-stdin deviation (GNU's doubled EBADF pair vs none). Note that",
+        "# `bash gate/stderr-check.sh nl` visits only 14 rows on a MSYS host:",
+        "# its DIFF branch runs `head|od|tr|head` through PATH, the product",
+        "# applets resolve first, and they swallow the enclosing loop's table",
+        "# stream - so its printed total is a truncated count, not 82.",
+        "# The 12 quoting diffs are nl14/nl16/nl28/nl31/nl32/nl34/nl41/nl42/",
+        "# nl47/nl48/nl55/nl56: GNU quotes the rejected value with the locale's",
+        "# curly marks (U+2018/U+2019), while these fallbacks keep straight",
+        "# quotes because the keys are shared with the C++ catalog and",
+        "# i18n_rust's merge requires identical literal shapes. That is the",
+        "# same stderr-only divergence the cut/tr value-quoting keys carry;",
+        "# stdout and rc still gate strictly.",
     ],
     "mkfifo": [
         "# mkfifo gate cases (wave-W4 wiring, #1488) — TAB-separated",
@@ -616,6 +624,21 @@ nl_rows = [
     ("nl79-clustered-short", "strict", "printf 'a\\n\\nb\\n' > f", "", "",
      ["-ba", "-nrz", "-w3", "f"]),
     ("nl80-dashdash", "strict", "printf 'a\\n' > f", "", "", ["--", "f"]),
+    # ---- closed stdin (#2029 R1) -------------------------------------------
+    # GNU reports the EBADF twice: once at read time and once from its
+    # `have_read_stdin && fclose (stdin) == EOF` tail in main(). The port's
+    # library cannot see a closed descriptor at all (the host injects a
+    # reader), and the gate's launching bash hands a native child a
+    # substitute NUL handle rather than a closed one, so the Windows side
+    # reads clean EOF: no diagnostic, rc 0. Recorded as `note` with a
+    # note-registry entry (the deliberate-deviation route), never gated;
+    # the diagnostic itself is pinned by the unit test
+    # nl::tests::closed_stdin_reports_once in rust2/crates/winux-cmds/src/nl.rs.
+    ("nl81-closed-stdin", "note", "", "", "@CLOSED@", []),
+    # Same premise stated with an explicit "-" operand: the text and count
+    # are identical (one read of fd 0, so one read report plus the shared
+    # fclose report), only the operand spelling differs.
+    ("nl82-closed-stdin-dash", "note", "", "", "@CLOSED@", ["-"]),
 ]
 
 

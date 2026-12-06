@@ -11,7 +11,14 @@
 #   mode : strict | sorted | exit | win | posix | posix-exit   (see below)
 #   setup: POSIX sh snippet run inside the per-side scratch dir (may be empty)
 #   env  : comma-separated K=V assignments (may be empty)
-#   stdin: literal bytes for stdin (no newlines in cases; may be empty)
+#   stdin: literal bytes for stdin (no newlines in cases; may be empty).
+#          The sentinel @CLOSED@ means "run the gated command with fd 0
+#          CLOSED" (`<&-`) instead of redirecting a .stdin file. It exists
+#          so a row can state the closed-stdin premise explicitly; the
+#          Windows sides still receive a substitute empty handle from the
+#          launching bash (see corpus/cat/03-closed-stdin.case and
+#          tests/differential/README.md), which is exactly the deviation the
+#          nl81/nl82 rows record.
 #
 # Modes:
 #   strict     : stdout bytes AND exit status must equal GNU; C++ equality recorded
@@ -358,6 +365,15 @@ run_posix_win_side() {
     if [ "$side" = rust ]; then exe="$RUST_BIN"; else exe="$CPP_BIN"; fi
     local ps1="$sdir/run.ps1"
 
+    if [ "$stdin" = "@CLOSED@" ]; then
+        # Start-Process always hands the child a real redirected handle, so the
+        # @CLOSED@ premise cannot be expressed on this path. Refuse loudly
+        # instead of feeding the literal 8 characters "@CLOSED@" as stdin.
+        printf 'posix-mode cannot express the @CLOSED@ stdin premise (case %s)\n' \
+            "$scase" >&2
+        return 9
+    fi
+
     if [ -n "$setup" ] && ! posix_setup_is_applet_list "$setup"; then
         printf 'posix-mode setup must be an applet list, got: %s (case %s)\n' \
             "$setup" "$scase" >&2
@@ -476,14 +492,32 @@ run_case() {
                 printf 'export LC_ALL=%s\n' "$(qsh "${GATE_GNU_LOCALE:-C.UTF-8}")"
                 printf 'export WSLENV="${WSLENV:+$WSLENV:}LC_ALL:LC_CTYPE:LANG"\n'
                 [ -n "$setup" ] && printf '%s\n' "$setup"
-                printf 'printf %%s %s > .stdin\n' "$(qsh "$stdin")"
-                printf '%s %s %s' "$envpre" "$WIN_TIMEOUT" "$exe_q"
-                printf ' %s' "$(qsh "$prog")"
-                local a
-                for a in "${args[@]}"; do
-                    printf ' %s' "$(qsh "$a")"
-                done
-                printf ' < .stdin > .out 2> .err\n'
+                if [ "$stdin" = "@CLOSED@" ]; then
+                    # The row asks for a genuinely closed fd 0. The MSYS
+                    # launch chain does not deliver one to a native child: it
+                    # reopens the descriptor onto a live-but-empty handle (both
+                    # Git Bash and niubash measured so with GetStdHandle +
+                    # ReadFile). This is still the honest attempt - the shell
+                    # closes fd 0, whatever substitutes it substitutes, and the
+                    # row's verdict records the result instead of asserting a
+                    # premise the harness cannot hand over.
+                    printf '%s %s %s' "$envpre" "$WIN_TIMEOUT" "$exe_q"
+                    printf ' %s' "$(qsh "$prog")"
+                    local a
+                    for a in "${args[@]}"; do
+                        printf ' %s' "$(qsh "$a")"
+                    done
+                    printf ' <&- > .out 2> .err\n'
+                else
+                    printf 'printf %%s %s > .stdin\n' "$(qsh "$stdin")"
+                    printf '%s %s %s' "$envpre" "$WIN_TIMEOUT" "$exe_q"
+                    printf ' %s' "$(qsh "$prog")"
+                    local a
+                    for a in "${args[@]}"; do
+                        printf ' %s' "$(qsh "$a")"
+                    done
+                    printf ' < .stdin > .out 2> .err\n'
+                fi
                 printf 'echo $? > .rc\n'
             } > "$sdir/run.sh"
             ( cd "$sdir" && bash run.sh >/dev/null 2>&1 )
@@ -566,12 +600,18 @@ run_case() {
             printf ' || exit 97\n'
         fi
         [ -n "$setup" ] && printf '%s\n' "$setup"
-        printf 'printf %%s %s > .stdin\n' "$(qsh "$stdin")"
         # `env <name>` invokes the real coreutils binary with argv[0] equal to
         # the bare command name, so GNU's program-name prefix in verbose and
         # usage messages matches what the Rust driver prints ("rmdir:", not
         # "/usr/bin/rmdir:"). timeout wraps env so a stuck command is killed.
-        printf 'timeout 10 env'
+        # WSL's bash DOES honour `<&-` for the exec'd child, so the @CLOSED@
+        # rows deliver GNU a genuinely closed fd 0 here.
+        if [ "$stdin" = "@CLOSED@" ]; then
+            printf 'timeout 10 env'
+        else
+            printf 'printf %%s %s > .stdin\n' "$(qsh "$stdin")"
+            printf 'timeout 10 env'
+        fi
         if [ -n "$envstr" ]; then
             local kv
             local items
@@ -585,7 +625,11 @@ run_case() {
         for a in "${args[@]}"; do
             printf ' %s' "$(qsh "$a")"
         done
-        printf ' < .stdin > .out 2> .err\n'
+        if [ "$stdin" = "@CLOSED@" ]; then
+            printf ' <&- > .out 2> .err\n'
+        else
+            printf ' < .stdin > .out 2> .err\n'
+        fi
         printf 'echo $? > .rc\n'
         if [ "$POSIX_MODE" -eq 1 ]; then
             # sandbox the prefixes the corpus writes to (see header); each
