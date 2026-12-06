@@ -1760,6 +1760,8 @@ process-table command of this family. It has no text/field grammar
 (`text-lines`, `text-fields`), no numeric conversion surface (`sort-num`), and
 no digest work (`digest`); its determinism is argument parsing plus a frame
 layout, which is what this shard already exercises for its neighbours.
+
+
 ## pr port + wire — GNU coreutils 9.4 semantics on the product path (#1488, 2026-12-06)
 
 `pr` was one of the six remaining C++-only commands with no rust2
