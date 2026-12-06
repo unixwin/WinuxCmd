@@ -8089,6 +8089,66 @@ printf_rows = [
 #   xp73-xp79  the invalid-expression surface, all rc 2
 #   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
 
+MORE_DATA = "printf 'one\\ntwo\\nthree\\n' > a.txt"
+
+MORE_BLANKS = "printf 'aaa\\n\\n\\n\\nbbb\\n' > blanks.txt"
+
+MORE_TWO = "printf 'A\\n' > f1; printf 'B\\n' > f2"
+
+more_rows = [
+    # ---- non-tty banner + passthrough (the pager's observable pipe face) ----
+    ("mr01-single", "strict", MORE_DATA, "", "", ["a.txt"]),
+    ("mr02-two-files", "strict", MORE_TWO, "", "", ["f1", "f2"]),
+    ("mr03-empty", "strict", ": > empty.txt", "", "", ["empty.txt"]),
+    ("mr04-stdin", "strict", "", "", "x\\ny\\n", []),
+    # A `-` operand is a filename to more (GNU: "cannot open -", then reads
+    # stdin-EOF and prints nothing else); the bytes are the same either way.
+    ("mr05-dash-operand", "strict", "", "", "x\\ny\\n", ["-"]),
+    ("mr06-missing", "strict", "", "", "", ["nofile"]),
+    ("mr07-directory", "strict", "mkdir sub", "", "", ["sub"]),
+    # ---- start modifiers (GNU ignores these on a non-tty, which IS the pin:
+    #      the whole file still prints) ----
+    ("mr08-plus-line", "strict", MORE_DATA, "", "", ["+2", "a.txt"]),
+    ("mr09-plus-pattern", "strict", MORE_DATA, "", "", ["+/two", "a.txt"]),
+    ("mr10-plus-zero", "strict", MORE_DATA, "", "", ["+0", "a.txt"]),
+    # a malformed + token is a filename to GNU ("cannot open +abc"), then the
+    # real operand prints; a test of the operand-vs-modifier boundary.
+    ("mr11-plus-malformed", "strict", MORE_DATA, "", "", ["+abc", "a.txt"]),
+    # ---- -s squeeze: GNU still passes the blank lines through untouched on a
+    #      non-tty (squeeze only applies while paging), the non-obvious bit ----
+    ("mr12-squeeze-nontty", "strict", MORE_BLANKS, "", "", ["-s", "blanks.txt"]),
+    # ---- flags that change paging only: on a non-tty the body is unchanged,
+    #      so these pin that the flag is accepted and inert (byte-identical) ----
+    ("mr13-d-silent", "strict", MORE_DATA, "", "", ["-d", "a.txt"]),
+    ("mr14-c-printover", "strict", MORE_DATA, "", "", ["-c", "a.txt"]),
+    ("mr15-f-logical", "strict", MORE_DATA, "", "", ["-f", "a.txt"]),
+    ("mr16-l-nopause", "strict", MORE_DATA, "", "", ["-l", "a.txt"]),
+    ("mr17-e-exit", "strict", MORE_DATA, "", "", ["-e", "a.txt"]),
+    ("mr18-u-plain", "strict", MORE_DATA, "", "", ["-u", "a.txt"]),
+    ("mr19-n-lines", "strict", MORE_DATA, "", "", ["-n", "2", "a.txt"]),
+    ("mr20-long-silent", "strict", MORE_DATA, "", "", ["--silent", "a.txt"]),
+    # ---- option errors: rc 1, stdout empty on both sides; stderr wording is
+    #      not gated. -n abc / -n -1 are strict because stdout+rc match. ----
+    ("mr21-n-nonnumeric", "strict", MORE_DATA, "", "", ["-n", "abc", "a.txt"]),
+    ("mr22-n-negative", "strict", MORE_DATA, "", "", ["-n", "-1", "a.txt"]),
+    ("mr23-bad-option", "strict", MORE_DATA, "", "", ["-Z", "a.txt"]),
+    # `--` ends options; -5 after it is an operand (GNU: a no-such-file that
+    # yields empty stdout, rc 0) - the pre-scan boundary.
+    ("mr24-dashdash-operand", "strict", MORE_DATA, "", "", ["--", "-5"]),
+    # ---- R3 divergences: win, and each pins a specific one ----
+    # -n 0: GNU treats 0 as "unlimited/no page" and prints the whole file,
+    # rc 0; the port rejects it rc 1 with "invalid line count". This row
+    # pins that divergence (turns strict when R3(c) accepts 0).
+    ("mr25-n-zero", "win", MORE_DATA, "", "", ["-n", "0", "a.txt"]),
+    # --version: GNU prints "more from util-linux 2.39.3" (28 B); the port
+    # still emits the coreutils banner (R3a). Pins the suite/wording gap.
+    ("mr26-version", "win", "", "", "", ["--version"]),
+    ("mr27-V", "win", "", "", "", ["-V"]),
+    # --help: GNU prints the util-linux 899-byte help; the port's HELP const
+    # is a different layout (R3b). Pins the text gap.
+    ("mr28-help", "win", "", "", "", ["--help"]),
+]
+
 if __name__ == "__main__":
 
     if "--coverage" in sys.argv:

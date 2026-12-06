@@ -77,7 +77,7 @@ endif()
 # source, three REGISTER_COMMANDs): the split-engine wire keeps grep.cpp
 # in the build for the -P/PCRE2 face even with rust2 ON, and the OFF
 # filter below drops all three applets together (no dual track).
-set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;cat;cksum;col;cpio;csplit;cut;cygpath;d2u;date;df;dirname;dos2unix;du;echo;expand;expr;factor;false;find;fmt;fold;getconf;grep;groups;head;hostid;hostname;id;join;ln;locate;ls;md5sum;mkdir;mkfifo;mkgroup;mknod;mkpasswd;mktemp;mv;nice;nohup;nproc;numfmt;od;paste;pinky;pldd;printenv;printf;ptx;pwd;readlink;realpath;rev;rm;rmdir;sed;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shuf;sleep;sort;stat;strings;stty;sum;sync;tac;tail;tee;test;test_bracket;time;timeout;touch;tr;tree;true;truncate;tsort;tty;tzset;u2d;uname;unexpand;uniq;unix2dos;unlink;updatedb;users;who;whoami;xxd")
+set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;cat;cksum;col;cpio;csplit;cut;cygpath;d2u;date;df;dirname;dos2unix;du;echo;expand;expr;factor;false;find;fmt;fold;getconf;grep;groups;head;hostid;hostname;id;join;ln;locate;ls;md5sum;mkdir;mkfifo;mkgroup;mknod;mkpasswd;mktemp;more;mv;nice;nohup;nproc;numfmt;od;paste;pinky;pldd;printenv;printf;ptx;pwd;readlink;realpath;rev;rm;rmdir;sed;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shuf;sleep;sort;stat;strings;stty;sum;sync;tac;tail;tee;test;test_bracket;time;timeout;touch;tr;tree;true;truncate;tsort;tty;tzset;u2d;uname;unexpand;uniq;unix2dos;unlink;updatedb;users;who;whoami;xxd")
 
 # Command-set edition shipped by this build (#1438, ruling of 2026-10-30):
 #   default - every registered command stays runnable through the multicall
