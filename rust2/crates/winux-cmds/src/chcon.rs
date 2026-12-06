@@ -204,7 +204,7 @@ pub fn chcon_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             (ctx0, it.collect())
         };
 
-    if p.positionals.is_empty() {
+    if !using_reference && !using_components && p.positionals.is_empty() {
         let _ = winux_core::usage_error(ctx, io, "chcon", &crate::messages::missing_operand(ctx));
         return Ok(1);
     }
@@ -219,13 +219,11 @@ pub fn chcon_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(1);
     }
     if files.is_empty() {
-        // probed (reference/components with no file operand)
-        let _ = winux_core::usage_error(
-            ctx,
-            io,
-            "chcon",
-            &crate::messages::missing_file_operand(ctx),
-        );
+        // probed: `chcon -t type_t`, `chcon -u u`, `chcon -R`,
+        // `chcon --reference=ref` with no FILE all print GNU's plain
+        // "missing operand" (chcon.c validates the operand count, it has no
+        // "missing file operand" wording at all).
+        let _ = winux_core::usage_error(ctx, io, "chcon", &crate::messages::missing_operand(ctx));
         return Ok(1);
     }
 

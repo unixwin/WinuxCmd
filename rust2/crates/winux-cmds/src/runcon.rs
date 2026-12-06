@@ -84,11 +84,49 @@ Exit status:
 /// Exit status for "the runcon command itself fails" (runcon --help).
 const RC_SELINUX_FAIL: u32 = 125;
 
+fn split_at_first_positional(args: &[OsString]) -> (&[OsString], &[OsString]) {
+    let mut i = 0usize;
+    while i < args.len() {
+        let s = args[i].to_string_lossy();
+        if s == "--" {
+            return (&args[..=i], &args[i + 1..]);
+        }
+        if s.starts_with("--") && s.len() > 2 {
+            let takes_val = matches!(
+                s.as_ref(),
+                "--user" | "--role" | "--type" | "--range"
+            );
+            i += if takes_val && i + 1 < args.len() { 2 } else { 1 };
+            continue;
+        }
+        if s.starts_with('-') && s.len() > 1 {
+            let bytes = s.as_bytes();
+            let mut j = 1usize;
+            let mut consumed_next = false;
+            while j < bytes.len() {
+                if matches!(bytes[j], b'u' | b'r' | b't' | b'l') {
+                    if j + 1 >= bytes.len() && i + 1 < args.len() {
+                        consumed_next = true;
+                    }
+                    break;
+                }
+                j += 1;
+            }
+            i += if consumed_next { 2 } else { 1 };
+            continue;
+        }
+        return (&args[..i], &args[i..]);
+    }
+    (args, &[])
+}
+
 pub fn runcon_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    let p = match argopt::parse("runcon", args, OPTS, io, ctx, RC_SELINUX_FAIL) {
+    let (opt_slice, tail_positionals) = split_at_first_positional(args);
+    let mut p = match argopt::parse("runcon", opt_slice, OPTS, io, ctx, RC_SELINUX_FAIL) {
         Ok(p) => p,
         Err(s) => return Ok(s),
     };
+    p.positionals.extend_from_slice(tail_positionals);
     if let Some(which) = p
         .flags
         .iter()

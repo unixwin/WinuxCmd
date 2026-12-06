@@ -257,9 +257,10 @@ TEST(look, look_trailing_newline_and_no_trailing_newline_agree) {
   const std::wstring with_nl = tmp.wpath() + L"\\with.txt";
   const std::wstring no_nl = tmp.wpath() + L"\\without.txt";
 
-  for (const auto &[key, expected] : {std::pair{L"alp", std::string("alpha\n")},
-                                      {L"cha", std::string("charlie\n")},
-                                      {L"delt", std::string("delta\n")}}) {
+  for (const auto &[key, expected_with, expected_without] :
+       {std::tuple{L"alp", std::string("alpha\n"), std::string("alpha\n")},
+        {L"cha", std::string("charlie\n"), std::string("charlie\n")},
+        {L"delt", std::string("delta\n"), std::string("delta")}}) {
     Pipeline a;
     a.set_cwd(tmp.wpath());
     look_dialect_detail::clear_shell_root_env(a);
@@ -270,7 +271,7 @@ TEST(look, look_trailing_newline_and_no_trailing_newline_agree) {
     TEST_LOG_EXIT_CODE(ra);
     TEST_LOG("look with trailing newline stdout", ra.stdout_text);
     EXPECT_EQ(ra.exit_code, 0);
-    EXPECT_EQ_TEXT(ra.stdout_text, expected);
+    EXPECT_EQ_TEXT(ra.stdout_text, expected_with);
 
     Pipeline b;
     b.set_cwd(tmp.wpath());
@@ -282,7 +283,7 @@ TEST(look, look_trailing_newline_and_no_trailing_newline_agree) {
     TEST_LOG_EXIT_CODE(rb);
     TEST_LOG("look without trailing newline stdout", rb.stdout_text);
     EXPECT_EQ(rb.exit_code, 0);
-    EXPECT_EQ_TEXT(rb.stdout_text, expected);
+    EXPECT_EQ_TEXT(rb.stdout_text, expected_without);
   }
 }
 

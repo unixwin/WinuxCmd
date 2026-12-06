@@ -17,6 +17,17 @@ Columns:
   nothing; every one is a gate-mechanism bug (see the bracket
   family, fixed 2026-11-10 in run-gate.sh).
 
+> **stderr is NOT gated.** Every percentage in this table covers
+> stdout bytes + exit status only. Diagnostics on stderr are never
+> compared, so a GREEN row is not evidence that the message wording
+> matches GNU — do not read "GNU direct 100%" as "the wording is
+> verified". `gate/STDERR-SHADOW.md` measures the gap: a shadow
+> byte-compare of stderr (`gate/run-gate.sh` writes
+> `target/gate/shadow-stderr.tsv`) found 66 of 1059 currently-green
+> rows in the three text shards with differing stderr — 57 of them
+> pure ASCII-vs-curly quote glyphs and 6 with real content deltas
+> (`tac`, `csplit` x3, `fmt`, `ptx`).
+
 | command | cases | strict | exit | win | note | GNU direct | C++ parity | gate | vacuous |
 |---|---|---|---|---|---|---|---|---|---|
 | true | 20 | 19 | 0 | 1 | 0 | 95% | - | - | - |
@@ -101,7 +112,9 @@ Columns:
 | du | 43 | 39 | 1 | 3 | 0 | 93% | 36/43 | GREEN | 0 |
 | date | 43 | 42 | 0 | 0 | 1 | 98% | 36/43 | GREEN | 0 |
 | pinky | 35 | 24 | 1 | 10 | 0 | 71% | 26/35 | GREEN | 0 |
-| **total** | **2489** | | | | 16 | **90%** | 240/305 | GREEN | 0 |
+| clear | 16 | 9 | 2 | 2 | 3 | 69% | - | - | - |
+| reset | 17 | 9 | 0 | 2 | 6 | 53% | - | - | - |
+| **total** | **2545** | | | | 25 | **90%** | 240/305 | GREEN | 0 |
 
 ## Worst 5 by GNU-direct ratio
 

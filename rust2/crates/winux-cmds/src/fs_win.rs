@@ -53,7 +53,9 @@ pub const MAX_SYMLINK_FOLLOW: u32 = 40;
 /// these links, so any GNU-style dereference has to read the stored POSIX
 /// target and resolve it in user space.
 pub const IO_REPARSE_TAG_LX_SYMLINK: DWORD = 0xA000_001D;
+pub const IO_REPARSE_TAG_MOUNT_POINT: DWORD = 0xA000_0003;
 pub const FSCTL_GET_REPARSE_POINT: DWORD = 0x0009_00A8;
+pub const FSCTL_SET_REPARSE_POINT: DWORD = 0x0009_00A4;
 
 pub const STD_INPUT_HANDLE: DWORD = -10i32 as DWORD;
 pub const FILE_TYPE_DISK: DWORD = 0x0001;
@@ -1166,6 +1168,85 @@ pub mod imp {
         }
     }
 
+    /// Serialize a mount-point `REPARSE_DATA_BUFFER` for a Windows directory
+    /// junction (`IO_REPARSE_TAG_MOUNT_POINT`).
+    pub fn mount_point_reparse_buffer(substitute: &[u16], print: &[u16]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(16 + (substitute.len() + print.len() + 2) * 2);
+        let data_len = (8 + (substitute.len() + print.len() + 2) * 2) as u16;
+        bytes.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.extend_from_slice(&0_u16.to_le_bytes()); // reserved
+        bytes.extend_from_slice(&0_u16.to_le_bytes()); // substitute offset
+        bytes.extend_from_slice(&((substitute.len() * 2) as u16).to_le_bytes());
+        bytes.extend_from_slice(&((substitute.len() + 1) as u16 * 2).to_le_bytes());
+        bytes.extend_from_slice(&((print.len() * 2) as u16).to_le_bytes());
+        for ch in substitute {
+            bytes.extend_from_slice(&ch.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0_u16.to_le_bytes());
+        for ch in print {
+            bytes.extend_from_slice(&ch.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0_u16.to_le_bytes());
+        bytes
+    }
+
+    /// Create a Windows directory junction (`IO_REPARSE_TAG_MOUNT_POINT`)
+    /// at `link` pointing to `target_abs` (must be an absolute local path,
+    /// without UNC). Requires no elevation or Developer Mode.
+    pub fn create_junction(ctx: &Ctx, target_abs: &str, link: &str) -> Result<(), u32> {
+        let link_api = api_path(ctx, link);
+        std::fs::create_dir(&link_api).map_err(|e| e.raw_os_error().unwrap_or(5) as u32)?;
+
+        let slash_norm = target_abs.replace('/', "\\");
+        let plain_target = slash_norm
+            .strip_prefix("\\\\?\\")
+            .unwrap_or(&slash_norm)
+            .to_string();
+        let substitute = format!("\\??\\{plain_target}");
+        let substitute_wide: Vec<u16> = substitute.encode_utf16().collect();
+        let print_wide: Vec<u16> = plain_target.encode_utf16().collect();
+        let buffer = mount_point_reparse_buffer(&substitute_wide, &print_wide);
+
+        let link_w = wide(&link_api);
+        let handle = unsafe {
+            CreateFileW(
+                link_w.as_ptr(),
+                0x4000_0000, // GENERIC_WRITE
+                FILE_SHARE_ALL,
+                std::ptr::null_mut(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            let err = kernel32_last_error();
+            let _ = std::fs::remove_dir(&link_api);
+            return Err(err);
+        }
+        let mut returned: DWORD = 0;
+        let ok = unsafe {
+            DeviceIoControl(
+                handle,
+                FSCTL_SET_REPARSE_POINT,
+                buffer.as_ptr() as *mut c_void,
+                buffer.len() as DWORD,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        let err = if ok == 0 { kernel32_last_error() } else { 0 };
+        unsafe { CloseHandle(handle) };
+        if ok == 0 {
+            let _ = std::fs::remove_dir(&link_api);
+            return Err(err);
+        }
+        Ok(())
+    }
+
     pub fn create_symlink(ctx: &Ctx, target: &str, link: &str, dir: bool) -> Result<(), u32> {
         // GNU symlink(2) stores the target string verbatim and readlink
         // prints it back unchanged; the 1.x pipeline fed CreateSymbolicLinkW
@@ -1380,6 +1461,29 @@ pub mod imp {
     pub fn hard_link(_ctx: &Ctx, _e: &str, _l: &str) -> Result<(), u32> {
         Err(1)
     }
+    pub fn mount_point_reparse_buffer(substitute: &[u16], print: &[u16]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(16 + (substitute.len() + print.len() + 2) * 2);
+        let data_len = (8 + (substitute.len() + print.len() + 2) * 2) as u16;
+        bytes.extend_from_slice(&0xA000_0003u32.to_le_bytes());
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.extend_from_slice(&0_u16.to_le_bytes());
+        bytes.extend_from_slice(&0_u16.to_le_bytes());
+        bytes.extend_from_slice(&((substitute.len() * 2) as u16).to_le_bytes());
+        bytes.extend_from_slice(&((substitute.len() + 1) as u16 * 2).to_le_bytes());
+        bytes.extend_from_slice(&((print.len() * 2) as u16).to_le_bytes());
+        for ch in substitute {
+            bytes.extend_from_slice(&ch.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0_u16.to_le_bytes());
+        for ch in print {
+            bytes.extend_from_slice(&ch.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0_u16.to_le_bytes());
+        bytes
+    }
+    pub fn create_junction(_ctx: &Ctx, _t: &str, _l: &str) -> Result<(), u32> {
+        Err(1)
+    }
     pub fn create_symlink(_ctx: &Ctx, _t: &str, _l: &str, _d: bool) -> Result<(), u32> {
         Err(1)
     }
@@ -1482,6 +1586,7 @@ pub fn win32_reason(err: u32) -> &'static str {
         2062 => "No such file or directory", // ERROR_CANT_ACCESS_FILE alt
         1314 => "Operation not permitted",   // ERROR_PRIVILEGE_NOT_HELD
         1 => "Operation not permitted",      // ERROR_INVALID_FUNCTION
+        50 => "Operation not supported",     // ERROR_NOT_SUPPORTED
         1920 => "No such file or directory", // ERROR_CANT_ACCESS_FILE
         _ => "Invalid argument",
     }

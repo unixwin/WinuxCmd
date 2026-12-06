@@ -43,14 +43,19 @@ use crate::gnuhelp;
 use winux_core::{CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
+    // GNU pathchk has NO long form for -p/-P (pathchk.c's longopts holds
+    // only --portability/--help/--version). Registering invented names made
+    // `--posix-portable` succeed rc 0 where GNU 9.4 answers "unrecognized
+    // option"; the empty `long` keeps them short-only (see argopt's
+    // short-only convention), and `p.has("p")`/`p.has("P")` read them.
     OptSpec {
         short: Some('p'),
-        long: "posix-portable",
+        long: "",
         takes_value: false,
     },
     OptSpec {
         short: Some('P'),
-        long: "extra-portability",
+        long: "",
         takes_value: false,
     },
     OptSpec {
@@ -162,47 +167,55 @@ enum ProbeOutcome {
 /// device names stay literal, exactly like the C++ make_api_path_operand
 /// probe — `CON` under the scratch dir must reach the subject-side
 /// reserved-name check, not the console device.
+fn collapse_probe_separators(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut prev_sep = false;
+    for (idx, ch) in name.char_indices() {
+        let is_sep = ch == '/' || ch == '\\';
+        if is_sep {
+            // Preserve leading UNC `\\` only if present at index 0..2.
+            if idx == 1 && name.starts_with("\\\\") {
+                out.push(ch);
+            } else if !prev_sep {
+                out.push('/');
+            }
+            prev_sep = true;
+        } else {
+            out.push(ch);
+            prev_sep = false;
+        }
+    }
+    out
+}
+
 fn probe_existence(ctx: &Ctx, name: &str) -> ProbeOutcome {
-    // Whole-operand DOS device (NUL, CON, ...): attribute APIs reject
-    // device names outright (fs_win note), so the device-open probe
-    // answers existence directly. The subject-side reserved-name check
-    // still fires on the same name afterwards, exactly like the C++
-    // probe whose \\?\ path makes the name merely literal-not-found.
-    let api = crate::fs_win::api_path(ctx, name);
-    // The device-open probe lives in winux_core::path::imp since the
-    // wave3b shell-namespace port (#1488) moved it out of fs_win; the
-    // api_path operand passes through verbatim (bare device name or
-    // \\?\ path), so this is the same CreateFileW probe the wave4b
-    // pathchk was written against.
+    let collapsed = collapse_probe_separators(name);
+    let api = crate::fs_win::api_path(ctx, &collapsed);
     if winux_core::path::imp::probe_dos_device(&api) {
         return ProbeOutcome::Exists;
     }
-    // \\?\-prefixed paths get no loader normalization: trailing separators
-    // and "." / ".." components must be collapsed lexically before the
-    // probe (normalize_lex absolutizes against ctx.cwd and drops them).
-    let lex = if Path::new(name).is_absolute() {
-        api
-    } else {
-        format!(
-            r"\\?\{}",
-            crate::fsutil::normalize_lex(ctx, name).replace('/', "\\")
-        )
-    };
-    let api_path = PathBuf::from(lex);
+    let api_path = PathBuf::from(api);
     match std::fs::symlink_metadata(&api_path) {
-        Ok(_) => return ProbeOutcome::Exists,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if file_component_in_chain(&api_path) {
+        Ok(_) => ProbeOutcome::Exists,
+        Err(e) => {
+            if file_component_in_chain(&api_path)
+                || e.kind() == std::io::ErrorKind::NotADirectory
+                || e.raw_os_error() == Some(267)
+            {
                 return ProbeOutcome::Error("Not a directory".to_string());
             }
-            return ProbeOutcome::NotThere;
-        }
-        Err(e) => {
-            let text = match e.kind() {
-                std::io::ErrorKind::NotADirectory => "Not a directory".to_string(),
-                _ => e.to_string(),
-            };
-            return ProbeOutcome::Error(text);
+            if e.kind() == std::io::ErrorKind::NotFound {
+                return ProbeOutcome::NotThere;
+            }
+            // R3: a generic probe failure must not leak the raw Win32 text
+            // ("... (os error 123)") into the diagnostic. When the name is
+            // one the subject-side rules already reject, report that
+            // documented reason instead; otherwise keep the errno wording
+            // GNU would print for an unexpected lstat failure.
+            match windows_path_error(name) {
+                Some(reason) => ProbeOutcome::Error(reason.to_string()),
+                None => ProbeOutcome::Error(e.to_string()),
+            }
         }
     }
 }
@@ -271,8 +284,8 @@ pub fn pathchk_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         });
     }
 
-    let check_basic = p.has("posix-portable") || p.has("portability");
-    let check_extra = p.has("extra-portability") || p.has("portability");
+    let check_basic = p.has("p") || p.has("portability");
+    let check_extra = p.has("P") || p.has("portability");
 
     if p.positionals.is_empty() {
         let _ = writeln!(io.stderr, "pathchk: missing operand");
@@ -331,7 +344,7 @@ fn check_name(name: &str, check_basic: bool, check_extra: bool, ctx: &Ctx) -> Op
         match probe {
             ProbeOutcome::Exists => file_exists = true,
             ProbeOutcome::Error(text) => {
-                return Some(format!("pathchk: '{name}': {text}"));
+                return Some(format!("pathchk: {}: {text}", crate::fsutil::quotef(name)));
             }
             ProbeOutcome::NotThere if name.is_empty() => {
                 return Some(format!("pathchk: '{name}': No such file or directory"));

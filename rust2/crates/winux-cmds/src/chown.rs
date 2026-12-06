@@ -740,13 +740,13 @@ fn parse_spec(ctx: &Ctx, spec: &str) -> Result<(Spec, bool), String> {
             ctx,
             "command.chown.error.invalid_user",
             "invalid user: {spec}",
-            spec = winux_core::q(spec)
+            spec = winux_core::quoteaf(spec)
         ));
     }
     let (owner_s, group_s) = match split_spec(spec) {
         // more than one colon: upstream classifies by the GROUP side
         // (probed f6 `1:1:2` -> invalid group, whole spec)
-        None => return Err(format!("invalid group: {}", winux_core::q(spec))),
+        None => return Err(format!("invalid group: {}", winux_core::quoteaf(spec))),
         Some(pg) => pg,
     };
     Ok((parse_parts(ctx, spec, &owner_s, group_s.as_deref())?, false))
@@ -778,7 +778,7 @@ fn parse_parts(
     } else {
         match resolve_part(owner_s) {
             Some(p) => p,
-            None => return Err(format!("invalid user: {}", winux_core::q(spec))),
+            None => return Err(format!("invalid user: {}", winux_core::quoteaf(spec))),
         }
     };
     // trailing colon: owner + login group. Numeric owners have no login
@@ -790,7 +790,7 @@ fn parse_parts(
                 ctx,
                 "command.chown.error.invalid_spec",
                 "invalid spec: {spec}",
-                spec = winux_core::q(spec)
+                spec = winux_core::quoteaf(spec)
             ));
         }
         return Ok(Spec {
@@ -807,7 +807,7 @@ fn parse_parts(
         Some(g) => match resolve_part(g) {
             Some(p) => p,
             // upstream prints the WHOLE spec here (probed f6)
-            None => return Err(format!("invalid group: {}", winux_core::q(spec))),
+            None => return Err(format!("invalid group: {}", winux_core::quoteaf(spec))),
         },
     };
     Ok(Spec {
@@ -880,7 +880,7 @@ impl ChState<'_, '_, '_, '_> {
             let _ = writeln!(
                 *self.io.stdout,
                 "changed ownership of {} from {} to {}",
-                winux_core::q(name),
+                winux_core::quoteaf(name),
                 oldf,
                 newf
             );
@@ -888,13 +888,13 @@ impl ChState<'_, '_, '_, '_> {
             let _ = writeln!(
                 *self.io.stdout,
                 "ownership of {} retained",
-                winux_core::q(name)
+                winux_core::quoteaf(name)
             );
         } else if matches!(spec.owner, Part::Absent) && matches!(spec.group, Part::Absent) {
             let _ = writeln!(
                 *self.io.stdout,
                 "ownership of {} retained",
-                winux_core::q(name)
+                winux_core::quoteaf(name)
             );
         } else if spec.colon {
             // The retained line names what the file still has (old owner and
@@ -902,7 +902,7 @@ impl ChState<'_, '_, '_, '_> {
             let _ = writeln!(
                 *self.io.stdout,
                 "ownership of {} retained as {}:{}",
-                winux_core::q(name),
+                winux_core::quoteaf(name),
                 old_owner,
                 old_group
             );
@@ -910,7 +910,7 @@ impl ChState<'_, '_, '_, '_> {
             let _ = writeln!(
                 *self.io.stdout,
                 "ownership of {} retained as {}",
-                winux_core::q(name),
+                winux_core::quoteaf(name),
                 old_owner
             );
         }
@@ -924,14 +924,14 @@ impl ChState<'_, '_, '_, '_> {
             let _ = writeln!(
                 *self.io.stdout,
                 "failed to change ownership of {}",
-                winux_core::q(name)
+                winux_core::quoteaf(name)
             );
         } else {
             let (oldf, newf) = change_fields(old_owner, old_group, spec);
             let _ = writeln!(
                 *self.io.stdout,
                 "failed to change ownership of {} from {} to {}",
-                winux_core::q(name),
+                winux_core::quoteaf(name),
                 oldf,
                 newf
             );
@@ -1080,14 +1080,14 @@ impl ChState<'_, '_, '_, '_> {
                             self.ctx,
                             "command.chown.error.changing_group",
                             "changing group of {file}",
-                            file = winux_core::q(name)
+                            file = winux_core::quoteaf(name)
                         )
                     } else {
                         tr!(
                             self.ctx,
                             "command.chown.error.changing_ownership",
                             "changing ownership of {file}",
-                            file = winux_core::q(name)
+                            file = winux_core::quoteaf(name)
                         )
                     };
                     let _ = writeln!(self.io.stderr, "chown: {msg}: Operation not permitted");
@@ -1157,7 +1157,7 @@ pub fn chown_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                                 ctx,
                                 "command.chown.error.failed_get_attributes",
                                 "failed to get attributes of {file}",
-                                file = winux_core::q(r)
+                                file = winux_core::quoteaf(r)
                             ),
                             "No such file or directory"
                         );
@@ -1172,7 +1172,7 @@ pub fn chown_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             ctx,
                             "command.chown.error.failed_get_attributes",
                             "failed to get attributes of {file}",
-                            file = winux_core::q(r)
+                            file = winux_core::quoteaf(r)
                         ),
                         "No such file or directory"
                     );
@@ -1198,7 +1198,7 @@ pub fn chown_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     ctx,
                     "command.chown.error.missing_operand_after",
                     "missing operand after {operand}",
-                    operand = winux_core::q(&spec)
+                    operand = winux_core::quoteaf(&spec)
                 );
                 let _ = usage_error(ctx, io, "chown", &msg);
                 return Ok(1);
@@ -1214,7 +1214,7 @@ pub fn chown_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                                 ctx,
                                 "command.chown.error.dot_separator_warning",
                                 "warning: '.' should be ':': {spec}",
-                                spec = winux_core::q(&spec)
+                                spec = winux_core::quoteaf(&spec)
                             )
                         );
                     }
@@ -1241,7 +1241,7 @@ pub fn chown_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             ctx,
                             "command.chown.error.dot_separator_warning",
                             "warning: '.' should be ':': {spec}",
-                            spec = winux_core::q(f)
+                            spec = winux_core::quoteaf(f)
                         )
                     );
                 }
@@ -1327,7 +1327,7 @@ pub fn chown_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                                     ctx,
                                     "command.chown.error.cannot_access",
                                     "cannot access {file}",
-                                    file = winux_core::q(name)
+                                    file = winux_core::quoteaf(name)
                                 )
                             );
                         }
@@ -1386,7 +1386,7 @@ fn walk_chown(
                         ctx,
                         "command.chown.error.cannot_read_directory",
                         "cannot read directory {file}",
-                        file = winux_core::q(display)
+                        file = winux_core::quoteaf(display)
                     )
                 );
             }

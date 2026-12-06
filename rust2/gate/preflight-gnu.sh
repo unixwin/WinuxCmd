@@ -37,7 +37,36 @@ for c in "$@"; do
     # run-gate.sh's invocation_name() maps the same way.
     probe="$c"
     [ "$c" = bracket ] && probe='['
+    # Commands with NO GNU oracle on purpose. cygpath is a Windows-only path
+    # converter: Ubuntu ships no binary, and its gate table is win-mode only
+    # (the preserved C++ body is the oracle), so run-gate.sh never reads the
+    # GNU status for it. Requiring the name to resolve would only red a shard
+    # that cannot have an oracle to prove — the #1632 guard below still checks
+    # the distro's coreutils/findutils are real for every other program.
+    case "$c" in
+        cygpath)
+            echo "preflight: $c has no GNU oracle (win-only table; C++ body is the oracle)" >&2
+            continue ;;
+    esac
     if ! command -v "$probe" >/dev/null 2>&1; then
+        # A table with no GNU-comparing row never reads the GNU side: every row
+        # is `win` (Rust status vs the C++ body) or `note`. Requiring the name
+        # to resolve would abort the whole shard before any row is scored, and
+        # because a preflight-killed shard uploads no ledger the aggregate then
+        # reports every table in that shard as UNCOVERED - strictly worse than
+        # leaving the command uncovered. Skip the probe for exactly that shape,
+        # and only that shape: one `strict`/`sorted`/`exit`/`posix` row brings
+        # the probe back.
+        here=$(cd "$(dirname "$0")" && pwd)
+        table="$here/cases/$c.tsv"
+        if [ -f "$table" ] && ! awk -F'\t' '
+                /^#/ { next }
+                NF >= 2 && $2 ~ /^(strict|sorted|exit|posix|posix-exit)$/ { found=1; exit }
+                END { exit found ? 0 : 1 }
+            ' "$table"; then
+            echo "preflight: $c has no GNU-comparing rows (win/note only); GNU side not required" >&2
+            continue
+        fi
         echo "preflight: MISSING GNU program: $c (probed as $probe)" >&2
         missing=1
     fi
