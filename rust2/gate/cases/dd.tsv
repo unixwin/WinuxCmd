@@ -27,7 +27,7 @@ dd17-block	strict	printf 'ab\ncdef\ngh' > f			if=f	conv=block	cbs=4	status=none
 dd18-unblock	strict	printf 'abcd  efgh  ' > f			if=f	conv=unblock	cbs=4	status=none
 dd19-ascii	strict	printf 'ABC\n' > f			if=f	conv=ascii	status=none
 dd20-sync	strict	printf 'abc' > f			if=f	ibs=2	conv=sync	status=none
-dd21-notrunc	strict	printf '0123456789' > f			if=/dev/stdin	of=f	conv=notrunc	status=none
+dd21-notrunc	win	printf '0123456789' > f; printf 'XXXX' > g			if=g	of=f	conv=notrunc	status=none
 dd22-dev-zero	strict				if=/dev/zero	bs=4	count=2
 dd23-dev-null	strict				if=/dev/null	status=none
 dd24-of-file	win	printf 'hello' > f			if=f	of=out	status=none
@@ -39,6 +39,6 @@ dd29-status-bogus	exit				status=bogus
 dd30-missing-input	exit				if=nonexistent_xyz
 dd31-combine-charset	exit				conv=ascii,ebcdic
 dd32-combine-case	exit				conv=lcase,ucase
-dd33-excl-existing	exit	printf 'x' > e			if=/dev/stdin	of=e	conv=excl
+dd33-excl-existing	exit	printf 'x' > e; printf 'z' > z			if=z	of=e	conv=excl
 dd34-help	strict				--help
 dd35-version	strict				--version

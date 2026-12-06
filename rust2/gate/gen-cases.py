@@ -6441,8 +6441,8 @@ dd_rows = [
      ["if=f", "conv=ascii", "status=none"]),
     ("dd20-sync", "strict", "printf 'abc' > f", "", "",
      ["if=f", "ibs=2", "conv=sync", "status=none"]),
-    ("dd21-notrunc", "strict", "printf '0123456789' > f", "", "",
-     ["if=/dev/stdin", "of=f", "conv=notrunc", "status=none"]),
+    ("dd21-notrunc", "win", "printf '0123456789' > f; printf 'XXXX' > g", "", "",
+     ["if=g", "of=f", "conv=notrunc", "status=none"]),
     # ---- /dev/zero and /dev/null operands ----
     ("dd22-dev-zero", "strict", "", "", "", ["if=/dev/zero", "bs=4", "count=2"]),
     ("dd23-dev-null", "strict", "", "", "", ["if=/dev/null", "status=none"]),
@@ -6458,8 +6458,8 @@ dd_rows = [
     ("dd30-missing-input", "exit", "", "", "", ["if=nonexistent_xyz"]),
     ("dd31-combine-charset", "exit", "", "", "", ["conv=ascii,ebcdic"]),
     ("dd32-combine-case", "exit", "", "", "", ["conv=lcase,ucase"]),
-    ("dd33-excl-existing", "exit", "printf 'x' > e", "", "",
-     ["if=/dev/stdin", "of=e", "conv=excl"]),
+    ("dd33-excl-existing", "exit", "printf 'x' > e; printf 'z' > z", "", "",
+     ["if=z", "of=e", "conv=excl"]),
     # ---- help / version: stdout bytes, strict ----
     ("dd34-help", "strict", "", "", "", ["--help"]),
     ("dd35-version", "strict", "", "", "", ["--version"]),
