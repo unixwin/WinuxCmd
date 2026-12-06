@@ -135,7 +135,7 @@ fn parse_class(bytes: &[u8], i: usize) -> Result<(Node, usize), String> {
     let mut first = true;
     loop {
         if j >= bytes.len() {
-            return Err("Unmatched [ or [^".into());
+            return Err("Unmatched [, [^, [:, [., or [=".into());
         }
         let c = bytes[j];
         if c == b']' && !first {
@@ -396,5 +396,12 @@ mod tests {
         assert!(Regex::compile("[a").is_err());
         assert!(Regex::compile("\\").is_err());
         assert!(Regex::compile("*a").is_err());
+        // glibc's re_compile_pattern wording for an unterminated bracket
+        // class; tac -r and csplit print it verbatim. Probed coreutils 9.4.
+        let message = match Regex::compile("[a") {
+            Ok(_) => panic!("[a must not compile"),
+            Err(m) => m,
+        };
+        assert_eq!(message, "Unmatched [, [^, [:, [., or [=");
     }
 }

@@ -75,7 +75,12 @@ TEST(vdir, vdir_forwards_directory_option_to_ls) {
 
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_TRUE(r.stderr_text.empty());
-  EXPECT_TRUE(r.stdout_text.find("test data") != std::string::npos);
+  // GNU builds dir/vdir from one ls program with per-name option defaults:
+  // dir={columns,escape}, vdir={long_format,escape}. The escape default is
+  // `-b`, so the operand renders `test\ data` -- the raw space this test used
+  // to look for was the port's missing -b default (measured against GNU
+  // coreutils 9.4: `vdir -d 'test data'` prints `drwx... test\ data`).
+  EXPECT_TRUE(r.stdout_text.find("test\\ data") != std::string::npos);
   EXPECT_TRUE(r.stdout_text.find("beta.txt") == std::string::npos);
 }
 
