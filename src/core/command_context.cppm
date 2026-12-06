@@ -14,7 +14,15 @@ export auto option_policy_for_command(std::string_view command)
       // util-linux help, rc 0 — rv14 gate row), so unknown short tokens
       // must reach the wired Rust body for its own getopt-shaped
       // diagnostics instead of aborting at the generic parser.
-      command == "rev";
+      command == "rev" ||
+      // #1488 rust2 wiring: util-linux look registers -h/--help and
+      // -V/--version in its own longopts table (`getopt_long(argc, argv,
+      // "adft:Vh", ...)`), and the rust2 body answers both from
+      // look.rs. Unknown short tokens must therefore reach the handler:
+      // `look -h` prints the util-linux help and `look -V` the util-linux
+      // version, both rc 0 (lk21/lk22 gate rows); letting the generic
+      // parser abort would report "invalid option -- 'h'" instead.
+      command == "look";
   if (command == "kill") {
     // [GNU] procps-ng kill (the differential oracle at /usr/bin/kill) parses
     // argv itself and answers an unknown option with its own

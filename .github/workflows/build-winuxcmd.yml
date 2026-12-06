@@ -602,18 +602,13 @@ jobs:
             commands: "cat head tail cut tr od paste uniq xxd wc"
           - runner: windows-latest
             shard: text-fields
-            # nl joins this shard because it is a line-oriented text filter
-            # whose output is the input's fields with a numbering prefix: it
-            # shares head/tail/cat's line-splitting and separator surface,
-            # and like them it is fixture-free (a `printf` file plus stdin),
-            # so its 80 rows add seconds to a shard that is already the
-            # corpus's cheap end. It is not a member of text-lines (no
-            # column/record selection) nor sort-num (no ordering).
-            commands: "expand unexpand fold fmt pr tac rev seq csplit ptx strings dos2unix unix2dos col nl"
-          - runner: windows-latest
+          # look (util-linux, binary search over a SORTED dictionary) rides the
+          # ordered-data family: sort-num goes 366 -> 393 rows, still under the
+          # 411-row engines-fs maximum measured in the job header.
+          - runner: windows-2025
             shard: sort-num
-            commands: "sort join tsort shuf factor numfmt"
-          - runner: windows-latest
+          - runner: windows-2025
+            commands: "expand unexpand fold fmt pr tac rev seq csplit ptx strings dos2unix unix2dos col nl" commands: "sort join tsort shuf factor numfmt ptx" look"
             shard: digest
             # basenc rides here: it is the encoder family shard (base32 and
             # base64 already run in it) and the port reuses b64core.rs, so a
