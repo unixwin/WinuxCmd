@@ -91,9 +91,12 @@ pub mod od;
 
 pub mod paste;
 pub mod pathchk;
+pub mod pgrep;
 pub mod pinky;
 pub mod pr;
 pub mod pldd;
+pub mod pkill;
+pub mod procps_select;
 pub mod printenv;
 pub mod printf;
 pub mod ptx;
@@ -296,8 +299,10 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("date", date::date_cmd),
         ("dd", dd::dd_cmd),
         ("du", du::du_cmd),
+        ("pgrep", pgrep::pgrep_cmd),
         ("pinky", pinky::pinky_cmd),
         ("pldd", pldd::pldd_cmd),
+        ("pkill", pkill::pkill_cmd),
         // #1488 find lane: GNU findutils 4.9 find
         ("find", find::find_cmd),
         // #1504 wave-J: GNU 9.4 ls on the 1.x Windows value model
