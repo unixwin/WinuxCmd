@@ -64,6 +64,7 @@ pub mod id;
 pub mod join;
 pub mod line_endings;
 pub mod less;
+pub mod killall;
 pub mod ln;
 pub mod locate;
 pub mod locale;
@@ -244,6 +245,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("d2u", line_endings::d2u_cmd),
         ("unix2dos", line_endings::unix2dos_cmd),
         ("u2d", line_endings::u2d_cmd),
+        ("killall", killall::killall_cmd),
         ("tsort", tsort::tsort_cmd),
         ("hostid", hostid::hostid_cmd),
         ("users", users::users_cmd),
