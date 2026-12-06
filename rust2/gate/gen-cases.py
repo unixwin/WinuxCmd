@@ -9508,6 +9508,83 @@ diff3_rows = [
 #   xp73-xp79  the invalid-expression surface, all rc 2
 #   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
 
+dd_rows = [
+    # ---- identity copy and block accounting (data through stdout) ----
+    ("dd01-copy", "strict", "printf 'abcdefghij' > f", "", "", ["if=f"]),
+    ("dd02-bs4", "strict", "printf 'abcdefghij' > f", "", "", ["if=f", "bs=4"]),
+    ("dd03-bs4-count1", "strict", "printf 'abcdefghij' > f", "", "",
+     ["if=f", "bs=4", "count=1"]),
+    ("dd04-bs4-skip1", "strict", "printf 'abcdefghij' > f", "", "",
+     ["if=f", "bs=4", "skip=1"]),
+    ("dd05-bs4-seek1", "strict", "printf 'abcdefghij' > f", "", "",
+     ["if=f", "bs=4", "seek=1"]),
+    ("dd06-ibs-obs", "strict", "printf 'abcdefghij' > f", "", "",
+     ["if=f", "ibs=4", "obs=6"]),
+    ("dd07-count-bytes", "strict", "printf 'abcdefghij' > f", "", "",
+     ["if=f", "bs=4", "count=4B"]),
+    ("dd08-status-none", "strict", "printf 'DATA' > f", "", "",
+     ["if=f", "status=none"]),
+    ("dd09-empty-input", "strict", ": > f", "", "", ["if=f", "status=none"]),
+    # ---- stdin is the copy source when if= is absent ----
+    ("dd10-stdin", "strict", "", "", "hello", []),
+    ("dd11-stdin-bs", "strict", "", "", "abcdef", ["bs=2"]),
+    ("dd12-stdin-count", "strict", "", "", "abcdef", ["bs=2", "count=2"]),
+    # ---- conversions (data only, status=none keeps stderr empty) ----
+    ("dd13-lcase", "strict", "printf 'AbC DeF\\n' > f", "", "",
+     ["if=f", "conv=lcase", "status=none"]),
+    ("dd14-ucase", "strict", "printf 'AbC DeF\\n' > f", "", "",
+     ["if=f", "conv=ucase", "status=none"]),
+    ("dd15-swab-even", "strict", "printf 'abcdef' > f", "", "",
+     ["if=f", "conv=swab", "status=none"]),
+    ("dd16-swab-odd", "strict", "printf 'abcde' > f", "", "",
+     ["if=f", "conv=swab", "status=none"]),
+    ("dd17-block", "strict", "printf 'ab\\ncdef\\ngh' > f", "", "",
+     ["if=f", "conv=block", "cbs=4", "status=none"]),
+    ("dd18-unblock", "strict", "printf 'abcd  efgh  ' > f", "", "",
+     ["if=f", "conv=unblock", "cbs=4", "status=none"]),
+    ("dd19-ascii", "strict", "printf 'ABC\\n' > f", "", "",
+     ["if=f", "conv=ascii", "status=none"]),
+    ("dd20-sync", "strict", "printf 'abc' > f", "", "",
+     ["if=f", "ibs=2", "conv=sync", "status=none"]),
+    ("dd21-notrunc", "win", "printf '0123456789' > f; printf 'XXXX' > g", "", "",
+     ["if=g", "of=f", "conv=notrunc", "status=none"]),
+    # ---- /dev/zero and /dev/null operands ----
+    ("dd22-dev-zero", "strict", "", "", "", ["if=/dev/zero", "bs=4", "count=2"]),
+    ("dd23-dev-null", "strict", "", "", "", ["if=/dev/null", "status=none"]),
+    # ---- to a named file the DATA is not on stdout, so only rc is gated ----
+    ("dd24-of-file", "win", "printf 'hello' > f", "", "",
+     ["if=f", "of=out", "status=none"]),
+    # ---- error shapes: status only (the diagnostic is stderr) ----
+    ("dd25-bad-operand", "exit", "", "", "", ["foo=bar"]),
+    ("dd26-bs-invalid", "exit", "", "", "", ["bs=x"]),
+    ("dd27-count-negative", "exit", "", "", "", ["count=-1"]),
+    ("dd28-conv-bogus", "exit", "", "", "", ["conv=bogus"]),
+    ("dd29-status-bogus", "exit", "", "", "", ["status=bogus"]),
+    ("dd30-missing-input", "exit", "", "", "", ["if=nonexistent_xyz"]),
+    ("dd31-combine-charset", "exit", "", "", "", ["conv=ascii,ebcdic"]),
+    ("dd32-combine-case", "exit", "", "", "", ["conv=lcase,ucase"]),
+    ("dd33-excl-existing", "exit", "printf 'x' > e; printf 'z' > z", "", "",
+     ["if=z", "of=e", "conv=excl"]),
+    # ---- help / version: stdout bytes, strict ----
+    ("dd34-help", "strict", "", "", "", ["--help"]),
+    ("dd35-version", "strict", "", "", "", ["--version"]),
+]
+
+# expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
+# Row map:
+#   xp01-xp17  arithmetic: + - * / %, trunc-toward-zero, bignum, precedence,
+#              parentheses (BigInt == GMP, no 64-bit overflow)
+#   xp18-xp19  division by zero for / and %, rc 2 "division by zero"
+#   xp20-xp33  comparisons: numeric vs lexicographic, == and =, <=>=, rc 0/1
+#   xp34-xp40  logical | and &: value semantics and short-circuiting
+#   xp41-xp48  ':' BRE matching: anchored, capture, no-match, empty capture,
+#              'match' keyword form
+#   xp49-xp59  substr/index/length, POS/LENGTH saturation, UTF-8 char units
+#   xp60-xp68  '+ TOKEN' quoting, keyword prefixes, parenthesised keyword
+#   xp69-xp72  '--' handling
+#   xp73-xp79  the invalid-expression surface, all rc 2
+#   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
+
 if __name__ == "__main__":
 
     if "--coverage" in sys.argv:
