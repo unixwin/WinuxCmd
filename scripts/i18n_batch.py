@@ -415,10 +415,6 @@ MANUAL_MESSAGES = {
     "common.error.create_symlink": "failed to create symbolic link '{}'",
     "common.error.failed_remove": "failed to remove '{}'",
     "common.error.open_script": "cannot open script file '{}'",
-    "command.dd.error.open_input": "dd: failed to open '{}': {}",
-    "command.dd.error.read": "dd: read error",
-    "command.dd.error.cannot_skip": "dd: {}: cannot skip: Value too large for defined data type",
-    "command.dd.error.cannot_seek": "dd: {}: cannot seek: Value too large for defined data type",
     "command.pr.error.page_exceeds": "pr: starting page number {} exceeds page count {}",
     "command.pr.error.page_width_narrow": "pr: page width too narrow",
     "command.pr.error.invalid_line_offset": "'-o MARGIN' invalid line offset: '{}'",
@@ -435,8 +431,6 @@ MANUAL_MESSAGES = {
     "common.error.options_incompatible": "options '{}' are incompatible",
     "common.error.invalid_tab_size": "invalid tab size: '{}'",
     "common.error.too_few_xs": "too few X's in template '{}'",
-    "command.pr.error.invalid_number": "'{}' invalid number of {}: '{}'",
-    "command.pr.error.extra_characters": "'{}' extra characters or invalid number in the argument: '{}'",
     "command.readlink.error.too_many_symlinks": "Too many levels of symbolic links",
     "command.tsort.error.odd_tokens": "tsort: input contains an odd number of tokens",
     "command.numfmt.error.valid_to_args": "Valid arguments are:\n  - 'none'\n  - 'si'\n  - 'iec'\n  - 'iec-i'\n",
@@ -505,6 +499,40 @@ def split_args(text: str) -> list[str]:
     return result
 
 
+# REGISTER_COMMAND's first argument is the C++ symbol; the second is the
+# command name the user types. src/core/command_macros.h hands cmd_name to
+# CommandMeta, and src/core/cmd_meta.cppm builds every help key as
+# "command." + name + ".description"/".option." from that meta name, so the
+# second argument is the only correct source for catalog keys. The two
+# spellings differ for nine registrations (time_cmd/"time", bracket/"[" and
+# seven more), whose keys used to mint command.<symbol>.* and never match the
+# runtime lookup.
+#
+# A command name that is not a plain identifier cannot go through the generic
+# guard below, so it is listed here on purpose instead of being skipped:
+# cmd_meta.cppm's synopsis_looks_like_usage and command_context.cppm both
+# special-case the literal "[" name that test_bracket.cpp registers.
+NON_IDENTIFIER_COMMAND_NAMES = frozenset({"["})
+
+
+def command_name(args: list[str], path: Path) -> str:
+    """The cmd_name literal of one REGISTER_COMMAND call (args[1])."""
+    literal = strip_comments(args[1]).strip()
+    if not re.fullmatch(r'(?:"(?:\\.|[^"\\])*"\s*)+', literal):
+        raise ValueError(
+            f"{path.name}: REGISTER_COMMAND command name is not a string "
+            f"literal: {args[1]!r}")
+    name = string_value(literal)
+    if re.fullmatch(r"[A-Za-z0-9_]+", name):
+        return name
+    if name in NON_IDENTIFIER_COMMAND_NAMES:
+        return name
+    raise ValueError(
+        f"{path.name}: REGISTER_COMMAND command name {name!r} is not a plain "
+        "identifier; register it in NON_IDENTIFIER_COMMAND_NAMES with the "
+        "runtime lookup that expects it")
+
+
 def calls(source: str, name: str) -> list[str]:
     result = []
     for match in re.finditer(rf"\b{re.escape(name)}\s*\(", source):
@@ -531,41 +559,46 @@ def calls(source: str, name: str) -> list[str]:
     return result
 
 
+def registration_messages(source: str, path: Path) -> dict[str, str]:
+    """The command.<name>.* keys one command source file registers."""
+    messages: dict[str, str] = {}
+    option_arrays: dict[str, list[tuple[str, str, str]]] = {}
+    for match in re.finditer(
+        r"auto\s+constexpr\s+(\w+_OPTIONS)\s*=\s*std::array\s*\{(.*?)\};",
+        source,
+        re.S,
+    ):
+        options = []
+        for body in calls(match.group(2), "OPTION"):
+            args = split_args(body)
+            if len(args) >= 3:
+                short, long = string_value(args[0]), string_value(args[1])
+                desc = string_value(args[2])
+                option = long.removeprefix("--") or short.removeprefix("-")
+                if option and desc:
+                    options.append((option, desc, short + " " + long))
+        option_arrays[match.group(1)] = options
+
+    for body in calls(source, "REGISTER_COMMAND"):
+        args = split_args(body)
+        if len(args) < 4:
+            continue
+        command = command_name(args, path)
+        description = string_value(args[3])
+        synopsis = string_value(args[2])
+        messages[f"command.{command}.synopsis"] = synopsis
+        messages[f"command.{command}.description"] = description
+        array_name = strip_comments(args[-1]).strip().split()[-1]
+        for option, text, _ in option_arrays.get(array_name, []):
+            messages[f"command.{command}.option.{option}"] = text
+    return messages
+
+
 def extract(source_root: Path) -> dict:
     messages: dict[str, str] = {}
     for path in sorted(source_root.glob("*.cpp")):
         source = path.read_text(encoding="utf-8", errors="replace")
-        option_arrays: dict[str, list[tuple[str, str, str]]] = {}
-        for match in re.finditer(
-            r"auto\s+constexpr\s+(\w+_OPTIONS)\s*=\s*std::array\s*\{(.*?)\};",
-            source,
-            re.S,
-        ):
-            options = []
-            for body in calls(match.group(2), "OPTION"):
-                args = split_args(body)
-                if len(args) >= 3:
-                    short, long = string_value(args[0]), string_value(args[1])
-                    desc = string_value(args[2])
-                    option = long.removeprefix("--") or short.removeprefix("-")
-                    if option and desc:
-                        options.append((option, desc, short + " " + long))
-            option_arrays[match.group(1)] = options
-
-        for body in calls(source, "REGISTER_COMMAND"):
-            args = split_args(body)
-            if len(args) < 4:
-                continue
-            command = args[0].strip()
-            if not re.fullmatch(r"[A-Za-z0-9_]+", command):
-                continue
-            description = string_value(args[3])
-            synopsis = string_value(args[2])
-            messages[f"command.{command}.synopsis"] = synopsis
-            messages[f"command.{command}.description"] = description
-            array_name = strip_comments(args[-1]).strip().split()[-1]
-            for option, text, _ in option_arrays.get(array_name, []):
-                messages[f"command.{command}.option.{option}"] = text
+        messages.update(registration_messages(source, path))
 
     messages["common.option.help"] = "display this help and exit"
     messages["common.option.version"] = "output version information and exit"

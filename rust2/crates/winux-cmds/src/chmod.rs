@@ -158,7 +158,7 @@ impl Apply<'_, '_, '_, '_> {
             let _ = writeln!(
                 *self.io.stdout,
                 "mode of {} changed from {} to {}",
-                winux_core::q(name),
+                winux_core::quoteaf(name),
                 mode_string(before),
                 mode_string(after)
             );
@@ -166,7 +166,7 @@ impl Apply<'_, '_, '_, '_> {
             let _ = writeln!(
                 *self.io.stdout,
                 "mode of {} retained as {}",
-                winux_core::q(name),
+                winux_core::quoteaf(name),
                 mode_string(after)
             );
         }
@@ -197,7 +197,7 @@ impl Apply<'_, '_, '_, '_> {
                             self.ctx,
                             "command.chmod.error.changing_permissions",
                             "changing permissions of {file}",
-                            file = winux_core::q(display)
+                            file = winux_core::quoteaf(display)
                         )
                     );
                 }
@@ -245,7 +245,7 @@ pub fn chmod_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         ctx,
                         "command.chmod.error.failed_get_attributes",
                         "failed to get attributes of {file}",
-                        file = winux_core::q(r)
+                        file = winux_core::quoteaf(r)
                     ),
                     "No such file or directory"
                 );
@@ -287,7 +287,7 @@ pub fn chmod_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         ctx,
                         "command.chmod.error.missing_operand_after",
                         "missing operand after {operand}",
-                        operand = winux_core::q(&m)
+                        operand = winux_core::quoteaf(&m)
                     );
                     let _ = usage_error(ctx, io, "chmod", &msg);
                     return Ok(1);
@@ -303,7 +303,7 @@ pub fn chmod_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     ctx,
                     "command.chmod.error.invalid_mode",
                     "invalid mode: {mode}",
-                    mode = winux_core::q(&mode)
+                    mode = winux_core::quoteaf(&mode)
                 );
                 let _ = usage_error(ctx, io, "chmod", &msg);
                 return Ok(1);
@@ -370,7 +370,7 @@ pub fn chmod_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         ap.ctx,
                         "command.chmod.error.cannot_access",
                         "cannot access {file}",
-                        file = winux_core::q(name)
+                        file = winux_core::quoteaf(name)
                     ),
                     "No such file or directory"
                 );
@@ -403,7 +403,7 @@ fn walk_chmod(ap: &mut Apply, display: &str, dir: &Path) {
                         ap.ctx,
                         "command.chmod.error.cannot_read_directory",
                         "cannot read directory {file}",
-                        file = winux_core::q(display)
+                        file = winux_core::quoteaf(display)
                     )
                 );
             }
