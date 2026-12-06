@@ -8257,6 +8257,314 @@ less_rows = [
 #   xp73-xp79  the invalid-expression surface, all rc 2
 #   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
 
+LC_ENV_C = "LC_ALL=C,LANG=,LANGUAGE="
+
+LC_ENV_UTF8 = "LC_ALL=C.UTF-8,LANG=,LANGUAGE="
+
+LC_ENV_CLEAN = (
+    "LC_ALL=,LANG=,LANGUAGE=,LC_CTYPE=,LC_NUMERIC=,LC_TIME=,LC_COLLATE=,"
+    "LC_MONETARY=,LC_MESSAGES=,LC_PAPER=,LC_NAME=,LC_ADDRESS=,"
+    "LC_TELEPHONE=,LC_MEASUREMENT=,LC_IDENTIFICATION="
+)
+
+
+def _locale_item_rows():
+    """One strict row per LC_* keyword, C locale.
+
+    Generated rather than hand-listed so the row set is exactly the item set
+    the port emits for each category; a dropped keyword shows up as a missing
+    row only if it is listed here, so the list is the category order from
+    glibc's categories.def (the order `locale LC_<cat>` prints in).
+    """
+    items = {
+        "LC_CTYPE": [
+            "ctype-class-names", "ctype-map-names", "ctype-width",
+            "ctype-mb-cur-max", "charmap", "ctype-class-offset",
+            "ctype-map-offset", "ctype-indigits_mb-len", "ctype-indigits_wc-len",
+            "ctype-outdigit0_wc", "ctype-outdigit9_wc",
+            "ctype-translit-tab-size", "ctype-translit-ignore-len",
+            "map-to-nonascii", "nonascii-case",
+        ],
+        "LC_NUMERIC": [
+            "decimal_point", "thousands_sep", "grouping",
+            "numeric-decimal-point-wc", "numeric-thousands-sep-wc",
+            "numeric-codeset",
+        ],
+        "LC_TIME": [
+            "abday", "day", "abmon", "mon", "am_pm", "d_t_fmt", "d_fmt",
+            "t_fmt", "t_fmt_ampm", "era", "era_year", "era_d_fmt",
+            "alt_digits", "era_d_t_fmt", "era_t_fmt", "time-era-num-entries",
+            "time-era-entries", "week-ndays", "week-1stday", "week-1stweek",
+            "first_weekday", "first_workday", "cal_direction", "timezone",
+            "date_fmt", "time-codeset", "alt_mon", "ab_alt_mon",
+        ],
+        "LC_COLLATE": [
+            "collate-nrules", "collate-rulesets", "collate-symb-hash-sizemb",
+            "collate-codeset",
+        ],
+        "LC_MONETARY": [
+            "int_curr_symbol", "currency_symbol", "mon_decimal_point",
+            "mon_thousands_sep", "mon_grouping", "positive_sign",
+            "negative_sign", "int_frac_digits", "frac_digits", "p_cs_precedes",
+            "p_sep_by_space", "n_cs_precedes", "n_sep_by_space", "p_sign_posn",
+            "n_sign_posn", "crncystr", "int_p_cs_precedes",
+            "int_p_sep_by_space", "int_n_cs_precedes", "int_n_sep_by_space",
+            "int_p_sign_posn", "int_n_sign_posn", "uno_valid_from",
+            "uno_valid_to", "duo_valid_from", "duo_valid_to", "conversion_rate",
+            "monetary-decimal-point-wc", "monetary-thousands-sep-wc",
+            "monetary-codeset",
+        ],
+        "LC_MESSAGES": [
+            "yesexpr", "noexpr", "yesstr", "nostr", "messages-codeset",
+        ],
+        "LC_PAPER": ["height", "width", "paper-codeset"],
+        "LC_NAME": ["name_fmt", "name-codeset"],
+        "LC_ADDRESS": ["postal_fmt", "country_num", "address-codeset"],
+        "LC_TELEPHONE": ["tel_int_fmt", "telephone-codeset"],
+        "LC_MEASUREMENT": ["measurement", "measurement-codeset"],
+        "LC_IDENTIFICATION": [
+            "title", "source", "address", "contact", "email", "tel", "fax",
+            "territory", "revision", "date", "category",
+            "identification-codeset",
+        ],
+    }
+    rows = []
+    for cat, names in items.items():
+        for name in names:
+            # Name-derived id, not a sequence number: 112 generated rows would
+            # push every hand-written row's number around whenever the item
+            # list changes, and a row id is a ledger key that must stay stable.
+            rows.append(("lo-k-%s-%s" % (cat[3:].lower(), name),
+                         "strict", "", LC_ENV_C, "", ["-k", name]))
+    return rows
+
+
+locale_rows = [
+    # ---- default report: the 15-line environment echo ----
+    # HERMETIC RULE for this block: every strict row pins LC_ALL to a
+    # non-empty value. glibc's show_locale_vars gives each category line
+    # LC_ALL when it is non-empty, so the 12 category lines cannot depend on
+    # the parent's LC_* at all — that is what makes the row hermetic on any
+    # host. The LANG/LANGUAGE lines are printed raw from the environment, so
+    # those two are pinned as well.
+    #
+    # The LANG-only and all-empty shapes CANNOT be strict rows: glibc prints
+    # a per-category LC_* UNQUOTED when it is set but LC_ALL is empty, and
+    # falls back to "POSIX" (an unset LC_* with no LANG), while this port
+    # always quotes and falls back to the Win32 host locale. Both are the
+    # predecessor-carried default-report gaps named in the #2003 review
+    # (quotes; fallback name), so they are pinned as `note` rows below
+    # instead of pretending to gate them.
+    ("lo01-default-lc-all-c", "strict", "", LC_ENV_C, "", []),
+    ("lo02-default-lc-all-utf8", "strict", "", LC_ENV_UTF8, "", []),
+    # LANG is echoed verbatim on its own line while LC_ALL still governs the
+    # 12 category lines: pins that the report does not derive the LANG line
+    # from LC_ALL.
+    ("lo03-default-lang-echoed", "strict", "",
+     "LC_ALL=C,LANG=zh_CN.UTF-8,LANGUAGE=fr_FR:de_DE", "", []),
+    # LC_ALL wins over a per-category LC_* (glibc checks lcall first), so
+    # LC_NUMERIC=POSIX must NOT appear anywhere.
+    ("lo04-default-lc-all-beats-lc-cat", "strict", "",
+     "LC_ALL=C,LANG=,LANGUAGE=,LC_NUMERIC=POSIX", "", []),
+
+    # ---- default-report shapes that cannot be strict (note) ----
+    # glibc's show_locale_vars renders a line in one of two ways: QUOTED with
+    # LC_ALL / LANG / "POSIX" when LC_ALL is non-empty OR the category's LC_*
+    # is UNSET, and UNQUOTED with the raw value when LC_ALL is empty and that
+    # LC_* is SET. This port has neither branch: it always quotes, and its
+    # fallback name is the Win32 host locale rather than "POSIX". Both are the
+    # predecessor-carried default-report gaps the #2003 review names, so they
+    # are registered notes, not gated claims.
+    #
+    # Both rows below pin EVERY locale variable explicitly so the divergence
+    # they record cannot depend on the host's inherited environment; the
+    # "unset LC_* with LC_ALL unset -> POSIX" shape is deliberately absent,
+    # because the case format's env column can only SET a variable, never
+    # unset one, so no row can reproduce it hermetically.
+    #
+    # (a) every locale variable set to empty: glibc prints bare `NAME=` lines
+    #     (empty, unquoted); the port answers the host locale, quoted.
+    ("lo-note-default-all-empty", "note", "", LC_ENV_CLEAN, "", []),
+    # (b) LC_ALL empty with the per-category LC_* SET: glibc prints every one
+    #     of them UNQUOTED (`LC_CTYPE=C`, `LC_NUMERIC=POSIX`); the port
+    #     quotes them all. One row pins the whole quoting rule.
+    ("lo-note-default-lc-cat-unquoted", "note", "",
+     "LC_ALL=,LANG=C,LANGUAGE=,LC_CTYPE=C,LC_TIME=C,LC_COLLATE=C,"
+     "LC_MONETARY=C,LC_MESSAGES=C,LC_PAPER=C,LC_NAME=C,LC_ADDRESS=C,"
+     "LC_TELEPHONE=C,LC_MEASUREMENT=C,LC_IDENTIFICATION=C,LC_NUMERIC=POSIX",
+     "", []),
+
+    # ---- the 12 category dumps, C locale, no -k ----
+    # Bare values, one per line, in categories.def order. These pin the ITEM
+    # ORDER and the raw-value rendering (unquoted), which the -k rows do not.
+    ("lo05-cat-ctype", "strict", "", LC_ENV_C, "", ["LC_CTYPE"]),
+    ("lo06-cat-numeric", "strict", "", LC_ENV_C, "", ["LC_NUMERIC"]),
+    ("lo07-cat-time", "strict", "", LC_ENV_C, "", ["LC_TIME"]),
+    ("lo08-cat-collate", "strict", "", LC_ENV_C, "", ["LC_COLLATE"]),
+    ("lo09-cat-monetary", "strict", "", LC_ENV_C, "", ["LC_MONETARY"]),
+    ("lo10-cat-messages", "strict", "", LC_ENV_C, "", ["LC_MESSAGES"]),
+    ("lo11-cat-paper", "strict", "", LC_ENV_C, "", ["LC_PAPER"]),
+    ("lo12-cat-name", "strict", "", LC_ENV_C, "", ["LC_NAME"]),
+    ("lo13-cat-address", "strict", "", LC_ENV_C, "", ["LC_ADDRESS"]),
+    ("lo14-cat-telephone", "strict", "", LC_ENV_C, "", ["LC_TELEPHONE"]),
+    ("lo15-cat-measurement", "strict", "", LC_ENV_C, "", ["LC_MEASUREMENT"]),
+    ("lo16-cat-identification", "strict", "", LC_ENV_C, "",
+     ["LC_IDENTIFICATION"]),
+]
+
+# lo18..lo~150: one -k row per keyword, C locale (see _locale_item_rows).
+locale_rows += _locale_item_rows()
+
+locale_rows += [
+    # ---- -c / -k rendering modifiers ----
+    # -c prefixes each result with the category name; -k quotes strings and
+    # arrays. Neither is a mode switch: glibc prints a whole category dump
+    # under -c and both switches combine.
+    ("lo17-c-category", "strict", "", LC_ENV_C, "", ["-c", "LC_PAPER"]),
+    ("lo18-c-k-category", "strict", "", LC_ENV_C, "", ["-c", "-k", "LC_PAPER"]),
+    ("lo19-c-k-measurement", "strict", "", LC_ENV_C, "",
+     ["-c", "-k", "LC_MEASUREMENT"]),
+    # -k on an item prints "name=value"; -c on an item prefixes its category.
+    ("lo20-c-item", "strict", "", LC_ENV_C, "", ["-c", "measurement"]),
+
+    # ---- -a / -m: different catalogue, different row contract ----
+    # `win`: glibc lists the host's locale-archive/COMPLOCALEDIR (5 entries on
+    # this distro), the port lists Win32 NLS locales (EnumSystemLocalesEx,
+    # 100+). Both catalogues are "available locales" for their platform; no
+    # env value can make them agree. The row pins the exit status both sides
+    # must share and records the port-vs-C++ parity in the ledger. It is NOT
+    # strict for a stated reason, and there is no honest `-a` strict row.
+    ("lo21-a-all-locales", "win", "", LC_ENV_C, "", ["-a"]),
+    ("lo22-a-long", "win", "", LC_ENV_C, "", ["--all-locales"]),
+    ("lo23-m-charmaps", "win", "", LC_ENV_C, "", ["-m"]),
+    ("lo24-m-long", "win", "", LC_ENV_C, "", ["--charmaps"]),
+    # -a wins over -m whichever order (glibc exits on do_all first).
+    ("lo25-a-beats-m", "win", "", LC_ENV_C, "", ["-m", "-a"]),
+    ("lo26-a-beats-m-rev", "win", "", LC_ENV_C, "", ["-a", "-m"]),
+    # -a/-m ignore operands entirely, including an unknown one.
+    ("lo27-a-ignores-operand", "win", "", LC_ENV_C, "", ["-a", "nosuchkw123"]),
+    ("lo28-m-ignores-operand", "win", "", LC_ENV_C, "", ["-m", "nosuchkw123"]),
+
+    # ---- unknown-name diagnostics: glibc's own text, so strict ----
+    # locale-spec.c falls through to error(1, 0, "unknown name \"%s\""); the
+    # port prints the same bytes on stderr and exits 1. The gate runs GNU
+    # through `env locale`, so argv[0] is the bare name and the prefix matches.
+    ("lo29-unknown-item", "strict", "", LC_ENV_C, "", ["nosuchkw123"]),
+    # LC_ALL / codeset / month are NOT operands glibc accepts (LC_ALL is a
+    # category, not one of the 12 dumps; codeset/month are not item names).
+    ("lo30-unknown-lc-all", "strict", "", LC_ENV_C, "", ["LC_ALL"]),
+    ("lo31-unknown-codeset", "strict", "", LC_ENV_C, "", ["codeset"]),
+    ("lo32-unknown-month", "strict", "", LC_ENV_C, "", ["month"]),
+    ("lo33-unknown-empty", "strict", "", LC_ENV_C, "", ["@EMPTY@"]),
+    ("lo34-unknown-dash", "strict", "", LC_ENV_C, "", ["-"]),
+    # Operands are answered in argv order and the first unknown one stops the
+    # run: the good output stays, then rc 1 with only the diagnostic.
+    ("lo35-item-then-unknown", "strict", "", LC_ENV_C, "",
+     ["charmap", "nosuchkw123"]),
+    ("lo36-unknown-then-item", "strict", "", LC_ENV_C, "",
+     ["nosuchkw123", "charmap"]),
+    ("lo37-two-items", "strict", "", LC_ENV_C, "",
+     ["charmap", "decimal_point"]),
+    ("lo38-category-then-item", "strict", "", LC_ENV_C, "",
+     ["LC_PAPER", "charmap"]),
+    # The `category=value` operand shape is NOT a form glibc's locale has:
+    # show_info matches only a category name or an item name, and locale_spec
+    # falls through to error(1, 0, "unknown name \"%s\""). So `LC_NUMERIC=C`
+    # is an unknown NAME, not an assignment — probed 2026-12-06 (rc 1,
+    # `unknown name "LC_NUMERIC=C"`). These rows pin the rejection instead of
+    # inventing a form the command does not implement.
+    ("lo39-assignment-form", "strict", "", LC_ENV_C, "", ["LC_NUMERIC=C"]),
+    ("lo40-assignment-form-lc-all", "strict", "", LC_ENV_C, "",
+     ["LC_ALL=C.UTF-8"]),
+
+    # ---- bare -c / bare -k: no operand, no category, nothing to dump ----
+    # glibc only prints the environment when there is NO operand AND neither
+    # -c nor -k was given, so these two are silent rc 0.
+    ("lo41-bare-k", "strict", "", LC_ENV_C, "", ["-k"]),
+    ("lo42-bare-c", "strict", "", LC_ENV_C, "", ["-c"]),
+    ("lo43-long-keyword-name", "strict", "", LC_ENV_C, "",
+     ["--keyword-name", "decimal_point"]),
+    ("lo44-long-both", "strict", "", LC_ENV_C, "",
+     ["--category-name", "--keyword-name", "LC_PAPER"]),
+    # -v does not change the default report or a category dump (its only
+    # effect is the -a archive block, which glibc cannot produce from a
+    # locale-archive on this distro without identification data).
+    ("lo45-v-default", "strict", "", LC_ENV_C, "", ["-v"]),
+
+    # ---- C.UTF-8: the charmap/codeset face ----
+    # A port that only ever answers C-locale values is caught here: under
+    # LC_ALL=C.UTF-8 the charmap must be UTF-8 and the multibyte items must
+    # follow (ctype-width=16, ctype-map-names includes totitle).
+    ("lo46-utf8-charmap", "strict", "", LC_ENV_UTF8, "", ["charmap"]),
+    ("lo47-utf8-numeric", "strict", "", LC_ENV_UTF8, "", ["-k", "LC_NUMERIC"]),
+    ("lo48-utf8-paper", "strict", "", LC_ENV_UTF8, "", ["-k", "LC_PAPER"]),
+    ("lo49-utf8-collate", "strict", "", LC_ENV_UTF8, "", ["-k", "LC_COLLATE"]),
+    ("lo50-utf8-monetary", "strict", "", LC_ENV_UTF8, "",
+     ["-k", "LC_MONETARY"]),
+    ("lo51-utf8-telephone", "strict", "", LC_ENV_UTF8, "",
+     ["-k", "LC_TELEPHONE"]),
+    # Three C.UTF-8 category dumps the predecessor's value model gets wrong.
+    # These are `note`, not `strict`, because the divergence is a data gap in
+    # the port's C.UTF-8 record (inherited from locale_db), not a new defect
+    # and not something this table owns fixing — the gaps are tracked with
+    # #2005. Each is registered in gate/note-registry.tsv with the exact
+    # field; the row records the live divergence so it cannot drift silently.
+    #
+    # LC_CTYPE: ctype-mb-cur-max is 4 (C's width) where C.UTF-8 has 6.
+    ("lo52-utf8-ctype-mb-cur-max", "note", "", LC_ENV_UTF8, "",
+     ["-k", "LC_CTYPE"]),
+    # LC_TIME: time-era-entries is "" where C.UTF-8 has "S".
+    ("lo53-utf8-time-era-entries", "note", "", LC_ENV_UTF8, "",
+     ["-k", "LC_TIME"]),
+    # LC_IDENTIFICATION: the whole block is the i18n FDCC-set record instead
+    # of C.UTF-8's own (title/email/revision/date/category/territory differ).
+    ("lo54-utf8-identification", "note", "", LC_ENV_UTF8, "",
+     ["-k", "LC_IDENTIFICATION"]),
+
+    # ---- help / usage / version: the brand block stays C++ ----
+    # The Rust driver serves the help bodies from locale.rs HELP/USAGE_TEXT,
+    # which is the 1.x wording (review R3(b)) plus a coreutils banner
+    # (R3(a)); the product path renders the REGISTER block. So stdout is not
+    # comparable byte-for-byte and the rows gate Rust-vs-C++ status, exactly
+    # like every other wired command whose --help is the dispatcher's block.
+    ("lo55-help", "win", "", LC_ENV_C, "", ["--help"]),
+    ("lo56-usage", "win", "", LC_ENV_C, "", ["--usage"]),
+    ("lo57-version", "win", "", LC_ENV_C, "", ["--version"]),
+    ("lo58-V", "win", "", LC_ENV_C, "", ["-V"]),
+    # -? is argp's alias for --help (rc 0). This port's argopt has no `?`
+    # convention and rejects it (rc 1) — a framework item named in R3(f), not
+    # this PR's fix, so the row records the Rust-vs-C++ status only.
+    ("lo59-question-help", "win", "", LC_ENV_C, "", ["-?"]),
+    # -h: glibc has no -h and rejects it (rc 64). The bare -h is a LIVE
+    # Rust-vs-C++ divergence, not a shared status: the 1.x C++ body rejects it
+    # (rc 1) while the Rust port's argopt hijacks it to --help (rc 0). That is
+    # the framework `-h` rule the review names, so a `win` row would be red on
+    # a known framework gap; it is a registered note instead, exactly like
+    # tree's tr12 human-sizes row.
+    ("lo60-h-rejected", "note", "", LC_ENV_C, "", ["-h"]),
+    # A genuinely unknown option: glibc exits 64 (EX_USAGE), BOTH Windows
+    # sides exit 1, so the status they must share is what this row pins.
+    ("lo61-bogus-option", "win", "", LC_ENV_C, "", ["--bogus"]),
+    ("lo62-invalid-short", "win", "", LC_ENV_C, "", ["-x"]),
+]
+
+
+# ---------------------------------------------------------------------------
+# expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
+# Row map:
+#   xp01-xp17  arithmetic: + - * / %, trunc-toward-zero, bignum, precedence,
+#              parentheses (BigInt == GMP, no 64-bit overflow)
+#   xp18-xp19  division by zero for / and %, rc 2 "division by zero"
+#   xp20-xp33  comparisons: numeric vs lexicographic, == and =, <=>=, rc 0/1
+#   xp34-xp40  logical | and &: value semantics and short-circuiting
+#   xp41-xp48  ':' BRE matching: anchored, capture, no-match, empty capture,
+#              'match' keyword form
+#   xp49-xp59  substr/index/length, POS/LENGTH saturation, UTF-8 char units
+#   xp60-xp68  '+ TOKEN' quoting, keyword prefixes, parenthesised keyword
+#   xp69-xp72  '--' handling
+#   xp73-xp79  the invalid-expression surface, all rc 2
+#   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
+
 if __name__ == "__main__":
 
     if "--coverage" in sys.argv:
