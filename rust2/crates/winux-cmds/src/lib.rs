@@ -70,6 +70,7 @@ pub mod modemap;
 pub mod more;
 pub mod mv;
 pub mod nice;
+pub mod nl;
 pub mod nohup;
 
 pub mod nproc;
@@ -229,6 +230,8 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("mktemp", mktemp::mktemp_cmd),
         ("nice", nice::nice_cmd),
         // #1587: nohup lands with its spawn family 闂?it shares the
+        ("nl", nl::nl_cmd),
+        // #1587: nohup lands with its spawn family 鈥?it shares the
         // childproc resolver with timeout (same non-PE child surface).
         // wave4b (#1488)
         ("factor", factor::factor_cmd),
