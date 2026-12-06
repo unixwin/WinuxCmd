@@ -603,6 +603,7 @@ jobs:
           # look (util-linux, binary search over a SORTED dictionary) rides the
           # ordered-data family: sort-num goes 366 -> 393 rows, still under the
           # 411-row engines-fs maximum measured in the job header.
+            commands: "d2u dos2unix expand unexpand fold fmt tac rev seq csplit ptx u2d unix2dos"
           - runner: windows-2025
             # nl joins this shard because it is a line-oriented text filter
             # whose output is the input's fields with a numbering prefix: it
@@ -810,21 +811,28 @@ jobs:
           wsl -d Ubuntu-24.04 -u root -- sh -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libgcrypt20-dev ncal ncurses-bin cpio"
           if ($LASTEXITCODE -ne 0) { Write-Host 'gate oracle package install failed (non-fatal); preflight will report any missing program'; }
 
-      # The text-fields shard scores dos2unix/unix2dos tables, so the oracle
-      # must be the release the port implements. Ubuntu 24.04's package is
-      # 7.5.1, while src/line_endings.rs is a byte-for-byte port of upstream
-      # 7.5.4 (its --help/--version/--license texts and the -O/-o behaviours
-      # are 7.5.4's); installing the package scored a version gap as 15 port
+      # The text-fields shard scores the dos2unix/unix2dos tables and their
+      # Windows alias tables (d2u/u2d), so the oracle must be the release the
+      # port implements. Ubuntu 24.04's package is 7.5.1, while
+      # src/line_endings.rs is a byte-for-byte port of upstream 7.5.4 (its
+      # --help/--version/--license texts and the -O/-o behaviours are
+      # 7.5.4's); installing the package scored a version gap as 15 port
       # bugs (run 47485792461: 318 pass / 15 fail, every red a dos2unix row).
-      # Build the pinned release for this shard only.
+      # Build the pinned release for this shard only, and publish it under
+      # the alias names too: upstream itself has no d2u/u2d, so the alias is
+      # scored against the same binary under the alias argv[0] 鈥?that is
+      # exactly what "the alias reaches the same implementation" means. 7.5.4
+      # hardcodes progname "dos2unix"/"unix2dos", so these symlinks still
+      # print the upstream name; the alias tables' name-bearing rows are
+      # `exit` for that reason (see gen-cases.py TABLE_NOTES).
       - name: Install dos2unix 7.5.4 (text-fields oracle)
         if: matrix.shard == 'text-fields'
         shell: pwsh
         run: |
-          wsl -d Ubuntu-24.04 -u root -- sh -c 'set -e; apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential gettext curl ca-certificates; curl -fsSL -o /tmp/dos2unix-7.5.4.tar.gz https://downloads.sourceforge.net/project/dos2unix/dos2unix/7.5.4/dos2unix-7.5.4.tar.gz; cd /tmp; tar xzf dos2unix-7.5.4.tar.gz; cd dos2unix-7.5.4; make -s; make -s install'
+          wsl -d Ubuntu-24.04 -u root -- sh -c 'set -e; apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential gettext curl ca-certificates; curl -fsSL -o /tmp/dos2unix-7.5.4.tar.gz https://downloads.sourceforge.net/project/dos2unix/dos2unix/7.5.4/dos2unix-7.5.4.tar.gz; cd /tmp; tar xzf dos2unix-7.5.4.tar.gz; cd dos2unix-7.5.4; make -s; make -s install; ln -sfn /usr/local/bin/dos2unix /usr/local/bin/d2u; ln -sfn /usr/local/bin/unix2dos /usr/local/bin/u2d'
           if ($LASTEXITCODE -ne 0) { throw "dos2unix 7.5.4 build failed ($LASTEXITCODE); the text-fields shard scores it as the oracle" }
-          wsl -d Ubuntu-24.04 -- sh -c 'dos2unix --version | head -1; unix2dos --version | head -1'
-          if ($LASTEXITCODE -ne 0) { throw 'dos2unix/unix2dos are not runnable after the build' }
+          wsl -d Ubuntu-24.04 -- sh -c 'dos2unix --version | head -1; unix2dos --version | head -1; d2u --version | head -1; u2d --version | head -1'
+          if ($LASTEXITCODE -ne 0) { throw 'dos2unix/unix2dos and their d2u/u2d aliases are not runnable after the build' }
 
       # The fs-meta shard scores `updatedb` (#1936), and Ubuntu 24.04 ships
       # no `updatedb` at all: findutils 4.9.0's package does not install one

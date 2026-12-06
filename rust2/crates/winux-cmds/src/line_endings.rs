@@ -2139,6 +2139,47 @@ mod tests {
         run_bytes(&sc, unix2dos_cmd, args, stdin)
     }
 
+    /// Result of one fixture run: rc, streams, and the resulting f/g bytes.
+    /// The two scratch dirs are read before they are dropped.
+    struct Fixture {
+        rc: u32,
+        out: Vec<u8>,
+        err: String,
+        f: Option<Vec<u8>>,
+        g: Option<Vec<u8>>,
+    }
+
+    fn run_fixture(cmd: Cmd, args: &[&str], f: &[u8], g: &[u8], stdin: &[u8]) -> Fixture {
+        let sc = ScratchCtx::new("alias-eq");
+        if !f.is_empty() {
+            std::fs::write(sc.path("f"), f).unwrap();
+        }
+        if !g.is_empty() {
+            std::fs::write(sc.path("g"), g).unwrap();
+        }
+        let o = run_bytes(&sc, cmd, args, stdin);
+        Fixture {
+            rc: o.rc,
+            out: o.out,
+            err: o.err,
+            f: std::fs::read(sc.path("f")).ok(),
+            g: std::fs::read(sc.path("g")).ok(),
+        }
+    }
+
+    /// The alias and its sibling must differ only in the program name: rc and
+    /// stdout byte-equal, stderr equal once the sibling's `name:` prefix
+    /// becomes the alias's, and identical resulting files.
+    fn assert_alias_eq(a: &Fixture, b: &Fixture, alias: &str, sib: &str, args: &[&str]) {
+        assert_eq!(a.rc, b.rc, "rc differs for {args:?}");
+        assert_eq!(a.out, b.out, "stdout differs for {args:?}");
+        assert_eq!(a.f, b.f, "file f differs for {args:?}");
+        assert_eq!(a.g, b.g, "file g differs for {args:?}");
+        let norm_sib = b.err.replace(&format!("{sib}: "), "NAME: ");
+        let norm_alias = a.err.replace(&format!("{alias}: "), "NAME: ");
+        assert_eq!(norm_alias, norm_sib, "stderr text differs for {args:?}");
+    }
+
     #[test]
     fn stdin_conversions_match_the_oracle() {
         let o = d2u(&[], b"a\r\nb\r\n");
@@ -2592,5 +2633,158 @@ mod tests {
         let o = run_bytes(&sc, u2d_cmd, &["f"], b"");
         assert_eq!(o.err, "u2d: converting file f to DOS format...\n");
         assert_eq!(std::fs::read(sc.path("f")).unwrap(), b"one\r\n");
+    }
+
+    /// The alias is the sibling under a different name: every text surface
+    /// must be byte-identical once the program name is substituted, and the
+    /// name-bearing texts must really carry the alias name. This is what the
+    /// gate's `exit`-mode name rows stand on (upstream 7.5.4 hardcodes
+    /// progname "dos2unix", so the oracle cannot supply the alias spelling).
+    #[test]
+    fn alias_texts_differ_from_the_sibling_only_by_name() {
+        let on = |cmd: Cmd, tag: &str, args: &[&str]| {
+            let sc = ScratchCtx::new(tag);
+            run_bytes(&sc, cmd, args, b"").out
+        };
+        let dos = |args: &[&str]| on(dos2unix_cmd, "dos2unix-text", args);
+        let ux = |args: &[&str]| on(unix2dos_cmd, "unix2dos-text", args);
+        let alias_d = |args: &[&str]| on(d2u_cmd, "d2u-text", args);
+        let alias_u = |args: &[&str]| on(u2d_cmd, "u2d-text", args);
+
+        let d2u_help = String::from_utf8(alias_d(&["--help"])).unwrap();
+        assert_eq!(
+            d2u_help,
+            String::from_utf8(dos(&["--help"]))
+                .unwrap()
+                .replacen("dos2unix", "d2u", 1)
+        );
+        assert!(d2u_help.starts_with("Usage: d2u [options]"));
+        let u2d_help = String::from_utf8(alias_u(&["--help"])).unwrap();
+        assert_eq!(
+            u2d_help,
+            String::from_utf8(ux(&["--help"]))
+                .unwrap()
+                .replacen("unix2dos", "u2d", 1)
+        );
+        assert!(u2d_help.starts_with("Usage: u2d [options]"));
+
+        let d2u_ver = String::from_utf8(alias_d(&["--version"])).unwrap();
+        assert_eq!(
+            d2u_ver,
+            String::from_utf8(dos(&["--version"]))
+                .unwrap()
+                .replacen("dos2unix", "d2u", 1)
+        );
+        assert!(d2u_ver.starts_with("d2u 7.5.4 (2026-01-30)\n"));
+        let u2d_ver = String::from_utf8(alias_u(&["--version"])).unwrap();
+        assert_eq!(
+            u2d_ver,
+            String::from_utf8(ux(&["--version"]))
+                .unwrap()
+                .replacen("unix2dos", "u2d", 1)
+        );
+
+        // -h and -V are the same texts as the long spellings.
+        assert_eq!(alias_d(&["-h"]), alias_d(&["--help"]));
+        assert_eq!(alias_d(&["-V"]), alias_d(&["--version"]));
+        assert_eq!(alias_u(&["-h"]), alias_u(&["--help"]));
+        assert_eq!(alias_u(&["-V"]), alias_u(&["--version"]));
+
+        // A wrong option prints the full usage text in the alias's name.
+        let o = run_bytes(&ScratchCtx::new("d2u-bogus"), d2u_cmd, &["--bogus"], b"");
+        assert_eq!((o.rc, o.out), (1, alias_d(&["--help"])));
+        let o = run_bytes(&ScratchCtx::new("u2d-bogus"), u2d_cmd, &["--bogus"], b"");
+        assert_eq!((o.rc, o.out), (1, alias_u(&["--help"])));
+
+        // The license prints no program name, so it is byte-equal.
+        assert_eq!(alias_d(&["--license"]), dos(&["--license"]));
+        assert_eq!(alias_u(&["--license"]), ux(&["--license"]));
+    }
+
+    /// Alias equivalence, not just text: every conversion the sibling handles
+    /// must come out byte-identical through the alias. Inputs are the modes
+    /// the dos2unix/unix2dos gate tables encode (-O, -c mac, -l, -e, BOMs,
+    /// UTF-16, code pages, -f, -i, -n, in place, stdin). Each row writes the
+    /// same bytes into `f`, `g` in two scratch dirs, runs the alias in one and
+    /// the sibling in the other, and compares rc, stdout, stderr (with the
+    /// program-name prefix normalised) and the resulting file bytes.
+    #[test]
+    fn aliases_convert_exactly_like_their_sibling() {
+        const DOS: &[u8] = b"a\r\nb\r\n";
+        const DOS_MAC: &[u8] = b"a\rb\r\nc\n";
+        const DOS_BOM: &[u8] = b"\xef\xbb\xbfa\r\n";
+        const DOS_U16: &[u8] = b"\xff\xfea\x00\r\x00\n\x00";
+        const DOS_U16UL: &[u8] = b"a\x00\r\x00\n\x00";
+        const DOS_HI: &[u8] = b"a\xe9b\r\n";
+        const DOS_BIN: &[u8] = b"a\x01b\r\n";
+        const DOS_MIX: &[u8] = b"a\r\nb\r\nc\nd\re";
+
+        const UNIX: &[u8] = b"a\nb\r\nc\n";
+        const UNIX_MAC: &[u8] = b"a\nb\r\nc\rd\n";
+        const UNIX_BOM: &[u8] = b"\xef\xbb\xbfa\n";
+        const UNIX_U16: &[u8] = b"a\x00\n\x00";
+        const UNIX_HI: &[u8] = b"a\xe9b\n";
+        const UNIX_CR: &[u8] = b"a\r";
+        const UNIX_MIX: &[u8] = b"a\nb\n";
+
+        // (args, f bytes, g bytes, stdin)
+        let d2u_cases: &[(&[&str], &[u8], &[u8], &[u8])] = &[
+            (&["-O", "f"], DOS, b"", b""),
+            (&["-v", "-O", "f"], DOS, b"", b""),
+            (&["-c", "mac", "-O", "f"], DOS_MAC, b"", b""),
+            (&["-l", "-O", "f"], DOS, b"", b""),
+            (&["-e", "-O", "f"], b"a\r\nb", b"", b""),
+            (&["-O", "f"], DOS_BIN, b"", b""),
+            (&["-f", "-O", "f"], DOS_BIN, b"", b""),
+            (&["-O", "f"], DOS_BOM, b"", b""),
+            (&["-b", "-O", "f"], DOS_BOM, b"", b""),
+            (&["-m", "-O", "f"], DOS, b"", b""),
+            (&["-O", "f"], DOS_U16, b"", b""),
+            (&["-u", "-O", "f"], DOS_U16, b"", b""),
+            (&["-ul", "-O", "f"], DOS_U16UL, b"", b""),
+            (&["-437", "-O", "f"], DOS_HI, b"", b""),
+            (&["-7", "-O", "f"], DOS_HI, b"", b""),
+            (&["-1252", "-O", "f"], DOS_HI, b"", b""),
+            (&["-i", "f"], DOS_MIX, b"", b""),
+            (&["-ih", "f"], DOS_MIX, b"", b""),
+            (&["-idumbte", "f"], DOS_MIX, b"", b""),
+            (&["-ic", "f", "g"], DOS, b"b\n", b""),
+            (&["-i0", "f"], DOS, b"", b""),
+            (&["-O", "f", "g"], DOS, b"b\r\n", b""),
+            (&["-n", "f", "g"], DOS, b"", b""),
+            (&["-n", "f"], DOS, b"", b""),
+            (&["f"], DOS, b"", b""),
+            (&["-v", "f"], DOS, b"", b""),
+            (&["f"], b"", b"", b""),
+            (&[], b"", b"", b""),
+            (&[], b"", b"", b"abc"),
+        ];
+        let u2d_cases: &[(&[&str], &[u8], &[u8], &[u8])] = &[
+            (&["-O", "f"], UNIX, b"", b""),
+            (&["-v", "-O", "f"], UNIX, b"", b""),
+            (&["-c", "mac", "-O", "f"], UNIX_MAC, b"", b""),
+            (&["-l", "-O", "f"], UNIX, b"", b""),
+            (&["-e", "-O", "f"], b"a\nb", b"", b""),
+            (&["-O", "f"], UNIX_BOM, b"", b""),
+            (&["-r", "-O", "f"], UNIX_BOM, b"", b""),
+            (&["-ul", "-u", "-O", "f"], UNIX_U16, b"", b""),
+            (&["-1252", "-O", "f"], UNIX_HI, b"", b""),
+            (&["-ic", "f"], UNIX_MIX, b"", b""),
+            (&["-O", "f"], UNIX_CR, b"", b""),
+            (&["f"], UNIX_MIX, b"", b""),
+            (&["-v", "f"], UNIX_MIX, b"", b""),
+            (&[], b"", b"", b""),
+        ];
+
+        for (args, f, g, stdin) in d2u_cases {
+            let a = run_fixture(d2u_cmd, args, f, g, stdin);
+            let b = run_fixture(dos2unix_cmd, args, f, g, stdin);
+            assert_alias_eq(&a, &b, "d2u", "dos2unix", args);
+        }
+        for (args, f, g, stdin) in u2d_cases {
+            let a = run_fixture(u2d_cmd, args, f, g, stdin);
+            let b = run_fixture(unix2dos_cmd, args, f, g, stdin);
+            assert_alias_eq(&a, &b, "u2d", "unix2dos", args);
+        }
     }
 }
