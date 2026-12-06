@@ -65,6 +65,37 @@ TABLE_NOTES = {
         "# sum gate cases (#1488 wave4a + wave-W2 wire)",
         "# sm18/sm19 --help/--version are win: brand interception stays C++",
     ],
+    "nl": [
+        "# nl gate cases (#2029 port + wire) — TAB-separated",
+        "# Every row is `strict` except the two closed-stdin `note` rows: this",
+        "# oracle's bytes are platform-independent (no device names, no",
+        "# directory order, no account rendering), and the driver serves GNU's",
+        "# own --help/--version text, so even the help surface compares",
+        "# byte-for-byte.",
+        "# Probed against WSL coreutils 9.4 with argv handed over by Python",
+        "# subprocess (the channel that never lets an MSYS layer rewrite an",
+        "# operand), setup run in each side's scratch dir.",
+        "# nl50-nl55 pin `line number overflow`: the overflowing line still",
+        "# prints and the run dies on the NEXT numbered line (rc 1).",
+        "# nl67 pins GNU's in-place `-d` C buffer (`-d ABC -d X` -> \"XBC\").",
+        "# The 2 GiB-field width case (-w 2147483647) is deliberately absent:",
+        "# GNU itself needs >10 s to emit that field, past the harness's",
+        "# per-case timeout, so it cannot be gated here.",
+        "# stderr: of the 82 rows, 68 are byte-identical, 12 differ only in the",
+        "# value-quoting style below, and nl81/nl82 differ by the recorded",
+        "# closed-stdin deviation (GNU's doubled EBADF pair vs none). Note that",
+        "# `bash gate/stderr-check.sh nl` visits only 14 rows on a MSYS host:",
+        "# its DIFF branch runs `head|od|tr|head` through PATH, the product",
+        "# applets resolve first, and they swallow the enclosing loop's table",
+        "# stream - so its printed total is a truncated count, not 82.",
+        "# The 12 quoting diffs are nl14/nl16/nl28/nl31/nl32/nl34/nl41/nl42/",
+        "# nl47/nl48/nl55/nl56: GNU quotes the rejected value with the locale's",
+        "# curly marks (U+2018/U+2019), while these fallbacks keep straight",
+        "# quotes because the keys are shared with the C++ catalog and",
+        "# i18n_rust's merge requires identical literal shapes. That is the",
+        "# same stderr-only divergence the cut/tr value-quoting keys carry;",
+        "# stdout and rc still gate strictly.",
+    ],
     "mkfifo": [
         "# mkfifo gate cases (wave-W4 wiring, #1488) — TAB-separated",
         "# Probed against WSL coreutils 9.4 with",
@@ -475,6 +506,175 @@ rmdir_rows = [
     ("rd21-parents-single", "strict", "mkdir s1", "", "", ["-p", "s1"]),
     ("rd22-ignore-long", "strict", "mkdir d5; touch d5/x", "", "", ["--ignore-fail-on-non-empty", "d5"]),
 ]
+
+nl_rows = [
+    # ---- default behaviour: body numbering, the blank-line rule, stdin ------
+    # `-bt` numbers non-empty lines only; a blank line gets the
+    # width+separator fill (seven spaces here), never a number.
+    ("nl01-default-blank", "strict", "printf 'a\\n\\nb\\n' > f", "", "", ["f"]),
+    # Consecutive blanks each get the fill under the default -l1.
+    ("nl02-default-two-blanks", "strict", "printf 'a\\n\\n\\nb\\n' > f", "", "", ["f"]),
+    ("nl03-default-leading-blank", "strict", "printf '\\na\\n' > f", "", "", ["f"]),
+    # readlinebuffer appends the terminator a final fragment lacks, so GNU
+    # numbers the fragment AND prints the newline.
+    ("nl04-stdin-unterminated", "strict", "", "", "abc", []),
+    ("nl05-file-unterminated", "strict", "printf 'a\\nb' > f", "", "", ["f"]),
+    # "-" reads stdin; the number carries on into the next operand.
+    ("nl06-dash-then-file", "strict", "printf 'x\\n' > f", "", "y", ["-", "f"]),
+    ("nl07-two-files", "strict", "printf 'a\\n' > f1; printf 'b\\n' > f2", "", "",
+     ["f1", "f2"]),
+    # ---- -b a|t|n, the pBRE extension and its first-character rule ---------
+    ("nl08-b-a", "strict", "printf 'a\\n\\nb\\n' > f", "", "", ["-b", "a", "f"]),
+    ("nl09-b-t", "strict", "printf 'a\\n\\nb\\n' > f", "", "", ["-b", "t", "f"]),
+    ("nl10-b-n", "strict", "printf 'a\\n\\nb\\n' > f", "", "", ["-b", "n", "f"]),
+    # pBRE is a GNU BRE matched against the line (no terminator).
+    ("nl11-b-regex", "strict", "printf 'x\\n#y\\nz\\n' > f", "", "", ["-b", "p^#", "f"]),
+    ("nl12-b-regex-anchor-end", "strict", "printf 'x\\n' > f", "", "", ["-b", "px$", "f"]),
+    # build_type_arg switches on the FIRST character: "-b ax" is "all".
+    ("nl13-b-first-char", "strict", "printf 'a\\n\\nb\\n' > f", "", "", ["-b", "ax", "f"]),
+    # A bad style is reported and parsing CONTINUES; one Try line closes it.
+    ("nl14-b-bogus", "strict", "", "", "", ["-b", "z", "f"]),
+    # pBRE failures print glibc regerror's text, not the generic wording.
+    ("nl15-b-bad-regex", "strict", "", "", "", ["-b", "p\\(", "f"]),
+    ("nl16-style-error-cascade", "strict", "", "", "",
+     ["-h", "z", "-f", "q", "-b", "w"]),
+    # ---- -n ln|rn|rz: the three formats and their padding ------------------
+    ("nl17-n-ln", "strict", "printf 'a\\nb\\n' > f", "", "", ["-n", "ln", "f"]),
+    ("nl18-n-rn", "strict", "printf 'a\\nb\\n' > f", "", "", ["-n", "rn", "f"]),
+    ("nl19-n-rz", "strict", "printf 'a\\nb\\n' > f", "", "", ["-n", "rz", "f"]),
+    ("nl20-n-rz-w3", "strict", "printf 'a\\nb\\n' > f", "", "",
+     ["-n", "rz", "-w", "3", "f"]),
+    # A value that outgrows the field keeps its own width in all three
+    # formats (printf semantics), never truncating.
+    ("nl21-rn-overflow-width", "strict", "printf 'a\\nb\\n' > f", "", "",
+     ["-b", "a", "-n", "rn", "-w", "1", "-v", "9", "f"]),
+    ("nl22-rz-overflow-width", "strict", "printf 'a\\nb\\n' > f", "", "",
+     ["-b", "a", "-n", "rz", "-w", "1", "-v", "9", "f"]),
+    ("nl23-ln-overflow-width", "strict", "printf 'a\\nb\\n' > f", "", "",
+     ["-b", "a", "-n", "ln", "-w", "1", "-v", "9", "f"]),
+    # Negative numbers: the sign leads, then the fill follows the format.
+    ("nl24-rz-negative", "strict", "printf 'a\\nb\\n' > f", "", "",
+     ["-b", "a", "-n", "rz", "-v", "-2", "-w", "4", "f"]),
+    ("nl25-rn-negative", "strict", "printf 'a\\nb\\n' > f", "", "",
+     ["-b", "a", "-n", "rn", "-v", "-2", "-w", "4", "f"]),
+    ("nl26-ln-negative", "strict", "printf 'a\\nb\\n' > f", "", "",
+     ["-b", "a", "-n", "ln", "-v", "-2", "-w", "4", "f"]),
+    # INTMAX_MIN's magnitude is one digit longer than INTMAX_MAX's.
+    ("nl27-rz-intmin", "strict", "printf 'a\\n' > f", "", "",
+     ["-b", "a", "-n", "rz", "-v", "-9223372036854775808", "f"]),
+    ("nl28-n-bogus", "strict", "", "", "", ["-n", "xx", "f"]),
+    # ---- -w width: bounds, the INT_MAX ceiling, big fields -----------------
+    ("nl29-w-1", "strict", "printf 'a\\nb\\n' > f", "", "", ["-w", "1", "f"]),
+    ("nl30-w-10", "strict", "printf 'a\\nb\\n' > f", "", "", ["-w", "10", "f"]),
+    # xdectoimax (1, INT_MAX): 0 is ERANGE, INT_MAX+1 is EOVERFLOW.
+    ("nl31-w-0", "strict", "", "", "", ["-w", "0", "f"]),
+    ("nl32-w-bogus", "strict", "", "", "", ["-w", "x", "f"]),
+    # Rust's `{:width$}` panics long before INT_MAX; GNU pads to the field.
+    ("nl33-w-65536", "strict", "printf 'a\\n' > f", "", "", ["-w", "65536", "f"]),
+    ("nl34-w-intmax-plus1", "strict", "", "", "", ["-w", "2147483648", "f"]),
+    # ---- -s separator -------------------------------------------------------
+    ("nl35-s-colon-space", "strict", "printf 'a\\nb\\n' > f", "", "", ["-s", ": ", "f"]),
+    # An empty separator shrinks the fill to exactly the field width.
+    ("nl36-s-empty", "strict", "printf 'a\\nb\\n' > f", "", "", ["-s", "", "f"]),
+    ("nl37-s-multi", "strict", "printf 'a\\nb\\n' > f", "", "", ["-s", "->", "f"]),
+    # ---- -v start number ----------------------------------------------------
+    ("nl38-v-10", "strict", "printf 'a\\nb\\n' > f", "", "", ["-v", "10", "f"]),
+    ("nl39-v-negative", "strict", "printf 'a\\nb\\n' > f", "", "", ["-v", "-5", "f"]),
+    ("nl40-v-zero", "strict", "printf 'a\\nb\\n' > f", "", "", ["-v", "0", "f"]),
+    ("nl41-v-bogus", "strict", "", "", "", ["-v", "x", "f"]),
+    ("nl42-v-overflow", "strict", "", "", "", ["-v", "99999999999999999999", "f"]),
+    ("nl43-v-intmin", "strict", "printf 'a\\n' > f", "", "",
+     ["-v", "-9223372036854775808", "f"]),
+    # ---- -i increment -------------------------------------------------------
+    ("nl44-i-2", "strict", "printf 'a\\nb\\nc\\n' > f", "", "", ["-i", "2", "f"]),
+    ("nl45-i-negative", "strict", "printf 'a\\nb\\nc\\n' > f", "", "", ["-i", "-3", "f"]),
+    ("nl46-i-zero", "strict", "printf 'a\\nb\\n' > f", "", "", ["-i", "0", "f"]),
+    ("nl47-i-bogus", "strict", "", "", "", ["-i", "x", "f"]),
+    ("nl48-i-overflow", "strict", "", "", "", ["-i", "99999999999999999999", "f"]),
+    # Squeezing INTMAX_MAX: the finally-overflowing line still prints, then
+    # "nl: line number overflow" kills the next numbered line (rc 1). A
+    # wrapping increment used to roll straight into INTMAX_MIN.
+    ("nl49-line-overflow", "strict", "printf 'a\\nb\\nc\\n' > f", "", "",
+     ["-b", "a", "-v", "9223372036854775807", "-i", "1", "f"]),
+    # -i 0 can never leave the range, so the run stays clean.
+    ("nl50-overflow-i0", "strict", "printf 'a\\nb\\n' > f", "", "",
+     ["-b", "a", "-v", "9223372036854775807", "-i", "0", "f"]),
+    ("nl51-overflow-negative", "strict", "printf 'a\\nb\\nc\\n' > f", "", "",
+     ["-b", "a", "-v", "-9223372036854775808", "-i", "-1", "f"]),
+    ("nl52-overflow-skipped-blank", "strict", "printf 'a\\n\\nb\\n' > f", "", "",
+     ["-v", "9223372036854775807", "f"]),
+    # -p keeps the overflow against the section reset as well.
+    ("nl53-overflow-p-noreset", "strict", "printf 'h\\n\\\\:\\\\:\\\\:\\nb1\\nb2\\n' > f", "", "",
+     ["-b", "a", "-h", "a", "-p", "-v", "9223372036854775807", "-i", "1", "f"]),
+    # ---- -l join blank lines -----------------------------------------------
+    ("nl54-l-2", "strict", "printf 'a\\n\\n\\nb\\n' > f", "", "",
+     ["-b", "a", "-l", "2", "f"]),
+    ("nl55-l-0", "strict", "", "", "", ["-l", "0", "f"]),
+    ("nl56-l-bogus", "strict", "", "", "", ["-l", "x", "f"]),
+    # The counter is a function-static in nl.c: a delimiter does not reset it.
+    ("nl57-join-across-section", "strict", "printf '\\n\\n\\\\:\\\\:\\n\\n\\n' > f", "", "",
+     ["-b", "a", "-l", "3", "f"]),
+    # ---- logical pages: -d, and -p keeping the number across a break --------
+    ("nl58-section-resets", "strict",
+     "printf 'h\\n\\\\:\\\\:\\\\:\\nb\\n\\\\:\\\\:\\nf\\n' > f", "", "",
+     ["-h", "a", "-f", "a", "f"]),
+    ("nl59-section-p-keeps", "strict",
+     "printf 'h\\n\\\\:\\\\:\\\\:\\nb\\n\\\\:\\\\:\\nf\\n' > f", "", "",
+     ["-p", "-h", "a", "-f", "a", "f"]),
+    ("nl60-section-body-default", "strict", "printf '\\\\:\\\\:\\\\:\\nx\\n\\\\:\\\\:\\ny\\n' > f",
+     "", "", ["-h", "a", "f"]),
+    ("nl61-section-p-v", "strict", "printf '\\\\:\\\\:\\\\:\\nb\\n\\\\:\\\\:\\nc\\n' > f", "", "",
+     ["-p", "-v", "10", "f"]),
+    # -d CC: a one-character argument implies ':' as the second delimiter.
+    ("nl62-d-dot", "strict", "printf '.\\n..\\na\\n' > f", "", "",
+     ["-d", ".", "-h", "a", "f"]),
+    ("nl63-d-two", "strict", "printf 'XX\\nXXXXXX\\nb\\n' > f", "", "",
+     ["-d", "XX", "-h", "a", "f"]),
+    ("nl64-d-three", "strict", "printf 'ABC\\nABCABC\\nABCABCABC\\nb\\n' > f", "", "",
+     ["-d", "ABC", "-h", "a", "f"]),
+    # -d '' disables section matching entirely.
+    ("nl65-d-empty", "strict", "printf '\\\\:\\\\:\\\\:\\nb\\n' > f", "", "", ["-d", "", "f"]),
+    # The C buffer is overwritten in place: `-d ABC` then `-d X` leaves "XBC".
+    ("nl66-d-buffer-tail", "strict", "printf 'XBCXBCXBC\\nb\\n' > f", "", "",
+     ["-d", "ABC", "-d", "X", "-h", "a", "f"]),
+    # ---- operand diagnostics ------------------------------------------------
+    # GNU reports errno through quotef, so a space-named operand is quoted.
+    ("nl67-missing-file", "strict", "", "", "", ["no_such"]),
+    ("nl68-missing-quoted", "strict", "", "", "", ["a b"]),
+    ("nl69-missing-then-file", "strict", "printf 'b\\n' > f", "", "",
+     ["no_such", "f"]),
+    ("nl70-dir-operand", "strict", "mkdir d", "", "", ["d"]),
+    ("nl71-trailing-slash", "strict", "printf 'a\\n' > f", "", "", ["f/"]),
+    # ---- option surface ------------------------------------------------------
+    ("nl72-help", "strict", "", "", "", ["--help"]),
+    ("nl73-version", "strict", "", "", "", ["--version"]),
+    ("nl74-bogus-long", "strict", "", "", "", ["--bogus"]),
+    ("nl75-invalid-short", "strict", "", "", "", ["-Z"]),
+    ("nl76-help-abbrev", "strict", "", "", "", ["--hel"]),
+    ("nl77-ambiguous-long", "strict", "", "", "", ["--number", "f"]),
+    ("nl78-long-eq", "strict", "printf 'a\\nb\\n' > f", "", "",
+     ["--number-separator=:", "--starting-line-number=5", "f"]),
+    ("nl79-clustered-short", "strict", "printf 'a\\n\\nb\\n' > f", "", "",
+     ["-ba", "-nrz", "-w3", "f"]),
+    ("nl80-dashdash", "strict", "printf 'a\\n' > f", "", "", ["--", "f"]),
+    # ---- closed stdin (#2029 R1) -------------------------------------------
+    # GNU reports the EBADF twice: once at read time and once from its
+    # `have_read_stdin && fclose (stdin) == EOF` tail in main(). The port's
+    # library cannot see a closed descriptor at all (the host injects a
+    # reader), and the gate's launching bash hands a native child a
+    # substitute NUL handle rather than a closed one, so the Windows side
+    # reads clean EOF: no diagnostic, rc 0. Recorded as `note` with a
+    # note-registry entry (the deliberate-deviation route), never gated;
+    # the diagnostic itself is pinned by the unit test
+    # nl::tests::closed_stdin_reports_once in rust2/crates/winux-cmds/src/nl.rs.
+    ("nl81-closed-stdin", "note", "", "", "@CLOSED@", []),
+    # Same premise stated with an explicit "-" operand: the text and count
+    # are identical (one read of fd 0, so one read report plus the shared
+    # fclose report), only the operand spelling differs.
+    ("nl82-closed-stdin-dash", "note", "", "", "@CLOSED@", ["-"]),
+]
+
+
 
 rm_rows = [
     ("rm01-simple", "strict", "touch f", "", "", ["f"]),
@@ -6879,7 +7079,7 @@ def collect():
         ("join", join_rows), ("tsort", tsort_rows), ("hostid", hostid_rows),
         ("users", users_rows), ("timeout", timeout_rows),
         ("expand", expand_rows), ("unexpand", unexpand_rows),
-        ("numfmt", numfmt_rows),
+        ("numfmt", numfmt_rows), ("nl", nl_rows),
         # wave4a (#1488)
         ("head", head_rows), ("tail", tail_rows), ("cut", cut_rows),
         ("tr", tr_rows), ("od", od_rows), ("sum", sum_rows),
