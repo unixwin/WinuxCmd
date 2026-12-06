@@ -11,6 +11,7 @@ pub mod b64core;
 pub mod basename;
 pub mod basenc;
 pub mod bre;
+pub mod cal;
 pub mod canon;
 pub mod cat;
 pub mod chcon;
@@ -123,6 +124,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("test", test_cmd::test_cmd),
         ("[", test_cmd::bracket_cmd),
         ("basename", basename::basename_cmd),
+        ("cal", cal::cal_cmd),
         ("cat", cat::cat_cmd),
         ("dirname", dirname::dirname_cmd),
         ("printenv", printenv::printenv_cmd),
