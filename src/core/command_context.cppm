@@ -195,6 +195,15 @@ export auto option_policy_for_command(std::string_view command)
   if (command == "pr") {
     policy.all_args_are_positionals = true;
   }
+  // [procps] top owns its whole argv language too: `-w[COLUMNS]` is an
+  // optional ATTACHED value, `-o`/`--sort-override` take a `+`/`-` prefixed
+  // field name, and `-O`/`-o` are case-sensitive neighbours. The wired rust2
+  // body (rust2/crates/winux-cmds/src/top.rs, #1488 top lane) reproduces
+  // procps' getopt_long run and its diagnostics, so no generic pre-pass may
+  // consume or reject a token first. Scoped to this command only.
+  if (command == "top") {
+    policy.all_args_are_positionals = true;
+  }
   // [GNU] echo.c also never calls getopt (its hand-rolled scan consumes
   // only leading [-neE]-only tokens and treats everything else — "-0",
   // "-x", "--upper", "--repeat", a non-sole "--help" — as data). The
