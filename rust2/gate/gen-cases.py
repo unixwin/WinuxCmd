@@ -7851,6 +7851,244 @@ tree_rows = [
 ]
 
 
+printf_rows = [
+    # ---- conversions ----
+    ("pf01-s", "strict", "", "", "", ["%s", "hello"]),
+    ("pf02-two-strings", "strict", "", "", "", ["<%s><%s>", "a", "b"]),
+    ("pf03-d-negative", "strict", "", "", "", ["%d", "-7"]),
+    ("pf04-d-plus-sign", "strict", "", "", "", ["%d", "+9"]),
+    ("pf05-i-alias", "strict", "", "", "", ["%i", "42"]),
+    ("pf06-u-wraps-negative", "strict", "", "", "", ["%u", "-1"]),
+    ("pf07-x-lowercase", "strict", "", "", "", ["%x", "255"]),
+    ("pf08-x-negative-wraps", "strict", "", "", "", ["%x", "-1"]),
+    ("pf09-X-uppercase", "strict", "", "", "", ["%X", "255"]),
+    ("pf10-o-octal", "strict", "", "", "", ["%o", "8"]),
+    ("pf11-c-first-byte", "strict", "", "", "", ["%c", "abc"]),
+    ("pf12-c-empty-is-nul", "strict", "", "", "", ["%c", "@EMPTY@"]),
+    ("pf13-c-missing-is-nul", "strict", "", "", "", ["%c"]),
+    ("pf14-percent-literal", "strict", "", "", "", ["100%%"]),
+    ("pf15-percent-after-s", "strict", "", "", "", ["%s%%", "x"]),
+    ("pf16-char-constant", "strict", "", "", "", ["%d", "'A"]),
+    # strtol base 0: a leading 0 is octal, 0x is hex, and neither prefix is
+    # part of the digit run when it has no digits after it.
+    ("pf17-char-constant-dquote", "strict", "", "", "", ["%d", '"A']),
+    ("pf18-octal-argument", "strict", "", "", "", ["%d", "010"]),
+    ("pf19-hex-argument", "strict", "", "", "", ["%d", "0x10"]),
+    ("pf20-stops-at-garbage", "strict", "", "", "", ["%d", "12abc"]),
+
+    # ---- width and precision ----
+    ("pf21-width-right", "strict", "", "", "", ["[%5s]", "ab"]),
+    ("pf22-width-left", "strict", "", "", "", ["[%-5s]", "ab"]),
+    ("pf23-precision-truncates-s", "strict", "", "", "", ["[%.2s]", "abcdef"]),
+    ("pf24-width-and-precision", "strict", "", "", "", ["[%5.2s]", "abcdef"]),
+    ("pf25-precision-zero-s", "strict", "", "", "", ["[%.0s]", "abcdef"]),
+    ("pf26-zero-pad", "strict", "", "", "", ["[%05d]", "42"]),
+    ("pf27-plus-flag", "strict", "", "", "", ["[%+d]", "42"]),
+    ("pf28-space-flag", "strict", "", "", "", ["[% d]", "42"]),
+    ("pf29-zero-pad-negative", "strict", "", "", "", ["[%05d]", "-42"]),
+    ("pf30-precision-int", "strict", "", "", "", ["[%.3d]", "42"]),
+    # %.0d of 0 prints nothing at all (C's "precision zero, value zero").
+    ("pf31-precision-int-zero", "strict", "", "", "", ["[%.0d]", "0"]),
+    ("pf32-alt-x-prefix", "strict", "", "", "", ["[%#x]", "255"]),
+    ("pf33-alt-o-prefix", "strict", "", "", "", ["[%#o]", "8"]),
+    ("pf34-f-width-precision", "strict", "", "", "", ["[%8.3f]", "3.14159"]),
+    ("pf35-f-left-adjust", "strict", "", "", "", ["[%-8.2f]", "3.14159"]),
+    ("pf36-e-precision", "strict", "", "", "", ["[%.2e]", "1234.5"]),
+    ("pf37-g-strips-zeros", "strict", "", "", "", ["[%g]", "0.0000123"]),
+    ("pf38-g-significant-digits", "strict", "", "", "", ["[%.3g]", "3.14159"]),
+    ("pf39-dynamic-width", "strict", "", "", "", ["[%*d]", "5", "42"]),
+    ("pf40-dynamic-width-negative", "strict", "", "", "", ["[%*d]", "-5", "42"]),
+    ("pf41-dynamic-precision", "strict", "", "", "", ["[%.*f]", "2", "3.14159"]),
+    ("pf42-dynamic-width-and-precision", "strict", "", "", "",
+     ["[%*.*f]", "8", "2", "3.14159"]),
+    ("pf43-dynamic-precision-s", "strict", "", "", "", ["[%.*s]", "2", "abcdef"]),
+    ("pf44-dynamic-width-zero", "strict", "", "", "", ["[%*d]", "0", "7"]),
+
+    # ---- escapes ----
+    ("pf45-newline-tab", "strict", "", "", "", ["a\\nb\\tc"]),
+    ("pf46-backslash", "strict", "", "", "", ["a\\\\b"]),
+    ("pf47-nul", "strict", "", "", "", ["a\\0b"]),
+    ("pf48-octal-escape", "strict", "", "", "", ["\\101\\102"]),
+    ("pf49-octal-no-leading-zero", "strict", "", "", "", ["\\0101"]),
+    ("pf50-hex-escape", "strict", "", "", "", ["\\x41\\x42"]),
+    ("pf51-hex-one-digit", "strict", "", "", "", ["\\x9"]),
+    # GNU print_esc: \x with no hex digit is fatal (rc 1), the bytes before
+    # it still reach stdout, and the message names the escape kind.
+    ("pf52-hex-no-digits-fatal", "strict", "", "", "", ["a\\xg"]),
+    # ...while an unknown escape echoes the backslash *and* the character.
+    ("pf53-unknown-escape-literal", "strict", "", "", "", ["a\\qb"]),
+    ("pf54-unicode-four-digits", "strict", "", "", "", ["\\u00e9"]),
+    ("pf55-unicode-eight-digits", "strict", "", "", "", ["\\U0001F600"]),
+    ("pf56-unicode-too-few-digits", "strict", "", "", "", ["\\u12"]),
+    ("pf57-unicode-surrogate-fatal", "strict", "", "", "", ["\\ud800"]),
+    ("pf58-escape-c-in-format", "strict", "", "", "", ["left\\cright"]),
+    ("pf59-escape-c-after-arg", "strict", "", "", "",
+     ["%s\\c%s", "left", "right"]),
+    # A trailing lone backslash is printed verbatim.
+    ("pf60-trailing-backslash", "strict", "", "", "", ["a\\"]),
+
+    # ---- b vs s argument reuse ----
+    ("pf61-s-format-reuse", "strict", "", "", "", ["%s\\n", "a", "b", "c"]),
+    ("pf62-two-conversions-reuse", "strict", "", "", "",
+     ["%s=%s\\n", "a", "1", "b", "2"]),
+    ("pf63-b-interprets-escapes", "strict", "", "", "", ["%b", "a\\tb"]),
+    ("pf64-b-octal-0-form", "strict", "", "", "", ["%b", "\\0101"]),
+    # %b keeps the bash-compatible bare \ooo extension GNU documents as an
+    # "undocumented extension" in print_esc.
+    ("pf65-b-octal-bare-form", "strict", "", "", "", ["%b", "\\101"]),
+    ("pf66-b-and-s-mixed", "strict", "", "", "",
+     ["%s|%b\\n", "s\\t", "b\\t"]),
+    ("pf67-b-stops-output", "strict", "", "", "",
+     ["%b%s", "left\\cright", "later"]),
+    # Three arguments against two conversions: the second pass renders the
+    # trailing %s with the empty default.
+    ("pf68-reuse-leaves-gap", "strict", "", "", "",
+     ["%s %s\\n", "a", "b", "c"]),
+    ("pf69-no-directive-excess-warning", "strict", "", "", "",
+     ["plain\\n", "extra"]),
+    ("pf70-escape-percent-ignores-arg", "strict", "", "", "", ["%%s", "x"]),
+
+    # ---- missing arguments ----
+    ("pf71-s-missing-empty", "strict", "", "", "", ["%s"]),
+    ("pf72-d-missing-zero", "strict", "", "", "", ["%d"]),
+    ("pf73-partial-missing", "strict", "", "", "", ["%s|%d|%x", "a"]),
+    ("pf74-width-missing-arg", "strict", "", "", "", ["[%5s]"]),
+    ("pf75-precision-missing-arg", "strict", "", "", "", ["[%.2s]"]),
+    ("pf76-dynamic-width-missing", "strict", "", "", "", ["[%*d]"]),
+
+    # ---- %q shell quoting ----
+    ("pf77-q-plain", "strict", "", "", "", ["%q", "plain"]),
+    ("pf78-q-space", "strict", "", "", "", ["%q", "a b"]),
+    ("pf79-q-single-quote", "strict", "", "", "", ["%q", "a'b"]),
+    ("pf80-q-empty", "strict", "", "", "", ["%q", "@EMPTY@"]),
+    ("pf81-q-dollar", "strict", "", "", "", ["%q", "$x"]),
+    ("pf82-q-tilde", "strict", "", "", "", ["%q", "~x"]),
+    ("pf83-q-missing", "strict", "", "", "", ["%q"]),
+
+    # ---- invalid directives: rc 1, no stdout, directive quoted whole ----
+    ("pf84-invalid-y", "strict", "", "", "", ["%y", "1"]),
+    ("pf85-invalid-bare-percent", "strict", "", "", "", ["%", "1"]),
+    ("pf86-invalid-precision-c", "strict", "", "", "", ["%.0c", "x"]),
+    ("pf87-invalid-width-b", "strict", "", "", "", ["%5b", "ab"]),
+    ("pf88-invalid-hash-s", "strict", "", "", "", ["%#s", "ab"]),
+    ("pf89-invalid-zero-s", "strict", "", "", "", ["%0s", "ab"]),
+    ("pf90-invalid-after-output", "strict", "", "", "", ["x%y", "1"]),
+    ("pf91-invalid-quote-x", "strict", "", "", "", ["%'x", "255"]),
+
+    # ---- -- handling ----
+    ("pf92-dashdash-then-format", "strict", "", "", "",
+     ["--", "%s", "x"]),
+    ("pf93-dashdash-alone", "strict", "", "", "", ["--"]),
+    ("pf94-dashdash-literal-format", "strict", "", "", "", ["--", "plain"]),
+    ("pf95-dash-is-operand", "strict", "", "", "", ["%s", "-"]),
+    # After the format, -v is data (GNU has no -v at all).
+    ("pf96-dash-v-operand", "strict", "", "", "",
+     ["%s\\n", "-v", "x"]),
+
+    # ---- the rest of the measured surface ----
+    ("pf99-int-overflow-warns", "strict", "", "", "",
+     ["%d", "9223372036854775808"]),
+    ("pf100-neg-overflow-warns", "strict", "", "", "",
+     ["%d", "-9223372036854775809"]),
+    ("pf101-float-inf", "strict", "", "", "", ["%f", "inf"]),
+    ("pf102-float-nan", "strict", "", "", "", ["%f", "nan"]),
+    ("pf103-hex-float-glue", "strict", "", "", "", ["%a", "1.5"]),
+    ("pf104-hex-float-repeating", "strict", "", "", "", ["%a", "0.1"]),
+    ("pf105-negative-zero", "strict", "", "", "", ["%f|%a", "-0", "-0"]),
+
+    # ---- long double: the Ext80 decimal face (#1990 e9fc6466/88f44120/227a4257).
+    # These three commits exist to make 80-bit decimal formatting match
+    # glibc, and until now no row ever fed printf a long double. The
+    # conversions are the same `L`-modified decimal ones GNU prints through
+    # strtold + %Lf/%Le/%Lg: the port has to parse a long double and render
+    # it, so the rows pin the Ext80 path end to end.
+    # 65-bit quotient normalisation (227a4257): 0.125 and 1.5 both scale to
+    # a 65-bit quotient in Ext80::parse.
+    ("pf114-Lf-65bit-quotient", "strict", "", "", "",
+     ["%.2Lf\\n", "0.125"]),
+    ("pf115-Lf-65bit-width", "strict", "", "", "",
+     ["%8.2Lf\\n", "1.5"]),
+    # clone-rem-before-shift (88f44120): the half comparison needs its own
+    # remainder, and 2.455 is the tie input that commit names.
+    ("pf116-Lf-clone-rem-tie", "strict", "", "", "",
+     ["%.2Lf\\n", "2.455"]),
+    ("pf117-Lf-exact-tail", "strict", "", "", "",
+     ["%.25Lf\\n", "2.455"]),
+    # Ext80 decimal render itself (e9fc6466): 0.1's 80-bit value differs
+    # from its f64 value past 17 digits, so %.20Lf can only pass if the
+    # long-double digits are exact.
+    ("pf118-Lf-exact-digits", "strict", "", "", "",
+     ["%.20Lf\\n", "0.1"]),
+    ("pf119-Lg-strips", "strict", "", "", "",
+     ["%.20Lg\\n", "0.1"]),
+    ("pf120-Le-tie", "strict", "", "", "",
+     ["%+.3Le\\n", "1.005"]),
+    # The umax long double (1.7976931348623157e308 is a double, which a
+    # long double holds exactly): %Lf prints ~309 exact integer digits, the
+    # case the old f64 fallback could not produce.
+    ("pf121-Lf-large-exact", "strict", "", "", "",
+     ["%Lf\\n", "1.7976931348623157e308"]),
+    # 2^16384 and a 2^-16445 subnormal: outside u64 entirely, and the
+    # subnormal is GNU's ERANGE shape (rc 1 with the value still printed).
+    ("pf122-Lg-huge", "strict", "", "", "",
+     ["%.0Lg\\n", "1e4930"]),
+    ("pf123-Le-subnormal-erange", "strict", "", "", "",
+     ["%Le\\n", "1e-4950"]),
+    ("pf124-Le-near-subnormal", "strict", "", "", "",
+     ["%.20Le\\n", "1e-4935"]),
+
+    ("pf106-int-length-modifier", "strict", "", "", "", ["%ld", "42"]),
+    ("pf107-left-beats-zero", "strict", "", "", "", ["[%-05d]", "42"]),
+    ("pf108-percent-plus-zero", "strict", "", "", "", ["%+d", "0"]),
+    ("pf110-float-prec-zero-tie", "strict", "", "", "", ["%.0f", "2.5"]),
+    # 100000 is the largest field the shard spends time on (the port caps
+    # abusive literal widths; a `*` value above INT_MAX is fatal instead).
+    ("pf109-width-100000", "strict", "", "", "", ["[%100000d]", "1"]),
+
+    # ---- a `*` width above INT_MAX is fatal, exactly like GNU ----
+    # GNU validates the `*` operand as an int and exits 1 with
+    # "invalid field width: '<operand>'"; the port does the same. These rows
+    # are the claim the PR body makes, measured.
+    ("pf125-star-width-over-int", "strict", "", "", "",
+     ["%*d", "2147483648", "1"]),
+    ("pf126-star-width-over-int-neg", "strict", "", "", "",
+     ["%*d", "-2147483649", "1"]),
+    ("pf127-star-precision-over-int", "strict", "", "", "",
+     ["%.*f", "2147483648", "1.5"]),
+
+    # ---- the R3-h cap: recorded, not gated ----
+    # GNU attempts the printf(3) allocation and dies with "write error" (rc
+    # 1); the port caps the field at 1e6 and prints. Raising or removing the
+    # cap moves this row, which is exactly what the registry entry exists to
+    # keep visible (the stdbuf note-row precedent).
+    ("pf128-literal-width-cap", "note", "", "", "",
+     ["%9223372036854775807d", "1"]),
+
+    # ---- WinuxCmd product surface: Rust-vs-C++ status only ----
+    # pf97 is the -v VAR extension (GNU has no -v at all), pf112/pf113 are
+    # the sole --help/--version the product dispatcher intercepts.
+    ("pf97-leading-v-extension", "win", "", "", "",
+     ["-v", "var", "%s\\n", "x"]),
+    ("pf112-help", "win", "", "", "", ["--help"]),
+    ("pf113-version", "win", "", "", "", ["--version"]),
+]
+
+
+# expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
+# Row map:
+#   xp01-xp17  arithmetic: + - * / %, trunc-toward-zero, bignum, precedence,
+#              parentheses (BigInt == GMP, no 64-bit overflow)
+#   xp18-xp19  division by zero for / and %, rc 2 "division by zero"
+#   xp20-xp33  comparisons: numeric vs lexicographic, == and =, <=>=, rc 0/1
+#   xp34-xp40  logical | and &: value semantics and short-circuiting
+#   xp41-xp48  ':' BRE matching: anchored, capture, no-match, empty capture,
+#              'match' keyword form
+#   xp49-xp59  substr/index/length, POS/LENGTH saturation, UTF-8 char units
+#   xp60-xp68  '+ TOKEN' quoting, keyword prefixes, parenthesised keyword
+#   xp69-xp72  '--' handling
+#   xp73-xp79  the invalid-expression surface, all rc 2
+#   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
+
 if __name__ == "__main__":
 
     if "--coverage" in sys.argv:

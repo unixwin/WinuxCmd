@@ -565,7 +565,7 @@ jobs:
             # expr joins the shard as test/'[''s sibling: same shell-builtin
             # family and the same 0/1/2 status convention, with the #1946
             # table (81 rows) claimed here.
-            commands: "true false test bracket echo printenv pwd expr"
+            commands: "true false test bracket echo printenv pwd expr printf"
           # cygpath rides fs-dirs: it is the path-tool family (readlink/realpath
           # resolve paths, cygpath re-spells them between the Windows and Unix
           # faces). Its table is win-mode only — the C++ body is the oracle, the
