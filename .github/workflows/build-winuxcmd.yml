@@ -652,6 +652,14 @@ jobs:
           - runner: windows-2025
             shard: engines-text
             commands: "sed"
+          # diff/diff3/sdiff are one family on one shared engine
+          # (crate::diff_engine), so they ride one shard. The -I rows are the
+          # reason it exists: they gate the RE_SYNTAX_GREP dialect (`\+`
+          # repeats, bare `+` is literal) that a unit test alone cannot
+          # protect, because the shadow channel only compares stderr.
+          - runner: windows-2025
+            shard: diff-tools
+            commands: "diff diff3 sdiff"
           - runner: windows-2025
             shard: engines-find
             # `stty` rides here because it is the second command (after
