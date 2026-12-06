@@ -53,7 +53,7 @@ use std::path::PathBuf;
 
 use crate::argopt::{self, OptSpec};
 use crate::fs_win;
-use winux_core::{q, tr, usage_error, CmdResult, Ctx, Io};
+use winux_core::{quoteaf, tr, usage_error, CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
     OptSpec {
@@ -679,7 +679,7 @@ fn emit_pending(io: &mut Io, ctx: &Ctx, args: &[OsString], p: &Pending) {
                     ctx,
                     "command.rm.error.bad_preserve_root_arg",
                     "unrecognized --preserve-root argument: {arg}",
-                    arg = q(arg)
+                    arg = quoteaf(arg)
                 )
             );
         }
@@ -767,7 +767,7 @@ fn hyphen_hint(ctx: &Ctx, args: &[OsString]) -> Option<(String, String)> {
         let s = a.to_string_lossy().into_owned();
         if s.len() > 1 && s.starts_with('-') && s != "--" {
             if fs_win::file_meta(ctx, &s, true).is_ok() {
-                return Some((s.clone(), q(&s)));
+                return Some((s.clone(), quoteaf(&s)));
             }
         }
     }
@@ -807,7 +807,7 @@ fn cannot_remove(io: &mut Io, ctx: &Ctx, name: &str, reason: &str) {
             ctx,
             "command.rm.error.cannot_remove",
             "cannot remove {operand}: {reason}",
-            operand = q(name),
+            operand = quoteaf(name),
             reason = reason
         )
     );
@@ -871,7 +871,7 @@ fn noun_for(meta: &fs_win::FileMeta, is_link: bool, is_fifo: bool, ctx: &Ctx) ->
 
 /// Emit `rm: <prompt>` and read the answer.
 fn ask(io: &mut Io, ctx: &Ctx, key: &'static str, fallback: &'static str, operand: &str) -> bool {
-    let qo = q(operand);
+    let qo = quoteaf(operand);
     let text = trd(ctx, key, fallback, &[("operand", &qo)]);
     let _ = write!(io.stderr, "rm: {text}");
     let _ = io.stderr.flush();
@@ -889,7 +889,7 @@ fn ask_typed(io: &mut Io, ctx: &Ctx, wp: bool, noun: &str, operand: &str) -> boo
     } else {
         ("command.rm.prompt.remove", "remove {kind} {operand}? ")
     };
-    let qo = q(operand);
+    let qo = quoteaf(operand);
     let text = trd(ctx, key, fallback, &[("kind", noun), ("operand", &qo)]);
     let _ = write!(io.stderr, "rm: {text}");
     let _ = io.stderr.flush();
@@ -1079,7 +1079,7 @@ fn refuse_root(io: &mut Io, ctx: &Ctx, name: &str, kind: RootKind) {
                 ctx,
                 "command.rm.error.dangerous_root_same",
                 "it is dangerous to operate recursively on {operand} (same as '/')",
-                operand = q(name)
+                operand = quoteaf(name)
             )
         );
     }
@@ -1254,7 +1254,7 @@ fn remove_dir_operand(
                 ctx,
                 "command.rm.error.refusing_dot",
                 "refusing to remove '.' or '..' directory: skipping {operand}",
-                operand = q(name)
+                operand = quoteaf(name)
             )
         );
         return Outcome::Error;
@@ -1278,8 +1278,8 @@ fn remove_dir_operand(
                         ctx,
                         "command.rm.error.failed_stat_parent",
                         "failed to stat {parent}: skipping {operand}",
-                        parent = q(&parent_probe),
-                        operand = q(stripped)
+                        parent = quoteaf(&parent_probe),
+                        operand = quoteaf(stripped)
                     )
                 );
                 return Outcome::Error;
@@ -1292,7 +1292,7 @@ fn remove_dir_operand(
                         ctx,
                         "command.rm.error.skipping_device",
                         "skipping {operand}, since it's on a different device",
-                        operand = q(name)
+                        operand = quoteaf(name)
                     )
                 );
                 let _ = writeln!(
@@ -1448,7 +1448,7 @@ fn excise_leaf(
                         ctx,
                         "command.rm.verbose.removed",
                         "removed {operand}",
-                        operand = q(name)
+                        operand = quoteaf(name)
                     )
                 );
             }
@@ -1494,7 +1494,7 @@ fn excise_dir(
                         ctx,
                         "command.rm.verbose.removed_dir",
                         "removed directory {operand}",
-                        operand = q(name)
+                        operand = quoteaf(name)
                     )
                 );
             }
@@ -1570,7 +1570,7 @@ fn remove_tree(
                     ctx,
                     "command.rm.error.skipping_device",
                     "skipping {operand}, since it's on a different device",
-                    operand = q(&disp)
+                    operand = quoteaf(&disp)
                 )
             );
             aggregate.merge(Outcome::Error);
@@ -1697,42 +1697,50 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 /// The GNU 9.4 `--help` body verbatim (probed on WSL), minus the shared
 /// gnuhelp::footer tail.
-const RM_HELP_BODY: &str = "Usage: rm [OPTION]... [FILE]...\n\
-Remove (unlink) the FILE(s).\n\
-\n\
-  -f, --force           ignore nonexistent files and arguments, never prompt\n\
-  -i                    prompt before every removal\n\
-  -I                    prompt once before removing more than three files, or\n\
-                          when removing recursively; less intrusive than -i,\n\
-                          while still giving protection against most mistakes\n\
-      --interactive[=WHEN]  prompt according to WHEN: never, once (-I), or\n\
-                          always (-i); without WHEN, prompt always\n\
-      --one-file-system  when removing a hierarchy recursively, skip any\n\
-                          directory that is on a file system different from\n\
-                          that of the corresponding command line argument\n\
-      --no-preserve-root  do not treat '/' specially\n\
-      --preserve-root[=all]  do not remove '/' (default);\n\
-                              with 'all', reject any command line argument\n\
-                              on a separate device from its parent\n\
-  -r, -R, --recursive   remove directories and their contents recursively\n\
-  -d, --dir             remove empty directories\n\
-  -v, --verbose         explain what is being done\n\
-      --help        display this help and exit\n\
-      --version     output version information and exit\n\
-\n\
-By default, rm does not remove directories.  Use the --recursive (-r or -R)\n\
-option to remove each listed directory, too, along with all of its contents.\n\
-\n\
-To remove a file whose name starts with a '-', for example '-foo',\n\
-use one of these commands:\n\
-  rm -- -foo\n\
-\n\
-  rm ./-foo\n\
-\n\
-Note that if you use rm to remove a file, it might be possible to recover\n\
-some of its contents, given sufficient expertise and/or time.  For greater\n\
-assurance that the contents are truly unrecoverable, consider using shred(1).\n\
-\n";
+///
+/// Keep this a RAW string. The `"..\`-continuation form used to hold it
+/// here, and Rust strips the leading whitespace of a continued line, so
+/// every indented option line lost its indentation (`  -f, --force ...`
+/// became `-f, --force ...`, 1823 -> 1581 body bytes) while the option
+/// *text* stayed right. head/ls/... already use raw strings for this
+/// reason; rm was the outlier (found by the rm gate, 2026-12).
+const RM_HELP_BODY: &str = r#"Usage: rm [OPTION]... [FILE]...
+Remove (unlink) the FILE(s).
+
+  -f, --force           ignore nonexistent files and arguments, never prompt
+  -i                    prompt before every removal
+  -I                    prompt once before removing more than three files, or
+                          when removing recursively; less intrusive than -i,
+                          while still giving protection against most mistakes
+      --interactive[=WHEN]  prompt according to WHEN: never, once (-I), or
+                          always (-i); without WHEN, prompt always
+      --one-file-system  when removing a hierarchy recursively, skip any
+                          directory that is on a file system different from
+                          that of the corresponding command line argument
+      --no-preserve-root  do not treat '/' specially
+      --preserve-root[=all]  do not remove '/' (default);
+                              with 'all', reject any command line argument
+                              on a separate device from its parent
+  -r, -R, --recursive   remove directories and their contents recursively
+  -d, --dir             remove empty directories
+  -v, --verbose         explain what is being done
+      --help        display this help and exit
+      --version     output version information and exit
+
+By default, rm does not remove directories.  Use the --recursive (-r or -R)
+option to remove each listed directory, too, along with all of its contents.
+
+To remove a file whose name starts with a '-', for example '-foo',
+use one of these commands:
+  rm -- -foo
+
+  rm ./-foo
+
+Note that if you use rm to remove a file, it might be possible to recover
+some of its contents, given sufficient expertise and/or time.  For greater
+assurance that the contents are truly unrecoverable, consider using shred(1).
+
+"#;
 
 #[cfg(test)]
 mod tests;

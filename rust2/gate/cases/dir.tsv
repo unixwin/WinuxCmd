@@ -1,0 +1,25 @@
+# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+# GNU oracle: WSL coreutils 9.4 (C.UTF-8); every row replayed 2026-12-05.
+#
+# `f/sp ace.txt` exists on purpose. The table this replaces was VACUOUS: its
+# setup column read `mkdir:sub;touch:a.txt`, which is not shell syntax
+# (`bash -c 'mkdir:sub'` -> rc 127 "command not found"), so both sides ran
+# against an EMPTY scratch dir and compared two empty outputs. A space in a
+# name is what makes dr01's -b default and dr02's -Q row exercise escaping;
+# without it, dir's column output is byte-identical under every style.
+#
+# dr03 is `exit` mode: GNU prints "root root" and `total 16` where Windows has
+# neither passwd entries nor the same block accounting ("UNKNOWN UNKNOWN",
+# `total 3`), so stdout is recorded, not compared -- the same treatment
+# ls.tsv gives ls73/ls74 --format=long. Everything else is byte-strict.
+dr01-default	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			f
+dr02-quote-space	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			-Q	f
+dr03-long	exit	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			-l	f
+dr04-all	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			-a	f
+dr05-almost-all	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			-A	f
+dr06-single-col	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			-1	f
+dr07-dir-operand	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			-d	f	f/d1
+dr08-missing	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			nosuch
+dr09-zero	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			-1	--zero	f
+dr10-help	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			--help
+dr11-version	strict	mkdir -p f/d1; printf 'x' > f/a.txt; printf 'yy' > f/b.txt; printf 'z' > f/d1/f1; printf 'q' > f/.hid; printf 's' > 'f/sp ace.txt'			--version

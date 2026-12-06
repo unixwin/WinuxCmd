@@ -12,7 +12,7 @@ use std::ffi::OsString;
 
 use crate::argopt::{self, OptSpec};
 use crate::fsutil::{reason, resolve};
-use winux_core::{q, usage_error, CmdResult, Ctx, Io};
+use winux_core::{quoteaf, usage_error, CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
     OptSpec {
@@ -60,7 +60,7 @@ pub fn rmdir_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         for operand in &p.positionals {
             let name = operand.to_string_lossy().into_owned();
             if verbose {
-                let _ = writeln!(out, "rmdir: removing directory, {}", q(&name));
+                let _ = writeln!(out, "rmdir: removing directory, {}", quoteaf(&name));
             }
             if let Err(kind) = remove_one(ctx, &name) {
                 if !(ignore_nonempty && kind == FailKind::NonEmpty) {
@@ -69,7 +69,7 @@ pub fn rmdir_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     let _ = writeln!(
                         io.stderr,
                         "rmdir: failed to remove {}: {}",
-                        q(&name),
+                        quoteaf(&name),
                         reason(&e)
                     );
                     failed = true;
@@ -86,7 +86,7 @@ pub fn rmdir_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             comps[..i].join("/")
                         };
                         if verbose {
-                            let _ = writeln!(out, "rmdir: removing directory, {}", q(&parent));
+                            let _ = writeln!(out, "rmdir: removing directory, {}", quoteaf(&parent));
                         }
                         if let Err(kind) = remove_one(ctx, &parent) {
                             if !(ignore_nonempty && kind == FailKind::NonEmpty) {
@@ -95,7 +95,7 @@ pub fn rmdir_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                                 let _ = writeln!(
                                     io.stderr,
                                     "rmdir: failed to remove directory {}: {}",
-                                    q(&parent),
+                                    quoteaf(&parent),
                                     reason(&e)
                                 );
                                 failed = true;

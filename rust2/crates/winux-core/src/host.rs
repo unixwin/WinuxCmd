@@ -8,6 +8,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::page::PageSource;
+
 /// Host-provided message lookup. `message(key)` returns the catalog text
 /// for `key`, or `None` when the host has no entry - callers then use
 /// their compiled-in English fallback.
@@ -15,6 +17,15 @@ pub trait HostServices {
     #[allow(unused_variables)]
     fn message(&self, key: &str) -> Option<&str> {
         None
+    }
+
+    /// The `man` page source for this invocation. Defaults to
+    /// [`PageSource::None`]: no host, so `man` answers from the Rust
+    /// registry and has no page text (the driver and every test). The
+    /// product's bridge overrides this with a callback onto its REGISTER
+    /// metadata; see `winux_core::page`.
+    fn page_source(&self) -> PageSource {
+        PageSource::None
     }
 }
 
