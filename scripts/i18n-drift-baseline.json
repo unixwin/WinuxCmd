@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-04T12:48:42.914565+00:00",
+  "recorded_at": "2026-12-05T21:43:55.802404+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here.",
   "locales": {
     "zh-CN": {
@@ -9,6 +9,11 @@
         "command.env.error.chdir_failed",
         "command.env.error.exec_failed",
         "command.env.error.shebang_hint",
+        "command.expr.error.syntax_expecting_close_after",
+        "command.expr.error.syntax_expecting_close_instead",
+        "command.expr.error.syntax_missing_argument_after",
+        "command.expr.error.syntax_unexpected_argument",
+        "command.expr.error.syntax_unexpected_close_paren",
         "legacy.222df790951f4e9c",
         "legacy.24d1d5a52ccd8e7a",
         "legacy.2da57d42de900279",
@@ -125,7 +130,6 @@
         "legacy.7435ac6e8835cbb9",
         "legacy.759c78daf388ebe9",
         "legacy.75ecd8d402616bd0",
-        "legacy.7684b93472ab154d",
         "legacy.78189610562e7ceb",
         "legacy.7be0872b5f0b31de",
         "legacy.7d2d2cf903edeae3",
@@ -140,7 +144,6 @@
         "legacy.864bbc2fb41247d6",
         "legacy.896135fff7dba9f3",
         "legacy.8b926571926264b7",
-        "legacy.8c8edda68a35f67d",
         "legacy.8df3cc7d9008eb43",
         "legacy.90bb43708591f248",
         "legacy.927b77feaa234a2a",
@@ -159,7 +162,6 @@
         "legacy.a1503ad90d0e3142",
         "legacy.a35458ce24ebe30b",
         "legacy.a4082f96ca81cbe3",
-        "legacy.a4955145de6ca0f3",
         "legacy.a543d00c5d4cdbfc",
         "legacy.a5872325d1758786",
         "legacy.a616197013aac237",

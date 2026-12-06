@@ -132,6 +132,12 @@ fn split_glob_root(pattern: &str) -> (&str, &str) {
 fn join_display(disp: &str, name: &str) -> String {
     if disp.is_empty() {
         name.to_string()
+    } else if disp.ends_with(['/', '\\']) {
+        // A root prefix already carries its separator ("C:\", "//server/share/");
+        // appending another '/' spelled matched names "C:\/Users/..." (shred
+        // had to collapse that boundary locally). Join directly like 1.x's
+        // `std::filesystem::path::operator/`.
+        format!("{disp}{name}")
     } else {
         format!("{disp}/{name}")
     }
@@ -184,10 +190,24 @@ fn expand_segment(ctx: &Ctx, disp: &str, segs: &[&str], out: &mut Vec<String>) {
 /// glob default: unmatched patterns stay literal so diagnostics stay
 /// useful). A literal existing path with no '[' is NOT globbed (the
 /// 1.x literal-first rule).
+///
+/// The operand is folded to the native dialect BEFORE the root split
+/// (1.x wildcard.cppm glob_expand's `normalize_api_operand_w`, #1230):
+/// [`split_glob_root`] only understands native roots ("C:\", "\\server",
+/// a leading separator), so a POSIX-spelled absolute pattern like
+/// "/c/Users/*" fell through to the UNC arm, became "//c/Users/*", and the
+/// read_dir of that spelling failed — the pattern came back unmatched and
+/// the caller reverted to the literal operand (the shred-lane hole,
+/// unixwin/WinuxCmd#1973). Folding here fixes every caller at once instead
+/// of each command re-spelling its operands. The fold is identity for
+/// relative and already-native patterns, so their expansion and display
+/// spelling are unchanged.
 pub fn glob_expand_in(ctx: &Ctx, pattern: &str) -> Option<Vec<String>> {
     if !contains_wildcard(pattern) {
         return None;
     }
+    let pattern = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, pattern);
+    let pattern = pattern.as_str();
     let has_class = pattern.contains('[');
     if !has_class && std::path::Path::new(&fs_win::api_path(ctx, pattern)).exists() {
         return None; // literal path wins
@@ -206,5 +226,107 @@ pub fn glob_expand_in(ctx: &Ctx, pattern: &str) -> Option<Vec<String>> {
         None
     } else {
         Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winux_core::test_support::ScratchCtx;
+
+    fn names(v: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = v
+            .iter()
+            .map(|p| p.rsplit(['/', '\\']).next().unwrap_or(p).to_string())
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// #1973: a POSIX-style absolute pattern ("/c/...") must expand. The
+    /// root split only knows native roots, so before the entry-point fold
+    /// the pattern became "//c/..." and the read_dir failed, leaving the
+    /// literal pattern for the caller — the hole shred hit first.
+    #[test]
+    fn posix_absolute_pattern_expands() {
+        let sc = ScratchCtx::new("glob-posix");
+        std::fs::write(sc.path("a1.txt"), "1").unwrap();
+        std::fs::write(sc.path("a2.txt"), "2").unwrap();
+        std::fs::write(sc.path("b.log"), "3").unwrap();
+        let ctx = sc.ctx();
+
+        let pattern = format!("{}/a*.txt", sc.posix());
+        let got = glob_expand_in(&ctx, &pattern).expect("POSIX absolute pattern must expand");
+        assert_eq!(names(&got), ["a1.txt", "a2.txt"]);
+        // The expanded spelling stays usable: api_path resolves each match.
+        for p in &got {
+            assert!(Path::new(&fs_win::api_path(&ctx, p)).exists(), "{p}");
+        }
+
+        // A wildcard in an intermediate segment recurses the same way
+        // once the root is native.
+        let sc2 = ScratchCtx::new("glob-posix-deep");
+        std::fs::create_dir_all(sc2.path("g1")).unwrap();
+        std::fs::write(sc2.path("g1/a1.txt"), "1").unwrap();
+        std::fs::write(sc2.path("g1/a2.txt"), "2").unwrap();
+        let ctx2 = sc2.ctx();
+        let deep = format!("{}/g?/a*.txt", sc2.posix());
+        let got = glob_expand_in(&ctx2, &deep).expect("intermediate wildcard must recurse");
+        assert_eq!(names(&got), ["a1.txt", "a2.txt"]);
+    }
+
+    /// The other drive-dialect spellings the operand boundary owns
+    /// (/cygdrive/X, /mnt/X) fold through the same entry point.
+    #[test]
+    fn other_drive_dialects_expand() {
+        let sc = ScratchCtx::new("glob-cygdrive");
+        std::fs::write(sc.path("c1.txt"), "1").unwrap();
+        let ctx = sc.ctx();
+        let native = sc.dir.to_string_lossy().replace('\\', "/");
+        let b = native.as_bytes();
+        let drive = (b[0] as char).to_ascii_lowercase();
+        let tail = &native[2..]; // starts with '/'
+
+        for prefix in ["/cygdrive", "/mnt"] {
+            let pattern = format!("{prefix}/{drive}{tail}/c*.txt");
+            let got =
+                glob_expand_in(&ctx, &pattern).unwrap_or_else(|| panic!("{pattern} must expand"));
+            assert_eq!(names(&got), ["c1.txt"], "{pattern}");
+        }
+    }
+
+    /// Behaviour that must NOT change: a pattern with no metacharacter is
+    /// the caller's literal operand, a relative pattern still expands, and
+    /// an unmatched pattern still yields None (the literal fallback).
+    #[test]
+    fn literal_relative_and_unmatched_keep_their_contract() {
+        let sc = ScratchCtx::new("glob-contract");
+        std::fs::write(sc.path("a1.txt"), "1").unwrap();
+        std::fs::write(sc.path("a2.txt"), "2").unwrap();
+        let ctx = sc.ctx();
+
+        // No metacharacter -> None even when the file exists.
+        assert_eq!(glob_expand_in(&ctx, "a1.txt"), None);
+        assert_eq!(
+            glob_expand_in(&ctx, &format!("{}/a1.txt", sc.posix())),
+            None
+        );
+
+        // Relative patterns keep working, under the plain spelling.
+        let got = glob_expand_in(&ctx, "a*.txt").expect("relative pattern must expand");
+        assert_eq!(names(&got), ["a1.txt", "a2.txt"]);
+        // ...and keep their relative display spelling (no cwd prefix).
+        assert!(got.iter().all(|p| p.starts_with("a") && !p.contains('/')));
+
+        // Unmatched patterns stay None in every dialect.
+        assert_eq!(glob_expand_in(&ctx, "zz*.txt"), None);
+        assert_eq!(
+            glob_expand_in(&ctx, &format!("{}/zz*.txt", sc.posix())),
+            None
+        );
+        assert_eq!(
+            glob_expand_in(&ctx, &format!("{}/zz/*.txt", sc.posix())),
+            None
+        );
     }
 }

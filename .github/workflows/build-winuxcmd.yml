@@ -562,7 +562,10 @@ jobs:
         include:
           - runner: windows-2025
             shard: shell-builtins
-            commands: "true false test bracket echo printenv pwd"
+            # expr joins the shard as test/'[''s sibling: same shell-builtin
+            # family and the same 0/1/2 status convention, with the #1946
+            # table (81 rows) claimed here.
+            commands: "true false test bracket echo printenv pwd expr"
           # cygpath rides fs-dirs: it is the path-tool family (readlink/realpath
           # resolve paths, cygpath re-spells them between the Windows and Unix
           # faces). Its table is win-mode only — the C++ body is the oracle, the
@@ -570,7 +573,7 @@ jobs:
           # "program resolves in the distro" check.
           - runner: windows-2025
             shard: fs-dirs
-            commands: "mkdir rmdir touch truncate mktemp ln unlink readlink realpath cygpath"
+            commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath cygpath"
           - runner: windows-2025
             shard: fs-meta
             commands: "stat df du pathchk basename dirname"
