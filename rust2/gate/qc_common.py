@@ -223,6 +223,9 @@ def _run_setup(case, sdir):
         )
 
 
+CLOSED_STDIN_SENTINEL = "@CLOSED@"
+
+
 def run_win_side(side, case):
     """Run a case under the Rust driver or the C++ dispatcher (native spawn).
 
@@ -240,11 +243,22 @@ def run_win_side(side, case):
         return SideResult(None, b"", b"", "setup timeout")
     env = dict(os.environ)
     env.update(case.env)
+    if case.stdin == CLOSED_STDIN_SENTINEL:
+        # The @CLOSED@ premise asks for a dead fd 0. Neither subprocess nor the
+        # gate's own launch can hand a native child one (bash reopens fd 0 onto
+        # an empty NUL handle), so measure the row exactly as the gate does:
+        # an empty stream. That makes the audit report the REAL Rust-vs-GNU
+        # delta (GNU: doubled EBADF, rc 1; Windows: clean EOF, rc 0) instead
+        # of a harness error, which is the divergence nl81/nl82's registry
+        # entries re-justify.
+        stdin_bytes = b""
+    else:
+        stdin_bytes = case.stdin.encode("utf-8")
     try:
         p = subprocess.run(
             [exe, case.cmd] + case.args,
             cwd=sdir,
-            input=case.stdin.encode("utf-8"),
+            input=stdin_bytes,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=SIDE_TIMEOUT,
@@ -281,14 +295,18 @@ def run_gnu_side(case):
         fh.write("cd %s || exit 97\n" % qsh(gdir))
         if case.setup:
             fh.write(case.setup + "\n")
-        fh.write("printf %%s %s > .stdin\n" % qsh(case.stdin))
+        closed = case.stdin == CLOSED_STDIN_SENTINEL
+        if not closed:
+            fh.write("printf %%s %s > .stdin\n" % qsh(case.stdin))
         fh.write("timeout %d env" % SIDE_TIMEOUT)
         for k, v in case.env.items():
             fh.write(" %s" % qsh(k + "=" + v))
         fh.write(" %s" % case.cmd)
         for a in case.args:
             fh.write(" %s" % qsh(a))
-        fh.write(" < .stdin > .out 2> .err\n")
+        # WSL's bash honours `<&-` for the exec'd child, so the @CLOSED@ rows
+        # reach GNU with a genuinely closed fd 0 here too.
+        fh.write(" <&- > .out 2> .err\n" if closed else " < .stdin > .out 2> .err\n")
         fh.write("echo $? > .rc\n")
         fh.write("cp .out .err .rc %s%s/%s/%s/\n"
                  % (tree_mnt(), GNU_MIRROR.replace("\\", "/")[len(TREE_DIR.replace("\\", "/")):],

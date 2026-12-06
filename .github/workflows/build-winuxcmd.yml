@@ -599,7 +599,14 @@ jobs:
             commands: "cat head tail cut tr od paste uniq xxd"
           - runner: windows-2025
             shard: text-fields
-            commands: "expand unexpand fold fmt tac rev seq csplit ptx strings dos2unix unix2dos col"
+            # nl joins this shard because it is a line-oriented text filter
+            # whose output is the input's fields with a numbering prefix: it
+            # shares head/tail/cat's line-splitting and separator surface,
+            # and like them it is fixture-free (a `printf` file plus stdin),
+            # so its 80 rows add seconds to a shard that is already the
+            # corpus's cheap end. It is not a member of text-lines (no
+            # column/record selection) nor sort-num (no ordering).
+            commands: "expand unexpand fold fmt tac rev seq csplit ptx strings dos2unix unix2dos col nl"
           - runner: windows-2025
             shard: sort-num
             commands: "sort join tsort shuf factor numfmt"
@@ -643,7 +650,7 @@ jobs:
             # body instead of the dispatcher's REGISTER metadata, so its help
             # rows compare Rust-vs-C++ status (`win`) rather than GNU bytes.
             # It is the terminal-state program (the `tty` peer), its rows are
-            # fixture-free, and they add only seconds to this shard 闁?well
+            # fixture-free, and they add only seconds to this shard 闂?well
             # under the matrix's long pole. The claim is what the aggregate's
             # "every case table is claimed by a shard" check requires
             # (#1981 review R2).
@@ -660,7 +667,7 @@ jobs:
           # less is standalone upstream (Mark Nudelman), not coreutils/
           # util-linux/procps, so no existing family shard owns it. The pager
           # shard is the pager family (less today; more joins it when
-          # rust2/port-more lands) 鈥?a one-row list is honest, not a stub.
+          # rust2/port-more lands) 閳?a one-row list is honest, not a stub.
           # The shard's strict rows run non-tty (GNU less == cat), so they are
           # a real oracle comparison; ~2 s of gate work.
           - runner: windows-2025
