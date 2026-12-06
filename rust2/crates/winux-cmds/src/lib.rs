@@ -69,6 +69,7 @@ pub mod locate;
 pub mod locale;
 pub mod look;
 pub mod logname;
+pub mod logger;
 pub mod ls;
 pub mod man;
 pub mod messages;
@@ -232,6 +233,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("locate", locate::locate_cmd),
         ("look", look::look_cmd),
         ("logname", logname::logname_cmd),
+        ("logger", logger::logger_cmd),
         ("join", join::join_cmd),
         ("dos2unix", line_endings::dos2unix_cmd),
         ("d2u", line_endings::d2u_cmd),
