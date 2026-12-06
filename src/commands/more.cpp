@@ -37,7 +37,26 @@ auto constexpr MORE_OPTIONS = std::array{
 
 REGISTER_COMMAND(
     more, "more", "more [OPTION]... [FILE]...",
-    "Display the contents of a file, one screenful at a time.",
+    "Display the contents of a file, one screenful at a time.\n"
+    "\n"
+    "The more command is a filter for paging through text one screen at a "
+    "time.\n"
+    "\n"
+    "Start modifiers:\n"
+    "  +NUM       display file beginning from line number\n"
+    "  +/PATTERN  display file beginning from pattern match\n"
+    "\n"
+    "Interactive commands:\n"
+    "  SPACE/z     display next screenful; z also sets screen size\n"
+    "  ENTER       display next line\n"
+    "  d/s/f/b     scroll, skip lines, skip screens, or go back\n"
+    "  / and n     search and repeat search\n"
+    "  :n/:p/:f    next file, previous file, or file status\n"
+    "  .           repeat previous command\n"
+    "  h or ?      show interactive help\n"
+    "  q           quit\n"
+    "\n"
+    "Note: On Windows, more uses the console for interactive paging.",
     "  more file.txt         display file one page at a time\n"
     "  more -s file.txt      squeeze blank lines\n"
     "  more -n 40 file.txt   use 40 lines per page\n"

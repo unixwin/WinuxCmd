@@ -589,7 +589,12 @@ jobs:
             commands: "xargs timeout nice nohup sleep tee"
           - runner: windows-2025
             shard: system-id
-            commands: "uname hostname whoami nproc arch hostid tty"
+            # more rides here: it is the util-linux applet alongside the
+            # procfs/util-linux id family this shard already carries (uname,
+            # hostid, tty), and its 28 rows are milliseconds each. Appended
+            # after tty; no existing token moved. (The review's R2 named this
+            # shard for the util-linux family convention.)
+            commands: "uname hostname whoami nproc arch hostid tty more"
           - runner: windows-2025
             shard: system-accounts
             commands: "sync users groups id who pinky getconf date"

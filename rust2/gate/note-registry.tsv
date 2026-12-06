@@ -2,6 +2,10 @@
 # Columns: cmd <TAB> case-id <TAB> expected deviation (free text, no tabs).
 # Every note-mode row in gate/cases/*.tsv must have an entry here; missing
 # entries are reported as UNDOCUMENTED by gate/qc_note_audit.py.
+# A win-mode row MAY also carry an entry when its verdict is not obvious from
+# the table (why GNU comparison is impossible, or which live divergence it
+# pins). qc_note_audit.py only consumes note rows, so these entries are pure
+# documentation; the `more` block below is the worked example.
 # df24 was promoted note -> exit in QC round 2 (2026-11-12): rc parity 0==0
 # across 3 probes, stdout is the platform-inherent listing — that is exactly
 # the exit-mode contract, so the row gates on exit status again and its
@@ -19,3 +23,7 @@ stat	st10-c-C	`stat -c %C reg` asks for the SELinux security context. No Windows
 test	ts43-help-flag	GNU test has no --help flag: the sole argument "--help" is a non-empty string operand, so it is silently true (rc 0, no output). The rust2 test follows GNU byte-for-byte (round-2 UPGRADE-STRICT); the 1.x C++ body prints a usage screen instead (deviation inherited-not-fixed, recorded via r=c). Promotion owned by the command lane.
 users	us17-short-help	`users -h` (round-2 re-probe): GNU reports "users: invalid option -- 'h'" + Try line on stderr and exits 1; the rust2 users treats -h silently rc 0 — live rc divergence under the note (MASKED-DIVERGENCE class: same missing invalid-short-option diagnostic as hostid ho12).
 factor	fa41-stdin-beyond-u64	GNU links GMP and factors arbitrary-precision stdin tokens (18446744073709551616 -> 64 twos, rc 0). This port's number theory is exact for 0..=u64::MAX only: the token is rejected with "is not a valid positive integer" rc 1. Deliberate capability boundary, tracked as the factor >u64 issue; recorded not gated.
+more	mr25-n-zero	win pins a live R3(c) divergence: `more -n 0 a.txt` on a non-tty — GNU treats 0 as 'no page limit' and prints the whole file (banner + body), rc 0 (ledger g=0); the port rejects 0 with 'more: invalid line count' (ledger r=1/c=1). Would be strict once R3(c) accepts 0.
+more	mr26-version	win pins R3(a): GNU is util-linux, not coreutils — `more --version` prints 'more from util-linux 2.39.3' (28 B); the port still prints the coreutils 9.4 banner (298 B). rc-parity 0/0 so win passes; the suite/wording gap is the pin.
+more	mr27-V	win, same pin as mr26 (`-V` is the short --version): GNU 'more from util-linux 2.39.3' vs the port's coreutils banner, rc 0/0. R3(a).
+more	mr28-help	win pins R3(b): GNU prints the util-linux 899-byte help block ('Usage:\n more [options] <file>...'); the port's HELP const is a different layout/token set (740 B). rc-parity 0/0. Would be strict once R3(b) aligns the help text.
