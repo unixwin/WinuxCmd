@@ -4288,6 +4288,51 @@ runcon_rows = [
     ("rc22-ctx-nosuchcmd", "strict", "", "", "", ["ctx", "nosuchcmd"]),
 ]
 
+# chroot (#1488 port + wire, PR #2022). Oracle: `env chroot` under WSL
+# coreutils 9.4, probed 2026-12-05 (rc and stderr captured per row). The
+# port validates the whole GNU command line, then always refuses because
+# Windows has no safe POSIX chroot. Modes:
+#   strict -> stdout bytes + rc equal GNU. Every refusal row prints on
+#     stderr and emits no stdout, so `strict` and `exit` are equivalent
+#     here; `strict` keeps the empty-stdout check honest.
+#   win    -> --help/--version carry the R5 disclosure paragraph, so the
+#     text is the WinuxCmd surface, not GNU's (Rust vs 1.x C++ only).
+chroot_rows = [
+    # usage errors: GNU exits 125 (EXIT_CANCELED) for all of its own errors
+    ("cr01-missing-op", "strict", "", "", "", []),
+    ("cr02-missing-dir", "strict", "", "", "", ["no_such_dir_xyz"]),
+    # a regular file is ENOENT-distinct in GNU: "Not a directory"
+    ("cr03-file-not-dir", "strict", "printf x > reg", "", "", ["reg"]),
+    ("cr04-bogus-long", "strict", "", "", "", ["--zzz", "jail"]),
+    # GNU 9.4 declares NO short options: -h is not --help
+    ("cr05-invalid-short-h", "strict", "", "", "", ["-h"]),
+    ("cr06-invalid-short-g", "strict", "", "", "", ["-g", "x", "jail"]),
+    ("cr07-invalid-short-u", "strict", "", "", "", ["-u", "u:g", "jail"]),
+    # --skip-chdir is rejected before the NEWROOT probe (no_such_dir too)
+    ("cr08-skip-chdir-nonroot", "strict", "", "", "", ["--skip-chdir", "jail"]),
+    ("cr09-skip-chdir-missing-dir", "strict", "", "", "",
+     ["--skip-chdir", "no_such_dir_xyz"]),
+    ("cr10-skip-chdir-no-arg", "strict", "", "", "", ["--skip-chdir"]),
+    ("cr11-skip-chdir-eq", "strict", "", "", "", ["--skip-chdir=1", "jail"]),
+    ("cr12-userspec-noarg", "strict", "", "", "", ["--userspec"]),
+    ("cr13-groups-noarg", "strict", "", "", "", ["--groups"]),
+    ("cr14-userspec-eq-no-operand", "strict", "", "", "", ["--userspec=u:g"]),
+    ("cr15-groups-eq-no-operand", "strict", "", "", "", ["--groups=cval"]),
+    ("cr16-dashdash-operand", "strict", "", "", "", ["--", "--zzz"]),
+    # "" is chdir("") -> ENOENT in GNU, never the cwd
+    ("cr17-empty-operand", "strict", "", "", "", ["@EMPTY@"]),
+    # the one deliberate product divergence: an existing directory gets the
+    # Windows refusal (R5) where GNU chroots and then cannot exec COMMAND
+    # (rc 127). Platform-inherent, so `win` gates Rust against the 1.x C++
+    # dispatcher (both refuse with 125) instead of a GNU it cannot match.
+    ("cr18-existing-dir", "win", "mkdir jail", "", "", ["jail"]),
+    ("cr19-existing-dir-dot", "win", "", "", "", ["."]),
+    ("cr20-help", "win", "", "", "", ["--help"]),
+    ("cr21-version", "win", "", "", "", ["--version"]),
+    ("cr22-help-abbrev", "win", "", "", "", ["--hel"]),
+    ("cr23-version-abbrev", "win", "", "", "", ["--ver"]),
+]
+
 cksum_rows = [
     ("ck01-crc-file", "strict", "printf '123456789' > ck9", "", "", ["ck9"]),
     ("ck02-crc-stdin", "strict", "", "", "123456789", []),
@@ -6662,7 +6707,8 @@ def collect():
         ("arch", arch_rows),
         # wave5 (#1488)
         ("tty", tty_rows), ("mkfifo", mkfifo_rows), ("mknod", mknod_rows),
-        ("chcon", chcon_rows), ("runcon", runcon_rows), ("cksum", cksum_rows),
+        ("chcon", chcon_rows), ("runcon", runcon_rows), ("chroot", chroot_rows),
+        ("cksum", cksum_rows),
         ("chgrp", chgrp_rows), ("du", du_rows), ("date", date_rows),
         ("pinky", pinky_rows),
         # sed lane (#1488)
