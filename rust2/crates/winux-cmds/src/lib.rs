@@ -83,6 +83,7 @@ pub mod mpicalc;
 pub mod modemap;
 pub mod more;
 pub mod mv;
+pub mod namei;
 pub mod nice;
 pub mod nl;
 pub mod nohup;
@@ -261,6 +262,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("watch", watch::watch_cmd),
         ("which", which::which_cmd),
         ("whereis", whereis::whereis_cmd),
+        ("namei", namei::namei_cmd),
         ("timeout", timeout::timeout_cmd),
         ("expand", expand::expand_cmd),
         ("expr", expr::expr_cmd),
