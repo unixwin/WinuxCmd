@@ -152,8 +152,10 @@ pub fn pldd_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // unambiguous abbreviations, `--hel`/`--vers`), permutation of options
     // past operands, `--` termination, clustered shorts, and the GNU
     // diagnostics. pldd's PID operand is never a negative number in the
-    // accepted grammar, so the default short-cluster reading of `-1` as
-    // "invalid option -- '1'" matches glibc (`pldd -1` -> rc 64).
+    // accepted grammar, so `-1` reads as a short cluster and reports
+    // "invalid option -- '1'" like glibc. The usage status passed here is
+    // the predecessor's 1 (the C++ applet's status, and what round 1 signed
+    // off); glibc's argp exits 64, which no row asserts.
     let p = match argopt::parse("pldd", args, OPTS, io, ctx, 1) {
         Ok(p) => p,
         Err(status) => return Ok(status),
