@@ -1611,3 +1611,114 @@ came with #1715. `scripts/i18n_batch.py extract` (3806 keys) and
 `catalog/make-cp-patch.py` -> `validate` = `valid`; patch, filtered base
 and the key list live under `catalog/`. The shared
 `unixwin/winuxcmd-i18n` repository was not touched by this lane.
+
+## cp re-land — symlink recreation verified, the six cells green (#1757 closed by re-wire, 2026-12-06)
+
+`#1757` reverted the cp wire (`55d85ba8`) because six ctest cells were red on
+the wired head `a32889fa`. The re-land does not need a new symlink fix: the
+underlying defect was fixed *after* the wire and *before* the revert, and the
+revert hid it.
+
+### Root cause, from CI evidence rather than a local repro
+
+The six reds are `cp_no_dereference_recreates_symlink`,
+`cp_archive_preserves_symlinks_in_tree`,
+`cp_no_dereference_recreates_dangling_symlink`,
+`issue1647_file_symlink_source_no_dereference_recreates_link`,
+`issue1693_recursive_command_line_dir_symlink_follows_with_H`,
+`issue1693_recursive_default_keeps_command_line_dir_link`.
+
+On the failing run (`51340f0b`, job 132496572298) every cell failed the same
+way: `EXPECT_EQ(r.exit_code, 0)` got 1 and the destination was not a link.
+That is Win32 reporting a directory symlink with the FILE attribute flag, so
+the source stat never resolved it — issue **#1761**, a real cp bug.
+
+`#1761` landed as `47fcf454` ("resolve dir-symlink deref chain"), which added
+`cp/winfs.rs::resolve_deref_chain`/`expand_for_follow` and made `cp/copy.rs`
+consume them. On that commit — **cp still wired** (`rust2 command library: ON
+(...basename;cp;cut...)`) — CI job 132706691859 ran the six:
+`Passed 0.07 / 0.06 / 0.04 / 0.05 / 0.05 / 0.04 sec`. The commit immediately
+before the revert, `d03ab48a`, is the same: job 133094457851, all six
+`Passed`, and `cp.cpp` there is the 191-line shim. So at the point the revert
+was made the six were already green; it was applied on the strength of the
+`#1757` report, not a fresh red.
+
+### Reproduction on this host (stated because it is a platform bound)
+
+This box has no `SeCreateSymbolicLinkPrivilege` and no Developer Mode: a raw
+`FSCTL_SET_REPARSE_POINT` write of an `IO_REPARSE_TAG_SYMLINK` point is
+rejected with `ERROR_PRIVILEGE_NOT_HELD (1314)`, so `gate/.../symlink-capability
+= no`. The six cells therefore **SKIP** here in both the C++ and the wired
+build — the local result is 6 passed / 0 failed but the assertions never run.
+The unprivileged proxies that do run pass on the wired exe: `cp -d`/`-a` of a
+junction recreates a `Junction` (verified with `Get-Item`), `-a` keeps a
+junction child a junction, `-rH` of a junction follows with `H` and keeps it
+without, and the dangling-junction/into-itself/`-L` cyclic rows are green
+in `run-gate.sh cp` (cp81-cp87, cp98-cp107). The six native-symlink cells are
+verified on the privileged CI runner; the evidence above is from the two runs
+where cp was wired and the fix was in.
+
+### Two more reds beyond the re-wire: stale `-n` pins
+
+Re-wiring exposed two *more* cp reds that the revert had also hidden, both
+pinning the Ubuntu `.deb`'s patched `-n`: `cp_no_clobber` (expected rc 0) and
+`cp_no_clobber_emits_deprecation_warning` (expected the "non-portable"
+warning). `#1879` (`512f4ca6`, 2026-11-29) moved cp to pristine 9.4, where
+`-n` is `I_ALWAYS_NO` (`cp.c:1070`) — a skip prints `cp: not replacing
+'<dst>'` and fails (`copy.c:2437-2442`), and a fresh destination copies
+silently (the string `non-portable` does not occur in the pristine tree).
+That commit touched only `rust2/`, so while cp was unwired the pins were never
+exercised. Probed on the pristine oracle via WSL for both shapes; the two
+cells are re-pinned here to the pristine contract (`cp_no_clobber` now asserts
+rc 1 + `not replacing`, the second half becomes
+`cp_no_clobber_fresh_destination_is_silent` asserting empty stderr). This
+matches the gate, which already encodes the same split: cp32/cp34 are `note`
+rows for the `.deb` skew, cp35 is a strict fresh-destination row.
+
+### Gate c (old C++ vs new wired exe, real pre-wire baseline)
+
+Baseline = `63329ffe` built from a clean `git archive` (`cp` NOT in the union,
+1.x C++ body). 107 rows: **79 `r=c:yes` / 28 `r=c:no`**, and every one of the
+28 has `r=g:yes` — the wired exe equals GNU and the *old C++* is the side that
+diverges. Classes, with the measured pairs:
+
+| class | rows | old C++ / new (== GNU) |
+|---|---|---|
+| verbose path separator `\` vs `/` (GNU joins with `/`, and announces directories) | cp05/23/24/25/65/80/84/103 (+81/82/85/86/87/102 below) | `'a' -> 'd\a'` / `'a' -> 'd/a'`; `'s\f' -> 't\f'` / `'s' -> 't'` + `'s/f' -> 't/f'` |
+| directory-link recreation without privilege | cp81/82/85/86/87/102 | `cannot create symbolic link 't\l' ...: A required privilege is not held` rc 1 / recreates via `FSCTL_SET_REPARSE_POINT`, rc 0 |
+| retired 1.x parser quirks | cp36/37 (`-uv`), cp45 (`--backup=bogus`), cp53 (`--preserve=`), cp93 (`--sparse=n`), cp97 (`-t` twice) | C++ rejected `-uv`/`--sparse=n` but *accepted* `--backup=bogus`/`--preserve=`/a second `-t`; new = GNU on all five |
+| `-n` pristine vs `.deb` | cp32/34/39 | `.deb` deprecation warning rc 0 / `not replacing 'b'` rc 1 (cp32/cp34 are `note`). cp39 is `note` with `r=g:no` — the `.deb` oracle disagrees with the pristine tarball on `-n --update=all`, so it cannot gate; the pristine behaviour is the #1879 contract |
+| verbose extras | cp42 (`(backup: 'b~')`), cp75 (`(attributes only)`) | C++ omitted the backup note / added the attributes suffix; new = GNU |
+| diagnostics | cp76 (`will not overwrite just-created`), cp77 (`source file ... specified more than once`), cp98 (separator) | C++ silent / `a\loop`; new = GNU `d/f` / `a/loop` |
+
+No unexplained `r=c:no` row.
+
+### Gate (wired exe on both Windows sides, self-consistency pass)
+
+107 rows: **105 GNU-gated PASS / 0 FAIL**, 2 skipped (cp88/cp89 — file
+symlinks need Developer Mode). Per mode: **101 `strict` + 6 `note`**; the six
+note rows are the recorded `.deb`-oracle shapes (cp32/cp34 `-n`, cp88-cp90
+file-symlink creation). `r=c`: 107/107 yes only because `CPP_BIN` was the
+wired exe in this pass; the real old-vs-new matrix is the section above.
+
+### ctest
+
+`ctest -R '^cp\.'` = **86/86 PASS** on the wired exe. Full suite (4098 tests,
+`--parallel 8`): **56 failed**, none of them cp: `ls` 18 and `rm` 2 and `find`
+8 (junction/symlink fixtures plus their wired paths), `stdbuf` 8, `tail` 5,
+`nice` 2, `time` 1, `xargs` 2, `winuxcmd` 2, and the `lsof` ×4 / `rust2-stream-*`
+×4 lanes that this host cannot run (hangs / lanes only built by the CI stream
+job). Same families the pre-wire baseline carries.
+
+### I18N
+
+cp contributes **85/85** runtime keys to the extracted catalog and the
+published `catalogs/zh-CN/catalog.json` already carries all 85 with no
+placeholder drift, so this re-land adds no catalog entry and
+`catalog/winuxcmd-i18n-cp-runtime.patch.json` stays as landed. `#1879` had
+already replaced `command.cp.warning.no_clobber_deprecated` with
+`command.cp.error.not_replacing`/`command.cp.error.backup_and_no_clobber`,
+both present. `scripts/i18n-drift-baseline.json` is byte-identical to main;
+the remaining `i18n-drift` red (`command.dos2unix.*`, `command.strings.*`,
+`command.unix2dos.*`) is pre-existing on main — it measures identically with
+this branch's `cp.cpp`/`CMakeLists.txt` stashed.
