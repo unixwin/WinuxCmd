@@ -1637,11 +1637,19 @@ the source stat never resolved it — issue **#1761**, a real cp bug.
 `cp/winfs.rs::resolve_deref_chain`/`expand_for_follow` and made `cp/copy.rs`
 consume them. On that commit — **cp still wired** (`rust2 command library: ON
 (...basename;cp;cut...)`) — CI job 132706691859 ran the six:
-`Passed 0.07 / 0.06 / 0.04 / 0.05 / 0.05 / 0.04 sec`. The commit immediately
-before the revert, `d03ab48a`, is the same: job 133094457851, all six
-`Passed`, and `cp.cpp` there is the 191-line shim. So at the point the revert
-was made the six were already green; it was applied on the strength of the
-`#1757` report, not a fresh red.
+`Passed 0.07 / 0.06 / 0.04 / 0.05 / 0.05 / 0.04 sec`. The commit the revert
+replaced, `d03ab48a`, is the same: job 133094457851, all six `Passed`, and
+`cp.cpp` there is the 191-line shim.
+
+The distinction matters, and this report exists to keep it. "We reverted
+because it was red" and "we reverted because it was red at the time, and the
+red was fixed in a commit the revert replaced" are different histories: the
+first says the Rust cp path had to be withdrawn, the second says it was
+withdrawn after it had been repaired. This one is the second — the revert
+rested on a stale red, taken on the strength of the `#1757` report rather than
+a fresh failure. So nothing in the symlink path needed fixing at re-land time,
+and the re-land adds no symlink fix: the 191-line shim plus the union entry is
+the whole change.
 
 ### Reproduction on this host (stated because it is a platform bound)
 
@@ -1667,10 +1675,14 @@ warning). `#1879` (`512f4ca6`, 2026-11-29) moved cp to pristine 9.4, where
 `-n` is `I_ALWAYS_NO` (`cp.c:1070`) — a skip prints `cp: not replacing
 '<dst>'` and fails (`copy.c:2437-2442`), and a fresh destination copies
 silently (the string `non-portable` does not occur in the pristine tree).
-That commit touched only `rust2/`, so while cp was unwired the pins were never
-exercised. Probed on the pristine oracle via WSL for both shapes; the two
-cells are re-pinned here to the pristine contract (`cp_no_clobber` now asserts
-rc 1 + `not replacing`, the second half becomes
+
+The shape is the same one as the gate holes above: **the code changed, the
+test existed, and nothing executed it.** `#1879` touched only `rust2/`, so
+while cp was unwired `tests/unit/cp` never ran against the new contract and
+the two stale pins sat green-by-not-running; only re-wiring made the gap
+visible. Probed on the pristine oracle via WSL for both shapes; the two cells
+are re-pinned here to the pristine contract (`cp_no_clobber` now asserts rc 1
++ `not replacing`, the second half becomes
 `cp_no_clobber_fresh_destination_is_silent` asserting empty stderr). This
 matches the gate, which already encodes the same split: cp32/cp34 are `note`
 rows for the `.deb` skew, cp35 is a strict fresh-destination row.
