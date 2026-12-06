@@ -27,12 +27,17 @@
 //!   `-h` is "invalid option -- 'h'" rc 1 (argopt H_REJECT_MARKER).
 //!
 //! Windows value model / documented subset:
-//! * Regexps use the shared BRE engine (`crate::bre`, the gnulib
-//!   re_compile_pattern dialect incl. `\|` alternation, `+`, `?`, classes,
-//!   anchors). Not supported by that engine and therefore by this port:
-//!   `\(` `\)` groups, `\{m,n\}` intervals, backreferences — those are
-//!   compile errors (stderr wording, not gate-gated; the gate's regexp
-//!   cases stay inside the supported subset and are GNU-diffed).
+//! * Regexps are GNU **POSIX BRE** (what csplit passes: `.` `*` `[...]` `^`
+//!   `$`, `\+`/`\?` operators, `\|` alternation, backslash literals). `crate::bre`
+//!   implements the gnulib `tac -r` dialect, where bare `+`/`?` are the
+//!   operators and `\+`/`\?` are literals, so csplit translates its BRE to
+//!   that dialect before compiling (`gnu_bre_to_bre`); `bre.rs` itself is
+//!   unchanged because `tac` needs its spelling. Probed 9.4: `/x+/` matches a
+//!   literal "x+", `/x\+/` matches an x-run. Not supported by the engine and
+//!   therefore by this port: `\(` `\)` groups, `\{m,n\}` intervals,
+//!   backreferences — those are compile errors (stderr wording, not
+//!   gate-gated; the gate's regexp cases stay inside the supported subset and
+//!   are GNU-diffed).
 //! * -b suffix formats accept exactly one conversion in diuoxX with the
 //!   GNU flag span `-+ #'0123456789.`; `#` is only valid with oxX and `'`
 //!   only with diu. Width/precision/flags inside the conversion are
@@ -174,10 +179,103 @@ fn parse_offset(text: &str) -> Result<i64, String> {
         .map_err(|_| "invalid pattern offset".to_string())
 }
 
-fn compile_pattern_regex(text: &str) -> Result<bre::Regex, String> {
-    bre::Regex::compile(text).map_err(|e| format!("invalid regular expression: {e}"))
+/// Translate a GNU/POSIX **BRE** regexp (what `csplit` passes) into the
+/// gnulib-flavoured dialect `crate::bre` compiles (the one `tac -r` uses).
+///
+/// The two dialects differ in exactly one place: how `+` and `?` are
+/// spelled. In POSIX BRE (csplit, grep -G, sed) the operators are the
+/// backslashed `\+` / `\?`, and a bare `+` / `?` is an ordinary literal. In
+/// the gnulib dialect bre implements, it is the other way round — bare
+/// `+`/`?` are operators and `\+`/`\?` are literals. Everything else the
+/// engine handles (`.` `*` `[...]` `^` `$` `\|`, backslash literals) is
+/// common. Probed against coreutils 9.4 csplit (2026-12-06): `/x+/` matches
+/// a literal "x+" while `/x\+/` matches a run of x. `bre.rs` is deliberately
+/// NOT changed: `tac -r` needs the gnulib spelling, so the dialect choice
+/// belongs to the caller, here.
+///
+/// The remaining BRE-only forms `bre` does not implement — `\(` `\)` groups,
+/// `\{m,n\}` intervals, and backreferences — are passed through and rejected
+/// by the compiler as before (unchanged subset).
+fn gnu_bre_to_bre(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\\' if i + 1 < b.len() => {
+                match b[i + 1] {
+                    // POSIX BRE operator -> the engine's bare operator.
+                    b'+' => out.push('+'),
+                    b'?' => out.push('?'),
+                    // Any other backslashed char keeps its escape (`\.`,
+                    // `\\`, `\|`, and the still-unsupported `\(` `\{`).
+                    other => {
+                        out.push('\\');
+                        out.push(other as char);
+                    }
+                }
+                i += 2;
+            }
+            // Bare BRE `+` / `?` are literals -> escape so the engine treats
+            // them as such instead of as operators.
+            b'+' | b'?' => {
+                out.push('\\');
+                out.push(b[i] as char);
+                i += 1;
+            }
+            // A character class is copied verbatim: `+`/`?` inside `[...]`
+            // are literals in BOTH dialects. Walk to the closing `]`,
+            // honouring the BRE rule that a leading `]` (or `^]`) is a
+            // member rather than the terminator.
+            b'[' => {
+                let start = i;
+                i += 1;
+                if i < b.len() && b[i] == b'^' {
+                    i += 1;
+                }
+                if i < b.len() && b[i] == b']' {
+                    i += 1;
+                }
+                while i < b.len() && b[i] != b']' {
+                    i += 1;
+                }
+                if i < b.len() {
+                    i += 1; // consume the closing ']'
+                }
+                out.push_str(&text[start..i]);
+            }
+            c => {
+                out.push(c as char);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
+/// GNU `quote()` (gnulib quotearg, shell_escape_quoting_style) for a
+/// pattern argument: always single-quoted, with each embedded backslash
+/// doubled (`/ab\/cd/` -> `'/ab\\/cd/'`) and no other escaping. csplit
+/// uses it for the argument itself in `%s: invalid pattern`,
+/// `%s: invalid regular expression: %s` and `%s: match not found`; the
+/// `line number out of range` / repeat-count diagnostics keep the plain
+/// `quote()` form. Probed coreutils 9.4: an empty argument renders as
+/// `''`.
+fn quote_pattern(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\"))
+}
+
+fn compile_pattern_regex(text: &str) -> Result<bre::Regex, String> {
+    bre::Regex::compile(&gnu_bre_to_bre(text))
+        .map_err(|e| format!("invalid regular expression: {e}"))
+}
+
+/// Parse one PATTERN argument. The error carries the message only (no
+/// argument prefix): the caller prepends `quote_pattern(text)`, exactly
+/// like GNU's `error (..., "%s: invalid pattern", quote (argv[i]))`
+/// / `"%s: invalid regular expression: %s", quote (str), err`. Keeping
+/// the quote at the call site means the two message templates
+/// (`command.csplit.error.*` for the runtime failures) stay untouched.
 fn parse_pattern(text: &str) -> Result<ParsedPattern, String> {
     if text.is_empty() {
         return Err("invalid pattern".to_string());
@@ -775,7 +873,19 @@ pub fn csplit_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             let parsed = match parse_pattern(text) {
                 Ok(v) => v,
                 Err(message) => {
-                    let _ = writeln!(io.stderr, "csplit: {message}");
+                    // GNU quotes the pattern argument on the two templates
+                    // this parse owns: `%s: invalid pattern` and
+                    // `%s: invalid regular expression: %s`. Other parse
+                    // failures ("missing pattern delimiter", the `0:` line
+                    // number message) use GNU's own unprefixed spellings and
+                    // are left byte-identical here.
+                    if message == "invalid pattern"
+                        || message.starts_with("invalid regular expression:")
+                    {
+                        let _ = writeln!(io.stderr, "csplit: {}: {message}", quote_pattern(text));
+                    } else {
+                        let _ = writeln!(io.stderr, "csplit: {message}");
+                    }
                     return Ok(1);
                 }
             };
@@ -913,7 +1023,7 @@ pub fn csplit_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         finish_error!("cannot create output file");
                     }
                 }
-                let mut message = format!("'{}': match not found", bound.text);
+                let mut message = format!("{}: match not found", quote_pattern(&bound.text));
                 if application > 0 {
                     message += &format!(" on repetition {application}");
                 }
@@ -1008,6 +1118,77 @@ mod tests {
         assert_eq!(r.rc, 0);
         assert_eq!(r.out, "2\n5\n9\n");
         assert_eq!(file(&r.dir, "xx02"), "c\nd\n--\ne\n");
+    }
+
+    #[test]
+    fn bre_dialect_plus_and_question_are_literal_escaped_are_operators() {
+        // #187: csplit passes POSIX BRE, where `+`/`?` are LITERALS and the
+        // operators are `\+`/`\?` — the opposite of the gnulib/tac dialect
+        // `crate::bre` speaks. Input a\nxxx\nb\n (8 bytes), GNU 9.4 probed
+        // with NO offset:
+        //   /x+/   -> no literal "x+" -> match not found (rc 1, prints 8)
+        //   /x\+/  -> quantifier, matches "xxx" -> splits [a][xxx b] = 2 6
+        //   /x?/   -> no literal "x?" -> match not found (rc 1, prints 8)
+        //   /x\?/  -> quantifier, empty match on line 1 -> 0 8
+        //   /x*/   -> quantifier, empty match on line 1 -> 0 8
+        let data = [("b1.txt", "a\nxxx\nb\n")];
+
+        let r = run(&data, &["b1.txt", "/x+/"]);
+        assert_eq!(r.rc, 1, "bare + must be a literal (no literal x+ present)");
+        assert!(r.err.contains("'/x+/': match not found"));
+        assert_eq!(r.out, "8\n");
+
+        let r = run(&data, &["b1.txt", "/x\\+/"]);
+        assert_eq!(r.rc, 0, "\\+ must be the one-or-more operator");
+        assert_eq!(r.out, "2\n6\n");
+        assert_eq!(file(&r.dir, "xx00"), "a\n");
+        assert_eq!(file(&r.dir, "xx01"), "xxx\nb\n");
+
+        let r = run(&data, &["b1.txt", "/x?/"]);
+        assert_eq!(r.rc, 1, "bare ? must be a literal");
+        assert!(r.err.contains("'/x?/': match not found"));
+
+        // \? is optional: /x\?/ is an empty match on line 1 -> sizes 0 8.
+        let r = run(&data, &["b1.txt", "/x\\?/"]);
+        assert_eq!(r.rc, 0, "\\? must be the optional operator");
+        assert_eq!(r.out, "0\n8\n");
+
+        // A character class is copied verbatim, so a bare `+` after it is
+        // still a literal (no "x+" after one x on any line -> no match).
+        let r = run(&data, &["b1.txt", "/[x]+/"]);
+        assert_eq!(r.rc, 1);
+        assert_eq!(r.out, "8\n");
+
+        // Anchored escaped-plus matches the run and splits before it.
+        let r = run(&data, &["b1.txt", "/^x\\+/"]);
+        assert_eq!(r.rc, 0);
+        assert_eq!(r.out, "2\n6\n");
+
+        // `*` stays the quantifier in both dialects (empty match on line 1).
+        let r = run(&data, &["b1.txt", "/x*/"]);
+        assert_eq!(r.rc, 0);
+        assert_eq!(r.out, "0\n8\n");
+
+        // A literal "x+": /x\+x/ means one-or-more x then x, matching "xxx";
+        // /x+x/ is a literal "x+x" and only matches on that line.
+        let lit = [("b2.txt", "a\nxxx\nx+x\nb\n")];
+        let r = run(&lit, &["b2.txt", "/x\\+x/"]);
+        assert_eq!(r.rc, 0);
+        assert_eq!(r.out, "2\n10\n");
+        let r = run(&lit, &["b2.txt", "/x+x/"]);
+        assert_eq!(r.rc, 0);
+        assert_eq!(r.out, "6\n6\n");
+
+        // The `%…%` skip delimiter is interchangeable with `/…/` for the
+        // dialect; the gate uses it for the escaped-operator rows because a
+        // lone `\` inside a `/…/` operand is rewritten by the MSYS transport.
+        // Skip patterns emit only the final remainder, so `%x\+%` prints just
+        // the trailing segment (GNU 9.4: 6), not a leading size.
+        let r = run(&data, &["b1.txt", "%x\\+%"]);
+        assert_eq!(r.rc, 0);
+        assert_eq!(r.out, "6\n");
+        let r = run(&data, &["b1.txt", "%x+%"]);
+        assert_eq!(r.rc, 1, "%x+% still means a literal x+ -> no match");
     }
 
     #[test]
@@ -1236,10 +1417,55 @@ mod tests {
     #[test]
     fn last_delimiter_regex_rule() {
         // /a\/b/: the LAST '/' closes, so the regexp is "a\/b" ("a/b");
-        // GNU probed: match not found, rc 1.
+        // GNU probed: match not found, rc 1. GNU quotes the whole argument
+        // with quote() (gnulib shell-escape style), which doubles each
+        // backslash inside it: '/a\\/b/'.
         let r = run(&[("f.txt", F_TXT)], &["f.txt", "/a\\/b/"]);
         assert_eq!(r.rc, 1);
-        assert!(r.err.contains("'/a\\/b/': match not found"));
+        assert!(
+            r.err.contains("'/a\\\\/b/': match not found"),
+            "err={}",
+            r.err
+        );
+    }
+
+    #[test]
+    fn pattern_diagnostics_quote_the_argument() {
+        // The three content deltas the shadow-stderr pass found (#1488):
+        // every GNU csplit pattern diagnostic is `%s: ...` with
+        // quote(argv[i]) -- single-quoted, backslashes doubled, and the
+        // empty argument rendered as ''. This port keeps the ASCII quote
+        // glyph (LC_ALL=C convention, like tail.rs); the glyph itself is
+        // the separate quote-locale item, so the assertions below compare
+        // the ASCII spelling and the *content* (the whole argument plus
+        // the doubled backslashes) is what must match GNU:
+        //   GNU C.UTF-8: csplit: <Q>/[a/<q>: invalid regular expression: Unmatched [, [^, [:, [., or [=
+        //   GNU C.UTF-8: csplit: <Q><q>: invalid pattern
+        //   GNU C.UTF-8: csplit: <Q>/ab\\/cd/<q>: match not found
+        let cases: [(&[&str], &str); 3] = [
+            (
+                &["f.txt", "/[a/"],
+                "csplit: '/[a/': invalid regular expression: Unmatched [, [^, [:, [., or [=",
+            ),
+            (&["f.txt", ""], "csplit: '': invalid pattern"),
+            (
+                &["f.txt", "/ab\\/cd/"],
+                "csplit: '/ab\\\\/cd/': match not found",
+            ),
+        ];
+        for (args, expected) in cases {
+            let r = run(&[("f.txt", F_TXT)], args);
+            assert_eq!(r.rc, 1, "args={args:?}");
+            assert_eq!(r.err.trim_end(), expected, "args={args:?}");
+        }
+        // The integer-pattern diagnostics keep GNU's bare operand: no
+        // quote() around the `0:` line-number message.
+        let r = run(&[("f.txt", F_TXT)], &["f.txt", "0"]);
+        assert_eq!(r.rc, 1);
+        assert_eq!(
+            r.err.trim_end(),
+            "csplit: 0: line number must be greater than zero"
+        );
     }
 
     #[test]
