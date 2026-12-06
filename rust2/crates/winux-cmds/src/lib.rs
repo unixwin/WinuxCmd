@@ -171,6 +171,7 @@ pub mod renice;
 pub mod pidof;
 pub mod clear;
 pub mod reset;
+pub mod uptime;
 
 use std::ffi::OsString;
 
@@ -376,6 +377,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("pidof", pidof::pidof_cmd),
         ("clear", clear::clear_cmd),
         ("reset", reset::reset_cmd),
+        ("uptime", uptime::uptime_cmd),
     ]
 }
 
