@@ -1616,7 +1616,6 @@ came with #1715. `scripts/i18n_batch.py extract` (3806 keys) and
 and the key list live under `catalog/`. The shared
 `unixwin/winuxcmd-i18n` repository was not touched by this lane.
 
-<<<<<<< HEAD
 ## top port + wire — procps-ng 4.0.4 semantics with a Windows data source (#1488, 2026-12-06)
 
 `top` was one of the last two C++-only commands (with `man`). This lane ports
@@ -1761,7 +1760,8 @@ process-table command of this family. It has no text/field grammar
 (`text-lines`, `text-fields`), no numeric conversion surface (`sort-num`), and
 no digest work (`digest`); its determinism is argument parsing plus a frame
 layout, which is what this shard already exercises for its neighbours.
-=======
+
+
 ## pr port + wire — GNU coreutils 9.4 semantics on the product path (#1488, 2026-12-06)
 
 `pr` was one of the six remaining C++-only commands with no rust2
@@ -1857,4 +1857,3 @@ deleted: the digit grammar now lives entirely in the Rust parser (the
 generic parser is marked `all_args_are_positionals` for `pr`, like `sed`, so
 no pre-pass touches a token). `pr` joins `kRust2StdinCommands` — the handler
 also picks `run_command_with_stdin` for the no-operand and `-` shapes.
->>>>>>> origin/main
