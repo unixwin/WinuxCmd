@@ -45,6 +45,8 @@ impl winux_core::host::HostServices for DispatchHost {
 }
 
 #[cfg(test)]
+mod boundary_tests;
+#[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
 mod tests;
