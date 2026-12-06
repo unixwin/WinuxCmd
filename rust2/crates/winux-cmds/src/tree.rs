@@ -353,9 +353,12 @@ fn print_tree(
 
 /// `tree` entry point. The library face composes with
 /// `StdioMeta::pipe()`: a buffer harness never has a terminal on stdout, and
-/// the dispatcher's captured-stdout ABI face is the same class. The wired
-/// process path goes through [`tree_with_meta`], which receives the real
-/// fd 1 fact (the `mv_with_meta` / `tty_with_meta` precedent).
+/// the ABI bridge is the same class (an injected capture buffer is not a
+/// terminal, and the ABI carries no isatty channel yet �� README "the ABI
+/// metadata channel for other hosts is the wiring wave's input-metadata
+/// item"). The wired process path goes through [`tree_with_meta`], which
+/// receives the real fd 1 fact (the `mv_with_meta` / `tty_with_meta`
+/// precedent).
 pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     tree_with_meta(args, io, ctx, &StdioMeta::pipe())
 }
