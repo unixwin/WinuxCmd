@@ -837,14 +837,24 @@ mod tests {
     /// without Developer Mode), so the test can skip instead of failing on an
     /// environment privilege.
     fn make_symlink(target: &Path, link: &Path) -> bool {
-        #[cfg(windows)]
-        {
-            std::os::windows::fs::symlink_file(target, link).is_ok()
-                || std::os::windows::fs::symlink_dir(target, link).is_ok()
-        }
-        #[cfg(not(windows))]
-        {
-            std::os::unix::fs::symlink(target, link).is_ok()
-        }
+        // The capability probe must verify the fixture, not the return code:
+        // on a Windows runner without SeCreateSymbolicLinkPrivilege the call
+        // can report success while leaving nothing behind, and the caller then
+        // asserts against a directory that never had the link in it.
+        let created = {
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_dir(target, link).is_ok()
+                    || std::os::windows::fs::symlink_file(target, link).is_ok()
+            }
+            #[cfg(not(windows))]
+            {
+                std::os::unix::fs::symlink(target, link).is_ok()
+            }
+        };
+        created
+            && fs::symlink_metadata(link)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
     }
 }
