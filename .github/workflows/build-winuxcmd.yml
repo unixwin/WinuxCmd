@@ -648,6 +648,15 @@ jobs:
           - runner: windows-2025
             shard: posix
             commands: "--posix-mode"
+          # less is standalone upstream (Mark Nudelman), not coreutils/
+          # util-linux/procps, so no existing family shard owns it. The pager
+          # shard is the pager family (less today; more joins it when
+          # rust2/port-more lands) — a one-row list is honest, not a stub.
+          # The shard's strict rows run non-tty (GNU less == cat), so they are
+          # a real oracle comparison; ~2 s of gate work.
+          - runner: windows-2025
+            shard: pager
+            commands: "less"
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v6
