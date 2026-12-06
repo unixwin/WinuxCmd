@@ -79,6 +79,11 @@
 //! yet and stay GNU-literal: minting keys here would grow
 //! `scripts/i18n-drift-baseline.json`, which this lane must not edit. A
 //! follow-up catalog batch can key them without changing a byte.
+//!
+//! The three `legacy.*` keys the retired C++ body produced are recorded as
+//! `extra` in the drift baseline; they should eventually be deleted by an
+//! i18n-repo PR, as with the hexdump and patch retirement records. That is a
+//! follow-up, not this lane.
 
 use std::ffi::OsString;
 

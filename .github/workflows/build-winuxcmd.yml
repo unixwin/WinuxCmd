@@ -563,7 +563,7 @@ jobs:
           - runner: windows-2025
             shard: shell-builtins
             # env rides here: it is the environment sibling of printenv and
-            # pwd, and the table is small (63 rows), so the shard stays well
+            # pwd, and the table is small (64 rows), so the shard stays well
             # inside the budget measured for it.
             commands: "true false test bracket echo printenv pwd env"
           - runner: windows-2025
