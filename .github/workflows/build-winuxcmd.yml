@@ -592,7 +592,7 @@ jobs:
             commands: "xargs timeout nice nohup sleep tee"
           - runner: windows-2025
             shard: system-id
-            commands: "uname hostname whoami nproc arch hostid tty"
+            commands: "uname hostname whoami nproc arch hostid tty infocmp tput"
           - runner: windows-2025
             shard: system-accounts
             commands: "sync users groups id who pinky getconf date"
@@ -707,6 +707,18 @@ jobs:
           # the hostid GNU leg, which win-mode rows do not score anyway.
           wsl -d Ubuntu-24.04 -u root -- sh -c "printf 'G2H!' > /etc/hostid && chmod 0644 /etc/hostid"
           if ($LASTEXITCODE -ne 0) { Write-Host 'hostid /etc/hostid seed failed (non-fatal); continuing' }
+          # The stock distro is a bare coreutils/findutils image: it has no
+          # hmac256/mpicalc (libgcrypt20-dev), no cal (ncal) and no
+          # tic/toe/infocmp/tput (ncurses-bin). Every shard that drives one of
+          # those commands would otherwise die in preflight with
+          # "MISSING GNU program" (runs 47346081788 digest/hmac256 and
+          # 47346093611 system-accounts/cal), which reads as a shard failure
+          # even though the port is fine. Install them once here so any shard
+          # with such a table has a real oracle. Non-fatal on purpose: a shard
+          # that does not need these names must not fail because of them, and
+          # preflight still throws for whatever this shard actually drives.
+          wsl -d Ubuntu-24.04 -u root -- sh -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libgcrypt20-dev ncal ncurses-bin"
+          if ($LASTEXITCODE -ne 0) { Write-Host 'gate oracle package install failed (non-fatal); preflight will report any missing program'; }
 
       # Fail loud BEFORE any row is scored: every program this shard drives
       # must resolve in the distro, and the distro's tools must actually be
