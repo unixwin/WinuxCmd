@@ -15,7 +15,7 @@
 ///
 /// ABI surface: v1 whole-buffer stdin (winuxcmd_run) and, since the
 /// #1556 adoption, the additive v2 streaming stdin (winuxcmd_run_stream,
-/// host pull callback) 闁?run_command_with_stdin_streaming reads fd 0 in
+/// host pull callback) 闂?run_command_with_stdin_streaming reads fd 0 in
 /// chunks through the same file_io read path as the v1 slurp. First
 /// wired commands (#1488 stream adoption): the digest family b2sum /
 /// sha224sum / sha384sum and tac; the stream-ABI driver remains the
@@ -82,12 +82,12 @@ constexpr int kAbiFailureStatus = 125;
 // stdin) in EVERY invocation shape. For exactly these names run_command
 // forwards stdin through the v1 whole-buffer ABI (winuxcmd_run's
 // stdin_buf), slurped with file_io::read_all_stdin. Every other rust2
-// command keeps the pass-nothing contract 闁?their fd 0 stays untouched, so
+// command keeps the pass-nothing contract 闂?their fd 0 stays untouched, so
 // later consumers in the same pipeline stage keep unread bytes and spawned
 // children (timeout's wrapped command) inherit the live handle. The set is
 // declared here, not probed, because the v1 entry cannot ask the library;
 // the streaming v2 ABI (winuxcmd_run_stream) is the long-term replacement
-// (rust2/REPLACEMENT-RECIPE.md 閹?). Wave3b (#1488): numfmt reads stdin
+// (rust2/REPLACEMENT-RECIPE.md 闁?). Wave3b (#1488): numfmt reads stdin
 // only in its no-operand form; the slurp happens before that is known,
 // which is the accepted whole-buffer cost.
 //
@@ -118,7 +118,7 @@ auto slurp_stdin_binary() -> std::string {
 }
 
 // Shared ABI-call setup: owned copies of everything the explicit-handle
-// ABI needs (#1488 "ABI 闂傚牄鍨硅ぐ褎瀵奸悩铏枖鐎殿喖绻愯ぐ鐐哄蓟?缂傚倹鎸搁崯鍧楁晬鐏炶偐鐟濆ù鑲╁Х楠炲棙鏅堕崘顏勑﹂柟?) 闁?argv as
+// ABI needs (#1488 "ABI 闂傚倸鐗勯崹纭呫亹瑜庣€靛ジ鎮╅搹顐熸灃閻庢鍠栫换鎰亹閻愬搫钃?缂傚倸鍊归幐鎼佸疮閸ф鏅悘鐐跺亹閻熸繂霉閼测晛啸妤犵偛妫欓弲鍫曞礃椤忓嫅锕傛煙?) 闂?argv as
 // NUL-terminated UTF-8 copies (string_view is not terminated), the env
 // snapshot as a NULL-terminated `name=value` array, and the cwd. Lives for
 // the duration of one bridge call; both ABI entries share it.
@@ -157,7 +157,7 @@ auto abi_version_ok(const char* name) -> bool {
 // Write-error status for the closed-fd shape, per command. GNU grep
 // treats every write failure as EXIT_TROUBLE (2): the 1.x body surfaced
 // it as report_stdout_write_error("grep", 2) (#1368), and grep.c's
-// prwrite-failure path dies with EXIT_TROUBLE 闁?so the grep family keeps
+// prwrite-failure path dies with EXIT_TROUBLE 闂?so the grep family keeps
 // 2 where the generic drain used 1. Both ABIs buffer stdout, so the
 // failure can only be observed here, at the host drain, per command name.
 auto write_error_status(const char* name) -> int {
@@ -186,7 +186,7 @@ auto drain_result(const char* name, int status, winuxcmd_cbuf& out,
   // fails (rc 1; the grep family keeps GNU's EXIT_TROUBLE 2); a command
   // that wrote nothing stays silent with its own status (`true >&-`
   // rc 0). Both ABIs buffer stdout, so the write failure surfaces here
-  // at the drain instead of inside the library 闁?the same place GNU's
+  // at the drain instead of inside the library 闂?the same place GNU's
   // global close_stdout hook reports it. Broken-pipe write failures stay
   // with a future streaming write callback (README "Output side").
   if (out.ptr != nullptr && out.len > 0 && _fileno(stdout) < 0) {
@@ -203,7 +203,7 @@ auto drain_result(const char* name, int status, winuxcmd_cbuf& out,
   // Both streams drain through the RAW writers (safePrintRaw /
   // safeErrorPrintRaw): Rust output is already final GNU-compatible text,
   // and the legacy catalog lookup in the translating writers would key on
-  // the whole payload 闁?command data (a basename result, an env value)
+  // the whole payload 闂?command data (a basename result, an env value)
   // must reach the handle byte-for-byte (#1488; see console.cppm).
   if (out.ptr != nullptr && out.len > 0) {
     safePrintRaw(
@@ -273,20 +273,20 @@ struct StdinFeedState {
 // from the process's real stdin (console face / pipe / redirected file).
 //
 // Read-path parity with the v1 slurp (file_io::read_all_stdin): binary mode
-// once before the first read (file_io::set_stdin_binary 闁?the text-mode CRT
+// once before the first read (file_io::set_stdin_binary 闂?the text-mode CRT
 // translator would otherwise stop at a 0x1A byte and collapse CRLF), then
 // file_io::read_stdin_record for every fill, which carries the
 // winux#1450 cooked-console VEOF contract: ^D at line start ends the
 // stream (0), a mid-line ^D flushes the pending prefix as its own partial
 // fill (the segmentation boundary), and the unread tail of the console
 // record stays queued for the next reader. ^Z (0x1A) is NOT an EOF on this
-// path: in binary mode it is ordinary data on every face 闁?console
-// records, pipes, redirected files 闁?exactly as in the v1 slurp; the
+// path: in binary mode it is ordinary data on every face 闂?console
+// records, pipes, redirected files 闂?exactly as in the v1 slurp; the
 // DOS text-mode ^Z EOF belongs to the CRT translator this path bypasses.
 //
 // ReadFile failure mapping, same as read_all_stdin: the broken-pipe EOF
 // family (ERROR_BROKEN_PIPE / ERROR_NO_DATA / ERROR_HANDLE_EOF) is
-// end-of-stream (0); anything else is -2, the ABI v2 host read failure 闁?// the channel v1 lacked, so the command now reports the #973-family
+// end-of-stream (0); anything else is -2, the ABI v2 host read failure 闂?// the channel v1 lacked, so the command now reports the #973-family
 // closed/bad-stdin diagnostics in its own GNU wording.
 auto stdin_feed_read(void* user_data, unsigned char* buf, size_t cap)
     -> long long {
@@ -317,7 +317,7 @@ auto stdin_feed_read(void* user_data, unsigned char* buf, size_t cap)
 // `stdin_buf == NULL` in v1). Status contract per the header: the command's
 // own status; 124 when the host reported -1 (timeout convention) even if
 // the command swallowed the read error; the command's own read-error rc on
-// -2 (e.g. tac exits 1 with its GNU diagnostic 闁?#973 family, now flowing
+// -2 (e.g. tac exits 1 with its GNU diagnostic 闂?#973 family, now flowing
 // through the command instead of a host-side pre-check).
 auto run_with_stdin_source(const char* name, std::span<std::string_view> args,
                            winuxcmd_stream_read_fn* stdin_read,
@@ -341,8 +341,8 @@ auto run_with_stdin_source(const char* name, std::span<std::string_view> args,
 //
 // `man` needs the REGISTER-rendered page text, which only the dispatcher's
 // core module can produce (`CommandRegistry::getManPage`). The bridge module
-// does not import `core`, and should not: instead `man.cpp` 閳?which already
-// imports it 閳?passes the lookup in, and this module only forwards the
+// does not import `core`, and should not: instead `man.cpp` 闁?which already
+// imports it 闁?passes the lookup in, and this module only forwards the
 // callbacks to the ABI. The page bytes are borrowed from the caller's
 // scratch storage for one call; Rust copies them immediately.
 
@@ -418,10 +418,10 @@ int run_man_with_pages(std::span<std::string_view> args,
 /// the rust2 library's getopt-shaped [`uses_perl`] grammar over the
 /// dispatcher's operands (winuxcmd_grep_uses_perl in the FFI). The grep
 /// handler splits on this at the dispatch layer: a Perl invocation keeps
-/// the C++ PCRE2 face (DOCS/2.0-regex-engine-decision.md 閹? owner point
-/// 2 闁?the same command, two engines, the split point is HERE, before
+/// the C++ PCRE2 face (DOCS/2.0-regex-engine-decision.md 闁? owner point
+/// 2 闂?the same command, two engines, the split point is HERE, before
 /// either body runs); every other shape is the mechanical rust2
-/// replacement. POSIXLY_CORRECT is read from the process environment 闁?/// the same source the run entries snapshot into the injected env 闁?so
+/// replacement. POSIXLY_CORRECT is read from the process environment 闂?/// the same source the run entries snapshot into the injected env 闂?so
 /// both engines apply the same stop-at-first-operand rule.
 int grep_uses_perl(std::span<std::string_view> args) noexcept {
   std::vector<std::string> storage;
@@ -448,7 +448,7 @@ int grep_uses_perl(std::span<std::string_view> args) noexcept {
 /// up, so `man.cpp` calls `run_man` with its own lookup instead.
 int run_command(const char* name, std::span<std::string_view> args) noexcept {
   // Whole-buffer forwarding for the declared stdin readers only. A slurp
-  // error (closed fd 0) hands the command empty stdin 闁?the v1 buffer ABI
+  // error (closed fd 0) hands the command empty stdin 闂?the v1 buffer ABI
   // cannot carry the error, so the EOF shape is the closest the boundary
   // can express (GNU's own "Bad file descriptor" wording stays with the
   // streaming v2 ABI).
@@ -467,21 +467,21 @@ int run_command(const char* name, std::span<std::string_view> args) noexcept {
 
 /// Run rust2 library command `name` with the dispatcher's operands and ABI
 /// v1 whole-buffer stdin: fd 0 is slurped up front (binary-safe, the same
-/// read_all_stdin path the 1.x applets used 闁?console VEOF, broken-pipe EOF,
+/// read_all_stdin path the 1.x applets used 闂?console VEOF, broken-pipe EOF,
 /// NUL bytes) and handed to the command as one byte buffer.
 ///
 /// The CALLER decides when stdin is an input: the registered handler applies
 /// the command's own GNU operand rule (basenc/digest/tac read fd 0 when no
 /// FILE operand is present or an operand is "-") and picks this entry, so
 /// `base64 FILE` at an interactive console does not block on a slurp GNU
-/// would never do 闁?and, unlike the kRust2StdinCommands allowlist above, a
+/// would never do 闂?and, unlike the kRust2StdinCommands allowlist above, a
 /// non-stdin shape keeps fd 0 live for pipeline consumers and spawned
 /// children. A slurp failure (bad fd) reports `name: <reason>` like the 1.x
-/// bodies did and exits 1 闁?the command itself never runs.
+/// bodies did and exits 1 闂?the command itself never runs.
 ///
 /// This is deliberately NOT the streaming ABI (v2 `winuxcmd_run_stream`):
-/// whole-buffer is the shape this wave wires (recipe 閹?); a pipe stdin is
-/// drained to EOF even for shapes where GNU would leave it unread 闁?the
+/// whole-buffer is the shape this wave wires (recipe 闁?); a pipe stdin is
+/// drained to EOF even for shapes where GNU would leave it unread 闂?the
 /// documented v1 price, revisited by the streaming wave.
 int run_command_with_stdin(const char* name,
                            std::span<std::string_view> args) noexcept {
@@ -525,13 +525,13 @@ int run_command_with_stdin_source(
 
 /// Run rust2 library command `name` with the dispatcher's operands and
 /// ABI v2 STREAMING stdin: fd 0 is read in chunks through a host pull
-/// callback (the same file_io read path as the v1 slurp 闁?binary mode,
-/// cooked-console VEOF ^D records and flush boundaries, broken-pipe EOF 闁?/// but handed to the command segment by segment, so no whole-buffer input
+/// callback (the same file_io read path as the v1 slurp 闂?binary mode,
+/// cooked-console VEOF ^D records and flush boundaries, broken-pipe EOF 闂?/// but handed to the command segment by segment, so no whole-buffer input
 /// residency: a 64 MiB input no longer costs the slurp plus the ABI's
 /// `stdin_buf -> Vec` copy).
 ///
-/// WIRED COMMANDS (#1488 stream adoption): the digest family 闁?b2sum,
-/// sha224sum, sha384sum 闁?and tac route their stdin shapes through this
+/// WIRED COMMANDS (#1488 stream adoption): the digest family 闂?b2sum,
+/// sha224sum, sha384sum 闂?and tac route their stdin shapes through this
 /// entry; their v1 bodies had a host-side slurp pre-check whose wording
 /// GNU does not use (sha224sum/sha384sum/tac are silent rc 1 on a closed
 /// stdin, probed coreutils 9.4), so the streaming entry is also the
@@ -543,13 +543,13 @@ int run_command_with_stdin_source(
 /// remaining v1 behaviors of run_command / run_command_with_stdin and the
 /// kRust2StdinCommands slurp are deliberately left untouched; later
 /// wiring waves pick this entry for commands whose GNU shape is genuinely
-/// streaming (see REPLACEMENT-RECIPE.md 閹?). The stream-ABI driver
+/// streaming (see REPLACEMENT-RECIPE.md 闁?). The stream-ABI driver
 /// (rust2-stream-driver) and its ctest lanes stay the bridge-level
 /// regression net for the entry.
 ///
 /// Unlike the v1 whole-buffer entry, a closed or bad fd 0 is NOT
 /// pre-screened here: the callback reports -2 and the command emits its own
-/// GNU read-error diagnostic (#973 family) 闁?the channel v1 could not
+/// GNU read-error diagnostic (#973 family) 闂?the channel v1 could not
 /// express.
 int run_command_with_stdin_streaming(
     const char* name, std::span<std::string_view> args) noexcept {

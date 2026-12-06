@@ -38,6 +38,7 @@ pub mod diff_engine;
 pub mod digest;
 pub mod digestsum;
 pub mod dir;
+pub mod dircolors;
 pub mod dirname;
 pub mod du;
 pub mod echo;
@@ -182,6 +183,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("basename", basename::basename_cmd),
         ("cat", cat::cat_cmd),
         ("dir", dir::dir_cmd),
+        ("dircolors", dircolors::dircolors_cmd),
         ("dirname", dirname::dirname_cmd),
         ("vdir", dir::vdir_cmd),
         ("printenv", printenv::printenv_cmd),
