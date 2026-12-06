@@ -50,11 +50,17 @@ TEST(d2u, d2u_verbose) {
   TEST_LOG_EXIT_CODE(r);
   TEST_LOG("d2u stdout", r.stdout_text);
 
+  // #1972: dos2unix 7.5.4 reports on stderr: the -v line-break count
+  // during the conversion, then the per-file message.
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("converted") != std::string::npos);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_EQ_TEXT(r.stderr_text,
+                 "d2u: Converted 2 out of 2 line breaks.\n"
+                 "d2u: converting file dos.txt to Unix format...\n");
 }
 
 // [#1211] piped stdin is a byte stream: fd 0 must not drop data at 0x1A.
+// #1972: 0x1A is a binary symbol for upstream dos2unix, hence -f.
 TEST(d2u, d2u_stdin_bytes_issue1211) {
   const std::string payload(
       "a\r\nb\r\n\x1a"
@@ -66,7 +72,7 @@ TEST(d2u, d2u_stdin_bytes_issue1211) {
       7);
   Pipeline p;
   p.set_stdin(payload);
-  p.add(L"d2u.exe", {});
+  p.add(L"d2u.exe", {L"-f"});
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);

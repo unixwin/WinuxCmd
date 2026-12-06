@@ -22,6 +22,7 @@ TEST(unix2dos, unix2dos_from_stdin) {
 }
 
 // [#1211] piped stdin is a byte stream: fd 0 must not drop data at 0x1A.
+// #1972: 0x1A is a binary symbol for upstream unix2dos, hence -f.
 TEST(unix2dos, unix2dos_stdin_bytes_issue1211) {
   const std::string payload(
       "a\nb\n\x1a"
@@ -33,7 +34,7 @@ TEST(unix2dos, unix2dos_stdin_bytes_issue1211) {
       10);
   Pipeline p;
   p.set_stdin(payload);
-  p.add(L"unix2dos.exe", {});
+  p.add(L"unix2dos.exe", {L"-f"});
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
@@ -101,4 +102,79 @@ TEST(unix2dos, unix2dos_relative_operand_unchanged_issue1385) {
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_EQ_TEXT(unix2dos_issue1385::read_file(tmp.path / L"nearby.txt"),
                  "a\r\n");
+}
+
+namespace unix2dos_issue1972 {
+auto read_file(const std::filesystem::path& p) -> std::string {
+  std::ifstream in(p, std::ios::binary);
+  return std::string((std::istreambuf_iterator<char>(in)),
+                     std::istreambuf_iterator<char>());
+}
+}  // namespace unix2dos_issue1972
+
+// #1972: unix2dos keeps a UTF-8 BOM by default and -r removes it, -c mac
+// writes lone CRs, and the -i columns are DOS2UNIX's own (UNIX breaks, BOM,
+// text) even though the file is being read by unix2dos.
+TEST(unix2dos, unix2dos_bom_mac_and_info_issue1972) {
+  TempDir tmp;
+  tmp.write("bom",
+            "\xef\xbb\xbf"
+            "a\n");
+
+  Pipeline keep;
+  keep.set_cwd(tmp.wpath());
+  keep.add(L"unix2dos.exe", {L"-O", L"bom"});
+  auto kr = keep.run();
+  EXPECT_EQ(kr.exit_code, 0);
+  EXPECT_EQ_TEXT(kr.stdout_text,
+                 "\xef\xbb\xbf"
+                 "a\r\n");
+
+  Pipeline remove;
+  remove.set_cwd(tmp.wpath());
+  remove.add(L"unix2dos.exe", {L"-r", L"-O", L"bom"});
+  auto rr = remove.run();
+  EXPECT_EQ(rr.exit_code, 0);
+  EXPECT_EQ_TEXT(rr.stdout_text, "a\r\n");
+
+  tmp.write("mac", "a\nb\n");
+  Pipeline mac;
+  mac.set_cwd(tmp.wpath());
+  mac.add(L"unix2dos.exe", {L"-c", L"mac", L"mac"});
+  auto mr = mac.run();
+  EXPECT_EQ(mr.exit_code, 0);
+  EXPECT_EQ_TEXT(unix2dos_issue1972::read_file(tmp.path / L"mac"), "a\rb\r");
+
+  tmp.write("info", "a\nb\r\nc\rd");
+  Pipeline info;
+  info.set_cwd(tmp.wpath());
+  info.add(L"unix2dos.exe", {L"-i", L"info"});
+  auto ir = info.run();
+  EXPECT_EQ(ir.exit_code, 0);
+  // The -i columns are the raw break counts in DOS/UNIX/MAC order (the
+  // oracle prints "1 1 1" for "a\nb\r\nc\rd").
+  EXPECT_EQ_TEXT(ir.stdout_text,
+                 "       1       1       1  no_bom    text    info\n");
+}
+
+// #1972: a missing operand exits with the errno (2) and the two upstream
+// diagnostics, while -q silences them and exits 0.
+TEST(unix2dos, unix2dos_missing_operand_issue1972) {
+  TempDir tmp;
+
+  Pipeline plain;
+  plain.set_cwd(tmp.wpath());
+  plain.add(L"unix2dos.exe", {L"nofile"});
+  auto pr = plain.run();
+  EXPECT_EQ(pr.exit_code, 2);
+  EXPECT_EQ_TEXT(pr.stderr_text,
+                 "unix2dos: nofile: No such file or directory\n"
+                 "unix2dos: Skipping nofile, not a regular file.\n");
+
+  Pipeline quiet;
+  quiet.set_cwd(tmp.wpath());
+  quiet.add(L"unix2dos.exe", {L"-q", L"nofile"});
+  auto qr = quiet.run();
+  EXPECT_EQ(qr.exit_code, 0);
+  EXPECT_TRUE(qr.stderr_text.empty());
 }
