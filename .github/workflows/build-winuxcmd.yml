@@ -592,7 +592,12 @@ jobs:
             commands: "xargs timeout nice nohup sleep tee"
           - runner: windows-2025
             shard: system-id
-            commands: "uname hostname whoami nproc arch hostid tty"
+            # uptime joined here with its procps-ng 4.0.4 oracle table
+            # (cases/uptime.tsv, #2026): it is the same "identify this
+            # machine" family as uname/hostname and its table was uncovered
+            # until then. preflight-gnu.sh resolves `uptime` through the
+            # distro's own PATH, so the oracle must be procps, not coreutils.
+            commands: "uname hostname whoami nproc arch hostid tty uptime"
           - runner: windows-2025
             shard: system-accounts
             commands: "sync users groups id who pinky getconf date"

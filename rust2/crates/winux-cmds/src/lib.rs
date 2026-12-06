@@ -102,6 +102,7 @@ pub mod uname;
 pub mod unexpand;
 pub mod uniq;
 pub mod unlink;
+pub mod uptime;
 pub mod users;
 pub mod who;
 pub mod whoami;
@@ -181,6 +182,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("join", join::join_cmd),
         ("tsort", tsort::tsort_cmd),
         ("hostid", hostid::hostid_cmd),
+        ("uptime", uptime::uptime_cmd),
         ("users", users::users_cmd),
         ("timeout", timeout::timeout_cmd),
         ("expand", expand::expand_cmd),
