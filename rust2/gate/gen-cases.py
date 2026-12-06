@@ -9825,7 +9825,7 @@ def collect():
         ("sort", sort_rows),
         # wave4b (#1488)
         ("factor", factor_rows), ("pathchk", pathchk_rows), ("ptx", ptx_rows),
-        ("shuf", shuf_rows), ("csplit", csplit_rows), ("nohup", nohup_rows),
+        ("shuf", shuf_rows), ("csplit", csplit_rows),
         ("groups", groups_rows), ("who", who_rows),
         # wave6 (#1488) — factor/groups rows ride the wave4b entries above
         # (one table definition per name; duplicate emit entries would

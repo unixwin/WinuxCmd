@@ -60,6 +60,7 @@ pub mod grep;
 pub mod groups;
 pub mod head;
 
+pub mod hmac256;
 pub mod hostid;
 pub mod hostname;
 pub mod id;
@@ -273,6 +274,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("ldd", ldd::ldd_cmd),
         ("infocmp", infocmp::infocmp_cmd),
         ("tput", infocmp::tput_cmd),
+        ("hmac256", hmac256::hmac256_cmd),
         ("timeout", timeout::timeout_cmd),
         ("expand", expand::expand_cmd),
         ("expr", expr::expr_cmd),
