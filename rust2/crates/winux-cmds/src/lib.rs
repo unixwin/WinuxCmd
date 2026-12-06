@@ -52,6 +52,7 @@ pub mod fs_win;
 pub mod fsutil;
 pub mod getconf;
 pub mod getopt;
+pub mod getfacl;
 pub mod glob;
 pub mod gnuhelp;
 pub mod grep;
@@ -263,6 +264,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("which", which::which_cmd),
         ("whereis", whereis::whereis_cmd),
         ("namei", namei::namei_cmd),
+        ("getfacl", getfacl::getfacl_cmd),
         ("timeout", timeout::timeout_cmd),
         ("expand", expand::expand_cmd),
         ("expr", expr::expr_cmd),
