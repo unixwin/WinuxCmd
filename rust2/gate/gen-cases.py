@@ -7276,6 +7276,28 @@ xxd_rows = [
 #   xp73-xp79  the invalid-expression surface, all rc 2
 #   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
 
+pldd_rows = [
+    ("pd01-missing-pid", "exit", "", "", "", []),
+    ("pd02-invalid-pid", "exit", "", "", "", ["not-a-pid"]),
+    ("pd03-zero-pid", "exit", "", "", "", ["0"]),
+    ("pd04-help", "win", "", "", "", ["--help"]),
+    ("pd05-version", "win", "", "", "", ["-V"]),
+    # R2 round-2: the -n positive case. @SELF_PID@ parks a `sleep` in each
+    # side's own process table, so the operand names a live process on the
+    # oracle AND on the Windows sides (one side's pid number would be a
+    # fabricated target in the other's table). win: the module list is
+    # platform-inherent (glibc prints DSOs, Windows prints DLLs).
+    ("pd06-name-live-pid", "win", "", "", "", ["-n", "@SELF_PID@"]),
+    # R2 round-2: a nonexistent PID is the module-walk failure path (an
+    # unreaped/unopenable target): rc 1, no stdout. exit mode — the
+    # diagnostic text is the platform's strerror, the status is the contract.
+    ("pd07-nonexistent-pid", "exit", "", "", "", ["2147483647"]),
+    # R2 round-2: pldd takes exactly one PID; a second operand is the usage
+    # error (glibc argp: rc 1 here, not 64 — that is the option-error status).
+    ("pd08-multi-pid", "exit", "", "", "", ["1", "2"]),
+]
+
+
 if __name__ == "__main__":
 
     if "--coverage" in sys.argv:
