@@ -596,7 +596,11 @@ jobs:
             commands: "mknod mkfifo chmod chgrp chown chcon runcon"
           - runner: windows-2025
             shard: text-lines
-            commands: "cat head tail cut tr od paste uniq xxd"
+            # wc rides here: it is the counting member of the same
+            # line-oriented text family and it shares the text-lines
+            # fixtures' shape (stdin, `-`, multiple operands). Appended to
+            # keep the token order stable; no existing token moved.
+            commands: "cat head tail cut tr od paste uniq xxd wc"
           - runner: windows-2025
             shard: text-fields
             # nl joins this shard because it is a line-oriented text filter
@@ -672,7 +676,7 @@ jobs:
           # less is standalone upstream (Mark Nudelman), not coreutils/
           # util-linux/procps, so no existing family shard owns it. The pager
           # shard is the pager family (less today; more joins it when
-          # rust2/port-more lands) 闁?a one-row list is honest, not a stub.
+          # rust2/port-more lands) 闂?a one-row list is honest, not a stub.
           # The shard's strict rows run non-tty (GNU less == cat), so they are
           # a real oracle comparison; ~2 s of gate work.
           - runner: windows-2025
