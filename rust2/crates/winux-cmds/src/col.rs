@@ -828,6 +828,63 @@ mod tests {
         assert_eq!(out, "abd\n");
     }
 
+    // The DECLARED shape: col's own table registers help/version, so the empty
+    // long name (`--=`) must be judged against twelve candidates with each
+    // long listed exactly once. Before the shared-candidate dedup this shape
+    // was the one that worked and the undeclared one that did not; the two are
+    // now the same judgement, and this pins the declared half so a future
+    // change cannot fix users by breaking col.
+    //
+    // The possibility order is the table's declaration order (util-linux
+    // declares help before version, WinuxCmd the reverse); ordering is not
+    // gated, the membership and the no-duplicate property are.
+    #[test]
+    fn empty_long_name_lists_each_long_once_r9c() {
+        let (rc, _, err) = run_mem(&["--=v"], "");
+        assert_eq!(rc, 1);
+        assert!(
+            err.starts_with("col: option '--=v' is ambiguous; possibilities: "),
+            "{err:?}"
+        );
+        for long in [
+            "--no-backspaces",
+            "--fine",
+            "--pass",
+            "--tabs",
+            "--spaces",
+            "--lines",
+            "--help",
+            "--version",
+        ] {
+            assert!(
+                err.contains(&format!("'{long}'")),
+                "{long} missing from {err:?}"
+            );
+            assert_eq!(
+                err.matches(&format!("'{long}'")).count(),
+                1,
+                "{long} listed more than once: {err:?}"
+            );
+        }
+        assert!(err.ends_with("Try 'col --help' for more information.\n"), "{err:?}");
+
+        // A non-empty value suffix changes nothing: the empty long name is
+        // ambiguous whatever follows the '='.
+        let (rc, _, err_eq) = run_mem(&["--="], "");
+        assert_eq!(rc, 1);
+        assert!(err_eq.contains("option '--=' is ambiguous"), "{err_eq:?}");
+        assert_eq!(
+            err_eq.matches("'--version'").count(),
+            1,
+            "{err_eq:?}"
+        );
+
+        // Control: a prefix that does identify one long still resolves, so the
+        // empty-name path did not swallow ordinary abbreviation handling.
+        let (rc, _, err) = run_mem(&["--ta"], "");
+        assert_eq!(rc, 0, "{err:?}");
+    }
+
     #[test]
     fn validation_and_conflicts() {
         let (rc, _, err) = run_mem(&["--lines", "bogus"], "hello\n");
