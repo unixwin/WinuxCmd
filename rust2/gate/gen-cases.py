@@ -9169,6 +9169,103 @@ wc_notes = [
 #   xp73-xp79  the invalid-expression surface, all rc 2
 #   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
 
+env_rows = [
+    # ---- -i / assignment listing (order is the contract) ----
+    ("ev01-i-empty", "strict", "", "", "", ["-i"]),
+    ("ev02-i-one", "strict", "", "", "", ["-i", "A=1"]),
+    ("ev03-i-order", "strict", "", "", "", ["-i", "B=2", "A=1"]),
+    ("ev04-i-replace-in-place", "strict", "", "", "", ["-i", "X=1", "Y=2", "X=3"]),
+    ("ev05-long-ignore-environment", "strict", "", "", "", ["--ignore-environment", "K=v"]),
+    ("ev06-i-value-with-eq", "strict", "", "", "", ["-i", "A=a=b"]),
+    ("ev07-i-value-with-spaces", "strict", "", "", "", ["-i", "A=x y z"]),
+    ("ev08-i-empty-value", "strict", "", "", "", ["-i", "A="]),
+    ("ev09-i-empty-name-assignment", "strict", "", "", "", ["-i", "=x"]),
+    ("ev10-i-empty-name-then-var", "strict", "", "", "", ["-i", "=x", "A=1"]),
+    # ---- a lone dash implies -i ----
+    ("ev11-dash-implies-i", "strict", "", "", "", ["-", "A=1"]),
+    ("ev12-dash-only", "strict", "", "", "", ["-"]),
+    # ---- -- terminator ----
+    ("ev13-dashdash-consumed", "strict", "", "", "", ["-i", "--", "A=1"]),
+    ("ev14-dashdash-only", "strict", "", "", "", ["-i", "--"]),
+    # ---- -u / --unset ----
+    ("ev15-u-inherited-unset", "strict", "", "GDROP=1", "",
+     ["-u", "GDROP", "sh", "-c", 'printf %s "${GDROP-unset}"']),
+    ("ev16-u-missing-keeps", "strict", "", "GKEEP=1", "",
+     ["-u", "NOPE", "sh", "-c", 'printf %s "$GKEEP"']),
+    ("ev17-u-empty-inert-under-i", "strict", "", "GDROP=1", "", ["-i", "-u", "A=B"]),
+    ("ev18-u-eq-name-125", "strict", "", "GKEEP=1", "", ["-u", "A=B"]),
+    ("ev19-u-empty-name-125", "strict", "", "", "", ["-u", ""]),
+    ("ev20-unset-long", "strict", "", "GDROP=1", "",
+     ["--unset=GDROP", "sh", "-c", 'printf %s "${GDROP-unset}"']),
+    ("ev21-unset-attached", "strict", "", "GDROP=1", "",
+     ["-uGDROP", "sh", "-c", 'printf %s "${GDROP-unset}"']),
+    # ---- -0 / --null ----
+    ("ev22-null-separated", "strict", "", "", "", ["-i", "-0", "A=1", "B=2"]),
+    ("ev23-null-empty", "strict", "", "", "", ["-i", "-0"]),
+    ("ev24-null-with-command-125", "strict", "", "", "", ["-i", "-0", "A=1", "printenv"]),
+    # ---- usage / getopt diagnostics (all 125 + try-help) ----
+    ("ev25-unknown-long", "strict", "", "", "", ["--bogus"]),
+    ("ev26-ambiguous-long", "strict", "", "", "", ["--ignore"]),
+    ("ev27-missing-short-value", "strict", "", "", "", ["-u"]),
+    ("ev28-null-rejects-value", "strict", "", "", "", ["--null=x"]),
+    # `#!/usr/bin/env -i x` arrives as ONE token "-i x": env's whitespace
+    # optstring catches it with "invalid option -- ' '" + the shebang hint.
+    ("ev29-shebang-misuse", "strict", "", "", "", ["-i x"]),
+    # ... while the same words as two tokens are an assignment list plus the
+    # command `x`, so the ordinary 127 path applies.
+    ("ev29b-two-tokens", "strict", "", "", "", ["-i", "x"]),
+    ("ev30-chdir-without-command-125", "strict", "", "", "", ["-i", "-C", "."]),
+    # ---- -C / --chdir ----
+    ("ev31-chdir-missing-125", "strict", "", "", "", ["-i", "-C", "no-such-dir-xyz", "printenv"]),
+    ("ev32-chdir-relative-file-125", "strict", "mkdir d", "", "", ["-i", "-C", "d/f"]),
+    # The cwd VALUE is not byte-comparable across platforms (GNU prints the
+    # spelling as given, the Windows child prints a native absolute path), so
+    # this row proves the launch path instead: the child runs after a
+    # successful chdir and sees the constructed environment.
+    ("ev33-chdir-runs-child", "strict", "mkdir d", "", "",
+     ["-C", "d", "AX=9", "sh", "-c", "printf %s \"$AX\""]),
+    # ---- -S / --split-string ----
+    ("ev34-s-basic", "strict", "", "", "", ["-i", "-S", "A=1 B=2"]),
+    ("ev35-s-single-quotes", "strict", "", "", "", ["-i", "-S", "A='x y'"]),
+    ("ev36-s-double-quotes", "strict", "", "", "", ["-i", "-S", "A=\"x y\""]),
+    ("ev37-s-escapes", "strict", "", "", "", ["-i", "-S", "A=1\\_B=2"]),
+    ("ev38-s-underscore-in-dq", "strict", "", "", "", ["-i", "-S", "A=\"x\\_y\""]),
+    ("ev39-s-backslash-c", "strict", "", "", "", ["-i", "-S", "A=1\\c B=2"]),
+    ("ev40-s-comment", "strict", "", "", "", ["-i", "-S", "A=1 # B=2"]),
+    ("ev41-s-hash-mid-token", "strict", "", "", "", ["-i", "-S", "A=x#y"]),
+    ("ev42-s-unterminated-125", "strict", "", "", "", ["-i", "-S", "A='x"]),
+    ("ev43-s-bad-escape-125", "strict", "", "", "", ["-i", "-S", "A=\\q"]),
+    ("ev44-s-trailing-backslash-125", "strict", "", "", "", ["-i", "-S", "A=x\\"]),
+    ("ev45-s-backslash-c-in-dq-125", "strict", "", "", "", ["-i", "-S", "A=\"x\\cy\""]),
+    ("ev46-s-bad-var-125", "strict", "", "", "", ["-i", "-S", "A=$G"]),
+    ("ev47-s-var-expansion", "strict", "", "GVAR=v1", "", ["-i", "-S", "A=${GVAR}"]),
+    ("ev48-s-quoted-var-literal", "strict", "", "GVAR=v1", "", ["-i", "-S", "A='${GVAR}'"]),
+    ("ev49-s-undefined-var-empty", "strict", "", "", "", ["-i", "-S", "A=${NOPEXYZ}"]),
+    ("ev50-s-restarts-option-scan", "strict", "", "", "", ["-S", "-i A=1"]),
+    # ---- option scan stops at the first operand ----
+    ("ev51-option-after-assignment", "strict", "", "", "", ["-i", "A=1", "-u", "A"]),
+    ("ev52-help-after-assignment", "strict", "", "", "", ["-i", "A=1", "--help"]),
+    # ---- child status: 126 / 127 and the exec diagnostics ----
+    ("ev53-not-found-127", "strict", "", "", "", ["-i", "nosuchcmd-env-xyz"]),
+    ("ev54-dir-operand-126", "strict", "", "", "", ["-i", "./"]),
+    ("ev55-whitespace-name-hint", "strict", "", "", "", ["-i", "no such cmd"]),
+    # ---- the child sees exactly the constructed environment ----
+    ("ev56-child-sees-assignment", "strict", "", "", "",
+     ["WXA=1", "sh", "-c", "printf %s \"$WXA\""]),
+    ("ev57-child-sees-inherited", "strict", "", "WXKEEP=7", "",
+     ["WXKEEP=7", "sh", "-c", 'printf %s "$WXKEEP"']),
+    ("ev58-child-inherited-then-unset", "strict", "", "WXDROP=1", "",
+     ["-u", "WXDROP", "sh", "-c", 'printf %s "${WXDROP-unset}"']),
+    ("ev59-child-exit-status", "exit", "", "", "",
+     ["sh", "-c", "exit 3"]),
+    # ---- help / version (branded dispatcher interception) ----
+    ("ev60-help", "win", "", "", "", ["--help"]),
+    ("ev61-version", "win", "", "", "", ["--version"]),
+    # ---- debug traces (stderr is recorded, not gated: strict compares stdout) ----
+    ("ev62-debug-cleaning", "strict", "", "", "", ["-i", "-v", "A=1"]),
+    ("ev63-debug-setenv-order", "strict", "", "", "", ["-i", "-v", "B=2", "A=1"]),
+]
+
 if __name__ == "__main__":
 
     if "--coverage" in sys.argv:
