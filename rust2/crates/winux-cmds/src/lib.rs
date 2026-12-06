@@ -50,7 +50,6 @@ pub mod hostid;
 pub mod hostname;
 pub mod id;
 pub mod join;
-pub mod line_endings;
 pub mod ln;
 pub mod ls;
 pub mod messages;
@@ -108,6 +107,77 @@ pub mod who;
 pub mod whoami;
 pub mod winsys;
 pub mod xargs;
+pub mod cal;
+pub mod chattr;
+pub mod col;
+pub mod col_unicode;
+pub mod comm;
+pub mod cpio;
+pub mod cygpath;
+pub mod dd;
+pub mod diff;
+pub mod diff3;
+pub mod diff_engine;
+pub mod dir;
+pub mod dircolors;
+pub mod env;
+pub mod free;
+pub mod getopt;
+pub mod getfacl;
+pub mod hexdump;
+pub mod hmac256;
+pub mod infocmp;
+pub mod ldd;
+pub mod line_endings;
+pub mod less;
+pub mod killall;
+pub mod locate;
+pub mod locale;
+pub mod look;
+pub mod logname;
+pub mod logger;
+pub mod man;
+pub mod mkpasswd;
+pub mod mpicalc;
+pub mod more;
+pub mod namei;
+pub mod nl;
+pub mod patch;
+pub mod pgrep;
+pub mod pr;
+pub mod pldd;
+pub mod pkill;
+pub mod procps_select;
+pub mod printf;
+pub mod regtool;
+pub mod sdiff;
+pub mod shred;
+pub mod stdbuf;
+pub mod strings;
+pub mod stty;
+pub mod time;
+pub mod top;
+pub mod tree;
+pub mod tzset;
+pub mod updatedb;
+pub mod wc;
+pub mod w;
+pub mod watch;
+pub mod which;
+pub mod whereis;
+pub mod wincon;
+pub mod xxd;
+pub mod yes;
+pub mod renice;
+pub mod pidof;
+pub mod clear;
+pub mod reset;
+pub mod uptime;
+pub mod toe;
+pub mod envsubst;
+pub mod install;
+pub mod chroot;
+pub mod split;
 
 use std::ffi::OsString;
 
@@ -180,10 +250,6 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("touch", touch::touch_cmd),
         ("ln", ln::ln_cmd),
         ("join", join::join_cmd),
-        ("dos2unix", line_endings::dos2unix_cmd),
-        ("d2u", line_endings::d2u_cmd),
-        ("unix2dos", line_endings::unix2dos_cmd),
-        ("u2d", line_endings::u2d_cmd),
         ("tsort", tsort::tsort_cmd),
         ("hostid", hostid::hostid_cmd),
         ("users", users::users_cmd),
@@ -231,8 +297,6 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         // FSCTL_GET_REPARSE_POINT targets, synthesized permission strings,
         // no exec bit).
         ("ls", ls::ls_cmd),
-        // #1488: GNU findutils 4.9 xargs (shared childproc spawner family)
-        ("xargs", xargs::xargs_cmd),
         // sed lane (#1488): GNU sed 4.9 on winux-regex
         ("sed", sed::sed_cmd),
         // #1488: GNU findutils 4.9 xargs (shared childproc spawner family)
@@ -242,6 +306,82 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("grep", grep::grep_cmd),
         ("egrep", grep::egrep_cmd),
         ("fgrep", grep::fgrep_cmd),
+        ("time", time::time_cmd),
+        ("cal", cal::cal_cmd),
+        ("dir", dir::dir_cmd),
+        ("dircolors", dircolors::dircolors_cmd),
+        ("vdir", dir::vdir_cmd),
+        ("regtool", regtool::regtool_cmd),
+        ("cpio", cpio::cpio_cmd),
+        ("basenc", basenc::basenc_cmd),
+        ("getopt", getopt::getopt_cmd),
+        ("updatedb", updatedb::updatedb_cmd),
+        ("env", env::env_cmd),
+        ("free", free::free_cmd),
+        ("patch", patch::patch_cmd),
+        ("stdbuf", stdbuf::stdbuf_cmd),
+        ("man", man::man_cmd),
+        ("stty", stty::stty_cmd),
+        ("top", top::top_cmd),
+        ("locate", locate::locate_cmd),
+        ("look", look::look_cmd),
+        ("logname", logname::logname_cmd),
+        ("logger", logger::logger_cmd),
+        ("dos2unix", line_endings::dos2unix_cmd),
+        ("d2u", line_endings::d2u_cmd),
+        ("unix2dos", line_endings::unix2dos_cmd),
+        ("u2d", line_endings::u2d_cmd),
+        ("killall", killall::killall_cmd),
+        ("wc", wc::wc_cmd),
+        ("w", w::w_cmd),
+        ("watch", watch::watch_cmd),
+        ("which", which::which_cmd),
+        ("whereis", whereis::whereis_cmd),
+        ("namei", namei::namei_cmd),
+        ("getfacl", getfacl::getfacl_cmd),
+        ("chattr", chattr::chattr_cmd),
+        ("lsattr", chattr::lsattr_cmd),
+        ("ldd", ldd::ldd_cmd),
+        ("infocmp", infocmp::infocmp_cmd),
+        ("tput", infocmp::tput_cmd),
+        ("hmac256", hmac256::hmac256_cmd),
+        ("hexdump", hexdump::hexdump_cmd),
+        ("cygpath", cygpath::cygpath_cmd),
+        ("tree", tree::tree_cmd),
+        ("mpicalc", mpicalc::mpicalc_cmd),
+        ("nl", nl::nl_cmd),
+        ("shred", shred::shred_cmd),
+        ("pr", pr::pr_cmd),
+        ("tzset", tzset::tzset_cmd),
+        ("mkgroup", mkpasswd::mkgroup_cmd),
+        ("mkpasswd", mkpasswd::mkpasswd_cmd),
+        ("col", col::col_cmd),
+        ("comm", comm::comm_cmd),
+        ("dd", dd::dd_cmd),
+        ("pgrep", pgrep::pgrep_cmd),
+        ("pldd", pldd::pldd_cmd),
+        ("pkill", pkill::pkill_cmd),
+        ("xxd", xxd::xxd_cmd),
+        ("strings", strings::strings_cmd),
+        ("printf", printf::printf_cmd),
+        ("more", more::more_cmd),
+        ("less", less::less_cmd),
+        ("locale", locale::locale_cmd),
+        ("sdiff", sdiff::sdiff_cmd),
+        ("diff", diff::diff_cmd),
+        ("diff3", diff3::diff3_cmd),
+        ("yes", yes::yes_cmd),
+        ("renice", renice::renice_cmd),
+        ("pidof", pidof::pidof_cmd),
+        ("clear", clear::clear_cmd),
+        ("reset", reset::reset_cmd),
+        ("uptime", uptime::uptime_cmd),
+        ("toe", toe::toe_cmd),
+        ("tic", toe::tic_cmd),
+        ("envsubst", envsubst::envsubst_cmd),
+        ("install", install::install_cmd),
+        ("chroot", chroot::chroot_cmd),
+        ("split", split::split_cmd),
     ]
 }
 

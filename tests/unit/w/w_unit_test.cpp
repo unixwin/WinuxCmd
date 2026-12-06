@@ -172,7 +172,11 @@ TEST(w, w_help) {
 
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_TRUE(r.stderr_text.empty());
-  EXPECT_CONTAINS(r.stdout_text, "Usage: w [options] [user]");
+  // procps prints the usage header on its own line: `Usage:` then
+  // ` w [options] [user]` (measured: `w --help` from procps-ng 4.0.4), so the
+  // single-line spelling this used to assert can never appear.
+  EXPECT_CONTAINS(r.stdout_text, "Usage:");
+  EXPECT_CONTAINS(r.stdout_text, "w [options] [user]");
   EXPECT_CONTAINS(r.stdout_text, "--no-header");
 }
 
