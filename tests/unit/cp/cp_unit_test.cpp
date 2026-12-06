@@ -402,6 +402,13 @@ TEST(cp, cp_parents_backslash_drive_dest_leaves_no_drive_dir) {
   std::filesystem::remove_all(tempDest, ec);
 }
 
+// [GNU] -n is I_ALWAYS_NO in pristine 9.4 (cp.c:1070): an existing
+// destination is reported "not replacing '<dst>'" and the file fails
+// (copy.c:2437-2442). The Ubuntu 9.4-3ubuntu6.2 .deb patches -n into a
+// silent skip with a deprecation warning; WinuxCmd follows the pristine
+// tarball, the contract #1879 established and the gate pins
+// (cp32/cp34 note rows, cp35 strict). Probed: pristine 9.4 `cp -n s t`
+// prints `cp: not replacing 't'`, rc 1, the target keeps its bytes.
 TEST(cp, cp_no_clobber) {
   TempDir tmp;
   tmp.write("source.txt", "new content");
@@ -413,7 +420,8 @@ TEST(cp, cp_no_clobber) {
 
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_EQ_TEXT(r.stderr_text, "cp: not replacing 'dest.txt'\n");
   EXPECT_EQ(tmp.read("dest.txt"), "old content");
 }
 
@@ -688,8 +696,11 @@ TEST(cp, cp_directory_without_recursive_uses_gnu_wording) {
                  "cp: -r not specified; omitting directory 'srcdir'\n");
 }
 
-// [GNU 9.4] -n prints the deprecation warning and still copies.
-TEST(cp, cp_no_clobber_emits_deprecation_warning) {
+// [GNU] pristine 9.4 -n prints nothing on a fresh destination: the
+// "non-portable" deprecation warning is the Ubuntu .deb's patch and does
+// not occur in the pristine tree (#1879). -n is I_ALWAYS_NO, but a
+// dest that does not exist is copied silently with rc 0.
+TEST(cp, cp_no_clobber_fresh_destination_is_silent) {
   TempDir tmp;
   tmp.write("src.txt", "data");
 
@@ -700,10 +711,7 @@ TEST(cp, cp_no_clobber_emits_deprecation_warning) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_EQ_TEXT(
-      r.stderr_text,
-      "cp: warning: behavior of -n is non-portable and may change in "
-      "future; use --update=none instead\n");
+  EXPECT_EQ_TEXT(r.stderr_text, "");
   EXPECT_EQ(tmp.read("out.txt"), "data");
 }
 
