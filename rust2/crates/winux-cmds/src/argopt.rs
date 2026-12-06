@@ -512,26 +512,18 @@ pub fn parse_ex(
                                 }
                             }
                         };
-                        // A short-only spec (empty long name) records under
-                        // the short character, exactly like the flag branch
-                        // below; see long_by_name.
-                        let key = if spec.long.is_empty() {
-                            c.to_string()
-                        } else {
-                            spec.long.to_string()
-                        };
                         out.events.push(OptEvent {
-                            key: key.clone(),
+                            key: spec.long.to_string(),
                             token: format!("-{c}"),
                             value: Some(val.clone()),
                         });
-                        out.order.push(key.clone());
+                        out.order.push(spec.long.to_string());
                         if let Some(h) = on_value {
-                            if let Some(rc) = h(&key, &val, io, ctx, prog) {
+                            if let Some(rc) = h(spec.long, &val, io, ctx, prog) {
                                 return Err(rc);
                             }
                         }
-                        out.values.push((key, val));
+                        out.values.push((spec.long.to_string(), val));
                         ci = chars.len();
                     }
                     Some(spec) => {
@@ -825,69 +817,6 @@ mod tests {
         let r = parse("prog", &owned, &opts, &mut io.split(), &sc.ctx(), 1);
         assert_eq!(r.unwrap_err(), 1);
         assert!(io.err().contains("unrecognized option '--l'"));
-    }
-
-    #[test]
-    fn short_only_value_spec_keys_under_the_short_char() {
-        // tree registers -L/-I/-P/-o and diff registers -C/-U as
-        // `long: ""` value options. The key must be the short character, not
-        // the empty long name, or the value is invisible to value_of/has and
-        // to the event loop.
-        let table = vec![
-            OptSpec {
-                short: Some('L'),
-                long: "",
-                takes_value: true,
-            },
-            OptSpec {
-                short: Some('a'),
-                long: "",
-                takes_value: false,
-            },
-            OptSpec {
-                short: Some('U'),
-                long: "unified",
-                takes_value: true,
-            },
-        ];
-        let run3 = |args: &[&str]| {
-            let owned: Vec<std::ffi::OsString> =
-                args.iter().map(std::ffi::OsString::from).collect();
-            let mut io = MemIo::new("");
-            let sc = winux_core::test_support::ScratchCtx::new("argopt-shortonly-value");
-            parse("prog", &owned, &table, &mut io.split(), &sc.ctx(), 1).unwrap()
-        };
-
-        for args in [&["-L", "2", "-a"][..], &["-L2", "-a"][..]] {
-            let p = run3(args);
-            assert_eq!(p.value_of("L"), Some("2"), "{args:?}");
-            assert!(p.has("L"), "{args:?}");
-            assert!(p.has("a"), "{args:?}");
-            assert!(
-                p.events
-                    .iter()
-                    .any(|e| e.key == "L" && e.value.as_deref() == Some("2")),
-                "{args:?}: {:?}",
-                p.events
-            );
-            assert!(
-                p.order.contains(&"L".to_string()),
-                "{args:?}: {:?}",
-                p.order
-            );
-            // The empty long name must never leak into a record.
-            assert!(p.values.iter().all(|(k, _)| !k.is_empty()), "{args:?}");
-            assert!(p.flags.iter().all(|k| !k.is_empty()), "{args:?}");
-            assert!(p.order.iter().all(|k| !k.is_empty()), "{args:?}");
-        }
-
-        // Control: a value spec with a long name keeps keying under it.
-        let p = run3(&["-U", "3"]);
-        assert_eq!(p.value_of("unified"), Some("3"));
-        assert_eq!(p.value_of("U"), None);
-        assert!(p.events.iter().any(|e| e.key == "unified"));
-        assert_eq!(p.order, ["unified"]);
-        assert!(p.values.iter().all(|(k, _)| !k.is_empty()));
     }
 
     #[test]

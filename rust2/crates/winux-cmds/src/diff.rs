@@ -1583,6 +1583,34 @@ fn normalize_diff_args(args: &[OsString]) -> Vec<OsString> {
                 ci += 1;
                 continue;
             }
+            // -C/-U are the value-taking short-only forms of --context and
+            // --unified (no long spelling of their own). Rewrite them to the
+            // long form so the shared parser records one canonical key: a
+            // short-only value spec is registered under an empty long name,
+            // and this command must not depend on that lookup shape.
+            if c == 'C' || c == 'U' {
+                let long = if c == 'C' { "--context" } else { "--unified" };
+                let rest: String = chars[ci + 1..].iter().collect();
+                let value = if rest.is_empty() {
+                    match args.get(i) {
+                        Some(v) => {
+                            i += 1;
+                            v.to_string_lossy().into_owned()
+                        }
+                        // GNU: the option requires an argument. Hand the bare
+                        // short spelling to the shared parser so it diagnoses
+                        // it exactly like getopt does.
+                        None => {
+                            out.push(OsString::from(format!("-{c}")));
+                            break;
+                        }
+                    }
+                } else {
+                    rest
+                };
+                out.push(OsString::from(format!("{long}={value}")));
+                break;
+            }
             if diff_short_takes_value(c) {
                 let rest: String = chars[ci + 1..].iter().collect();
                 if rest.is_empty() {
@@ -2018,6 +2046,52 @@ mod tests {
         let (rc, _, err) = run(&sc, &["-u", "-c", "a.txt", "b.txt"]);
         assert_eq!(rc, 2);
         assert!(err.contains("conflicting output style options"));
+    }
+
+    // -C/-U are VALUE-taking options whose only spelling is the short letter
+    // (GNU getopt: `-C NUM`/`-U NUM`, `-C5`/`-U5`; the long forms are
+    // --context[=NUM] / --unified[=NUM]). The shared parser records a
+    // short-only value spec under an empty long key, so normalize_diff_args
+    // rewrites them to the long spelling rather than relying on that key.
+    // Probed against diffutils 3.10 (WSL): -U 1 and -U1 both print a
+    // one-context unified diff, -U with no argument is a getopt usage error.
+    #[test]
+    fn short_only_unified_and_context_take_their_value() {
+        let sc = ScratchCtx::new("diff_short_only_context");
+        // 9 lines, one change at 5: -U1/--unified=1 give the 4,6 window,
+        // -C1 gives the 1-line copied context, and plain -U would fall back
+        // to normal diff output if the value were dropped.
+        let mut a = String::new();
+        let mut b = String::new();
+        for i in 1..=9 {
+            a.push_str(&format!("{i}\n"));
+            b.push_str(&format!("{}\n", if i == 5 { "X".to_string() } else { i.to_string() }));
+        }
+        fs::write(sc.path("a.txt"), a.as_bytes()).unwrap();
+        fs::write(sc.path("b.txt"), b.as_bytes()).unwrap();
+
+        for args in [
+            &["-U", "1", "a.txt", "b.txt"][..],
+            &["-U1", "a.txt", "b.txt"][..],
+            &["-iU1", "a.txt", "b.txt"][..],
+        ] {
+            let (rc, out, err) = run(&sc, args);
+            assert_eq!(rc, 1, "{args:?} err={err}");
+            assert!(out.starts_with("--- "), "{args:?} out={out:?}");
+            assert!(out.contains("@@ -4,3 +4,3 @@"), "{args:?} out={out:?}");
+        }
+
+        for args in [&["-C", "1", "a.txt", "b.txt"][..], &["-C1", "a.txt", "b.txt"][..]] {
+            let (rc, out, err) = run(&sc, args);
+            assert_eq!(rc, 1, "{args:?} err={err}");
+            assert!(out.starts_with("*** "), "{args:?} out={out:?}");
+            assert!(out.contains("*** 4,6 ****"), "{args:?} out={out:?}");
+        }
+
+        // A bare -U keeps GNU's getopt diagnostic, not a silent normal diff.
+        let (rc, _, err) = run(&sc, &["-U"]);
+        assert_eq!(rc, 2, "err={err}");
+        assert!(err.contains("option requires an argument -- 'U'"), "{err}");
     }
 
     // #1449 dialect pin. GNU diffutils compiles every `-I` argument with
