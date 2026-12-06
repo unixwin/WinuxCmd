@@ -248,7 +248,9 @@ fn walk_dir(
         // carries DIRECTORY), while the don't-descend rule below is the
         // reparse-point test. Keep the two probes separate: `-x NAME` must
         // exclude a junction named NAME exactly like the C++ body did.
-        let is_dir = std::fs::metadata(&child).map(|m| m.is_dir()).unwrap_or(false);
+        let is_dir = std::fs::metadata(&child)
+            .map(|m| m.is_dir())
+            .unwrap_or(false);
         let is_symlink = meta.file_type().is_symlink();
 
         if !exclude_dir.is_empty()
@@ -395,7 +397,13 @@ pub fn updatedb_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         };
         paths.push(norm_root);
         if root_is_dir {
-            walk_dir(root_path, exclude, exclude_dir, &pruned_prefixes, &mut paths);
+            walk_dir(
+                root_path,
+                exclude,
+                exclude_dir,
+                &pruned_prefixes,
+                &mut paths,
+            );
         }
     }
 
@@ -484,10 +492,7 @@ mod tests {
         std::fs::write(sc.path("node_modules/pkg/index.js"), b"x").unwrap();
         std::fs::write(sc.path("top.txt"), b"x").unwrap();
 
-        let (rc, out, err) = run(
-            &sc,
-            &["-x", "node_modules", "-d", ".", "-o", "out.db"],
-        );
+        let (rc, out, err) = run(&sc, &["-x", "node_modules", "-d", ".", "-o", "out.db"]);
         assert_eq!(rc, 0);
         assert!(out.is_empty(), "{out}");
         assert!(err.is_empty(), "{err}");
@@ -592,10 +597,7 @@ mod tests {
         std::fs::write(sc.path("keep/skip/f.txt"), b"x").unwrap();
         std::fs::write(sc.path("keep/g.txt"), b"x").unwrap();
 
-        let (rc, _, err) = run(
-            &sc,
-            &["-d", ".", "--prunepaths=keep", "-o", "rel.db"],
-        );
+        let (rc, _, err) = run(&sc, &["-d", ".", "--prunepaths=keep", "-o", "rel.db"]);
         assert_eq!(rc, 0, "{err}");
         let body = std::fs::read_to_string(sc.path("rel.db")).unwrap();
         assert!(
@@ -624,10 +626,7 @@ mod tests {
         let (rc, out, err) = run(&sc, &["-d", "only", &spec, "-o", "out.db"]);
         assert_eq!(rc, 0);
         assert!(out.is_empty());
-        assert_eq!(
-            err,
-            "updatedb: new database would be empty\n"
-        );
+        assert_eq!(err, "updatedb: new database would be empty\n");
         assert!(!sc.path("out.db").exists());
     }
 
@@ -644,7 +643,10 @@ mod tests {
             err.starts_with(&format!("updatedb: {native}\\nosuch: ")),
             "{err}"
         );
-        assert!(err.trim_end().ends_with("No such file or directory"), "{err}");
+        assert!(
+            err.trim_end().ends_with("No such file or directory"),
+            "{err}"
+        );
         assert!(!sc.path("out.db").exists());
     }
 
@@ -701,16 +703,7 @@ mod tests {
         std::fs::write(sc.path("one/sub/drop.txt"), b"x").unwrap();
         std::fs::write(sc.path("one/keep.txt"), b"x").unwrap();
         std::fs::write(sc.path("two/other.log"), b"x").unwrap();
-        let (rc, _, err) = run(
-            &sc,
-            &[
-                "--localpaths=one;two",
-                "-e",
-                "drop",
-                "-o",
-                "out.db",
-            ],
-        );
+        let (rc, _, err) = run(&sc, &["--localpaths=one;two", "-e", "drop", "-o", "out.db"]);
         assert_eq!(rc, 0, "{err}");
         let body = std::fs::read_to_string(sc.path("out.db")).unwrap();
         assert!(body.contains("one/keep.txt"));
