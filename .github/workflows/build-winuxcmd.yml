@@ -632,9 +632,8 @@ jobs:
             # hostid, tty), and its 28 rows are milliseconds each. Appended
             # after tty; no existing token moved. (The review's R2 named this
             # shard for the util-linux family convention.)
-            commands: "uname hostname whoami nproc arch hostid tty tzset more infocmp tput free"
-          - runner: windows-2025
-            commands: "uname hostname whoami nproc arch hostid tty tzset more logger"
+          - runner: windows-latest
+            commands: "uname hostname whoami nproc arch hostid tty tzset more infocmp tput free" commands: "uname logger clear reset"
             shard: system-accounts
           # `locale` is a glibc program, not coreutils, and none of the family
           # shards above describe it (system-accounts carries getconf, another
