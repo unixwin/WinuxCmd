@@ -23,18 +23,16 @@ use winux_core::{usage_error, CmdResult, Ctx, Io};
 
 pub fn users_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // getopt: unknown options are usage errors; --help/--version win.
-    let opts = [
-        argopt::OptSpec {
-            short: Some('v'),
-            long: "version",
-            takes_value: false,
-        },
-        argopt::OptSpec {
-            short: Some('V'),
-            long: "version",
-            takes_value: false,
-        },
-    ];
+    // Only -v/--version is a real entry (users has no -V and no help short);
+    // the virtual --help comes from the shared table. Spelling -V as a second
+    // "version" entry duplicated the name, which made every `--v*` prefix
+    // report "'--version' '--version'" instead of resolving or naming the
+    // real pair ('--help' '--version').
+    let opts = [argopt::OptSpec {
+        short: Some('v'),
+        long: "version",
+        takes_value: false,
+    }];
     let p = match argopt::parse("users", args, &opts, io, ctx, 1) {
         Ok(p) => p,
         Err(s) => return Ok(s),
