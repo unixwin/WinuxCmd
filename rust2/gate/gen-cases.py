@@ -108,6 +108,50 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    "logger": [
+        "# logger gate cases (rust2 port #1957) — TAB-separated",
+        "# Oracle: util-linux 2.39.3 logger on WSL Ubuntu 24.04 (`logger from",
+        "# util-linux 2.39.3`), LC_ALL=C, probed 2026-12-06 against",
+        "# rust2/target/debug/winuxcmd-driver.exe and build-vs usr/bin.",
+        "#",
+        "# WHAT IS COMPARABLE. logger exists to write a syslog record, and this",
+        "# oracle has no syslog daemon and no /dev/log, so the delivered record",
+        "# is never readable on the oracle side. No row here compares a logged",
+        "# message. run-gate.sh gates stdout bytes plus the exit status; a",
+        "# diagnostic's exact wording is checked separately with",
+        "# `bash rust2/gate/stderr-check.sh logger` from the same artifacts.",
+        "#",
+        "# Modes, and what each pins for this command:",
+        "#   strict - stdout (empty on every side) and the status. Used where",
+        "#            the status is 1 because the oracle rejects the input before",
+        "#            it would touch a socket: option parse, -p decode, --sd-id",
+        "#            validation. The 0-side strict rows are the option forms the",
+        "#            oracle accepts on a UDP target.",
+        "#   exit   - exit status against GNU, stdout ignored. Used for the rows",
+        "#            whose stdout is the protocol frame (the -s echo body is",
+        "#            '<PRI>1 <ts> <host> ...' in RFC 5424 on a remote send and",
+        "#            'TAG: text' locally), so only the status is comparable.",
+        "#   win    - no GNU status comparison: Rust vs C++ status only. Used for",
+        "#            the local-delivery rows, where Windows succeeds (EventLog +",
+        "#            OutputDebugString) and the oracle fails on the missing",
+        "#            /dev/log socket, and for -u/--journald where only the port",
+        "#            has a 'not supported on Windows' answer.",
+        "#   note   - recorded, never gated. The dispatcher intercepts --help/-h/",
+        "#            -V on the product path (#1916), so the shipped text is the",
+        "#            branded banner, not the util-linux page; see",
+        "#            gate/note-registry.tsv.",
+        "#",
+        "# Parsing rules pinned (logger.c pencode/decode): -p splits at the FIRST",
+        "# dot, so 'user.err.foo' is level 'err.foo' (lg09); a bare facility word",
+        "# is a level, so 'local3' is rejected (lg07); 'kern' remaps to 'user'",
+        "# (lg22); '--' ends option parsing (lg27); the accepted long option is",
+        "# --octet-count (lg28). A whole-priority '-p 13' and the invented",
+        "# --octet-counting spelling are O1 divergences tracked separately, so",
+        "# they have no gating row here.",
+        "#",
+        "# The -n rows target 127.0.0.1:1, a port with no listener: TCP refuses",
+        "# (rc 1, a clean connect observable) and UDP accepts (rc 0).",
+    ],
 }
 
 
@@ -6399,6 +6443,141 @@ mv_rows = [
     ("mv158-empty-src", "strict", "printf A > a", "", "", ["@EMPTY@", "dst"]),
 ]
 
+# ---------------------------------------------------------------------------
+# logger rows (#1957). Probed 2026-12-06 against util-linux 2.39.3 in WSL
+# Ubuntu 24.04 and against rust2/target/debug/winuxcmd-driver.exe. The
+# "logger" TABLE_NOTES entry says what each mode can compare; the comments
+# here name what a row pins when the syslog record itself is unreachable.
+#
+# The -n rows target 127.0.0.1:1, a port with no listener: UDP accepts the
+# datagram (rc 0) and TCP refuses it (rc 1), so the row measures the option
+# path and the connect outcome rather than a registry read. Every status
+# below was read off the oracle at that address on this host.
+# ---------------------------------------------------------------------------
+logger_rows = [
+    # --- usage / option surface: rc 1 before any socket work (strict) ---
+    ("lg01-unrecognized-long", "strict", "", "", "", ["--bogus", "msg"]),
+    ("lg02-unrecognized-long-eq", "strict", "", "", "", ["--bogus=1", "msg"]),
+    ("lg03-invalid-short", "strict", "", "", "", ["-x"]),
+    # the bad option wins over --help: -x is rejected before -h is seen.
+    ("lg04-invalid-short-before-help", "strict", "", "", "", ["-x", "-h"]),
+    # --- -p parsing: pencode() splits at the FIRST dot (strict, rc 1) ---
+    ("lg05-unknown-facility", "strict", "", "", "", ["-p", "badfac.info", "msg"]),
+    ("lg06-unknown-priority-name", "strict", "", "", "",
+     ["-p", "user.badlevel", "msg"]),
+    # a bare facility word is decoded as a LEVEL and rejected.
+    ("lg07-bare-facility-as-level", "strict", "", "", "", ["-p", "local3", "msg"]),
+    # user.err.foo -> level "err.foo". Both sides reject (rc 1) but word it
+    # differently: GNU "unknown priority name: err.foo", the port "unknown
+    # facility name: user.err" (it splits at the LAST dot). strict compares
+    # stdout + status, so the shared status still pins the FIRST-dot rule; the
+    # wording divergence is listed in the PR body.
+    ("lg09-second-dot-is-level", "strict", "", "", "",
+     ["-p", "user.err.foo", "msg"]),
+    # A bare number as a whole priority, `-p 13` and `--octet-counting`, are
+    # both O1 divergences (util-linux rejects them, this port accepts them).
+    # They are NOT rows here: a row whose status only ever disagrees with the
+    # oracle is a red gate for a gap the predecessor already had and the
+    # captain tracks separately, not a contract this port can be held to.
+    # --- structured data / --socket-errors (strict) ---
+    ("lg11-sd-param-without-id", "strict", "", "", "",
+     ["--sd-param", 'a="b"', "msg"]),
+    ("lg12-sd-id-not-unique", "strict", "", "", "",
+     ["--sd-id", "meta", "--sd-id", "meta", "msg"]),
+    # bad --socket-errors is a warning; the run still exits 0 (strict: 0==0).
+    ("lg13-socket-errors-bogus", "strict", "", "", "",
+     ["--socket-errors", "bogus", "msg"]),
+    # --- remote syslog: a refused TCP connect is a clean observable ---
+    ("lg14-connect-refused-tcp", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-T", "msg"]),
+    # the resolve wording omits glibc's ": Servname not supported" tail, so
+    # only the status (1) is compared.
+    ("lg16-resolve-bad-port", "exit", "", "", "",
+     ["-n", "127.0.0.1", "-P", "nonsense", "-T", "msg"]),
+    # --- -n 127.0.0.1:1 -d: the option path, rc 0 on a UDP accept (strict) ---
+    ("lg17-udp-accepts", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "msg"]),
+    ("lg18-udp-tag-spaces", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "-t", "tg", "hello", "world", "again"]),
+    ("lg19-udp-tag-empty", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "-t", "@EMPTY@", "msg"]),
+    ("lg20-udp-prio-facility-level", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "-p", "user.err", "msg"]),
+    ("lg21-udp-prio-bare-level", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "-p", "err", "msg"]),
+    # kern remaps to user (logger.c:237) and is accepted.
+    ("lg22-udp-prio-kern-remap", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "-p", "kern.warning", "msg"]),
+    ("lg24-udp-size-truncates", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "-S", "5", "-t", "tg", "abcdef"]),
+    # -S 0 logs empty messages; the oracle still accepts and sends (rc 0).
+    ("lg25-udp-size-zero", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "-S", "0", "-t", "tg", "abc"]),
+    ("lg26-udp-no-act", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "--no-act", "-t", "tg", "msg"]),
+    # -- ends option parsing: "--not-an-option" is message text, not a flag.
+    ("lg27-udp-dashdash-message", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "--", "--not-an-option", "msg"]),
+    ("lg28-udp-octet-count", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "--octet-count", "msg"]),
+    ("lg29-udp-rfc3164", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "--rfc3164", "msg"]),
+    ("lg30-udp-sd-valid", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "--sd-id", "x@1", "--sd-param",
+      'a="b"', "msg"]),
+    ("lg31-udp-msgid-valid", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "--msgid", "abc", "msg"]),
+    ("lg32-udp-socket-errors-on", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "--socket-errors", "on", "msg"]),
+    ("lg33-udp-socket-errors-off", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "--socket-errors", "off", "msg"]),
+    # -f reads a line per message; -e skips the empty ones. The setup writes
+    # the fixture in the per-side scratch dir, so both sides read the same
+    # relative name.
+    ("lg34-udp-file-input", "strict", "printf 'l1\\nl2\\n' > data.txt", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "-f", "data.txt"]),
+    ("lg35-udp-file-skip-empty", "strict", "printf 'l1\\n\\nl2\\n' > data.txt", "",
+     "", ["-n", "127.0.0.1", "-P", "1", "-d", "-e", "-f", "data.txt"]),
+    # with no message operand the program reads stdin; stdin cannot carry a
+    # newline in a case row, so the multi-line shape is covered by the -f rows
+    # above and by the unit tests. These pin that empty stdin is accepted.
+    ("lg37-udp-stdin-empty", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d"]),
+    # --prio-prefix with empty stdin still parses the flag (rc 0).
+    ("lg38-udp-prio-prefix", "strict", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "--prio-prefix"]),
+    # --- -s echo rows: on a remote send the echo body is the RFC 5424 frame
+    # ("<PRI>1 <ts> <host> TAG PID - - [timeQuality ...] msg"), which is
+    # protocol-form output no local Windows log line reproduces; on a local
+    # send it is "TAG: text". The status agrees, the body is platform-form-
+    # bound, so this is win (Rust vs C++ status). ---
+    ("lg23-udp-stderr-echo", "win", "", "", "",
+     ["-n", "127.0.0.1", "-P", "1", "-d", "-s", "-i", "-t", "tg", "msg"]),
+    # --- local delivery: Windows succeeds, the oracle has no /dev/log (win) ---
+    ("lg39-local-stderr-echo", "win", "", "", "", ["-s", "-t", "tg", "hello"]),
+    ("lg40-local-no-act-stderr", "win", "", "", "",
+     ["--no-act", "-s", "-t", "tg", "hello", "world"]),
+    # --- -f error: both rc 1; wording differs by "file " and the reason tail
+    # ("file nope.txt: ..." vs "nope.txt: ...") so only the status is gated ---
+    ("lg41-file-missing", "exit", "", "", "", ["-f", "nope.txt"]),
+    # --- size parse: "failed to parse message size: 'abc': Invalid argument"
+    # vs "failed to parse size: 'abc'" (exit only) ---
+    ("lg42-size-not-a-size", "exit", "", "", "", ["-S", "abc", "msg"]),
+    # --- -u / --journald: the port refuses on Windows, the oracle has a
+    # different status and wording per build; only the port's status is pinned
+    # Rust-vs-C++ (win). ---
+    ("lg43-unix-socket", "win", "", "", "", ["-u", "/dev/log", "msg"]),
+    ("lg44-journald", "win", "", "", "", ["--journald", "msg"]),
+    # the long option is --octet-count; --octet-counting is not an option.
+    # util-linux rejects it (rc 1); this port declares it (rc 0), an O1
+    # divergence, so it is not a gating row (see lg09's note). The accepted
+    # spelling is pinned by lg28-udp-octet-count above.
+    # --- help/version: the dispatcher intercepts them on the product path ---
+    ("lg46-help", "note", "", "", "", ["--help"]),
+    ("lg47-help-short", "note", "", "", "", ["-h"]),
+    ("lg48-version", "note", "", "", "", ["-V"]),
+]
+
 
 # expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
 # Row map:
@@ -6592,6 +6771,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # #1957: util-linux logger (2.39.3 oracle)
+        ("logger", logger_rows),
         # #1946: expr (rust2 port; shell-builtin sibling of test/[)
         ("expr", expr_rows),
     ]
