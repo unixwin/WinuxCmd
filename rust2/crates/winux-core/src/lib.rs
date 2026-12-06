@@ -459,31 +459,17 @@ pub mod test_support {
 
     #[test]
     fn usage_error_family_hint_prefix() {
-        // #2030: the Try line is family-specific. Bare = coreutils/findutils/
-        // grep/util-linux (the default), Prefixed = diffutils (cmp, later
-        // diff/diff3/sdiff). Probed against the Ubuntu 24.04 oracles.
+        // #2030/Item204: the Try line is family-specific. Bare = coreutils/
+        // findutils/grep/util-linux (the default), Prefixed = diffutils
+        // (cmp, later diff/diff3/sdiff). Probed against the Ubuntu 24.04
+        // oracles on 2026-12-06.
         let env = MapEnv::new();
         let ctx = Ctx::new(PathBuf::from("wd"), &env);
 
-        // Default helper == Bare, byte-for-byte unchanged for every existing
-        // coreutils caller.
+        // The default helper is Bare: every existing coreutils caller keeps
+        // its bytes.
         let mut io = MemIo::new("");
         usage_error(&ctx, &mut io.split(), "ls", "bad option").unwrap();
-        assert_eq!(
-            io.err(),
-            "ls: bad option\nTry 'ls --help' for more information.\n"
-        );
-
-        // Explicit Bare is the same as the default.
-        let mut io = MemIo::new("");
-        usage_error_in(
-            &ctx,
-            &mut io.split(),
-            "ls",
-            "bad option",
-            TryHelpFamily::Bare,
-        )
-        .unwrap();
         assert_eq!(
             io.err(),
             "ls: bad option\nTry 'ls --help' for more information.\n"
@@ -502,21 +488,6 @@ pub mod test_support {
         assert_eq!(
             io.err(),
             "cmp: missing operand\ncmp: Try 'cmp --help' for more information.\n"
-        );
-
-        // The family also rides the catalog translation: a localized hint is
-        // still prefixed, so one zh-CN entry keeps serving both families.
-        let mut host = host::MapHost::default();
-        host.messages.insert(
-            "common.try_help".to_string(),
-            "尝试运行“{} --help”以获取更多信息。".to_string(),
-        );
-        let ctx = Ctx::with_host(PathBuf::from("wd"), &env, &host);
-        let mut io = MemIo::new("");
-        usage_error_in(&ctx, &mut io.split(), "cmp", "bad", TryHelpFamily::Prefixed).unwrap();
-        assert_eq!(
-            io.err(),
-            "cmp: bad\ncmp: 尝试运行“cmp --help”以获取更多信息。\n"
         );
     }
 

@@ -875,7 +875,6 @@ pub fn tail_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdin: &StdinMe
         1,
         Some(&digit_hook),
         Some(&value_hook),
-        winux_core::TryHelpFamily::Bare,
     ) {
         Ok(p) => p,
         Err(s) => return Ok(s),
