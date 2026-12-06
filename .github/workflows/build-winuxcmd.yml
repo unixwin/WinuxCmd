@@ -562,7 +562,7 @@ jobs:
         include:
           - runner: windows-2025
             shard: shell-builtins
-            commands: "true false test bracket echo printenv pwd"
+            commands: "true false test bracket echo printenv pwd expr"
           # tree rides fs-dirs: it is the directory-walk family beside
           # readlink/realpath/ln. Its table is exit/note only — upstream tree
           # cannot match byte-for-byte (root spelling, root counted as a
@@ -583,7 +583,7 @@ jobs:
             commands: "cat head tail cut tr od paste uniq"
           - runner: windows-2025
             shard: text-fields
-            commands: "expand unexpand fold fmt tac rev seq csplit ptx"
+            commands: "expand unexpand fold fmt tac rev seq csplit ptx col"
           - runner: windows-2025
             shard: sort-num
             commands: "sort join tsort shuf factor numfmt"
