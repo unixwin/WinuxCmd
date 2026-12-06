@@ -63,6 +63,7 @@ pub mod head;
 pub mod hostid;
 pub mod hostname;
 pub mod id;
+pub mod infocmp;
 pub mod join;
 pub mod ldd;
 pub mod line_endings;
@@ -270,6 +271,8 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("chattr", chattr::chattr_cmd),
         ("lsattr", chattr::lsattr_cmd),
         ("ldd", ldd::ldd_cmd),
+        ("infocmp", infocmp::infocmp_cmd),
+        ("tput", infocmp::tput_cmd),
         ("timeout", timeout::timeout_cmd),
         ("expand", expand::expand_cmd),
         ("expr", expr::expr_cmd),
