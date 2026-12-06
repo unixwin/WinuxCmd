@@ -168,6 +168,15 @@ export auto option_policy_for_command(std::string_view command)
   if (command == "sed") {
     policy.all_args_are_positionals = true;
   }
+  // [procps] top owns its whole argv language too: `-w[COLUMNS]` is an
+  // optional ATTACHED value, `-o`/`--sort-override` take a `+`/`-` prefixed
+  // field name, and `-O`/`-o` are case-sensitive neighbours. The wired rust2
+  // body (rust2/crates/winux-cmds/src/top.rs, #1488 top lane) reproduces
+  // procps' getopt_long run and its diagnostics, so no generic pre-pass may
+  // consume or reject a token first. Scoped to this command only.
+  if (command == "top") {
+    policy.all_args_are_positionals = true;
+  }
   // [GNU] pr.c owns its whole argument language too: the digit-accumulated
   // "-COLUMN" grammar (-3, -3 -2 => 32, -a3, -30) is not expressible with
   // the generic option table, and the wired rust2 body

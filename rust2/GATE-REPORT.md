@@ -1612,6 +1612,152 @@ came with #1715. `scripts/i18n_batch.py extract` (3806 keys) and
 and the key list live under `catalog/`. The shared
 `unixwin/winuxcmd-i18n` repository was not touched by this lane.
 
+<<<<<<< HEAD
+## top port + wire — procps-ng 4.0.4 semantics with a Windows data source (#1488, 2026-12-06)
+
+`top` was one of the last two C++-only commands (with `man`). This lane ports
+it into `rust2/crates/winux-cmds/src/top.rs`, wires the C++ handler down to
+the bridge call, and gives it a gate table that is honest about what a
+`/proc`-less port can actually prove.
+
+### The design consequence, stated up front
+
+GNU top reads `/proc`; Windows has none, so **this port's data source is its
+own** (Toolhelp32, `NtQueryInformationProcess`, `GlobalMemoryStatusEx`,
+`GetSystemTimes`). The numbers therefore cannot be compared against the WSL
+oracle, and a table built on "it printed something" would be worthless. So
+the port splits cleanly:
+
+* the **sampler** is a trait (`Sampler`), so every probe is swappable;
+* the **renderer** (`render_summary`, `render_row`, `render_frame`) is pure
+  and takes a `Snapshot`, so the layout is unit-testable byte for byte;
+* the **parser** is pure over `&[OsString]`.
+
+That is what makes the 17 unit tests able to pin exact header bytes on a
+machine whose live numbers change every second.
+
+### Windows value model (each choice is load-bearing)
+
+| column | Windows source | why |
+|---|---|---|
+| VIRT | `PagefileUsage` | the quota charge a Linux `VIRT` approximates |
+| RES | `WorkingSetSize` | the resident set |
+| SHR | always `0.0` | Windows reports no shared-memory split |
+| S | always `S` | `PROCESSENTRY32W` carries no runnable state, so no row can honestly claim `R` |
+| PR | Win32 priority class (`RT`/`Hi`/`NO`/`ID`, else the numeric shift) | POSIX nice has no Windows equivalent |
+| NI | always `0` | same reason |
+| TIME+ | kernel+user 100 ns ticks, `H:MM:SS.CC` | matches the retired 1.x column width |
+
+### Parser rules the table pins
+
+* `-w[COLUMNS]` is an **attached-only** optional value: `-w40` sets 40,
+  `-w 40` leaves `40` as an ignored operand (procps `"w::"`). This was a real
+  bug — my first cut scanned `-w40` as `-w -4 -0` and rejected it.
+* `-o FIELD` takes an optional `+` (natural) / `-` (reversed) **in the
+  value**, so `-o -PID` is a descending PID sort while `-o-PID` is a cluster
+  (`-o -P -I -D`) for any getopt-shaped parser, both sides included.
+* Last `-o` wins; the natural direction per field is procps' `Qsrt_NORMAL`
+  sense (utilization/size descend, identity ascends).
+* `-p` is comma-separated and repeatable, `0` meaning top's own pid, and it
+  conflicts with `-u`/`-U`.
+* `-E` accepts `e`, `-e` does not (procps' summary set is `kmgtpe`, the task
+  set is `kmgtp`).
+
+### Gate: 52 rows, 21 scored against GNU directly
+
+`rust2/gate/cases/top.tsv`, generated from `top_rows`. `run-gate.sh top` =
+**21 GNU-gated PASS / 0 FAIL + 31 win-only PASS / 0 FAIL**.
+
+An earlier revision classified the whole argument surface `win` on the belief
+that GNU top exits 0 after a usage diagnostic. That was a measurement error,
+and it is worth recording because it is a trap:
+
+* GNU exits **1** for every one of these (`--bogus`, `-Z`, `-d abc`,
+  `-d 1.2.3`, `-p abc`, `-p +4`, `-n 0`, `-n abc`, `-o BOGUS`, `-E x`, `-e x`,
+  `-wxyz`, `-p 4 -u x`), and so does the port.
+* The original probe read the status through a shell pipeline / `$()`, which
+  reports the wrong process. Reading the child's own status
+  (`subprocess.run(...).returncode`) gives 1, and `top.c:451-571` agrees:
+  `bye_bye(str)` calls `exit(EXIT_FAILURE)` whenever `str` is non-NULL, and
+  `error_exit()` always passes one.
+* In this environment `wsl -- bash -c 'cmd; echo $?'` is itself unusable for
+  status reads: the inner `$?` is expanded before the command runs, so it
+  prints 0 for anything (`false; echo $?` prints `0`). The wrapper's own exit
+  code is correct, which is why `LASTEXITCODE` was the trustworthy read.
+
+The argument-parse rules are therefore `exit` rows, scored Rust-vs-GNU. The 31
+`win` rows are the ones whose stdout is legitimately a live sample or the
+product's own branded text: the `-O` field list, version/help, the batch
+frame, the seven sort keys, PID selection, memory scales, and `-w`.
+
+Three rows are worth calling out:
+
+* `tp25`/`tp26` pin `-n 0`. GNU **rejects** it (`top.c:4331` gates on
+  `mkfloat(...,1)` and `1.0 > tmp`, giving rc 1 with `bad iterations argument
+  '0'`). The port used to accept it silently; it now rejects it too. The gate
+  row only caught that once it stopped being `win`, and the fix landed with
+  this change.
+* `tp22` pins that `-w 40` does **not** set the width (procps `"w::"` is an
+  attached-only optional value).
+* `tp16` is the one genuine divergence left, kept `win` so the row records
+  both sides rather than scoring it: with `-E e` GNU accepts the scale and
+  then dies in tty setup on a non-tty (rc 1, empty stdout, `top: failed tty
+  get`), while the port renders frames and exits 0. That is the
+  interactive/no-tty boundary, not an argument rule.
+
+### The `r=c:no` rows, explained rather than buried
+
+The batch-frame rows will read `r=c:no` in the ledger. That is inherent, not
+a defect: the two exes sample the machine seconds apart, so the Mem/Swap
+figures and the per-process percentages differ between the runs. Their
+**layout is identical** and is pinned by `top::tests::whole_frame_is_byte_golden`
+(the whole frame against one exact string) and `task_row_columns`; the gate
+compares status, which is the part that
+must agree. The table note says this in the artifact itself.
+
+### The GNU rc quirk, recorded not hidden
+
+procps top prints a usage diagnostic and still exits **0** (probed:
+`--bogus`, `-d abc`, `-p abc` are all rc 0 in the WSL oracle). The wired
+product cannot reproduce that for *value* errors, because its generic option
+parser validates `-n`/`--rows` arguments before the handler runs and exits 1.
+Those rows are `win` (Rust vs C++ status), which is the comparison the
+product actually has to win; the divergence is stated in the table note.
+
+### Evidence
+
+* `bash rust2/gate/run-gate.sh top` → **21 GNU-gated / 31 win-only, 0 FAIL**
+  (the count went 2 → 21 when the false rc claim was corrected).
+* `cargo test --locked -p winux-cmds --lib` → **1160 passed, 0 failed**
+  (17 of them `top::tests`).
+* `gen-cases.py` emits 52 `top` rows.
+* `scripts/i18n_batch.py extract` succeeds.
+
+### I18N
+
+The library adds no catalog key: its diagnostics are the procps strings,
+emitted as plain text, and the product's branded `--help`/`-V`/`-O` text is
+retained verbatim in `top.cpp`'s `top_brand` namespace (the dispatcher's
+sole-argument interception owns that surface, so moving it would fork the
+help system).
+
+Deleting the 1.x body retires the strings that body emitted inline
+(`top - `, `%Cpu(s): `, the interactive prompts, the kill/renice messages).
+Those keep their translations: `scripts/i18n-drift-baseline.json` records
+**30 additions, 0 removals** for zh-CN, which is the documented escape hatch
+for deliberately retired source strings (`--update-baseline`, exactly what
+the `rm` wire did in 4c82db92). No translation text was edited and no catalog
+key was deleted, so `unixwin/winuxcmd-i18n` needs no change.
+`check_i18n_drift.py` then reports **234 recorded items, none new**.
+
+### Shard claim
+
+`process` (`xargs timeout nice nohup sleep tee top`): top is the
+process-table command of this family. It has no text/field grammar
+(`text-lines`, `text-fields`), no numeric conversion surface (`sort-num`), and
+no digest work (`digest`); its determinism is argument parsing plus a frame
+layout, which is what this shard already exercises for its neighbours.
+=======
 ## pr port + wire — GNU coreutils 9.4 semantics on the product path (#1488, 2026-12-06)
 
 `pr` was one of the six remaining C++-only commands with no rust2
@@ -1707,3 +1853,4 @@ deleted: the digit grammar now lives entirely in the Rust parser (the
 generic parser is marked `all_args_are_positionals` for `pr`, like `sed`, so
 no pre-pass touches a token). `pr` joins `kRust2StdinCommands` — the handler
 also picks `run_command_with_stdin` for the no-operand and `-` shapes.
+>>>>>>> origin/main

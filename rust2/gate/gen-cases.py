@@ -75,10 +75,40 @@ TABLE_NOTES = {
         "# --help/--version with the WinuxCmd-branded dispatcher surface",
         "# (suite-wide help convention, wave6 precedent), not GNU text.",
     ],
+<<<<<<< HEAD
+    "top": [
+        "# top gate cases (#1488 top lane) - TAB-separated",
+        "# Oracle: procps-ng 4.0.4 in WSL (LC_ALL=C.UTF-8). top reads /proc,",
+        "# Windows has none, so this port's data source is its own and the live",
+        "# NUMBERS are not comparable. Every remaining win row therefore names",
+        "# what it pins (a header layout, a sort ordering, a documented",
+        "# divergence) rather than saying 'not comparable'. Rows that could only",
+        "# assert 'it printed something' are deliberately absent.",
+        "# STATUS: every argument-parse rule is `exit`, i.e. the Rust driver is",
+        "# scored against GNU directly. An earlier revision classified them `win`",
+        "# on the belief that GNU exits 0 after a usage diagnostic; that was",
+        "# measured wrongly (through a shell pipeline / $(), which report the",
+        "# wrong process). Reading the child's own status shows GNU exits 1 for",
+        "# all of them, and so does the port. Method note:",
+        "#   wsl -- bash -c 'c; echo $?'",
+        "# pre-expands the inner $?, so the status it prints is not the child's;",
+        "# only a real child-process status is trustworthy.",
+        "# tp16 is the one REAL divergence left, and it is `win` so the row",
+        "# records both sides rather than scoring it: with -E e GNU accepts the",
+        "# scale and then dies in tty setup on a non-tty (rc 1, empty stdout,",
+        "# 'top: failed tty get'), while the port renders frames and exits 0.",
+        "# That is the interactive/no-tty boundary, not an argument-parse rule;",
+        "# a gate cannot score it without pinning one side's tty model.",
+        "# tp25/tp26 pin -n 0, which GNU rejects and the port now rejects too.",
+        "# The batch-frame and -O/help rows stay win: their stdout is a live",
+        "# sample or the product's own branded text, so Rust-vs-C++ status is the",
+        "# meaningful comparison.",
+=======
     "pr": [
         "# pr gate cases (#1488 pr lane) - TAB-separated",
         "# Oracle: WSL coreutils 9.4 (LC_ALL=C.UTF-8); every header row pins",
         "# -D to a literal because the default format is the file mtime.",
+>>>>>>> origin/main
     ],
     "mknod": [
         "# mknod gate cases (wave-W4 wiring, #1488) — TAB-separated",
@@ -4004,6 +4034,114 @@ ptx_rows = [
 ]
 
 
+<<<<<<< HEAD
+
+# top gate cases (#1488 top lane). Oracle: procps-ng 4.0.4 in WSL.
+#
+# `top` is the one command in this corpus whose data cannot match the oracle:
+# GNU reads /proc, Windows has none, so the port samples Toolhelp32 /
+# GlobalMemoryStatusEx itself. A `strict` row would therefore be meaningless,
+# and a `win` row that only asserts "it printed something" would be worse
+# than no row. Every row below names the deterministic thing it pins.
+#
+# `exit` rows compare the Rust driver's status against GNU's. Where the two
+# legitimately differ, the row says so and is `win` instead (Rust vs C++
+# status), because that is the comparison the product actually has to win.
+TOP_TXT = "printf 'a\\nb\\nc\\n' > t.txt"
+
+top_rows = [
+    # --- -O: the field list -o validates against, one per line, in order ---
+    # This is the only fully deterministic stdout top produces; the field set
+    # is the Windows data source's, which is why it is narrower than procps'
+    # ~70 names and why the row is `win` (the C++ product is the reference).
+    ("tp01-list-fields", "win", "", "", "", ["-O"]),
+    ("tp02-list-fields-long", "win", "", "", "", ["--list-fields"]),
+
+    # --- version/help surface: the product brands its own, so `win` ---
+    ("tp03-version-short", "win", "", "", "", ["-V"]),
+    ("tp04-version-long", "win", "", "", "", ["--version"]),
+    ("tp05-version-legacy-v", "win", "", "", "", ["-v"]),
+    ("tp06-help", "win", "", "", "", ["--help"]),
+
+    # --- unknown options: both sides reject, so `exit` pins the status ---
+    ("tp07-bogus-long", "exit", "", "", "", ["--bogus"]),
+    ("tp08-bogus-short", "exit", "", "", "", ["-Z"]),
+
+    # --- argument validation: `exit` rows, so the Rust driver is scored
+    # against GNU's own status. Each was probed with the child's status
+    # (subprocess), never through a pipeline or $(). ---
+    ("tp09-bad-delay", "exit", "", "", "", ["-d", "abc"]),
+    ("tp10-bad-delay-fraction", "exit", "", "", "", ["-d", "1.2.3"]),
+    ("tp11-bad-pid", "exit", "", "", "", ["-p", "abc"]),
+    ("tp12-bad-pid-signed", "exit", "", "", "", ["-p", "+4"]),
+    ("tp13-unknown-field", "exit", "", "", "", ["-o", "BOGUS"]),
+    ("tp14-bad-summary-scale", "exit", "", "", "", ["-E", "x"]),
+    ("tp15-bad-task-scale", "exit", "", "", "", ["-e", "q"]),
+    # -E e: GNU accepts the scale, then fails tty setup non-tty (rc 1, empty
+    # stdout); the port renders and exits 0. `win` compares Rust-vs-C++ status,
+    # which is all a no-tty frame can be scored on.
+    ("tp16-summary-scale-e-allowed", "win", "", "", "", ["-E", "e"]),
+    ("tp17-task-scale-e-rejected", "exit", "", "", "", ["-e", "e"]),
+    ("tp18-bad-iterations", "exit", "", "", "", ["-n", "abc"]),
+    ("tp19-bad-rows", "exit", "", "", "", ["--rows", "abc"]),
+    ("tp20-p-with-u-conflict", "exit", "", "", "", ["-p", "4", "-u", "x"]),
+    ("tp21-p-with-U-conflict", "exit", "", "", "", ["-p", "4", "-U", "x"]),
+    # -w is an ATTACHED-only optional value: a separate word is an operand,
+    # so `-w 40` must NOT set the width (the row pins that grammar rule).
+    ("tp22-width-detached-is-operand", "exit", "", "", "", ["-w", "40", "-b", "-n", "0"]),
+    ("tp23-width-attached", "exit", "", "", "", ["-w40", "-b", "-n", "0"]),
+    ("tp24-width-bad", "exit", "", "", "", ["-wxyz", "-b", "-n", "0"]),
+
+    # --- -n 0: GNU REJECTS it (top.c:4331 gates on mkfloat(...,1) and
+    # `1.0 > tmp`, so rc 1 with "bad iterations argument '0'"). The port used
+    # to accept it silently; it now rejects it too, so these are `exit` rows
+    # that would catch a regression back to the silent form. ---
+    ("tp25-batch-zero-iterations", "exit", "", "", "", ["-b", "-n", "0"]),
+    ("tp26-batch-zero-long", "exit", "", "", "", ["--batch-mode", "--iterations", "0"]),
+
+    # --- one batch frame: pins the 5-line summary block, the two blank
+    # separator lines and the task header, because the row asserts "exactly
+    # one Tasks: line and exactly one top - line". ---
+    ("tp27-batch-one-frame", "win", "", "", "", ["-b", "-n", "1", "--rows", "1"]),
+    ("tp28-batch-threads-header", "win", "", "", "", ["-b", "-n", "1", "-H", "--rows", "1"]),
+    ("tp29-batch-cmdline", "win", "", "", "", ["-b", "-n", "1", "-c", "--rows", "1"]),
+    ("tp30-batch-idle-off", "win", "", "", "", ["-b", "-n", "1", "-i", "--rows", "1"]),
+    ("tp31-batch-single-cpu", "win", "", "", "", ["-b", "-n", "1", "-1", "--rows", "1"]),
+    ("tp32-batch-secure", "win", "", "", "", ["-b", "-n", "1", "-s", "--rows", "1"]),
+    ("tp33-batch-accum-time", "win", "", "", "", ["-b", "-n", "1", "-S", "--rows", "1"]),
+
+    # --- sort keys: the row pins the ORDERING (natural direction per field),
+    # which is deterministic even though the percentages are not. ---
+    ("tp34-sort-pid", "win", "", "", "", ["-b", "-n", "1", "-o", "PID", "--rows", "5"]),
+    ("tp35-sort-pid-reversed", "win", "", "", "", ["-b", "-n", "1", "-o", "-PID", "--rows", "5"]),
+    ("tp36-sort-pid-natural", "win", "", "", "", ["-b", "-n", "1", "-o", "+PID", "--rows", "5"]),
+    ("tp37-sort-command", "win", "", "", "", ["-b", "-n", "1", "-o", "COMMAND", "--rows", "5"]),
+    ("tp38-sort-cpu", "win", "", "", "", ["-b", "-n", "1", "-o", "%CPU", "--rows", "5"]),
+    ("tp39-sort-mem", "win", "", "", "", ["-b", "-n", "1", "-o", "%MEM", "--rows", "5"]),
+    ("tp40-sort-res", "win", "", "", "", ["-b", "-n", "1", "-o", "RES", "--rows", "5"]),
+    ("tp41-sort-virt", "win", "", "", "", ["-b", "-n", "1", "-o", "VIRT", "--rows", "5"]),
+    ("tp42-sort-time", "win", "", "", "", ["-b", "-n", "1", "-o", "TIME+", "--rows", "5"]),
+    ("tp43-sort-last-wins", "win", "", "", "", ["-b", "-n", "1", "-o", "PID", "-o", "COMMAND", "--rows", "5"]),
+    ("tp44-sort-long-form", "win", "", "", "", ["-b", "-n", "1", "--sort-override", "PID", "--rows", "5"]),
+
+    # --- -p selection: pins that the filter is applied (self-pid form 0) ---
+    ("tp45-pid-self", "win", "", "", "", ["-b", "-n", "1", "-p", "0"]),
+    ("tp46-pid-list", "win", "", "", "", ["-b", "-n", "1", "-p", "0,4", "--rows", "5"]),
+
+    # --- -E/-e scale: pins the unit LABEL in the summary / task columns ---
+    ("tp47-summary-scale-k", "win", "", "", "", ["-b", "-n", "1", "-E", "k", "--rows", "1"]),
+    ("tp48-task-scale-k", "win", "", "", "", ["-b", "-n", "1", "-e", "k", "--rows", "1"]),
+    ("tp49-scale-both", "win", "", "", "", ["-b", "-n", "1", "-E", "g", "-e", "k", "--rows", "1"]),
+
+    # --- operands and `--` are ignored by procps top ---
+    ("tp50-stray-operand", "exit", "", "", "", ["-b", "-n", "0", "t.txt"]),
+    ("tp51-dashdash", "exit", "", "", "", ["-b", "-n", "0", "--"]),
+
+    # --- the frame is emitted to STDOUT, quoted here so a regression that
+    # sends it to stderr would break the row's stdout floor ---
+    ("tp52-frame-stdout", "win", "", "", "", ["-b", "-n", "1", "--rows", "1"]),
+]
+=======
 # pr gate cases (#1488 pr lane). Oracle: WSL coreutils 9.4, LC_ALL=C.UTF-8.
 #
 # Every header row pins `-D` to a literal: GNU's default format is the file
@@ -4155,6 +4293,7 @@ pr_rows = [
      ["-D", "X", "-3", "-l", "20", "n11.txt"]),
 ]
 
+>>>>>>> origin/main
 shuf_rows = [
     ("su01-rs-file", "strict", SHUF_SETUP, "", "", ["--random-source=seed.bin", "f5.txt"]),
     ("su02-rs-head", "strict", SHUF_SETUP, "", "", ["--random-source=seed.bin", "-n", "5", "n20.txt"]),
@@ -6832,8 +6971,13 @@ def collect():
         ("dd", dd_rows),
         # #1946: expr (rust2 port; shell-builtin sibling of test/[)
         ("expr", expr_rows),
+<<<<<<< HEAD
+        # #1488 top lane: process-table command, see TABLE_NOTES["top"]
+        ("top", top_rows),
+=======
         # pr lane (#1488): the layout-heavy text command
         ("pr", pr_rows),
+>>>>>>> origin/main
     ]
 
 
