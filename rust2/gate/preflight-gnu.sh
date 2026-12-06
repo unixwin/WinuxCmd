@@ -37,6 +37,17 @@ for c in "$@"; do
     # run-gate.sh's invocation_name() maps the same way.
     probe="$c"
     [ "$c" = bracket ] && probe='['
+    # Commands with NO GNU oracle on purpose. cygpath is a Windows-only path
+    # converter: Ubuntu ships no binary, and its gate table is win-mode only
+    # (the preserved C++ body is the oracle), so run-gate.sh never reads the
+    # GNU status for it. Requiring the name to resolve would only red a shard
+    # that cannot have an oracle to prove — the #1632 guard below still checks
+    # the distro's coreutils/findutils are real for every other program.
+    case "$c" in
+        cygpath)
+            echo "preflight: $c has no GNU oracle (win-only table; C++ body is the oracle)" >&2
+            continue ;;
+    esac
     if ! command -v "$probe" >/dev/null 2>&1; then
         # A table with no GNU-comparing row never reads the GNU side: every row
         # is `win` (Rust status vs the C++ body) or `note`. Requiring the name
