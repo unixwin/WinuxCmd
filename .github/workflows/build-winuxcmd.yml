@@ -562,15 +562,15 @@ jobs:
         include:
           - runner: windows-2025
             shard: shell-builtins
-            # printf joins the shard as the shell's other formatting builtin:
-            # the same family POSIX groups it in (sh(1) special builtins), it
-            # shares test/'['s 0/1 status convention, and its #1990 table
-            # (111 rows) exercises format strings only - no fixtures, no
-            # filesystem, so it costs a few seconds of process spawns.
-            commands: "true false test bracket echo printenv pwd printf"
+            # printf and expr join the shard as the shell's other builtins:
+            # printf is the formatting builtin POSIX groups next to test/'['
+            # and shares their 0/1 status convention with no fixtures, and
+            # expr is test/'['s sibling with its 0/1/2 convention. Both tables
+            # were authored against the same GNU 9.4 oracle (#1990, #1946).
+            commands: "true false test bracket echo printenv pwd printf expr"
           - runner: windows-2025
             shard: fs-dirs
-            commands: "mkdir rmdir touch truncate mktemp ln unlink readlink realpath"
+            commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath"
           - runner: windows-2025
             shard: fs-meta
             commands: "stat df du pathchk basename dirname"
