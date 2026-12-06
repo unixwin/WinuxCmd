@@ -31,8 +31,10 @@
 #              LC_ALL that changes nothing and hides a change that does.
 #
 # Live diagnostics: `locale: unknown name "X"` is glibc's (error(1, 0,
-# ...) in locale-spec.c) and is what the port prints, so lo20-lo28 are
-# strict. The `--help`/`--usage`/`--version` bodies are NOT byte-equal —
+# ...) in locale-spec.c) and is what the port prints, so lo29-lo40 are
+# strict (including the `NAME=VALUE` shape, which glibc does NOT accept
+# as an assignment: lo39/lo40 pin the unknown-name rejection). The
+# `--help`/`--usage`/`--version` bodies are NOT byte-equal —
 # the port still carries the 1.x wording and a coreutils banner (review
 # R3(a)/(b) own that fix) — so lo53-lo56 are `win` (Rust-vs-C++ status),
 # exactly like the other wired commands whose brand block stays C++.
@@ -208,25 +210,27 @@ lo35-item-then-unknown	strict		LC_ALL=C,LANG=,LANGUAGE=		charmap	nosuchkw123
 lo36-unknown-then-item	strict		LC_ALL=C,LANG=,LANGUAGE=		nosuchkw123	charmap
 lo37-two-items	strict		LC_ALL=C,LANG=,LANGUAGE=		charmap	decimal_point
 lo38-category-then-item	strict		LC_ALL=C,LANG=,LANGUAGE=		LC_PAPER	charmap
-lo39-bare-k	strict		LC_ALL=C,LANG=,LANGUAGE=		-k
-lo40-bare-c	strict		LC_ALL=C,LANG=,LANGUAGE=		-c
-lo41-long-keyword-name	strict		LC_ALL=C,LANG=,LANGUAGE=		--keyword-name	decimal_point
-lo42-long-both	strict		LC_ALL=C,LANG=,LANGUAGE=		--category-name	--keyword-name	LC_PAPER
-lo43-v-default	strict		LC_ALL=C,LANG=,LANGUAGE=		-v
-lo44-utf8-charmap	strict		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		charmap
-lo45-utf8-numeric	strict		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		-k	LC_NUMERIC
-lo46-utf8-paper	strict		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		-k	LC_PAPER
-lo47-utf8-collate	strict		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		-k	LC_COLLATE
-lo48-utf8-monetary	strict		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		-k	LC_MONETARY
-lo49-utf8-telephone	strict		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		-k	LC_TELEPHONE
-lo50-utf8-ctype-mb-cur-max	note		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		-k	LC_CTYPE
-lo51-utf8-time-era-entries	note		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		-k	LC_TIME
-lo52-utf8-identification	note		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		-k	LC_IDENTIFICATION
-lo53-help	win		LC_ALL=C,LANG=,LANGUAGE=		--help
-lo54-usage	win		LC_ALL=C,LANG=,LANGUAGE=		--usage
-lo55-version	win		LC_ALL=C,LANG=,LANGUAGE=		--version
-lo56-V	win		LC_ALL=C,LANG=,LANGUAGE=		-V
-lo57-question-help	win		LC_ALL=C,LANG=,LANGUAGE=		-?
-lo58-h-rejected	note		LC_ALL=C,LANG=,LANGUAGE=		-h
-lo59-bogus-option	win		LC_ALL=C,LANG=,LANGUAGE=		--bogus
-lo60-invalid-short	win		LC_ALL=C,LANG=,LANGUAGE=		-x
+lo39-assignment-form	strict		LC_ALL=C,LANG=,LANGUAGE=		LC_NUMERIC=C
+lo40-assignment-form-lc-all	strict		LC_ALL=C,LANG=,LANGUAGE=		LC_ALL=C.UTF-8
+lo41-bare-k	strict		LC_ALL=C,LANG=,LANGUAGE=		-k
+lo42-bare-c	strict		LC_ALL=C,LANG=,LANGUAGE=		-c
+lo43-long-keyword-name	strict		LC_ALL=C,LANG=,LANGUAGE=		--keyword-name	decimal_point
+lo44-long-both	strict		LC_ALL=C,LANG=,LANGUAGE=		--category-name	--keyword-name	LC_PAPER
+lo45-v-default	strict		LC_ALL=C,LANG=,LANGUAGE=		-v
+lo46-utf8-charmap	strict		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		charmap
+lo47-utf8-numeric	strict		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		-k	LC_NUMERIC
+lo48-utf8-paper	strict		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		-k	LC_PAPER
+lo49-utf8-collate	strict		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		-k	LC_COLLATE
+lo50-utf8-monetary	strict		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		-k	LC_MONETARY
+lo51-utf8-telephone	strict		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		-k	LC_TELEPHONE
+lo52-utf8-ctype-mb-cur-max	note		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		-k	LC_CTYPE
+lo53-utf8-time-era-entries	note		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		-k	LC_TIME
+lo54-utf8-identification	note		LC_ALL=C.UTF-8,LANG=,LANGUAGE=		-k	LC_IDENTIFICATION
+lo55-help	win		LC_ALL=C,LANG=,LANGUAGE=		--help
+lo56-usage	win		LC_ALL=C,LANG=,LANGUAGE=		--usage
+lo57-version	win		LC_ALL=C,LANG=,LANGUAGE=		--version
+lo58-V	win		LC_ALL=C,LANG=,LANGUAGE=		-V
+lo59-question-help	win		LC_ALL=C,LANG=,LANGUAGE=		-?
+lo60-h-rejected	note		LC_ALL=C,LANG=,LANGUAGE=		-h
+lo61-bogus-option	win		LC_ALL=C,LANG=,LANGUAGE=		--bogus
+lo62-invalid-short	win		LC_ALL=C,LANG=,LANGUAGE=		-x

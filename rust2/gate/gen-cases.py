@@ -126,8 +126,10 @@ TABLE_NOTES = {
         "#              LC_ALL that changes nothing and hides a change that does.",
         "#",
         "# Live diagnostics: `locale: unknown name \"X\"` is glibc's (error(1, 0,",
-        "# ...) in locale-spec.c) and is what the port prints, so lo20-lo28 are",
-        "# strict. The `--help`/`--usage`/`--version` bodies are NOT byte-equal —",
+        "# ...) in locale-spec.c) and is what the port prints, so lo29-lo40 are",
+        "# strict (including the `NAME=VALUE` shape, which glibc does NOT accept",
+        "# as an assignment: lo39/lo40 pin the unknown-name rejection). The",
+        "# `--help`/`--usage`/`--version` bodies are NOT byte-equal —",
         "# the port still carries the 1.x wording and a coreutils banner (review",
         "# R3(a)/(b) own that fix) — so lo53-lo56 are `win` (Rust-vs-C++ status),",
         "# exactly like the other wired commands whose brand block stays C++.",
@@ -6588,32 +6590,41 @@ locale_rows += [
      ["charmap", "decimal_point"]),
     ("lo38-category-then-item", "strict", "", LC_ENV_C, "",
      ["LC_PAPER", "charmap"]),
+    # The `category=value` operand shape is NOT a form glibc's locale has:
+    # show_info matches only a category name or an item name, and locale_spec
+    # falls through to error(1, 0, "unknown name \"%s\""). So `LC_NUMERIC=C`
+    # is an unknown NAME, not an assignment — probed 2026-12-06 (rc 1,
+    # `unknown name "LC_NUMERIC=C"`). These rows pin the rejection instead of
+    # inventing a form the command does not implement.
+    ("lo39-assignment-form", "strict", "", LC_ENV_C, "", ["LC_NUMERIC=C"]),
+    ("lo40-assignment-form-lc-all", "strict", "", LC_ENV_C, "",
+     ["LC_ALL=C.UTF-8"]),
 
     # ---- bare -c / bare -k: no operand, no category, nothing to dump ----
     # glibc only prints the environment when there is NO operand AND neither
     # -c nor -k was given, so these two are silent rc 0.
-    ("lo39-bare-k", "strict", "", LC_ENV_C, "", ["-k"]),
-    ("lo40-bare-c", "strict", "", LC_ENV_C, "", ["-c"]),
-    ("lo41-long-keyword-name", "strict", "", LC_ENV_C, "",
+    ("lo41-bare-k", "strict", "", LC_ENV_C, "", ["-k"]),
+    ("lo42-bare-c", "strict", "", LC_ENV_C, "", ["-c"]),
+    ("lo43-long-keyword-name", "strict", "", LC_ENV_C, "",
      ["--keyword-name", "decimal_point"]),
-    ("lo42-long-both", "strict", "", LC_ENV_C, "",
+    ("lo44-long-both", "strict", "", LC_ENV_C, "",
      ["--category-name", "--keyword-name", "LC_PAPER"]),
     # -v does not change the default report or a category dump (its only
     # effect is the -a archive block, which glibc cannot produce from a
     # locale-archive on this distro without identification data).
-    ("lo43-v-default", "strict", "", LC_ENV_C, "", ["-v"]),
+    ("lo45-v-default", "strict", "", LC_ENV_C, "", ["-v"]),
 
     # ---- C.UTF-8: the charmap/codeset face ----
     # A port that only ever answers C-locale values is caught here: under
     # LC_ALL=C.UTF-8 the charmap must be UTF-8 and the multibyte items must
     # follow (ctype-width=16, ctype-map-names includes totitle).
-    ("lo44-utf8-charmap", "strict", "", LC_ENV_UTF8, "", ["charmap"]),
-    ("lo45-utf8-numeric", "strict", "", LC_ENV_UTF8, "", ["-k", "LC_NUMERIC"]),
-    ("lo46-utf8-paper", "strict", "", LC_ENV_UTF8, "", ["-k", "LC_PAPER"]),
-    ("lo47-utf8-collate", "strict", "", LC_ENV_UTF8, "", ["-k", "LC_COLLATE"]),
-    ("lo48-utf8-monetary", "strict", "", LC_ENV_UTF8, "",
+    ("lo46-utf8-charmap", "strict", "", LC_ENV_UTF8, "", ["charmap"]),
+    ("lo47-utf8-numeric", "strict", "", LC_ENV_UTF8, "", ["-k", "LC_NUMERIC"]),
+    ("lo48-utf8-paper", "strict", "", LC_ENV_UTF8, "", ["-k", "LC_PAPER"]),
+    ("lo49-utf8-collate", "strict", "", LC_ENV_UTF8, "", ["-k", "LC_COLLATE"]),
+    ("lo50-utf8-monetary", "strict", "", LC_ENV_UTF8, "",
      ["-k", "LC_MONETARY"]),
-    ("lo49-utf8-telephone", "strict", "", LC_ENV_UTF8, "",
+    ("lo51-utf8-telephone", "strict", "", LC_ENV_UTF8, "",
      ["-k", "LC_TELEPHONE"]),
     # Three C.UTF-8 category dumps the predecessor's value model gets wrong.
     # These are `note`, not `strict`, because the divergence is a data gap in
@@ -6623,14 +6634,14 @@ locale_rows += [
     # field; the row records the live divergence so it cannot drift silently.
     #
     # LC_CTYPE: ctype-mb-cur-max is 4 (C's width) where C.UTF-8 has 6.
-    ("lo50-utf8-ctype-mb-cur-max", "note", "", LC_ENV_UTF8, "",
+    ("lo52-utf8-ctype-mb-cur-max", "note", "", LC_ENV_UTF8, "",
      ["-k", "LC_CTYPE"]),
     # LC_TIME: time-era-entries is "" where C.UTF-8 has "S".
-    ("lo51-utf8-time-era-entries", "note", "", LC_ENV_UTF8, "",
+    ("lo53-utf8-time-era-entries", "note", "", LC_ENV_UTF8, "",
      ["-k", "LC_TIME"]),
     # LC_IDENTIFICATION: the whole block is the i18n FDCC-set record instead
     # of C.UTF-8's own (title/email/revision/date/category/territory differ).
-    ("lo52-utf8-identification", "note", "", LC_ENV_UTF8, "",
+    ("lo54-utf8-identification", "note", "", LC_ENV_UTF8, "",
      ["-k", "LC_IDENTIFICATION"]),
 
     # ---- help / usage / version: the brand block stays C++ ----
@@ -6639,25 +6650,25 @@ locale_rows += [
     # (R3(a)); the product path renders the REGISTER block. So stdout is not
     # comparable byte-for-byte and the rows gate Rust-vs-C++ status, exactly
     # like every other wired command whose --help is the dispatcher's block.
-    ("lo53-help", "win", "", LC_ENV_C, "", ["--help"]),
-    ("lo54-usage", "win", "", LC_ENV_C, "", ["--usage"]),
-    ("lo55-version", "win", "", LC_ENV_C, "", ["--version"]),
-    ("lo56-V", "win", "", LC_ENV_C, "", ["-V"]),
+    ("lo55-help", "win", "", LC_ENV_C, "", ["--help"]),
+    ("lo56-usage", "win", "", LC_ENV_C, "", ["--usage"]),
+    ("lo57-version", "win", "", LC_ENV_C, "", ["--version"]),
+    ("lo58-V", "win", "", LC_ENV_C, "", ["-V"]),
     # -? is argp's alias for --help (rc 0). This port's argopt has no `?`
     # convention and rejects it (rc 1) — a framework item named in R3(f), not
     # this PR's fix, so the row records the Rust-vs-C++ status only.
-    ("lo57-question-help", "win", "", LC_ENV_C, "", ["-?"]),
+    ("lo59-question-help", "win", "", LC_ENV_C, "", ["-?"]),
     # -h: glibc has no -h and rejects it (rc 64). The bare -h is a LIVE
     # Rust-vs-C++ divergence, not a shared status: the 1.x C++ body rejects it
     # (rc 1) while the Rust port's argopt hijacks it to --help (rc 0). That is
     # the framework `-h` rule the review names, so a `win` row would be red on
     # a known framework gap; it is a registered note instead, exactly like
     # tree's tr12 human-sizes row.
-    ("lo58-h-rejected", "note", "", LC_ENV_C, "", ["-h"]),
+    ("lo60-h-rejected", "note", "", LC_ENV_C, "", ["-h"]),
     # A genuinely unknown option: glibc exits 64 (EX_USAGE), BOTH Windows
     # sides exit 1, so the status they must share is what this row pins.
-    ("lo59-bogus-option", "win", "", LC_ENV_C, "", ["--bogus"]),
-    ("lo60-invalid-short", "win", "", LC_ENV_C, "", ["-x"]),
+    ("lo61-bogus-option", "win", "", LC_ENV_C, "", ["--bogus"]),
+    ("lo62-invalid-short", "win", "", LC_ENV_C, "", ["-x"]),
 ]
 
 
