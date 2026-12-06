@@ -398,8 +398,16 @@ fn errno_text(overflow: bool) -> &'static str {
 /// `xdectoimax(n_str, min, INT_MAX, "", err, 0)`: the value, or the rendered
 /// `<label> invalid number of <what>: '<value>'[: <reason>]` diagnostic body
 /// (the catalog key `command.pr.error.invalid_number`, the same one the 1.x
-/// body used, so the English catalog stays in sync).
-fn dec_to_int(s: &str, min: i64, max: i64, label: &str, what: &str) -> Result<i64, String> {
+/// body used). `ctx` is threaded in so the text actually goes through the
+/// catalog — without it the key would be dead metadata.
+fn dec_to_int(
+    ctx: &Ctx,
+    s: &str,
+    min: i64,
+    max: i64,
+    label: &str,
+    what: &str,
+) -> Result<i64, String> {
     let (e, v, _) = xstrtoimax(s);
     // xdectoint distinguishes three bad classes:
     //   LONGINT_INVALID / *_INVALID_SUFFIX_CHAR -> EINVAL, which the caller
@@ -424,7 +432,14 @@ fn dec_to_int(s: &str, min: i64, max: i64, label: &str, what: &str) -> Result<i6
     match failure {
         None => Ok(v),
         Some(tail) => {
-            let mut msg = format!("{label} invalid number of {what}: '{s}'");
+            let mut msg = tr!(
+                ctx,
+                "command.pr.error.invalid_number",
+                "{label} invalid number of {what}: '{value}'",
+                label = label.to_string(),
+                what = what.to_string(),
+                value = s.to_string()
+            );
             if let Some(overflow) = tail {
                 msg.push_str(": ");
                 msg.push_str(errno_text(overflow));
@@ -436,8 +451,8 @@ fn dec_to_int(s: &str, min: i64, max: i64, label: &str, what: &str) -> Result<i6
 
 /// `getoptnum(n_str, min, num, err)` — `INT_MAX` is the ceiling. `label` and
 /// `what` render the shared `command.pr.error.invalid_number` catalog text.
-fn getoptnum(s: &str, min: i64, label: &str, what: &str) -> Result<i64, String> {
-    dec_to_int(s, min, i32::MAX as i64, label, what)
+fn getoptnum(ctx: &Ctx, s: &str, min: i64, label: &str, what: &str) -> Result<i64, String> {
+    dec_to_int(ctx, s, min, i32::MAX as i64, label, what)
 }
 
 /// `getoptarg(arg, switch_char, &character, &number)` for the
@@ -739,7 +754,7 @@ fn apply_opt(
         }
         Opt::Columns => {
             let s = value.unwrap_or("");
-            cfg.columns = getoptnum(s, 1, "", "columns")?;
+            cfg.columns = getoptnum(ctx, s, 1, "", "columns")?;
             cfg.explicit_columns = true;
             state.column_digits.clear();
         }
@@ -781,7 +796,8 @@ fn apply_opt(
         }
         Opt::JoinLines => cfg.join_lines = true,
         Opt::Length => {
-            cfg.lines_per_page = getoptnum(value.unwrap_or(""), 1, "'-l PAGE_LENGTH'", "lines")?;
+            cfg.lines_per_page =
+                getoptnum(ctx, value.unwrap_or(""), 1, "'-l PAGE_LENGTH'", "lines")?;
         }
         Opt::Merge => {
             cfg.parallel_files = true;
@@ -802,6 +818,7 @@ fn apply_opt(
         Opt::FirstLineNumber => {
             cfg.skip_count = false;
             cfg.start_line_num = getoptnum(
+                ctx,
                 value.unwrap_or(""),
                 i32::MIN as i64,
                 "'-N NUMBER'",
@@ -809,7 +826,8 @@ fn apply_opt(
             )?;
         }
         Opt::Indent => {
-            cfg.chars_per_margin = getoptnum(value.unwrap_or(""), 0, "'-o MARGIN'", "line offset")?;
+            cfg.chars_per_margin =
+                getoptnum(ctx, value.unwrap_or(""), 0, "'-o MARGIN'", "line offset")?;
         }
         Opt::NoFileWarnings => cfg.ignore_failed_opens = true,
         Opt::Separator => {
@@ -844,7 +862,7 @@ fn apply_opt(
         Opt::Width => {
             state.old_options = true;
             state.old_w = true;
-            let v = getoptnum(value.unwrap_or(""), 1, "'-w PAGE_WIDTH'", "characters")?;
+            let v = getoptnum(ctx, value.unwrap_or(""), 1, "'-w PAGE_WIDTH'", "characters")?;
             if !cfg.truncate_lines {
                 cfg.chars_per_line = v;
             }
@@ -853,7 +871,7 @@ fn apply_opt(
             state.old_w = false;
             cfg.truncate_lines = true;
             cfg.chars_per_line =
-                getoptnum(value.unwrap_or(""), 1, "'-W PAGE_WIDTH'", "characters")?;
+                getoptnum(ctx, value.unwrap_or(""), 1, "'-W PAGE_WIDTH'", "characters")?;
         }
         Opt::Help | Opt::Version => {}
     }
@@ -1085,7 +1103,7 @@ fn parse(args: &[OsString], io: &mut Io<'_>, ctx: &Ctx) -> Result<Parsed, u32> {
     // as "2" — hence the whole string, not the segment after the last reset.
     if !state.column_digits.is_empty() {
         let digits = state.column_digits.clone();
-        cfg.columns = match getoptnum(&digits, 1, "", "columns") {
+        cfg.columns = match getoptnum(ctx, &digits, 1, "", "columns") {
             Ok(v) => v,
             Err(body) => fail!(body),
         };
