@@ -79,6 +79,54 @@ endif()
 # filter below drops all three applets together (no dual track).
 set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;basenc;cat;cksum;col;cp;cpio;csplit;cut;cygpath;d2u;date;dd;df;diff;diff3;dir;dirname;dos2unix;du;echo;env;expand;expr;factor;false;find;fmt;fold;free;getconf;grep;groups;head;hostid;hostname;id;join;less;ln;locale;locate;ls;man;md5sum;mkdir;mkfifo;mkgroup;mknod;mkpasswd;mktemp;more;mv;nice;nl;nohup;nproc;numfmt;od;paste;pinky;pldd;pr;printenv;printf;ptx;pwd;readlink;realpath;rev;rm;rmdir;sdiff;sed;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shuf;sleep;sort;stat;strings;stty;sum;sync;tac;tail;tee;test;test_bracket;time;timeout;top;touch;tr;tree;true;truncate;tsort;tty;tzset;u2d;uname;unexpand;uniq;unix2dos;unlink;updatedb;users;vdir;wc;who;whoami;xxd")
 
+# Guard the command-set union itself (#195).
+#
+# CMake lets the same variable be assigned more than once and silently keeps
+# the last one. A branch that ends up with two assignments of this list - as
+# #1969 and #2003 both did after resolving a merge - therefore loses every
+# command that only the first line carried, with a clean configure, a clean
+# build and no warning: #1969 would have dropped `cat` and `uniq`, #2003
+# would have dropped `locale`.
+#
+# The pattern is assembled from two literals so this guard cannot count its
+# own source as an assignment.
+set(_wrc_pat "set\\(WINUXCMD_RUST2_")
+string(APPEND _wrc_pat "COMMANDS")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt" _wrc_text)
+string(REGEX MATCHALL "${_wrc_pat}" _wrc_assigns "${_wrc_text}")
+list(LENGTH _wrc_assigns _wrc_assign_count)
+if(_wrc_assign_count GREATER 1)
+  message(FATAL_ERROR
+          "WINUXCMD_RUST2_COMMANDS is assigned ${_wrc_assign_count} times in "
+          "CMakeLists.txt. CMake keeps only the last assignment, so every "
+          "command listed only in an earlier one silently disappears from the "
+          "replaced-command surface. Keep exactly one assignment.")
+endif()
+if(NOT _wrc_text MATCHES "${_wrc_pat}[ \t\r\n]*\"([^\"]*)\"")
+  message(FATAL_ERROR
+          "WINUXCMD_RUST2_COMMANDS must be a single quoted ;-separated list "
+          "literal; the guard could not read the first argument.")
+endif()
+set(_wrc_cmds "${CMAKE_MATCH_1}")
+set(_wrc_sorted "${_wrc_cmds}")
+list(SORT _wrc_sorted)
+if(NOT _wrc_cmds STREQUAL _wrc_sorted)
+  message(FATAL_ERROR
+          "WINUXCMD_RUST2_COMMANDS is not sorted. Sorted order is what keeps "
+          "two concurrent port PRs appending at different offsets instead of "
+          "colliding on the same line.")
+endif()
+set(_wrc_uniq "${_wrc_cmds}")
+list(REMOVE_DUPLICATES _wrc_uniq)
+list(LENGTH _wrc_cmds _wrc_n1)
+list(LENGTH _wrc_uniq _wrc_n2)
+if(NOT _wrc_n1 EQUAL _wrc_n2)
+  message(FATAL_ERROR
+          "WINUXCMD_RUST2_COMMANDS contains a duplicate command name "
+          "(${_wrc_n1} entries, ${_wrc_n2} distinct).")
+endif()
+
+
 # Command-set edition shipped by this build (#1438, ruling of 2026-10-30):
 #   default - every registered command stays runnable through the multicall
 #             dispatcher, but the entry links for the shell-builtin shadow
