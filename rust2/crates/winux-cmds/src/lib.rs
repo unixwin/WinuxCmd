@@ -70,6 +70,7 @@ pub mod ln;
 pub mod locate;
 pub mod locale;
 pub mod ls;
+pub mod man;
 pub mod messages;
 pub mod mkdir;
 pub mod mkfifo;
@@ -223,6 +224,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("tee", tee::tee_cmd),
         ("stat", stat::stat_cmd),
         ("stty", stty::stty_cmd),
+        ("man", man::man_cmd),
         ("touch", touch::touch_cmd),
         // #1488 top lane: procps-ng 4.0.4 compatible process viewer.
         ("top", top::top_cmd),
