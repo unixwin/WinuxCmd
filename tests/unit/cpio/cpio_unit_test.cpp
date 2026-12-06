@@ -85,7 +85,7 @@ TEST(cpio, cpio_file_option_missing_archive_issue1422) {
   list.add(L"cpio.exe", {L"-t", L"-F", L"nope.cpio"});
   auto listed = list.run();
 
-  EXPECT_EQ(listed.exit_code, 1);
+  EXPECT_EQ(listed.exit_code, 2);
   EXPECT_NE(listed.stderr_text.find("cannot open archive"), std::string::npos);
 }
 
@@ -182,7 +182,7 @@ TEST(cpio, append_requires_archive_file) {
 
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_EQ(r.exit_code, 2);
   EXPECT_NE(r.stderr_text.find("no archive file name is given"),
             std::string::npos);
 }
@@ -205,7 +205,7 @@ TEST(cpio, block_size_pads_archive_and_validates) {
   bad.set_stdin("a.txt\n");
   bad.add(L"cpio.exe", {L"-o", L"--block-size", L"0"});
   auto r_bad = bad.run();
-  EXPECT_EQ(r_bad.exit_code, 1);
+  EXPECT_EQ(r_bad.exit_code, 2);
   EXPECT_NE(r_bad.stderr_text.find("invalid block size"), std::string::npos);
 }
 
@@ -298,7 +298,7 @@ TEST(cpio, pass_through_requires_destination) {
 
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_EQ(r.exit_code, 2);
   EXPECT_NE(r.stderr_text.find("destination directory"), std::string::npos);
 }
 
@@ -397,7 +397,7 @@ TEST(cpio, cpio_format_validation_issue1462) {
   bogus.add(L"cpio.exe", {L"-o", L"-H", L"bogus"});
   auto r1 = bogus.run();
 
-  EXPECT_EQ(r1.exit_code, 1);
+  EXPECT_EQ(r1.exit_code, 2);
   EXPECT_NE(r1.stderr_text.find("invalid archive format"),
             std::string::npos);
 
@@ -406,7 +406,7 @@ TEST(cpio, cpio_format_validation_issue1462) {
   tar.add(L"cpio.exe", {L"-o", L"-H", L"tar"});
   auto r2 = tar.run();
 
-  EXPECT_EQ(r2.exit_code, 1);
+  EXPECT_EQ(r2.exit_code, 2);
   EXPECT_NE(r2.stderr_text.find("not supported for --create"),
             std::string::npos);
 }
@@ -490,7 +490,7 @@ TEST(cpio, cpio_bad_magic_is_an_error_issue1462) {
   p.add(L"cpio.exe", {L"-i"});
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_EQ(r.exit_code, 2);
   EXPECT_NE(r.stderr_text.find("unsupported archive format"),
             std::string::npos);
 }

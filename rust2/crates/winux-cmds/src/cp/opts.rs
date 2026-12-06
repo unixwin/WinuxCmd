@@ -1009,9 +1009,11 @@ fn finalize(x: &mut Options) {
 }
 
 /// GNU quotes operands with quoteaf (always quoted for these diagnostics,
-/// probed: `cp: cannot stat 'nosuch'`).
+/// probed: `cp: cannot stat 'nosuch'`). The rule lives in
+/// [`winux_core::quoteaf`]; this name stays because `cp`'s call sites
+/// spell it `opts::q`.
 pub fn q(name: &str) -> String {
-    format!("'{name}'")
+    winux_core::quoteaf(name)
 }
 
 /// Validate the cross-option conflicts cp.c settles before copying.

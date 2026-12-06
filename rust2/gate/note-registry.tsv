@@ -2,6 +2,13 @@
 # Columns: cmd <TAB> case-id <TAB> expected deviation (free text, no tabs).
 # Every note-mode row in gate/cases/*.tsv must have an entry here; missing
 # entries are reported as UNDOCUMENTED by gate/qc_note_audit.py.
+# A win-mode row MAY also carry an entry here when its verdict is not
+# obvious from the table (why GNU comparison is impossible rather than
+# merely unattempted). qc_note_audit.py only consumes note rows, so such
+# entries are pure documentation; `strings` sg55-help below is the worked
+# example. The strings rows that were win but strict/exit-eligible on the
+# ledger's r=g:yes evidence (sg20/sg21/sg26/sg56) were promoted to strict
+# and their entries retired, exactly as df24 was.
 # df24 was promoted note -> exit in QC round 2 (2026-11-12): rc parity 0==0
 # across 3 probes, stdout is the platform-inherent listing — that is exactly
 # the exit-mode contract, so the row gates on exit status again and its
@@ -19,3 +26,4 @@ stat	st10-c-C	`stat -c %C reg` asks for the SELinux security context. No Windows
 test	ts43-help-flag	GNU test has no --help flag: the sole argument "--help" is a non-empty string operand, so it is silently true (rc 0, no output). The rust2 test follows GNU byte-for-byte (round-2 UPGRADE-STRICT); the 1.x C++ body prints a usage screen instead (deviation inherited-not-fixed, recorded via r=c). Promotion owned by the command lane.
 users	us17-short-help	`users -h` (round-2 re-probe): GNU reports "users: invalid option -- 'h'" + Try line on stderr and exits 1; the rust2 users treats -h silently rc 0 — live rc divergence under the note (MASKED-DIVERGENCE class: same missing invalid-short-option diagnostic as hostid ho12).
 factor	fa41-stdin-beyond-u64	GNU links GMP and factors arbitrary-precision stdin tokens (18446744073709551616 -> 64 twos, rc 0). This port's number theory is exact for 0..=u64::MAX only: the token is rejected with "is not a valid positive integer" rc 1. Deliberate capability boundary, tracked as the factor >u64 issue; recorded not gated.
+strings	sg55-help	STAYS win, and this is the reason: GNU binutils prints a 232-byte `strings: supported targets: elf64-x86-64 ... plugin` line after the --help option table, and that list is a property of GNU's linked BFD. This build links no libbfd, so the port omits the line rather than fake a target table; GNU stdout is 1578 B vs the port's 1346 B, a 232-byte difference that is the target line exactly. It is the one strings row that cannot be strict, because the missing bytes come from the GNU build, not from the port.
