@@ -34,9 +34,12 @@ use crate::fsutil;
 use winux_core::{CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
+    // util-linux rev.c longopts order (zero, version, help). The order is
+    // observable: getopt_long lists ambiguous-prefix candidates in table
+    // order (`rev --=` names '--zero' first, then '--version' '--help').
     OptSpec {
-        short: Some('h'),
-        long: "help",
+        short: Some('0'),
+        long: "zero",
         takes_value: false,
     },
     OptSpec {
@@ -45,8 +48,8 @@ const OPTS: &[OptSpec] = &[
         takes_value: false,
     },
     OptSpec {
-        short: Some('0'),
-        long: "zero",
+        short: Some('h'),
+        long: "help",
         takes_value: false,
     },
 ];
