@@ -118,7 +118,7 @@ auto slurp_stdin_binary() -> std::string {
 }
 
 // Shared ABI-call setup: owned copies of everything the explicit-handle
-// ABI needs (#1488 "ABI 闂傚倸鍊搁悧鍕垂绾懌浜圭憸搴ｂ偓闈涖偢閹晠鎼归鐔哥亙闁诲孩顔栭崰鏍崲閹邦垬浜归柣鎰惈閽?缂傚倸鍊搁崐褰掑箰閹间礁鐤柛褎顨嗛弲顒勬倶閻愯泛浜归柣鐔哥箓闇夐柤娴嬫櫅鍟稿Δ鐘靛仜濡瑩寮查崼鏇炵妞ゅ繐瀚呴敃鍌涚厵?) 闂?argv as
+// ABI needs (#1488 "ABI 闂傚倸鍊搁崐鎼佹偋閸曨垰鍨傜痪顓炴噷娴滃湱鎲告惔锝傚亾闂堟稏鍋㈤柟顔规櫊閹煎綊顢曢悢鍝ヤ簷闂佽瀛╅鏍窗閺嶎偅宕查柟閭﹀灛娴滃綊鏌ｉ幇顒佹儓闁?缂傚倸鍊搁崐鎼佸磹瑜版帒绠伴柟闂寸閻ゎ噣鏌涜椤ㄥ棝寮查鍕€堕柣鎰硾娴滃綊鏌ｉ悢鍝ョ畵闂囧鏌ゅù瀣珔閸熺螖閻橀潧浠滄俊顐ｇ懇瀵煡宕奸弴鐐殿槰濡炪倕绻愮€氬懘鏁冮崒娑氬幍?) 闂?argv as
 // NUL-terminated UTF-8 copies (string_view is not terminated), the env
 // snapshot as a NULL-terminated `name=value` array, and the cwd. Lives for
 // the duration of one bridge call; both ABI entries share it.
