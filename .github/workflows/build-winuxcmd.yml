@@ -573,7 +573,7 @@ jobs:
           # "program resolves in the distro" check.
           - runner: windows-2025
             shard: fs-dirs
-            commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath cygpath"
+            commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath cygpath tree"
           - runner: windows-2025
             shard: fs-meta
             # updatedb joins the file-index family next to locate's lane
