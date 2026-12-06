@@ -23,6 +23,7 @@ pub mod cksum;
 pub mod cmp;
 pub mod col;
 pub mod col_unicode;
+pub mod column;
 pub mod cp;
 pub mod cpio;
 pub mod csplit;
@@ -280,6 +281,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("cksum", cksum::cksum_cmd),
         ("cmp", cmp::cmp_cmd),
         ("col", col::col_cmd),
+        ("column", column::column_cmd),
         ("date", date::date_cmd),
         ("dd", dd::dd_cmd),
         ("du", du::du_cmd),
