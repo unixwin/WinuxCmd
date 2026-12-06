@@ -1,16 +1,29 @@
 //! `locate` — find files by name in a filename database (#1488).
 //!
-//! Port of `src/commands/locate.cpp` (GNU findutils 4.10 option set +
-//! plain-line database format). Explicit `Io`/`Ctx`, zero globals.
+//! Port of `src/commands/locate.cpp` (mlocate 0.26 option set + plain-line
+//! database format; the help/version bodies are mlocate 0.26-5's). Explicit
+//! `Io`/`Ctx`, zero globals.
+//!
+//! Option surface: every option the mlocate help table advertises is
+//! accepted, including the spellings the replaced C++ body never declared —
+//! `-q/--quiet`, `-n` (the documented `-l` synonym), `-H` (the documented
+//! `-P` synonym), and the two regexp modes
+//! (`-r, --regexp REGEXP` = basic, `--regex` = extended). The help text and
+//! the parser therefore advertise the same surface.
+//!
+//! Every runtime message goes through `tr!` with a stable
+//! `command.locate.*` key and an English fallback.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::Path;
 
+use winux_core::{tr, try_help, CmdResult, Ctx, Io};
+use winux_regex::{Regex, Syntax};
+
 use crate::argopt::{self, OptSpec};
-use crate::bre;
+use crate::find::fnm::fnmatch;
 use crate::fsutil;
-use winux_core::{CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
     OptSpec {
@@ -58,6 +71,16 @@ const OPTS: &[OptSpec] = &[
         long: "limit",
         takes_value: true,
     },
+    // `-n LIMIT` is the second spelling mlocate documents for the same
+    // option ("-l, --limit, -n LIMIT"). Short-only so `--limit` keeps
+    // resolving to exactly one long name (two specs sharing a long name
+    // would make every `--lim` abbreviation ambiguous); the handler reads
+    // whichever key the spelling recorded.
+    OptSpec {
+        short: Some('n'),
+        long: "",
+        takes_value: true,
+    },
     OptSpec {
         short: Some('L'),
         long: "follow",
@@ -73,14 +96,35 @@ const OPTS: &[OptSpec] = &[
         long: "nofollow",
         takes_value: false,
     },
+    // `-H` is the second spelling mlocate documents for `-P`
+    // ("-P, --nofollow, -H"); short-only for the same reason as `-n`.
+    OptSpec {
+        short: Some('H'),
+        long: "",
+        takes_value: false,
+    },
     OptSpec {
         short: Some('p'),
         long: "print",
         takes_value: false,
     },
+    // mlocate's longopts table has two distinct entries here: "regexp"
+    // (short 'r', required_argument) selects basic regexps and supplies
+    // the pattern itself, "regex" (no short) makes the positional patterns
+    // extended regexps.
     OptSpec {
         short: Some('r'),
+        long: "regexp",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
         long: "regex",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('q'),
+        long: "quiet",
         takes_value: false,
     },
     OptSpec {
@@ -109,7 +153,7 @@ const OPTS: &[OptSpec] = &[
 ];
 
 // `locate --help` verbatim from mlocate 0.26-5 `locate --help` (the
-// Debian/Ubuntu locate implementation this port's C++ body followed: the
+// Debian/Ubuntu locate implementation this port's option set follows: the
 // installed WSL `locate` is a plocate symlink, whose help lists a different
 // option set). The body starts at `Usage:` and ends with the bug-report
 // line.
@@ -153,6 +197,18 @@ This software is distributed under the GPL v.2.
 This program is provided with NO WARRANTY, to the extent permitted by law.
 "#;
 
+/// How a pattern is interpreted, mirroring mlocate's
+/// `conf_match_regexp`/`conf_match_regexp_basic` pair.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MatchMode {
+    /// fnmatch for metacharacter patterns, plain substring otherwise.
+    Pattern,
+    /// `-r`/`--regexp`: basic regular expressions.
+    BasicRegexp,
+    /// `--regex`: extended regular expressions.
+    ExtendedRegexp,
+}
+
 fn default_database(ctx: &Ctx) -> String {
     if let Some(val) = ctx.env.get("LOCALAPPDATA") {
         let s = val.to_string_lossy();
@@ -175,48 +231,65 @@ fn basename_of(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
+/// mlocate's "is this a simple pattern" test:
+/// `strpbrk(pattern, "*?[\\") == NULL`. Only those four bytes route a
+/// pattern into fnmatch; a `]` on its own is an ordinary character.
 fn contains_metacharacter(s: &str) -> bool {
-    s.bytes()
-        .any(|b| matches!(b, b'*' | b'?' | b'[' | b']' | b'\\'))
+    s.bytes().any(|b| matches!(b, b'*' | b'?' | b'[' | b'\\'))
 }
 
-fn fnmatch_no_pathname(pat: &[u8], text: &[u8], case_sensitive: bool) -> bool {
-    if pat.is_empty() {
-        return text.is_empty();
+/// The limit, from either documented spelling: `-l`/`--limit` records under
+/// the long key `limit`, and the short-only `-n` alias records under `""`
+/// (argopt keys value options by long name). `events` keeps argv order, so
+/// the last spelling wins, exactly like mlocate's assignment order.
+fn limit_value(p: &argopt::Parsed) -> Option<&str> {
+    p.events
+        .iter()
+        .rev()
+        .find(|e| e.value.is_some() && (e.key == "limit" || e.key.is_empty()))
+        .and_then(|e| e.value.as_deref())
+}
+
+fn compile_regexes(
+    ctx: &Ctx,
+    io: &mut Io,
+    patterns: &[String],
+    mode: MatchMode,
+    ignore_case: bool,
+) -> Option<Vec<Regex>> {
+    let syntax = if mode == MatchMode::BasicRegexp {
+        Syntax::Basic
+    } else {
+        Syntax::Extended
+    };
+    let mut compiled = Vec::with_capacity(patterns.len());
+    for pat in patterns {
+        let re = if ignore_case {
+            Regex::compile_ignore_case(syntax, pat)
+        } else {
+            Regex::compile(syntax, pat)
+        };
+        match re {
+            Ok(re) => compiled.push(re),
+            Err(e) => {
+                // mlocate: error (EXIT_FAILURE, 0, "invalid regexp `%s': %s").
+                let _ = writeln!(
+                    io.stderr,
+                    "locate: {}",
+                    tr!(
+                        ctx,
+                        "command.locate.error.invalid_regexp",
+                        "invalid regexp `{pattern}': {reason}",
+                        pattern = pat,
+                        reason = e.message()
+                    )
+                );
+                let _ = writeln!(io.stderr, "{}", try_help(ctx, "locate"));
+                return None;
+            }
+        }
     }
-    match pat[0] {
-        b'*' => {
-            for skip in 0..=text.len() {
-                if fnmatch_no_pathname(&pat[1..], &text[skip..], case_sensitive) {
-                    return true;
-                }
-            }
-            false
-        }
-        b'?' => !text.is_empty() && fnmatch_no_pathname(&pat[1..], &text[1..], case_sensitive),
-        b'\\' if pat.len() > 1 => {
-            if text.is_empty() {
-                return false;
-            }
-            let eq = if case_sensitive {
-                pat[1] == text[0]
-            } else {
-                pat[1].eq_ignore_ascii_case(&text[0])
-            };
-            eq && fnmatch_no_pathname(&pat[2..], &text[1..], case_sensitive)
-        }
-        ch => {
-            if text.is_empty() {
-                return false;
-            }
-            let eq = if case_sensitive {
-                ch == text[0]
-            } else {
-                ch.eq_ignore_ascii_case(&text[0])
-            };
-            eq && fnmatch_no_pathname(&pat[1..], &text[1..], case_sensitive)
-        }
-    }
+    Some(compiled)
 }
 
 pub fn locate_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
@@ -247,19 +320,36 @@ pub fn locate_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let existing = p.has("existing");
     let non_existing = p.has("non-existing");
     let ignore_case = p.has("ignore-case");
-    let use_regex = p.has("regex");
+    let quiet = p.has("quiet");
     let statistics = p.has("statistics");
     let basename = p.flag_last(&["basename", "wholename"]) == Some("basename");
 
-    let limit: Option<u64> = if let Some(raw) = p.value_of("limit") {
+    let limit: Option<u64> = if let Some(raw) = limit_value(&p) {
         if raw.starts_with('-') {
-            writeln!(io.stderr, "locate: invalid negative limit")?;
+            writeln!(
+                io.stderr,
+                "locate: {}",
+                tr!(
+                    ctx,
+                    "command.locate.error.invalid_negative_limit",
+                    "invalid negative limit"
+                )
+            )?;
             return Ok(1);
         }
         match raw.parse::<u64>() {
             Ok(v) => Some(v),
             Err(_) => {
-                writeln!(io.stderr, "locate: invalid argument '{raw}' for '--limit'")?;
+                writeln!(
+                    io.stderr,
+                    "locate: {}",
+                    tr!(
+                        ctx,
+                        "command.locate.error.invalid_limit_argument",
+                        "invalid argument '{arg}' for '--limit'",
+                        arg = raw
+                    )
+                )?;
                 return Ok(1);
             }
         }
@@ -267,33 +357,67 @@ pub fn locate_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         None
     };
 
-    let patterns: Vec<String> = p
+    let positionals: Vec<String> = p
         .positionals
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
 
+    // -r/--regexp supplies its patterns as option arguments, in argv order;
+    // every occurrence appends one.
+    let regexp_patterns: Vec<String> = p
+        .values
+        .iter()
+        .filter(|(k, _)| k == "regexp")
+        .map(|(_, v)| v.clone())
+        .collect();
+
+    let mode = if !regexp_patterns.is_empty() {
+        // mlocate: "--regexp REGEXP  search for basic regexp REGEXP instead
+        // of patterns" — the option argument IS the pattern list, so a
+        // positional operand is a usage error.
+        if !positionals.is_empty() {
+            writeln!(
+                io.stderr,
+                "locate: {}",
+                tr!(
+                    ctx,
+                    "command.locate.error.non_option_with_regexp",
+                    "non-option arguments are not allowed with --regexp"
+                )
+            )?;
+            writeln!(io.stderr, "{}", try_help(ctx, "locate"))?;
+            return Ok(1);
+        }
+        MatchMode::BasicRegexp
+    } else if p.has("regex") {
+        // mlocate: "--regex  patterns are extended regexps".
+        MatchMode::ExtendedRegexp
+    } else {
+        MatchMode::Pattern
+    };
+
+    let patterns: Vec<String> = if mode == MatchMode::BasicRegexp {
+        regexp_patterns
+    } else {
+        positionals
+    };
+
     if patterns.is_empty() && !statistics {
-        writeln!(io.stderr, "locate: missing operand")?;
-        writeln!(io.stderr, "Try 'locate --help' for more information.")?;
+        writeln!(
+            io.stderr,
+            "locate: {}",
+            tr!(ctx, "command.locate.error.missing_operand", "missing operand")
+        )?;
+        writeln!(io.stderr, "{}", try_help(ctx, "locate"))?;
         return Ok(1);
     }
 
     let mut regexes = Vec::new();
-    if use_regex {
-        for pat in &patterns {
-            let compiled_pat = if ignore_case {
-                pat.to_ascii_lowercase()
-            } else {
-                pat.clone()
-            };
-            match bre::Regex::compile(&compiled_pat) {
-                Ok(re) => regexes.push(re),
-                Err(_) => {
-                    writeln!(io.stderr, "locate: invalid regular expression")?;
-                    return Ok(1);
-                }
-            }
+    if mode != MatchMode::Pattern {
+        match compile_regexes(ctx, io, &patterns, mode, ignore_case) {
+            Some(re) => regexes = re,
+            None => return Ok(1),
         }
     }
 
@@ -347,9 +471,16 @@ pub fn locate_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
         let db_lines = if element == "-" {
             if did_stdin {
+                // [mlocate] handle_dbpath_entry: "can not read two databases
+                // from standard input" is an unconditional exit.
                 writeln!(
                     io.stderr,
-                    "locate: warning: the locate database can only be read from stdin once."
+                    "locate: {}",
+                    tr!(
+                        ctx,
+                        "command.locate.warning.stdin_twice",
+                        "warning: the locate database can only be read from stdin once."
+                    )
                 )?;
                 return Ok(0);
             }
@@ -363,7 +494,22 @@ pub fn locate_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 Ok(data) => split_db_lines(&data),
                 Err(e) => {
                     if user_selected {
-                        writeln!(io.stderr, "locate: '{element}': {}", fsutil::reason(&e))?;
+                        // -q/--quiet: "report no error messages about reading
+                        // databases" — the diagnostic is suppressed, the
+                        // failure status is not.
+                        if !quiet {
+                            writeln!(
+                                io.stderr,
+                                "locate: {}",
+                                tr!(
+                                    ctx,
+                                    "command.locate.error.database",
+                                    "'{database}': {reason}",
+                                    database = element,
+                                    reason = fsutil::reason(&e)
+                                )
+                            )?;
+                        }
                         // A user-selected database that cannot be read is a
                         // failure (mlocate 0.26 and plocate both exit 1), but
                         // -S only reports statistics, so it stays 0 after the
@@ -381,8 +527,26 @@ pub fn locate_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             } else {
                 element.as_str()
             };
-            writeln!(io.stdout, "Database: {label}")?;
-            writeln!(io.stdout, "Entries: {}", db_lines.len())?;
+            writeln!(
+                io.stdout,
+                "{}",
+                tr!(
+                    ctx,
+                    "command.locate.report.database",
+                    "Database: {database}",
+                    database = label
+                )
+            )?;
+            writeln!(
+                io.stdout,
+                "{}",
+                tr!(
+                    ctx,
+                    "command.locate.report.entries",
+                    "Entries: {entries}",
+                    entries = db_lines.len()
+                )
+            )?;
         }
 
         for line in &db_lines {
@@ -396,20 +560,26 @@ pub fn locate_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             } else {
                 let mut ok = all;
                 for (idx, pat) in patterns.iter().enumerate() {
-                    let m = if use_regex {
-                        if ignore_case {
-                            regexes[idx].matches_anywhere(target.to_ascii_lowercase().as_bytes())
-                        } else {
-                            regexes[idx].matches_anywhere(target.as_bytes())
+                    let m = match mode {
+                        MatchMode::BasicRegexp | MatchMode::ExtendedRegexp => {
+                            regexes[idx].find_at_bytes(target.as_bytes(), 0).is_some()
                         }
-                    } else if contains_metacharacter(pat) {
-                        fnmatch_no_pathname(pat.as_bytes(), target.as_bytes(), !ignore_case)
-                    } else if ignore_case {
-                        target
-                            .to_ascii_lowercase()
-                            .contains(&pat.to_ascii_lowercase())
-                    } else {
-                        target.contains(pat.as_str())
+                        MatchMode::Pattern => {
+                            if contains_metacharacter(pat) {
+                                // GNU fnmatch with flags 0 (no FNM_PATHNAME, so
+                                // '*' spans '/'), FNM_CASEFOLD under -i. The
+                                // shared find matcher implements the gnulib
+                                // bracket syntax: ranges, [!...]/[^...]
+                                // negation and [:class:] names.
+                                fnmatch(pat.as_bytes(), target.as_bytes(), ignore_case)
+                            } else if ignore_case {
+                                target
+                                    .to_ascii_lowercase()
+                                    .contains(&pat.to_ascii_lowercase())
+                            } else {
+                                target.contains(pat.as_str())
+                            }
+                        }
                     };
                     if m && !all {
                         ok = true;
@@ -464,84 +634,151 @@ mod tests {
     use super::*;
     use winux_core::test_support::{MemIo, ScratchCtx};
 
+    fn run(sc: &ScratchCtx, args: &[&str]) -> (u32, String, String) {
+        let owned: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let mut io = MemIo::new("");
+        let rc = locate_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
+        (rc, io.out().to_string(), io.err().to_string())
+    }
+
+    fn db(sc: &ScratchCtx, body: &str) {
+        std::fs::write(sc.path("test.db"), body).unwrap();
+    }
+
     #[test]
     fn locates_substring_glob_and_count() {
         let sc = ScratchCtx::new("locate-test");
-        std::fs::write(
-            sc.path("test.db"),
+        db(
+            &sc,
             "C:/proj/src/main.rs\nC:/proj/docs/README.md\nC:/proj/tests/a.rs\n",
-        )
-        .unwrap();
+        );
 
-        let mut io = MemIo::new("");
-        let rc = locate_cmd(
-            &[
-                OsString::from("-d"),
-                OsString::from("test.db"),
-                OsString::from("*.rs"),
-            ],
-            &mut io.split(),
-            &sc.ctx(),
-        )
-        .unwrap();
+        let (rc, out, _) = run(&sc, &["-d", "test.db", "*.rs"]);
         assert_eq!(rc, 0);
-        assert!(io.out().contains("main.rs"));
-        assert!(io.out().contains("a.rs"));
-        assert!(!io.out().contains("README.md"));
+        assert!(out.contains("main.rs"));
+        assert!(out.contains("a.rs"));
+        assert!(!out.contains("README.md"));
 
-        let mut io_c = MemIo::new("");
-        let rc_c = locate_cmd(
-            &[
-                OsString::from("-d"),
-                OsString::from("test.db"),
-                OsString::from("-i"),
-                OsString::from("-c"),
-                OsString::from("readme"),
-            ],
-            &mut io_c.split(),
-            &sc.ctx(),
-        )
-        .unwrap();
+        let (rc_c, out_c, _) = run(&sc, &["-d", "test.db", "-i", "-c", "readme"]);
         assert_eq!(rc_c, 0);
-        assert_eq!(io_c.out(), "1\n");
+        assert_eq!(out_c, "1\n");
     }
 
     #[test]
     fn version_short_and_unreadable_database_exit_like_mlocate() {
         // Both mlocate 0.26 and plocate 1.1.19 accept `-V` as version.
         let sc = ScratchCtx::new("locate-ver");
-        let mut v = MemIo::new("");
-        let rc = locate_cmd(&[OsString::from("-V")], &mut v.split(), &sc.ctx()).unwrap();
+        let (rc, out, _) = run(&sc, &["-V"]);
         assert_eq!(rc, 0);
-        assert_eq!(v.out(), LOCATE_VERSION);
+        assert_eq!(out, LOCATE_VERSION);
 
         // A user-selected database that cannot be read exits 1 (was 0, a real
         // divergence from both oracles); -S still exits 0 after the
         // diagnostic because it only reports statistics.
-        let mut m = MemIo::new("");
-        let rc_m = locate_cmd(
-            &[
-                OsString::from("-d"),
-                OsString::from("nosuch.db"),
-                OsString::from("pat"),
-            ],
-            &mut m.split(),
-            &sc.ctx(),
-        )
-        .unwrap();
+        let (rc_m, _, err_m) = run(&sc, &["-d", "nosuch.db", "pat"]);
         assert_eq!(rc_m, 1);
+        assert!(err_m.contains("locate: 'nosuch.db':"), "{err_m}");
 
-        let mut s = MemIo::new("");
-        let rc_s = locate_cmd(
-            &[
-                OsString::from("-S"),
-                OsString::from("-d"),
-                OsString::from("nosuch.db"),
-            ],
-            &mut s.split(),
-            &sc.ctx(),
-        )
-        .unwrap();
+        let (rc_s, _, _) = run(&sc, &["-S", "-d", "nosuch.db"]);
         assert_eq!(rc_s, 0);
+    }
+
+    // ---- #1937 R3-a: fnmatch '[' character classes -----------------------
+    //
+    // The matcher used to have arms for '*' '?' '\' and literal only, so a
+    // class pattern was routed in by contains_metacharacter and then matched
+    // as literal bracket text: `*[0-9]*` could only match a path containing
+    // the bytes "[0-9]". GNU fnmatch (and the predecessor's wildcard_match)
+    // implement classes, so these pin the range, [!...] and [^...] forms.
+    // Expected values were probed with glibc fnmatch(3), flags 0.
+    #[test]
+    fn glob_class_range_matches_a_digit() {
+        let sc = ScratchCtx::new("locate-class-range");
+        db(&sc, "C:/proj/src/main.rs\nC:/proj/src/main2.rs\n");
+
+        let (rc, out, _) = run(&sc, &["-d", "test.db", "*[0-9]*"]);
+        assert_eq!(rc, 0);
+        assert!(out.contains("main2.rs"), "{out}");
+        assert!(!out.contains("C:/proj/src/main.rs"), "{out}");
+    }
+
+    #[test]
+    fn glob_class_bang_negation() {
+        let sc = ScratchCtx::new("locate-class-bang");
+        db(&sc, "C:/w/main.rs\nC:/w/main2.rs\nC:/w/mainx.rs\n");
+
+        // [!0-9] accepts any single byte outside the range — '.' included,
+        // which is why main.rs matches too.
+        let (rc, out, _) = run(&sc, &["-d", "test.db", "*main[!0-9]*"]);
+        assert_eq!(rc, 0);
+        assert!(out.contains("main.rs"), "{out}");
+        assert!(out.contains("mainx.rs"), "{out}");
+        assert!(!out.contains("main2.rs"), "{out}");
+    }
+
+    #[test]
+    fn glob_class_caret_negation() {
+        let sc = ScratchCtx::new("locate-class-caret");
+        db(&sc, "C:/w/main.rs\nC:/w/main2.rs\nC:/w/mainx.rs\n");
+
+        let (rc, out, _) = run(&sc, &["-d", "test.db", "*main[^0-9]*"]);
+        assert_eq!(rc, 0);
+        assert!(out.contains("mainx.rs"), "{out}");
+        assert!(!out.contains("main2.rs"), "{out}");
+    }
+
+    // ---- #1937 N1: the documented option surface is accepted ------------
+    #[test]
+    fn documented_options_the_help_advertises_are_accepted() {
+        let sc = ScratchCtx::new("locate-surface");
+        db(&sc, "C:/w/a.rs\nC:/w/b.rs\nC:/w/c.rs\n");
+
+        // -q/--quiet: accepted; it only silences database-read messages.
+        let (rc, out, err) = run(&sc, &["-q", "-d", "test.db", "rs"]);
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(out.lines().count(), 3);
+        let (rc, out, _) = run(&sc, &["--quiet", "-c", "-d", "test.db", "rs"]);
+        assert_eq!((rc, out.as_str()), (0, "3\n"));
+
+        // -q on an unreadable database: no diagnostic, still rc 1.
+        let (rc, _, err) = run(&sc, &["-q", "-d", "nosuch.db", "pat"]);
+        assert_eq!(rc, 1);
+        assert!(err.is_empty(), "{err}");
+
+        // -n LIMIT is the documented -l synonym.
+        let (rc, out, _) = run(&sc, &["-n", "2", "-d", "test.db", "rs"]);
+        assert_eq!(rc, 0);
+        assert_eq!(out.lines().count(), 2);
+
+        // -H is the documented -P synonym (accepted no-op here).
+        let (rc, _, _) = run(&sc, &["-H", "-d", "test.db", "rs"]);
+        assert_eq!(rc, 0);
+    }
+
+    #[test]
+    fn regex_modes_match_their_documented_dialects() {
+        let sc = ScratchCtx::new("locate-regexp");
+        db(&sc, "C:/w/a.rs\nC:/w/b.md\n");
+
+        // -r REGEXP: the option argument is a basic regexp, and it is the
+        // whole pattern list.
+        let (rc, out, _) = run(&sc, &["-r", "a\\.rs$", "-d", "test.db"]);
+        assert_eq!(rc, 0, "{out}");
+        assert_eq!(out, "C:/w/a.rs\n");
+
+        // --regexp is its long spelling.
+        let (rc, out, _) = run(&sc, &["--regexp", "b\\.md$", "-d", "test.db"]);
+        assert_eq!(rc, 0, "{out}");
+        assert_eq!(out, "C:/w/b.md\n");
+
+        // --regex: extended regexps, so '(' is a group operator.
+        let (rc, out, _) = run(&sc, &["--regex", "-d", "test.db", "(a|b)\\.(rs|md)"]);
+        assert_eq!(rc, 0, "{out}");
+        assert_eq!(out.lines().count(), 2);
+
+        // A positional operand after --regexp is mlocate's usage error.
+        let (rc, _, err) = run(&sc, &["-r", "a", "-d", "test.db", "extra"]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("not allowed with --regexp"), "{err}");
     }
 }

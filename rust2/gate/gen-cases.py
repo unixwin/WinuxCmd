@@ -6383,7 +6383,10 @@ locate_rows = [
     _l("loc26-quiet", "win", ["-q", "-d", "plain.db", "rs"], LOC_DB),
     _l("loc27-stdio", "win", ["-s", "-d", "plain.db", "rs"], LOC_DB),
     _l("loc28-statistics", "win", ["-S", "-d", "plain.db"], LOC_DB),
-    _l("loc29-regexp", "win", ["-r", "-d", "plain.db", "a.rs$"], LOC_DB),
+    # -r/--regexp takes its pattern as the option argument (mlocate's
+    # "regexp" longopt is required_argument, optstring "r:"), so the
+    # pattern is the -r value, not a trailing operand.
+    _l("loc29-regexp", "win", ["-r", "a\\.rs$", "-d", "plain.db"], LOC_DB),
     _l("loc30-wholename", "win", ["-w", "-d", "plain.db", "rs"], LOC_DB),
     _l("loc31-print", "win", ["-p", "-d", "plain.db", "rs"], LOC_DB),
     _l("loc32-dashdash-pattern", "win", ["-d", "plain.db", "--", "--help"], LOC_DB),

@@ -56,7 +56,7 @@ loc25-nofollow	win	printf 'proj/src/main.rs\nproj/docs/README.md\nproj/tests/a.r
 loc26-quiet	win	printf 'proj/src/main.rs\nproj/docs/README.md\nproj/tests/a.rs\n' > plain.db			-q	-d	plain.db	rs
 loc27-stdio	win	printf 'proj/src/main.rs\nproj/docs/README.md\nproj/tests/a.rs\n' > plain.db			-s	-d	plain.db	rs
 loc28-statistics	win	printf 'proj/src/main.rs\nproj/docs/README.md\nproj/tests/a.rs\n' > plain.db			-S	-d	plain.db
-loc29-regexp	win	printf 'proj/src/main.rs\nproj/docs/README.md\nproj/tests/a.rs\n' > plain.db			-r	-d	plain.db	a.rs$
+loc29-regexp	win	printf 'proj/src/main.rs\nproj/docs/README.md\nproj/tests/a.rs\n' > plain.db			-r	a\.rs$	-d	plain.db
 loc30-wholename	win	printf 'proj/src/main.rs\nproj/docs/README.md\nproj/tests/a.rs\n' > plain.db			-w	-d	plain.db	rs
 loc31-print	win	printf 'proj/src/main.rs\nproj/docs/README.md\nproj/tests/a.rs\n' > plain.db			-p	-d	plain.db	rs
 loc32-dashdash-pattern	win	printf 'proj/src/main.rs\nproj/docs/README.md\nproj/tests/a.rs\n' > plain.db			-d	plain.db	--	--help
