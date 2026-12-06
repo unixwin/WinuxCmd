@@ -929,6 +929,7 @@ pub trait Sampler {
 #[derive(Default)]
 pub struct WinSampler {
     prev_cpu: Option<CpuTotals>,
+    prev_per_cpu: Vec<CpuTotals>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -938,37 +939,58 @@ struct CpuTotals {
     user: u64,
 }
 
+fn cpu_totals_delta(current: CpuTotals, previous: Option<CpuTotals>) -> CpuTotals {
+    match previous {
+        Some(p) => CpuTotals {
+            idle: current.idle.saturating_sub(p.idle),
+            kernel: current.kernel.saturating_sub(p.kernel),
+            user: current.user.saturating_sub(p.user),
+        },
+        None => current,
+    }
+}
+
+fn cpu_line_from_delta(delta: CpuTotals) -> CpuLine {
+    let total_delta = delta.kernel.saturating_add(delta.user);
+    if total_delta == 0 {
+        return CpuLine::default();
+    }
+    let kernel_busy = delta.kernel.saturating_sub(delta.idle);
+    CpuLine {
+        user: 100.0 * delta.user as f32 / total_delta as f32,
+        sys: 100.0 * kernel_busy as f32 / total_delta as f32,
+        idle: 100.0 * delta.idle as f32 / total_delta as f32,
+    }
+}
+
 impl Sampler for WinSampler {
     fn sample(&mut self, prev: &[ProcRow]) -> Snapshot {
         let (totals, _cpu) = read_system_times();
-        let delta = match self.prev_cpu {
-            Some(p) => CpuTotals {
-                idle: totals.idle.saturating_sub(p.idle),
-                kernel: totals.kernel.saturating_sub(p.kernel),
-                user: totals.user.saturating_sub(p.user),
-            },
-            None => totals,
-        };
+        let delta = cpu_totals_delta(totals, self.prev_cpu);
         self.prev_cpu = Some(totals);
         let total_delta = delta.kernel.saturating_add(delta.user);
-        let cpu_line = if total_delta == 0 {
-            CpuLine::default()
-        } else {
-            let busy = total_delta.saturating_sub(delta.idle);
-            CpuLine {
-                user: 100.0 * delta.user as f32 / total_delta as f32,
-                sys: 100.0 * busy as f32 / total_delta as f32,
-                idle: 100.0 * delta.idle as f32 / total_delta as f32,
-            }
-        };
+        let cpu_line = cpu_line_from_delta(delta);
         let aggregate = if total_delta == 0 {
             0.0
         } else {
             100.0 * (total_delta.saturating_sub(delta.idle)) as f32 / total_delta as f32
         };
 
+        let processor_count = processor_count();
+        let current_per_cpu = read_processor_times(processor_count);
+        let have_previous_per_cpu = self.prev_per_cpu.len() == current_per_cpu.len();
+        let per_cpu = current_per_cpu
+            .iter()
+            .enumerate()
+            .map(|(i, current)| {
+                let previous = have_previous_per_cpu.then(|| self.prev_per_cpu[i]);
+                cpu_line_from_delta(cpu_totals_delta(*current, previous))
+            })
+            .collect::<Vec<_>>();
+        self.prev_per_cpu = current_per_cpu;
+
         let memory = read_memory();
-        let mut procs = enumerate_processes(prev, total_delta, processor_count());
+        let mut procs = enumerate_processes(prev, total_delta, processor_count as f32);
         // The `Tasks:` counters count the enumerated rows before any filter,
         // exactly as procps counts every task the kernel lists.
         let total_procs = procs.len();
@@ -983,7 +1005,7 @@ impl Sampler for WinSampler {
                 sys: cpu_line.sys,
                 idle: cpu_line.idle,
             },
-            per_cpu: Vec::new(),
+            per_cpu,
             memory,
             total_procs,
             running_procs,
@@ -1092,6 +1114,63 @@ fn read_system_times() -> (CpuTotals, f32) {
 #[cfg(not(windows))]
 fn read_system_times() -> (CpuTotals, f32) {
     (CpuTotals::default(), 0.0)
+}
+
+/// Per-processor cumulative idle/kernel/user times, in the processor-number
+/// order `NtQuerySystemInformation` returns them.
+#[cfg(windows)]
+fn read_processor_times(processor_count: usize) -> Vec<CpuTotals> {
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct SystemProcessorPerformanceInformation {
+        idle_time: u64,
+        kernel_time: u64,
+        user_time: u64,
+        dpc_time: u64,
+        interrupt_time: u64,
+        interrupt_count: u32,
+    }
+    const SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION: u32 = 8;
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQuerySystemInformation(
+            class: u32,
+            information: *mut std::ffi::c_void,
+            length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+    if processor_count == 0 {
+        return Vec::new();
+    }
+    let mut info = vec![SystemProcessorPerformanceInformation::default(); processor_count];
+    let length = match std::mem::size_of_val(info.as_slice()).try_into() {
+        Ok(length) => length,
+        Err(_) => return Vec::new(),
+    };
+    let status = unsafe {
+        NtQuerySystemInformation(
+            SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION,
+            info.as_mut_ptr() as *mut std::ffi::c_void,
+            length,
+            std::ptr::null_mut(),
+        )
+    };
+    if status != 0 {
+        return Vec::new();
+    }
+    info.into_iter()
+        .map(|cpu| CpuTotals {
+            idle: cpu.idle_time,
+            kernel: cpu.kernel_time,
+            user: cpu.user_time,
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn read_processor_times(_processor_count: usize) -> Vec<CpuTotals> {
+    Vec::new()
 }
 
 #[cfg(windows)]
@@ -1421,7 +1500,7 @@ fn process_owner(_pid: u32) -> String {
 /// Logical processor count, the multiplier that turns a process's share of
 /// total system ticks into a percentage comparable to procps' 0-100 per core.
 #[cfg(windows)]
-fn processor_count() -> f32 {
+fn processor_count() -> usize {
     #[repr(C)]
     #[derive(Default)]
     struct SystemInfo {
@@ -1443,12 +1522,12 @@ fn processor_count() -> f32 {
     }
     let mut info = SystemInfo::default();
     unsafe { GetSystemInfo(&mut info) };
-    info.number_of_processors.max(1) as f32
+    info.number_of_processors.max(1) as usize
 }
 
 #[cfg(not(windows))]
-fn processor_count() -> f32 {
-    1.0
+fn processor_count() -> usize {
+    1
 }
 
 // ---------------------------------------------------------------- entry point
@@ -1494,7 +1573,10 @@ pub fn top_cmd(args: &[OsString], io: &mut Io<'_>, _ctx: &Ctx) -> CmdResult {
         if i > 0 && cfg.delay > 0.0 {
             sampler.sleep_ms((cfg.delay * 1000.0) as u64);
         }
-        let snap = sampler.sample(&prev);
+        let mut snap = sampler.sample(&prev);
+        if !cfg.single_cpu {
+            snap.per_cpu.clear();
+        }
         let clock = sampler.clock();
         let frame = render_frame(&snap, &cfg, clock, width);
         if io.stdout.write_all(frame.as_bytes()).is_err() {
@@ -1773,6 +1855,17 @@ MiB Swap:   4096.0 total,   1024.0 free,   3072.0 used. 2048.0 avail Mem
     7 other     ID   0     0.0    0.0    0.0 S   0.1   0.0   0:00:00.00  c.exe
 ";
         assert_eq!(out, expected, "the batch frame must be byte-identical");
+    }
+
+    /// The production sampler must fill the per-processor data itself;
+    /// renderer pinning cannot catch an empty product-path vector.
+    #[cfg(windows)]
+    #[test]
+    fn windows_sampler_collects_per_cpu_lines() {
+        let mut sampler = WinSampler::default();
+        let snap = sampler.sample(&[]);
+        assert_eq!(snap.per_cpu.len(), processor_count());
+        assert!(!snap.per_cpu.is_empty());
     }
 
     /// `-1` swaps the aggregate CPU line for one line per processor.
@@ -2062,5 +2155,18 @@ MiB Swap:   4096.0 total,   1024.0 free,   3072.0 used. 2048.0 avail Mem
         assert!(out.ends_with('\n'));
         assert_eq!(out.matches("Tasks:").count(), 1);
         assert_eq!(out.matches("top - ").count(), 1);
+        assert!(out.contains("%Cpu(s)"));
+    }
+
+    /// The exact product path the C++ test exercises: `-1` must not receive
+    /// an empty per-processor vector from the Windows sampler.
+    #[cfg(windows)]
+    #[test]
+    fn single_cpu_batch_frame_uses_product_sampler() {
+        let (rc, out, _) = run(&["-b", "-n", "1", "-1", "--rows", "1"]);
+        assert_eq!(rc, 0);
+        assert!(out.contains("%Cpu0"));
+        assert!(!out.contains("%Cpu(s)"));
+        assert_eq!(out.matches("%Cpu").count(), processor_count());
     }
 }
