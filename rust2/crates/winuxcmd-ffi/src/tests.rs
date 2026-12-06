@@ -72,10 +72,11 @@ fn run_case(name: &str, args: &[&str], env: &[&str], cwd: &str) -> (i32, Vec<u8>
 }
 
 #[test]
-fn abi_version_is_two() {
-    // 2 since the C++ bridge adopted winuxcmd_run_stream (#1488); v1 and v2
-    // symbols stay, so the surface is additive.
-    assert_eq!(winuxcmd_abi_version(), 2);
+fn abi_version_is_three() {
+    // 3 since winuxcmd_run_stream gained the man page-source parameters
+    // (#1488 man lane); v1/v2 symbols and semantics stay, so the surface is
+    // still additive.
+    assert_eq!(winuxcmd_abi_version(), 3);
 }
 
 #[test]
