@@ -405,4 +405,40 @@ mod tests {
         assert_eq!(rc, 0);
         assert_eq!(out, "^A^I^?$\n");
     }
+
+    #[test]
+    fn posix_absolute_glob_operand_expands() {
+        // #1973: rubash hands operands in the drive dialect ("/c/...");
+        // the glob entry point folds them before the root split, so cat
+        // reads the match instead of the literal pattern.
+        let sc = ScratchCtx::new("cat-posix-glob");
+        std::fs::write(sc.path("only.txt"), "alpha\n").unwrap();
+        let pattern = format!("{}/on*.txt", sc.posix());
+        let mut io = MemIo::new("");
+        let ctx = sc.ctx();
+        let args: Vec<OsString> = [pattern.as_str()].iter().map(OsString::from).collect();
+        let rc = cat_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(
+            (rc, io.out().as_str(), io.err().as_str()),
+            (0, "alpha\n", "")
+        );
+    }
+
+    #[test]
+    fn unmatched_posix_glob_stays_literal() {
+        // The GNU glob default: no match keeps the operand literal, so
+        // the diagnostic names exactly what the user typed.
+        let sc = ScratchCtx::new("cat-posix-nomatch");
+        let pattern = format!("{}/zz*.txt", sc.posix());
+        let mut io = MemIo::new("");
+        let ctx = sc.ctx();
+        let args: Vec<OsString> = [pattern.as_str()].iter().map(OsString::from).collect();
+        let rc = cat_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(rc, 1);
+        assert!(
+            io.err().contains(&format!("cat: {pattern}:")),
+            "{}",
+            io.err()
+        );
+    }
 }

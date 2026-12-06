@@ -2750,4 +2750,35 @@ mod tests {
         assert_eq!(set(&["-d", "0000-01-02", "w13"]).0, 0);
         assert_eq!(set(&["-d", "jan 2, 5", "w14"]).0, 0);
     }
+
+    #[test]
+    fn posix_absolute_glob_operand_expands() {
+        // #1973: a drive-dialect wildcard touches the match instead of
+        // trying to create a literal '*'-name (ERROR_INVALID_NAME).
+        let sc = ScratchCtx::new("touch-posix-glob");
+        std::fs::write(sc.path("g1.txt"), "1").unwrap();
+        std::fs::write(sc.path("g2.txt"), "2").unwrap();
+        let pattern = format!("{}/g*.txt", sc.posix());
+        let mut io = MemIo::new("");
+        let ctx = sc.ctx();
+        let owned: Vec<OsString> = [pattern.as_str()].iter().map(Into::into).collect();
+        let r = touch_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        assert_eq!((r, io.err().as_str()), (0, ""));
+        assert!(sc.path("g1.txt").exists());
+        assert!(sc.path("g2.txt").exists());
+    }
+
+    #[test]
+    fn unmatched_posix_glob_stays_literal() {
+        // The literal fallback keeps GNU's create-a-literal-name attempt,
+        // which fails on Windows exactly like `touch 'zz*.txt'`.
+        let sc = ScratchCtx::new("touch-posix-nomatch");
+        let pattern = format!("{}/zz*.txt", sc.posix());
+        let mut io = MemIo::new("");
+        let ctx = sc.ctx();
+        let owned: Vec<OsString> = [pattern.as_str()].iter().map(Into::into).collect();
+        let r = touch_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 1);
+        assert!(io.err().contains(&pattern), "{}", io.err());
+    }
 }

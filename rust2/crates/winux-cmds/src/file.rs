@@ -6,10 +6,10 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
 
-use winux_core::{CmdResult, Ctx, Io};
+use winux_core::{i18n, tr, CmdResult, Ctx, Io};
 
 use crate::argopt::{self, OptSpec};
 use crate::{fs_win, fsutil, glob, gnuhelp};
@@ -512,7 +512,13 @@ fn process_file(
     let meta = match fs::symlink_metadata(&resolved) {
         Ok(m) => m,
         Err(e) => {
-            let detail = format!("cannot open '{path}' ({})", fsutil::reason(&e));
+            let detail = tr!(
+                ctx,
+                "command.file.detail.cannot_open",
+                "cannot open '{path}' ({reason})",
+                path = path,
+                reason = fsutil::reason(&e)
+            );
             return if brief {
                 detail
             } else {
@@ -569,7 +575,7 @@ pub fn file_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Err(rc) => return Ok(rc),
     };
     if parsed.has("help") {
-        let _ = write!(io.stdout, "{HELP}");
+        let _ = write!(io.stdout, "{}", i18n::text(ctx, "command.file.usage", HELP));
         return Ok(0);
     }
     if parsed.has("version") {
@@ -584,7 +590,12 @@ pub fn file_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if parsed.has("compile") {
         let _ = writeln!(
             io.stderr,
-            "file: [DIFFERS] --compile is not available on Windows: the magic database is built in"
+            "{}",
+            tr!(
+                ctx,
+                "command.file.error.compile_unavailable",
+                "file: [DIFFERS] --compile is not available on Windows: the magic database is built in"
+            )
         );
         return Ok(1);
     }
@@ -592,17 +603,94 @@ pub fn file_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if parsed.has("list") {
         let _ = writeln!(
             io.stdout,
-            "file: built-in magic table [DIFFERS: no external magic file on Windows]"
+            "{}",
+            tr!(
+                ctx,
+                "command.file.list.header",
+                "file: built-in magic table [DIFFERS: no external magic file on Windows]"
+            )
         );
-        let _ = writeln!(io.stdout, "0\tstring\t%PDF-\tPDF document");
-        let _ = writeln!(io.stdout, "0\tstring\t\\x89PNG\tPNG image data");
-        let _ = writeln!(io.stdout, "0\tstring\t\\xff\\xd8\\xff\tJPEG image data");
-        let _ = writeln!(io.stdout, "0\tstring\tGIF8\tGIF image data");
-        let _ = writeln!(io.stdout, "0\tstring\tPK\\x03\\x04\tZip archive data");
-        let _ = writeln!(io.stdout, "0\tstring\t\\x1f\\x8b\tgzip compressed data");
-        let _ = writeln!(io.stdout, "0\tstring\tBM\tPC bitmap image data");
-        let _ = writeln!(io.stdout, "0\tstring\t\\x7fELF\tELF executable");
-        let _ = writeln!(io.stdout, "0\tstring\tMZ\tMS-DOS executable");
+        let _ = writeln!(
+            io.stdout,
+            "{}",
+            tr!(
+                ctx,
+                "command.file.list.pdf",
+                "0\tstring\t%PDF-\tPDF document"
+            )
+        );
+        let _ = writeln!(
+            io.stdout,
+            "{}",
+            tr!(
+                ctx,
+                "command.file.list.png",
+                "0\tstring\t\\x89PNG\tPNG image data"
+            )
+        );
+        let _ = writeln!(
+            io.stdout,
+            "{}",
+            tr!(
+                ctx,
+                "command.file.list.jpeg",
+                "0\tstring\t\\xff\\xd8\\xff\tJPEG image data"
+            )
+        );
+        let _ = writeln!(
+            io.stdout,
+            "{}",
+            tr!(
+                ctx,
+                "command.file.list.gif",
+                "0\tstring\tGIF8\tGIF image data"
+            )
+        );
+        let _ = writeln!(
+            io.stdout,
+            "{}",
+            tr!(
+                ctx,
+                "command.file.list.zip",
+                "0\tstring\tPK\\x03\\x04\tZip archive data"
+            )
+        );
+        let _ = writeln!(
+            io.stdout,
+            "{}",
+            tr!(
+                ctx,
+                "command.file.list.gzip",
+                "0\tstring\t\\x1f\\x8b\tgzip compressed data"
+            )
+        );
+        let _ = writeln!(
+            io.stdout,
+            "{}",
+            tr!(
+                ctx,
+                "command.file.list.bmp",
+                "0\tstring\tBM\tPC bitmap image data"
+            )
+        );
+        let _ = writeln!(
+            io.stdout,
+            "{}",
+            tr!(
+                ctx,
+                "command.file.list.elf",
+                "0\tstring\t\\x7fELF\tELF executable"
+            )
+        );
+        let _ = writeln!(
+            io.stdout,
+            "{}",
+            tr!(
+                ctx,
+                "command.file.list.mz",
+                "0\tstring\tMZ\tMS-DOS executable"
+            )
+        );
         return Ok(0);
     }
 
@@ -612,7 +700,13 @@ pub fn file_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let Ok(content) = fs::read_to_string(&resolved) else {
             let _ = writeln!(
                 io.stderr,
-                "file: cannot open '{files_from}': No such file or directory"
+                "{}",
+                tr!(
+                    ctx,
+                    "command.file.error.cannot_open",
+                    "file: cannot open '{file}': No such file or directory",
+                    file = files_from
+                )
             );
             return Ok(1);
         };
@@ -622,7 +716,15 @@ pub fn file_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
         }
     } else if parsed.positionals.is_empty() {
-        let _ = writeln!(io.stderr, "Usage: file [OPTION...] [FILE]...");
+        let _ = writeln!(
+            io.stderr,
+            "{}",
+            tr!(
+                ctx,
+                "command.file.usage_line",
+                "Usage: file [OPTION...] [FILE]..."
+            )
+        );
         return Ok(1);
     } else {
         for pos in &parsed.positionals {
@@ -643,7 +745,7 @@ pub fn file_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let debug = parsed.has("debug");
 
     let mut excl = Exclusions::default();
-    let mut apply_exclude = |raw: &str, quiet: bool| -> bool {
+    let mut apply_exclude = |io: &mut Io, raw: &str, quiet: bool| -> bool {
         for name in raw.split(',') {
             if name.is_empty() {
                 continue;
@@ -651,17 +753,26 @@ pub fn file_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             if known_test_name(name) {
                 apply_test_name(&mut excl, name);
             } else if !quiet {
-                let _ = writeln!(io.stderr, "file: '{name}' is not a valid test");
+                let _ = writeln!(
+                    io.stderr,
+                    "{}",
+                    tr!(
+                        ctx,
+                        "command.file.error.invalid_test",
+                        "file: '{name}' is not a valid test",
+                        name = name
+                    )
+                );
                 return false;
             }
         }
         true
     };
     for (k, v) in &parsed.values {
-        if k == "exclude" && !apply_exclude(v, false) {
+        if k == "exclude" && !apply_exclude(io, v, false) {
             return Ok(1);
         }
-        if k == "exclude-quiet" && !apply_exclude(v, true) {
+        if k == "exclude-quiet" && !apply_exclude(io, v, true) {
             return Ok(1);
         }
     }
@@ -680,27 +791,70 @@ pub fn file_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if parsed.has("checking-printout") {
         let _ = writeln!(
             io.stdout,
-            "file: compiled with magic number detection based on file contents"
+            "{}",
+            tr!(
+                ctx,
+                "command.file.checking.builtin_detection",
+                "file: compiled with magic number detection based on file contents"
+            )
         );
-        let _ = writeln!(io.stdout, "file: no magic file format on Windows");
+        let _ = writeln!(
+            io.stdout,
+            "{}",
+            tr!(
+                ctx,
+                "command.file.checking.no_magic_format",
+                "file: no magic file format on Windows"
+            )
+        );
         return Ok(0);
     }
 
     if parsed.has("magic-file") {
-        let _ = writeln!(io.stderr, "file: --magic-file is not supported on Windows");
         let _ = writeln!(
             io.stderr,
-            "file: file type detection uses built-in content tests on Windows"
+            "{}",
+            tr!(
+                ctx,
+                "command.file.error.magic_file_unsupported",
+                "file: --magic-file is not supported on Windows"
+            )
+        );
+        let _ = writeln!(
+            io.stderr,
+            "{}",
+            tr!(
+                ctx,
+                "command.file.error.builtin_only",
+                "file: file type detection uses built-in content tests on Windows"
+            )
         );
         return Ok(1);
     }
 
     if debug {
-        let _ = writeln!(io.stderr, "file: [debug] using built-in magic tests");
+        let _ = writeln!(
+            io.stderr,
+            "{}",
+            tr!(
+                ctx,
+                "command.file.debug.builtin_tests",
+                "file: [debug] using built-in magic tests"
+            )
+        );
     }
     for path in &paths {
         if debug {
-            let _ = writeln!(io.stderr, "file: [debug] classifying '{path}'");
+            let _ = writeln!(
+                io.stderr,
+                "{}",
+                tr!(
+                    ctx,
+                    "command.file.debug.classifying",
+                    "file: [debug] classifying '{path}'",
+                    path = path
+                )
+            );
         }
         let line = process_file(ctx, path, brief, mode, &excl);
         let _ = writeln!(io.stdout, "{line}");
