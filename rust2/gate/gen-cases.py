@@ -4232,6 +4232,24 @@ pathchk_rows = [
     ("pk29-two-one-bad", "strict", PK_SETUP_REG, "", "", ["okname", "regfile/file"]),
     ("pk30-reserved-stem", "win", "", "", "", ["con.txt"]),
     ("pk31-short-h-rejected", "strict", "", "", "", ["-h"]),
+    # R4: GNU pathchk has no long form for -p/-P (pathchk.c longopts holds
+    # only --portability); both invented spellings must be "unrecognized
+    # option" rc 1 (probed against coreutils 9.4).
+    ("pk32-long-posix-portable-rejected", "strict", "", "", "",
+     ["--posix-portable", "ok.txt"]),
+    ("pk33-long-extra-portability-rejected", "strict", "", "", "",
+     ["--extra-portability", "ok.txt"]),
+    # --port is the real abbreviation path for --portability (GNU accepts
+    # it, rc 0); pinning it keeps the short-only -p change from swallowing
+    # the long resolution.
+    ("pk34-portability-abbrev", "strict", "", "", "", ["--port", "ok.txt"]),
+    # R3 (round-2 regression): repeated separators must collapse in the
+    # existence probe instead of failing with a Win32 os-error leak.
+    # GNU 9.4: rc 0, silent, in both modes.
+    ("pk35-repeated-separators-P", "strict", "", "", "",
+     ["-P", "safe//nested///path/"]),
+    ("pk36-repeated-separators-default", "strict", "", "", "",
+     ["safe//nested///path/"]),
 ]
 
 ptx_rows = [
