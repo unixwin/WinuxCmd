@@ -1101,11 +1101,13 @@ pub fn df_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let total_flag = p.has("total");
     let output_mode = seen_out;
 
-    // -t/-x lists; -F is the short-only -t synonym (records under "").
+    // -t/-x lists; -F is the deprecated short-only -t synonym, so it records
+    // under its short character ("F") — argopt keys short-only value specs
+    // under the short char, not the empty long name.
     let includes: Vec<String> = p
         .values
         .iter()
-        .filter(|(k, _)| k == "type" || k.is_empty())
+        .filter(|(k, _)| k == "type" || k == "F")
         .map(|(_, v)| v.clone())
         .collect();
     let excludes: Vec<String> = p
@@ -1781,6 +1783,19 @@ mod tests {
         let (r, _, e) = run(&["-t", "bogusfs"], &sc);
         assert_eq!(r, 1);
         assert!(e.contains("no file systems processed"));
+        // -F is the obsolete short-only synonym for -t: argopt keys it under
+        // its short character, so it must actually filter instead of being
+        // silently dropped.
+        let (r, _, e) = run(&["-F", "bogusfs"], &sc);
+        assert_eq!(r, 1, "-F bogusfs must filter");
+        assert!(e.contains("no file systems processed"), "{e}");
+        let vols = local_volumes();
+        if let Some(v) = vols.first() {
+            let (rt, outt, _) = run(&["-t", &v.fstype], &sc);
+            let (rf, outf, _) = run(&["-F", &v.fstype], &sc);
+            assert_eq!(rf, rt, "-F must agree with -t on {}", v.fstype);
+            assert_eq!(outf, outt, "-F must list the same rows as -t");
+        }
         // -x excluding the real fstype of the first volume also empties
         let vols = local_volumes();
         if let Some(v) = vols.first() {

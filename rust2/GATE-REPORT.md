@@ -1612,6 +1612,7 @@ came with #1715. `scripts/i18n_batch.py extract` (3806 keys) and
 and the key list live under `catalog/`. The shared
 `unixwin/winuxcmd-i18n` repository was not touched by this lane.
 
+<<<<<<< HEAD
 ## top port + wire — procps-ng 4.0.4 semantics with a Windows data source (#1488, 2026-12-06)
 
 `top` was one of the last two C++-only commands (with `man`). This lane ports
@@ -1756,3 +1757,100 @@ process-table command of this family. It has no text/field grammar
 (`text-lines`, `text-fields`), no numeric conversion surface (`sort-num`), and
 no digest work (`digest`); its determinism is argument parsing plus a frame
 layout, which is what this shard already exercises for its neighbours.
+=======
+## pr port + wire — GNU coreutils 9.4 semantics on the product path (#1488, 2026-12-06)
+
+`pr` was one of the six remaining C++-only commands with no rust2
+registration. This lane ports pr.c function-by-function
+(`rust2/crates/winux-cmds/src/pr.rs`), wires the C++ handler down to the
+bridge call, and gives it a generated gate table with a shard claim.
+
+### Oracle
+
+WSL coreutils 9.4 (`pr (GNU coreutils) 9.4`, Ubuntu 24.04.4, LC_ALL=C.UTF-8),
+probed 2026-12-06. Every expectation in the module doc-comment is quoted from
+pr.c v9.4 and re-derived from probes.
+
+Confirmed GNU shapes worth naming, because each one was a real port trap:
+
+* `-D ""` is a REAL empty format (`if (! date_format)` distinguishes unset
+  from empty), so the header collapses to ` date  file  Page N` with the two
+  literal spaces the printf format carries.
+* The page ends WITHOUT a form feed by default: `pad_down` writes `-l`
+  newlines worth of padding unless `-F`/`-f` is set, which then writes
+  exactly one `\f` in place of ALL that padding.
+* `-l` <= 10 implies `-t` (extrema off) but the body capacity is then
+  `lines_per_page` itself, not `-l - 10`.
+* `-3 -2` accumulates to **32** columns; `-3 f -2` is 2 (`n_digits` resets
+  after any non-digit return, `column_count_string` does not).
+* `-a3` is a cluster: `a` then the digit option 3.
+* `-t` keeps an input `\f` (emitted as the page separation), `-T` drops it.
+* A directory operand is EISDIR at the READ (GNU's fopen succeeds): `pr dir`
+  prints `pr: dir: Is a directory`, rc 1, no output.
+* `+FIRST` past the last page is a diagnostic WITHOUT a status change
+  (`starting page number N exceeds page count M`, rc 0), and a merely
+  `+...`-shaped string that does not parse as a range (e.g. `+2:1`, `+0`) is
+  a FILE name — only a bare `+` or a non-numeric one is the fatal
+  `invalid + argument`.
+* `-o 8` with column output tabifies the margin twice: once before the two
+  blank header lines (`pad_across_to` + `print_white_space`) and once as the
+  printf `%*s` literal.
+
+### Gate a (run-gate.sh, RUST_BIN = driver, CPP_BIN = wired exe)
+
+`bash rust2/gate/run-gate.sh pr` = **107 GNU-gated PASS / 0 FAIL**,
+0 win-only, 0 skipped. Every row is `strict`; `r=c:yes` on all 107 (the
+wired product matches the old C++ exe byte-for-byte). No `note` rows: the
+surface is fixed-width ASCII with a pinned `-D`, so a failing row really is a
+layout bug.
+
+Corpus shape: page geometry (default page, `-h`, `-h ""`, `-D ""`, `-o`),
+`-t`/`-T`, `-l` (12/11/10/5/0/abc/-3/overflow), `-w`/`-W` and truncation,
+the full `-COLUMN` grammar, `-s`/`-S`, `-n`/`-N`, `-d`, `-F`/`-f`, `-e`,
+`-m` (plus its two conflicts), `+FIRST[:LAST]` and `--pages`, stdin/`-`/
+missing/directory/empty/no-final-newline operands, option grammar
+(abbreviation, ambiguity, `--`, permutation, missing values), help/version,
+and a multi-page balance/store walk.
+
+### Gate b
+
+`cargo test --locked -p winux-cmds --lib` = **1144 passed, 0 failed**
+(22 of them `pr::tests`, pinning the default page shape including the
+5-line header/footer and no form feed, the `-w` column layout, `-t`, `-n`/
+`-N`, `-l` and the implied `-t`, `-h`/`-D ""`, `-F`, and the file-open
+diagnostic for a missing operand and for a directory).
+
+### I18N
+
+Five keys, all pre-existing: `command.pr.error.invalid_number`,
+`.invalid_line_offset`, `.page_width_narrow`, `.page_exceeds`, and
+`.extra_characters` (published positionally by the C++ helper and named by
+the Rust `tr!`, so `POSITIONAL_TO_NAMED` gains one entry). The two `-m`
+conflicts keep their `legacy.*` hashed keys, which the published zh-CN
+catalog already carries, so the Chinese translation still resolves and
+`scripts/check_i18n_drift.py` reports **204 recorded items, none new** —
+no baseline edit. `scripts/i18n_batch.py extract` succeeds.
+
+The product `REGISTER_COMMAND` metadata is byte-identical, including the
+`command.pr.description` text (its catalog entry has no placeholder; changing
+it to name `FILE` would have been a catalog change and grown the drift
+ratchet).
+
+### Shard claim
+
+`text-fields` (expand unexpand fold fmt pr tac rev seq csplit ptx). pr is the
+layout-heavy text formatter of that family: fixed-width pages, the
+down-column store/balance path and tab clumps. It shares the text-lines
+column machinery, not any field-splitting grammar (that would be
+`text-lines`), and has no numeric/word-count surface (`sort-num`,
+`digest`).
+
+### Retired C++ surface
+
+`src/commands/pr.cpp` keeps only `REGISTER_COMMAND` and the bridge call, and
+the dispatcher's `rewrite_pr_legacy_column_args` / `rewrite_pr_args` hook is
+deleted: the digit grammar now lives entirely in the Rust parser (the
+generic parser is marked `all_args_are_positionals` for `pr`, like `sed`, so
+no pre-pass touches a token). `pr` joins `kRust2StdinCommands` — the handler
+also picks `run_command_with_stdin` for the no-operand and `-` shapes.
+>>>>>>> origin/main
