@@ -239,14 +239,17 @@ fn contains_metacharacter(s: &str) -> bool {
 }
 
 /// The limit, from either documented spelling: `-l`/`--limit` records under
-/// the long key `limit`, and the short-only `-n` alias records under `""`
-/// (argopt keys value options by long name). `events` keeps argv order, so
-/// the last spelling wins, exactly like mlocate's assignment order.
+/// the long key `limit`, and the short-only `-n` alias records under the
+/// short character `"n"` (argopt keys a short-only value spec by its short
+/// character, #2032 — before that fix it recorded under `""`, which is why
+/// the empty key is still accepted for a branch that predates it).
+/// `events` keeps argv order, so the last spelling wins, exactly like
+/// mlocate's assignment order.
 fn limit_value(p: &argopt::Parsed) -> Option<&str> {
     p.events
         .iter()
         .rev()
-        .find(|e| e.value.is_some() && (e.key == "limit" || e.key.is_empty()))
+        .find(|e| e.value.is_some() && (e.key == "limit" || e.key == "n" || e.key.is_empty()))
         .and_then(|e| e.value.as_deref())
 }
 
