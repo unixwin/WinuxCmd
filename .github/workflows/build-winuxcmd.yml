@@ -620,7 +620,7 @@ jobs:
             # decoder regression is scored in one place. Inserted between
             # base64 and sum to keep the token order alphabetical; no existing
             # token moved.
-            commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum cpio basenc"
+            commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum cpio basenc hmac256"
           - runner: windows-latest
             shard: process
             commands: "xargs timeout nice nohup sleep tee watch stdbuf top pldd time"
