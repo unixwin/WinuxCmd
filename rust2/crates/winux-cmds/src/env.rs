@@ -89,7 +89,9 @@ use winux_core::path::normalize_operand;
 use winux_core::{tr, win32_env_get, CmdResult, Ctx, EnvSource, Io};
 
 /// `env --help` body verbatim from `env env --help` under WSL coreutils
-/// 9.4, minus the shared gnuhelp::footer tail.
+/// 9.4, minus the shared gnuhelp::footer tail. The whole rendered output
+/// (body + footer) is pinned byte-for-byte against the oracle capture in
+/// `tests/data/env-help.txt`, so this literal cannot drift by eye.
 const ENV_HELP_BODY: &str = r#"Usage: env [OPTION]... [-] [NAME=VALUE]... [COMMAND [ARG]...]
 Set each NAME to VALUE in the environment and run COMMAND.
 
@@ -97,7 +99,7 @@ Mandatory arguments to long options are mandatory for short options too.
   -i, --ignore-environment  start with an empty environment
   -0, --null           end each output line with NUL, not newline
   -u, --unset=NAME     remove variable from the environment
-  -C, --chdir=DIR      change directory to DIR
+  -C, --chdir=DIR      change working directory to DIR
   -S, --split-string=S  process and split S into separate arguments;
                         used to pass multiple arguments on shebang lines
       --block-signal[=SIG]    block delivery of SIG signal(s) to COMMAND
@@ -113,6 +115,12 @@ A mere - implies -i.  If no COMMAND, print the resulting environment.
 SIG may be a signal name like 'PIPE', or a signal number like '13'.
 Without SIG, all known signals are included.  Multiple signals can be
 comma-separated.  An empty SIG argument is a no-op.
+
+Exit status:
+  125  if the env command itself fails
+  126  if COMMAND is found but cannot be invoked
+  127  if COMMAND cannot be found
+  -    the exit status of COMMAND otherwise
 
 "#;
 
@@ -1594,13 +1602,35 @@ mod tests {
         assert!(err.contains("Exec format error"), "err={err:?}");
     }
 
+    /// The `--help` face, pinned byte-for-byte against the pristine GNU
+    /// coreutils 9.4 oracle capture in `tests/data/env-help.txt`
+    /// (`env env --help`, LC_ALL=C). Regenerate it, never hand-edit it:
+    ///
+    /// ```text
+    /// wsl.exe -e sh -c 'LC_ALL=C env env --help' > \
+    ///     rust2/crates/winux-cmds/tests/data/env-help.txt
+    /// ```
+    ///
+    /// The capture is 1758 bytes (md5 ce335988e5eba5076c8053a4f6493e46)
+    /// and includes the trailing online-help footer, so this assertion covers
+    /// the body and the footer as one string -- a dropped `Exit status:`
+    /// block or a reworded `-C` line cannot pass review-by-eyeball again.
+    const ENV_HELP_ORACLE: &str = include_str!("../tests/data/env-help.txt");
+
     #[test]
     fn help_and_version_print_the_probed_gnu_text() {
         let sc = ScratchCtx::new("env-hv");
-        let (rc, out, _) = run(&sc, &["--help"]);
+        let (rc, out, err) = run(&sc, &["--help"]);
         assert_eq!(rc, 0);
-        assert!(out.starts_with("Usage: env [OPTION]... [-] [NAME=VALUE]... [COMMAND [ARG]...]\n"));
-        assert!(out.contains("A mere - implies -i."));
+        assert_eq!(err, "");
+        // byte-for-byte, body AND footer
+        assert_eq!(out, ENV_HELP_ORACLE);
+        // keep the two load-bearing lines named, so a regenerated capture that
+        // silently lost them is still caught
+        assert!(out.contains("  -C, --chdir=DIR      change working directory to DIR\n"));
+        assert!(out.contains(
+            "Exit status:\n  125  if the env command itself fails\n  126  if COMMAND is found but cannot be invoked\n  127  if COMMAND cannot be found\n  -    the exit status of COMMAND otherwise\n"
+        ));
         assert!(out.ends_with("info '(coreutils) env invocation'\n"));
         let (rc, out, _) = run(&sc, &["--version"]);
         assert_eq!(rc, 0);

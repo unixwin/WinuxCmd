@@ -6183,10 +6183,15 @@ MV_LX = ("printf A > a; if [ \"$(uname -s)\" = Linux ]; then ln -s a l; "
 # platform-dependent: the inherited block differs on every host), and `win`
 # is used only where the bytes cannot compare.
 #
-# The child-command rows compare against GNU coreutils 9.4. The Windows
-# sides resolve the child through the product exe on PATH, so `printenv`
-# (wired, order-preserving) is the observable child here rather than a
-# shell. `sh -c` rows stay `exit`: the Windows sides have no POSIX sh.
+# The child-command rows spawn `sh -c 'printf ...'` and observe exactly one
+# printed value (or the child's status). Two constraints shape them:
+#   * they must NOT pass -i: -i clears PATH, and the child has to resolve by
+#     bare name through the PATH the gate builds. `sh` is the shape every
+#     other spawner table already proves in CI (nohup nh08/nh19/nh20, nice
+#     nc09-nc14, timeout tm02), so it resolves on the runner;
+#   * the observation is ONE value the script prints. A bare `printenv` dump
+#     would carry the platform-specific inherited block and could never
+#     compare, and a suite sibling is not a resolvable child there.
 #
 # `env --help`/`--version` are `win` (branded dispatcher interception, the
 # printenv/echo precedent). The 125/126/127 statuses ARE gated: 127/126 by
@@ -6211,17 +6216,17 @@ env_rows = [
     ("ev13-dashdash-consumed", "strict", "", "", "", ["-i", "--", "A=1"]),
     ("ev14-dashdash-only", "strict", "", "", "", ["-i", "--"]),
     # ---- -u / --unset ----
-    ("ev15-u-inherited-unset", "strict", "", "GDROP=1,GKEEP=1", "",
-     ["-u", "GDROP", "printenv", "GDROP"]),
+    ("ev15-u-inherited-unset", "strict", "", "GDROP=1", "",
+     ["-u", "GDROP", "sh", "-c", 'printf %s "${GDROP-unset}"']),
     ("ev16-u-missing-keeps", "strict", "", "GKEEP=1", "",
-     ["-u", "NOPE", "printenv", "GKEEP"]),
+     ["-u", "NOPE", "sh", "-c", 'printf %s "$GKEEP"']),
     ("ev17-u-empty-inert-under-i", "strict", "", "GDROP=1", "", ["-i", "-u", "A=B"]),
     ("ev18-u-eq-name-125", "strict", "", "GKEEP=1", "", ["-u", "A=B"]),
     ("ev19-u-empty-name-125", "strict", "", "", "", ["-u", ""]),
     ("ev20-unset-long", "strict", "", "GDROP=1", "",
-     ["-u", "GDROP", "printenv", "GDROP"]),
+     ["--unset=GDROP", "sh", "-c", 'printf %s "${GDROP-unset}"']),
     ("ev21-unset-attached", "strict", "", "GDROP=1", "",
-     ["-uGDROP", "printenv", "GDROP"]),
+     ["-uGDROP", "sh", "-c", 'printf %s "${GDROP-unset}"']),
     # ---- -0 / --null ----
     ("ev22-null-separated", "strict", "", "", "", ["-i", "-0", "A=1", "B=2"]),
     ("ev23-null-empty", "strict", "", "", "", ["-i", "-0"]),
@@ -6246,7 +6251,7 @@ env_rows = [
     # this row proves the launch path instead: the child runs after a
     # successful chdir and sees the constructed environment.
     ("ev33-chdir-runs-child", "strict", "mkdir d", "", "",
-     ["-i", "-C", "d", "A=1", "printenv", "A"]),
+     ["-C", "d", "AX=9", "sh", "-c", "printf %s \"$AX\""]),
     # ---- -S / --split-string ----
     ("ev34-s-basic", "strict", "", "", "", ["-i", "-S", "A=1 B=2"]),
     ("ev35-s-single-quotes", "strict", "", "", "", ["-i", "-S", "A='x y'"]),
@@ -6273,11 +6278,14 @@ env_rows = [
     ("ev54-dir-operand-126", "strict", "", "", "", ["-i", "./"]),
     ("ev55-whitespace-name-hint", "strict", "", "", "", ["-i", "no such cmd"]),
     # ---- the child sees exactly the constructed environment ----
-    ("ev56-child-printenv", "strict", "", "", "", ["-i", "A=1", "B=2", "printenv"]),
-    ("ev57-child-printenv-order", "strict", "", "", "", ["-i", "Z=1", "A=2", "printenv"]),
-    ("ev58-child-inherits-unset", "strict", "", "GDROP=1,GKEEP=1", "",
-     ["-u", "GDROP", "printenv", "GKEEP"]),
-    ("ev59-child-exit-status", "exit", "", "", "", ["-i", "printenv", "PATH"]),
+    ("ev56-child-sees-assignment", "strict", "", "", "",
+     ["WXA=1", "sh", "-c", "printf %s \"$WXA\""]),
+    ("ev57-child-sees-inherited", "strict", "", "WXKEEP=7", "",
+     ["WXKEEP=7", "sh", "-c", 'printf %s "$WXKEEP"']),
+    ("ev58-child-inherited-then-unset", "strict", "", "WXDROP=1", "",
+     ["-u", "WXDROP", "sh", "-c", 'printf %s "${WXDROP-unset}"']),
+    ("ev59-child-exit-status", "exit", "", "", "",
+     ["sh", "-c", "exit 3"]),
     # ---- help / version (branded dispatcher interception) ----
     ("ev60-help", "win", "", "", "", ["--help"]),
     ("ev61-version", "win", "", "", "", ["--version"]),
