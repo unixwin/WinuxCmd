@@ -174,6 +174,7 @@ pub mod clear;
 pub mod reset;
 pub mod uptime;
 pub mod toe;
+pub mod envsubst;
 
 use std::ffi::OsString;
 
@@ -383,6 +384,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("uptime", uptime::uptime_cmd),
         ("toe", toe::toe_cmd),
         ("tic", toe::tic_cmd),
+        ("envsubst", envsubst::envsubst_cmd),
     ]
 }
 
