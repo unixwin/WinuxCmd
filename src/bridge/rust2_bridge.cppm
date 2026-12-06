@@ -95,10 +95,8 @@ constexpr int kAbiFailureStatus = 125;
 // file operand (a "-" operand does NOT read stdin; probed), so that
 // condition lives in strings.cpp; the name is listed here only so the
 // bridge may hand the command its fd 0 bytes when it does ask for them.
-constexpr std::array<std::string_view, 6> kRust2StdinCommands{
-    "expand", "join", "numfmt", "strings", "tsort", "unexpand"};
-constexpr std::array<std::string_view, 6> kRust2StdinCommands{
-    "expand", "join", "numfmt", "tsort", "unexpand", "pr"};
+constexpr std::array<std::string_view, 7> kRust2StdinCommands{
+    "expand", "join", "numfmt", "pr", "strings", "tsort", "unexpand"};
 
 auto rust2_reads_stdin(const char* name) -> bool {
   const std::string_view view(name);
