@@ -584,7 +584,7 @@ jobs:
             # dd rides here: it is the byte-level file copy primitive and
             # shares this shard's create/read/remove fixture style (if=/of=,
             # block sizes, conv=). Appended, no existing token moved.
-            commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath cygpath tree dd"
+            commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath cygpath tree dd chroot"
           - runner: windows-latest
             shard: fs-meta
           - runner: windows-2025

@@ -176,6 +176,7 @@ pub mod uptime;
 pub mod toe;
 pub mod envsubst;
 pub mod install;
+pub mod chroot;
 
 use std::ffi::OsString;
 
@@ -387,6 +388,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("tic", toe::tic_cmd),
         ("envsubst", envsubst::envsubst_cmd),
         ("install", install::install_cmd),
+        ("chroot", chroot::chroot_cmd),
     ]
 }
 
