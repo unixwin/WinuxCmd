@@ -87,7 +87,7 @@ constexpr int kAbiFailureStatus = 125;
 // children (timeout's wrapped command) inherit the live handle. The set is
 // declared here, not probed, because the v1 entry cannot ask the library;
 // the streaming v2 ABI (winuxcmd_run_stream) is the long-term replacement
-// (rust2/REPLACEMENT-RECIPE.md 闁?). Wave3b (#1488): numfmt reads stdin
+// (rust2/REPLACEMENT-RECIPE.md 闂?). Wave3b (#1488): numfmt reads stdin
 // only in its no-operand form; the slurp happens before that is known,
 // which is the accepted whole-buffer cost.
 //
@@ -118,7 +118,7 @@ auto slurp_stdin_binary() -> std::string {
 }
 
 // Shared ABI-call setup: owned copies of everything the explicit-handle
-// ABI needs (#1488 "ABI 闂傚倸鐗勯崹纭呫亹瑜庣€靛ジ鎮╅搹顐熸灃閻庢鍠栫换鎰亹閻愬搫钃?缂傚倸鍊归幐鎼佸疮閸ф鏅悘鐐跺亹閻熸繂霉閼测晛啸妤犵偛妫欓弲鍫曞礃椤忓嫅锕傛煙?) 闂?argv as
+// ABI needs (#1488 "ABI 闂傚倸鍊搁悧鍕垂绾懌浜圭憸搴ｂ偓闈涖偢閹晠鎼归鐔哥亙闁诲孩顔栭崰鏍崲閹邦垬浜归柣鎰惈閽?缂傚倸鍊搁崐褰掑箰閹间礁鐤柛褎顨嗛弲顒勬倶閻愯泛浜归柣鐔哥箓闇夐柤娴嬫櫅鍟稿Δ鐘靛仜濡瑩寮查崼鏇炵妞ゅ繐瀚呴敃鍌涚厵?) 闂?argv as
 // NUL-terminated UTF-8 copies (string_view is not terminated), the env
 // snapshot as a NULL-terminated `name=value` array, and the cwd. Lives for
 // the duration of one bridge call; both ABI entries share it.
@@ -341,8 +341,8 @@ auto run_with_stdin_source(const char* name, std::span<std::string_view> args,
 //
 // `man` needs the REGISTER-rendered page text, which only the dispatcher's
 // core module can produce (`CommandRegistry::getManPage`). The bridge module
-// does not import `core`, and should not: instead `man.cpp` 闁?which already
-// imports it 闁?passes the lookup in, and this module only forwards the
+// does not import `core`, and should not: instead `man.cpp` 闂?which already
+// imports it 闂?passes the lookup in, and this module only forwards the
 // callbacks to the ABI. The page bytes are borrowed from the caller's
 // scratch storage for one call; Rust copies them immediately.
 
@@ -418,7 +418,7 @@ int run_man_with_pages(std::span<std::string_view> args,
 /// the rust2 library's getopt-shaped [`uses_perl`] grammar over the
 /// dispatcher's operands (winuxcmd_grep_uses_perl in the FFI). The grep
 /// handler splits on this at the dispatch layer: a Perl invocation keeps
-/// the C++ PCRE2 face (DOCS/2.0-regex-engine-decision.md 闁? owner point
+/// the C++ PCRE2 face (DOCS/2.0-regex-engine-decision.md 闂? owner point
 /// 2 闂?the same command, two engines, the split point is HERE, before
 /// either body runs); every other shape is the mechanical rust2
 /// replacement. POSIXLY_CORRECT is read from the process environment 闂?/// the same source the run entries snapshot into the injected env 闂?so
@@ -480,7 +480,7 @@ int run_command(const char* name, std::span<std::string_view> args) noexcept {
 /// bodies did and exits 1 闂?the command itself never runs.
 ///
 /// This is deliberately NOT the streaming ABI (v2 `winuxcmd_run_stream`):
-/// whole-buffer is the shape this wave wires (recipe 闁?); a pipe stdin is
+/// whole-buffer is the shape this wave wires (recipe 闂?); a pipe stdin is
 /// drained to EOF even for shapes where GNU would leave it unread 闂?the
 /// documented v1 price, revisited by the streaming wave.
 int run_command_with_stdin(const char* name,
@@ -543,7 +543,7 @@ int run_command_with_stdin_source(
 /// remaining v1 behaviors of run_command / run_command_with_stdin and the
 /// kRust2StdinCommands slurp are deliberately left untouched; later
 /// wiring waves pick this entry for commands whose GNU shape is genuinely
-/// streaming (see REPLACEMENT-RECIPE.md 闁?). The stream-ABI driver
+/// streaming (see REPLACEMENT-RECIPE.md 闂?). The stream-ABI driver
 /// (rust2-stream-driver) and its ctest lanes stay the bridge-level
 /// regression net for the entry.
 ///
