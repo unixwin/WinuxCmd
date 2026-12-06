@@ -177,6 +177,7 @@ pub mod toe;
 pub mod envsubst;
 pub mod install;
 pub mod chroot;
+pub mod split;
 
 use std::ffi::OsString;
 
@@ -389,6 +390,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("envsubst", envsubst::envsubst_cmd),
         ("install", install::install_cmd),
         ("chroot", chroot::chroot_cmd),
+        ("split", split::split_cmd),
     ]
 }
 
