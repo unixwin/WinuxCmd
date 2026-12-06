@@ -612,7 +612,12 @@ jobs:
             commands: "sort join tsort shuf factor numfmt"
           - runner: windows-2025
             shard: digest
-            commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum cpio"
+            # basenc rides here: it is the encoder family shard (base32 and
+            # base64 already run in it) and the port reuses b64core.rs, so a
+            # decoder regression is scored in one place. Inserted between
+            # base64 and sum to keep the token order alphabetical; no existing
+            # token moved.
+            commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum cpio basenc"
           - runner: windows-2025
             shard: process
             commands: "nice nohup pldd sleep tee timeout xargs time"
@@ -667,7 +672,7 @@ jobs:
           # less is standalone upstream (Mark Nudelman), not coreutils/
           # util-linux/procps, so no existing family shard owns it. The pager
           # shard is the pager family (less today; more joins it when
-          # rust2/port-more lands) 閳?a one-row list is honest, not a stub.
+          # rust2/port-more lands) 闁?a one-row list is honest, not a stub.
           # The shard's strict rows run non-tty (GNU less == cat), so they are
           # a real oracle comparison; ~2 s of gate work.
           - runner: windows-2025

@@ -162,6 +162,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("df", df::df_cmd),
         ("base64", basenc::base64_cmd),
         ("base32", basenc::base32_cmd),
+        ("basenc", basenc::basenc_cmd),
         ("whoami", whoami::whoami_cmd),
         ("nproc", nproc::nproc_cmd),
         // wave2 completion (#1488 help-surface wave): these four modules
