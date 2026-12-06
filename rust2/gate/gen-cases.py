@@ -84,6 +84,20 @@ TABLE_NOTES = {
         "# Rust-vs-C++ can be compared. mn20/mn21 are win for the sole",
         "# --help/--version branded product surface (mkfifo precedent).",
     ],
+    "expr": [
+        "# expr gate cases (rust2 port, #1946) — TAB-separated",
+        "# Probed against WSL GNU coreutils 9.4 under LC_ALL=C.UTF-8; every",
+        "# row is a strict byte/status comparison except xp80/xp81.",
+        "# Exit-status contract: GNU pins 0 (true/non-null), 1 (null/0),",
+        "# 2 (invalid expression: syntax, division by zero, non-integer,",
+        "# regex compile), and 3 (EXPR_FAILURE, an internal-error path via",
+        "# error(EXPR_FAILURE, ...) on ERANGE / matcher failure that argv",
+        "# cannot reach). 0/1/2 each get named rows here; 3 is documented,",
+        "# not row-tested, because no argument string drives it.",
+        "# xp80/xp81 are win: the wired product answers a sole --help/--version",
+        "# with the WinuxCmd-branded dispatcher surface (suite-wide convention",
+        "# on cat/cut/tr/uniq), not GNU text; Rust-vs-C++ status only.",
+    ],
     "mv": [
         "# mv gate cases (rust2 mv lane, WP-J) — TAB-separated",
         "# Probed against WSL coreutils 9.4 via rust2/target/probe/mv-probe*.sh.",
@@ -93,6 +107,15 @@ TABLE_NOTES = {
         "# gtest cases — subdirectory-of-itself wording, trailing-slash dest,",
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
+    ],
+    "dos2unix": [
+        "# dos2unix gate cases (#1972 on the #1969 rust2 port) — TAB-separated",
+        "# ORACLE: upstream dos2unix 7.5.4 on the WSL PATH (not coreutils; see",
+        "# the gen-cases.py comment). Inputs are printf-built files read with -O.",
+    ],
+    "unix2dos": [
+        "# unix2dos gate cases (#1972 on the #1969 rust2 port) — TAB-separated",
+        "# ORACLE: upstream unix2dos 7.5.4 on the WSL PATH (not coreutils).",
     ],
 }
 
@@ -441,6 +464,89 @@ rmdir_rows = [
     ("rd20-verbose-missing", "strict", "", "", "", ["-v", "ghost"]),
     ("rd21-parents-single", "strict", "mkdir s1", "", "", ["-p", "s1"]),
     ("rd22-ignore-long", "strict", "mkdir d5; touch d5/x", "", "", ["--ignore-fail-on-non-empty", "d5"]),
+]
+
+rm_rows = [
+    ("rm01-simple", "strict", "touch f", "", "", ["f"]),
+    ("rm02-multi", "strict", "touch f1; touch f2", "", "", ["f1", "f2"]),
+    ("rm03-f-missing", "strict", "", "", "", ["-f", "missing"]),
+    ("rm04-missing", "strict", "", "", "", ["missing"]),
+    # -f also silences a missing operand AFTER a real removal (rc stays 0),
+    # while the same operand pair without -f (rm04/rm35 style) keeps rc 1.
+    # -v makes the successful part visible.
+    ("rm05-f-then-missing", "strict", "touch f", "", "", ["-vf", "f", "missing"]),
+    # stdin answers the prompt. -v makes the removal itself visible on
+    # stdout, so the declined pair really gates survival: a port that ignored
+    # stdin would print "removed 'f'" here and fail, and the accepted twin
+    # below proves that -v does print on a real removal.
+    ("rm06-i-declined", "strict", "touch f", "", "n", ["-iv", "f"]),
+    ("rm07-i-accepted", "strict", "touch f", "", "y", ["-iv", "f"]),
+    ("rm08-i-accept-then-decline", "strict", "touch a; touch b", "", "yn",
+     ["-iv", "a", "b"]),
+    ("rm09-r-tree", "strict", "mkdir -p d/sub; touch d/sub/x", "", "", ["-r", "d"]),
+    ("rm10-R-tree", "strict", "mkdir -p d/sub; touch d/sub/x", "", "", ["-R", "d"]),
+    ("rm11-rv-tree", "strict", "mkdir -p d/sub; touch d/sub/x", "", "",
+     ["-rv", "d"]),
+    # -i on a recursive walk prompts for the descend and for every entry.
+    # 'n' at the first descend keeps the whole tree. -v makes the outcome
+    # observable: a port that ignored stdin would print the removed entries.
+    ("rm12-ri-descend-declined", "strict", "mkdir -p d/sub; touch d/sub/x", "",
+     "n", ["-rvi", "d"]),
+    ("rm13-d-empty", "strict", "mkdir e", "", "", ["-d", "e"]),
+    ("rm14-d-nonempty", "strict", "mkdir d; touch d/x", "", "", ["-d", "d"]),
+    ("rm15-isadir", "strict", "mkdir d", "", "", ["d"]),
+    ("rm16-isadir-slash", "strict", "mkdir d", "", "", ["d/"]),
+    ("rm17-dashdash", "strict", "touch f", "", "", ["--", "f"]),
+    ("rm18-dashdash-hyphen", "strict", "touch -- -foo", "", "", ["--", "-foo"]),
+    # without --, a dash-named operand is parsed as options: GNU echoes
+    # "invalid option -- 'o'" plus the `rm ./-foo` hint (stderr-check row).
+    ("rm19-hyphen-option", "strict", "touch -- -foo", "", "", ["-foo"]),
+    ("rm20-lone-hyphen", "strict", "", "", "", ["-"]),
+    ("rm21-verbose", "strict", "touch f", "", "", ["-v", "f"]),
+    ("rm22-verbose-multi", "strict", "touch f1; touch f2", "", "", ["-v", "f1", "f2"]),
+    ("rm23-verbose-dir", "strict", "mkdir e", "", "", ["-dv", "e"]),
+    ("rm24-no-operand", "strict", "", "", "", []),
+    ("rm25-f-no-operand", "strict", "", "", "", ["-f"]),
+    ("rm26-empty-operand", "strict", "", "", "", ["@EMPTY@"]),
+    ("rm27-f-empty-operand", "strict", "", "", "", ["-f", "@EMPTY@"]),
+    ("rm28-bogus-option", "strict", "", "", "", ["--bogus"]),
+    ("rm29-r-plain-file", "strict", "touch f", "", "", ["-r", "f"]),
+    ("rm30-rf-tree", "strict", "mkdir -p d/s; touch d/s/x", "", "", ["-rf", "d"]),
+    ("rm31-rv-empty-dir", "strict", "mkdir e", "", "", ["-rv", "e"]),
+    ("rm32-d-slash", "strict", "mkdir e", "", "", ["-d", "e/"]),
+    ("rm33-missing-parent", "strict", "", "", "", ["nodir/f"]),
+    ("rm34-dot-r", "strict", "", "", "", ["-r", "."]),
+    ("rm35-v-missing", "strict", "", "", "", ["-v", "ghost"]),
+    ("rm36-one-file-system", "strict", "mkdir -p d/s; touch d/s/x", "", "",
+     ["-rv", "--one-file-system", "d"]),
+    ("rm37-I-four-declined", "strict", "touch a; touch b; touch c; touch d", "",
+     "n", ["-vI", "a", "b", "c", "d"]),
+    ("rm38-I-four-accepted", "strict", "touch a; touch b; touch c; touch d", "",
+     "y", ["-vI", "a", "b", "c", "d"]),
+    # --interactive=WHEN overrides the short flags (last wins on the command
+    # line, argument form included).
+    ("rm39-interactive-never", "strict", "touch f", "", "",
+     ["--interactive=never", "-v", "f"]),
+    ("rm40-interactive-always", "strict", "touch f", "", "n",
+     ["--interactive=always", "-v", "f"]),
+    # -i cannot make rm remove a directory; it is still EISDIR without -r.
+    ("rm41-i-nonrec-dir", "strict", "mkdir d", "", "y", ["-i", "d"]),
+    ("rm42-space-name", "strict", "touch 'a b'", "", "", ["a b"]),
+    ("rm43-I-two-silent", "strict", "touch a; touch b", "", "", ["-I", "a", "b"]),
+    ("rm44-dotdot-r", "strict", "mkdir sub", "", "", ["-r", ".."]),
+    # last-wins prompt state machine: -f after -i silences the missing operand
+    # (rc 0), -i after -f does not (rc 1 + diagnostic). Both are rc-observable.
+    ("rm45-i-then-f-missing", "strict", "", "", "", ["-i", "-f", "missing"]),
+    ("rm46-f-then-i-missing", "strict", "", "", "", ["-f", "-i", "missing"]),
+    # The rust2 help/version surface is the probed GNU 9.4 text (gnuhelp),
+    # so both are strict like head/ls/sed. This row caught a real product
+    # bug: the constant was a `"..\`-continued literal, which strips the
+    # leading indent of every continued line (details in rm.rs).
+    ("rm47-help", "strict", "", "", "", ["--help"]),
+    ("rm48-version", "strict", "", "", "", ["--version"]),
+    ("rm49-help-before-bogus", "strict", "", "", "", ["--help", "--bogus"]),
+    ("rm50-interactive-bogus", "strict", "touch f", "", "",
+     ["--interactive=bogus", "f"]),
 ]
 
 readlink_rows = [
@@ -6303,6 +6409,216 @@ mv_rows = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# dos2unix / unix2dos (#1972, stacked on the #1969 rust2 port). The oracle is
+# NOT coreutils: the GNU side must resolve `dos2unix`/`unix2dos` to the
+# upstream 7.5.4 release built from its tarball (Linux defaults), e.g.
+# oracle/build-dos2unix.sh in the lane report; distro packages carry older
+# --version/--help text. The harness writes the stdin column literally, so
+# CR/LF/BOM inputs are built with printf in setup and converted with -O to
+# put the bytes on stdout.
+# ---------------------------------------------------------------------------
+D2U_DOS = "printf 'a\\r\\nb\\r\\n' > f"
+d2u_rows = [
+    ("d201-O-basic", "strict", D2U_DOS, "", "", ["-O", "f"]),
+    ("d202-O-verbose", "strict", D2U_DOS, "", "", ["-v", "-O", "f"]),
+    ("d203-O-mac", "strict", "printf 'a\\rb\\r\\nc\\n' > f", "", "", ["-c", "mac", "-O", "f"]),
+    ("d204-O-newline", "strict", D2U_DOS, "", "", ["-l", "-O", "f"]),
+    ("d205-O-add-eol", "strict", "printf 'a\\r\\nb' > f", "", "", ["-e", "-O", "f"]),
+    ("d206-O-binary", "strict", "printf 'a\\001b\\r\\n' > f", "", "", ["-O", "f"]),
+    ("d207-O-force", "strict", "printf 'a\\001b\\r\\n' > f", "", "", ["-f", "-O", "f"]),
+    ("d208-O-bom-removed", "strict", "printf '\\357\\273\\277a\\r\\n' > f", "", "", ["-O", "f"]),
+    ("d209-O-bom-kept", "strict", "printf '\\357\\273\\277a\\r\\n' > f", "", "", ["-b", "-O", "f"]),
+    ("d210-O-add-bom", "strict", "printf 'a\\r\\n' > f", "", "", ["-m", "-O", "f"]),
+    ("d211-O-utf16le", "strict", "printf '\\377\\376a\\000\\r\\000\\n\\000' > f", "", "", ["-O", "f"]),
+    ("d212-O-utf16-keep", "strict", "printf '\\377\\376a\\000\\r\\000\\n\\000' > f", "", "", ["-u", "-O", "f"]),
+    ("d213-O-assume-ul", "strict", "printf 'a\\000\\r\\000\\n\\000' > f", "", "", ["-ul", "-O", "f"]),
+    ("d214-O-437", "strict", "printf 'a\\351b\\r\\n' > f", "", "", ["-437", "-O", "f"]),
+    ("d215-O-7bit", "strict", "printf 'a\\351b\\r\\n' > f", "", "", ["-7", "-O", "f"]),
+    ("d216-O-1252", "strict", "printf 'a\\351b\\r\\n' > f", "", "", ["-1252", "-O", "f"]),
+    ("d217-info", "strict", "printf 'a\\r\\nb\\r\\nc\\nd\\re' > f", "", "", ["-i", "f"]),
+    ("d218-info-header", "strict", "printf 'a\\r\\nb\\r\\nc\\nd\\re' > f", "", "", ["-ih", "f"]),
+    ("d219-info-flags", "strict", "printf 'a\\r\\nb\\r\\nc\\nd\\re' > f", "", "", ["-idumbte", "f"]),
+    ("d220-info-convert", "strict", "printf 'a\\r\\n' > f; printf 'b\\n' > g", "", "", ["-ic", "f", "g"]),
+    ("d221-info-print0", "strict", "printf 'a\\r\\n' > f", "", "", ["-i0", "f"]),
+    ("d222-info-wrong-flag", "strict", "printf 'a\\r\\n' > f", "", "", ["-ix", "f"]),
+    ("d223-help", "strict", "", "", "", ["--help"]),
+    ("d224-short-h", "strict", "", "", "", ["-h"]),
+    ("d225-version", "strict", "", "", "", ["--version"]),
+    ("d226-license", "strict", "", "", "", ["--license"]),
+    ("d227-bogus", "strict", "", "", "", ["--bogus"]),
+    ("d228-no-abbrev", "strict", "", "", "", ["--verb"]),
+    ("d229-dash", "strict", "", "", "", ["-"]),
+    ("d230-convmode-missing", "strict", "", "", "", ["-c"]),
+    ("d231-convmode-bogus", "strict", "", "", "", ["-c", "bogus"]),
+    ("d232-missing-file", "strict", "", "", "", ["nofile"]),
+    ("d233-quiet-missing", "strict", "", "", "", ["-q", "nofile"]),
+    ("d234-directory", "strict", "mkdir d", "", "", ["d"]),
+    ("d235-newfile", "strict", D2U_DOS, "", "", ["-n", "f", "g"]),
+    ("d236-newfile-unpaired", "strict", D2U_DOS, "", "", ["-n", "f"]),
+    ("d237-newfile-unpaired-o", "strict", D2U_DOS, "", "", ["-n", "f", "-o"]),
+    ("d238-inplace", "strict", D2U_DOS, "", "", ["f"]),
+    ("d239-dashdash", "strict", D2U_DOS, "", "", ["--", "-f", "f"]),
+    ("d240-O-empty-file", "strict", ": > e", "", "", ["-O", "e"]),
+    ("d241-O-multi", "strict", "printf 'a\\r\\n' > f; printf 'b\\r\\n' > g", "", "", ["-O", "f", "g"]),
+    ("d242-O-surrogate-pair", "strict", "printf '\\377\\376=\\330\\000\\336\\r\\000\\n\\000' > f", "", "", ["-O", "f"]),
+    ("d243-O-surrogate-error", "strict", "printf '\\377\\376=\\330a\\000\\r\\000\\n\\000' > f", "", "", ["-O", "f"]),
+    ("d244-O-binary-partial", "strict", "printf 'abc\\001' > f", "", "", ["-O", "f"]),
+    # 7.5.4 reads EOF as binary symbol 0xFFFFFFFF on an empty input: rc 1.
+    ("d245-empty-stdin", "strict", "", "", "", []),
+    ("d246-stdin-text", "strict", "", "", "abc", []),
+]
+
+u2d_rows = [
+    ("u201-O-basic", "strict", "printf 'a\\nb\\r\\nc\\n' > f", "", "", ["-O", "f"]),
+    ("u202-O-verbose", "strict", "printf 'a\\nb\\r\\nc\\n' > f", "", "", ["-v", "-O", "f"]),
+    ("u203-O-mac", "strict", "printf 'a\\nb\\r\\nc\\rd\\n' > f", "", "", ["-c", "mac", "-O", "f"]),
+    ("u204-O-newline", "strict", "printf 'a\\nb\\r\\nc\\n' > f", "", "", ["-l", "-O", "f"]),
+    ("u205-O-add-eol", "strict", "printf 'a\\nb' > f", "", "", ["-e", "-O", "f"]),
+    ("u206-O-bom-kept", "strict", "printf '\\357\\273\\277a\\n' > f", "", "", ["-O", "f"]),
+    ("u207-O-bom-removed", "strict", "printf '\\357\\273\\277a\\n' > f", "", "", ["-r", "-O", "f"]),
+    ("u208-O-utf16-keep", "strict", "printf 'a\\000\\n\\000' > f", "", "", ["-ul", "-u", "-O", "f"]),
+    ("u209-O-1252", "strict", "printf 'a\\351b\\n' > f", "", "", ["-1252", "-O", "f"]),
+    ("u210-help", "strict", "", "", "", ["--help"]),
+    ("u211-version", "strict", "", "", "", ["--version"]),
+    ("u212-license", "strict", "", "", "", ["--license"]),
+    ("u213-bogus", "strict", "", "", "", ["--bogus"]),
+    ("u214-empty-stdin", "strict", "", "", "", []),
+    ("u215-info-convert", "strict", "printf 'a\\nb\\n' > f", "", "", ["-ic", "f"]),
+    ("u216-O-lone-cr", "strict", "printf 'a\\r' > f", "", "", ["-O", "f"]),
+]
+
+# expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
+# Row map:
+#   xp01-xp17  arithmetic: + - * / %, trunc-toward-zero, bignum, precedence,
+#              parentheses (BigInt == GMP, no 64-bit overflow)
+#   xp18-xp19  division by zero for / and %, rc 2 "division by zero"
+#   xp20-xp33  comparisons: numeric vs lexicographic, == and =, <=>=, rc 0/1
+#   xp34-xp40  logical | and &: value semantics and short-circuiting
+#   xp41-xp48  ':' BRE matching: anchored, capture, no-match, empty capture,
+#              'match' keyword form
+#   xp49-xp59  substr/index/length, POS/LENGTH saturation, UTF-8 char units
+#   xp60-xp68  '+ TOKEN' quoting, keyword prefixes, parenthesised keyword
+#   xp69-xp72  '--' handling
+#   xp73-xp79  the invalid-expression surface, all rc 2
+#   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
+expr_rows = [
+    # ---- arithmetic ----
+    ("xp01-add", "strict", "", "", "", ["2", "+", "3"]),
+    ("xp02-sub", "strict", "", "", "", ["10", "-", "4"]),
+    ("xp03-mul", "strict", "", "", "", ["6", "*", "7"]),
+    ("xp04-div", "strict", "", "", "", ["7", "/", "2"]),
+    ("xp05-div-neg-trunc", "strict", "", "", "", ["-7", "/", "2"]),
+    ("xp06-mod", "strict", "", "", "", ["7", "%", "3"]),
+    ("xp07-mod-neg-trunc", "strict", "", "", "", ["-7", "%", "2"]),
+    ("xp08-add-neg", "strict", "", "", "", ["-3", "+", "-4"]),
+    # 5-5 is 0: stdout "0", and the null result makes the status 1, not 0.
+    ("xp09-zero-result-status", "strict", "", "", "", ["5", "-", "5"]),
+    ("xp10-negative-result", "strict", "", "", "", ["1", "-", "5"]),
+    ("xp11-big-add", "strict", "", "", "",
+     ["100000000000000000000", "+", "23"]),
+    ("xp12-big-mul", "strict", "", "", "",
+     ["99999999999999999999", "*", "99999999999999999999"]),
+    ("xp13-big-div", "strict", "", "", "",
+     ["100000000000000000000000000000", "/", "7"]),
+    ("xp14-big-mod", "strict", "", "", "", ["100000000000000000000", "%", "7"]),
+    ("xp15-precedence", "strict", "", "", "", ["2", "+", "3", "*", "4"]),
+    ("xp16-paren", "strict", "", "", "", ["(", "2", "+", "3", ")", "*", "4"]),
+    ("xp17-paren-nested", "strict", "", "", "",
+     ["(", "(", "1", "+", "2", ")", ")", "*", "3"]),
+    # ---- division by zero: rc 2, the same EXPR_INVALID as a syntax error ----
+    ("xp18-div-zero", "strict", "", "", "", ["1", "/", "0"]),
+    ("xp19-mod-zero", "strict", "", "", "", ["1", "%", "0"]),
+    # ---- comparison: numeric iff both sides look like integers ----
+    ("xp20-eq-num", "strict", "", "", "", ["1", "=", "1"]),
+    ("xp21-eq-num-false", "strict", "", "", "", ["1", "=", "2"]),
+    ("xp22-double-eq", "strict", "", "", "", ["2", "==", "2"]),
+    ("xp23-ne", "strict", "", "", "", ["1", "!=", "2"]),
+    ("xp24-eq-str", "strict", "", "", "", ["a", "=", "a"]),
+    ("xp25-eq-str-false", "strict", "", "", "", ["a", "=", "b"]),
+    # 007 vs 7: both look like integers, so the compare is numeric (1), not
+    # byte-lexicographic. Probed GNU 9.4.
+    ("xp26-eq-leading-zero-numeric", "strict", "", "", "", ["007", "=", "7"]),
+    # +5 = 5: "+5" is not an integer spelling, so this compare is
+    # lexicographic and "-" < "+", hence 0 / rc 1.
+    ("xp27-eq-plus-str-lex", "strict", "", "", "", ["+5", "=", "5"]),
+    ("xp28-lt-num", "strict", "", "", "", ["2", "<", "10"]),
+    ("xp29-lt-str", "strict", "", "", "", ["abc", "<", "abd"]),
+    ("xp30-le", "strict", "", "", "", ["2", "<=", "2"]),
+    ("xp31-gt", "strict", "", "", "", ["3", ">", "2"]),
+    ("xp32-ge-false", "strict", "", "", "", ["2", ">=", "3"]),
+    ("xp33-cmp-negative", "strict", "", "", "", ["-1", "<", "0"]),
+    # ---- logical | and & ----
+    ("xp34-or-first", "strict", "", "", "", ["1", "|", "2"]),
+    ("xp35-or-null-first", "strict", "", "", "", ["0", "|", "2"]),
+    ("xp36-or-both-null", "strict", "", "", "", ["0", "|", "0"]),
+    ("xp37-and-both", "strict", "", "", "", ["1", "&", "2"]),
+    ("xp38-and-null", "strict", "", "", "", ["0", "&", "2"]),
+    # Short-circuit: the dead branch's division by zero must not fire.
+    ("xp39-or-short-circuit", "strict", "", "", "", ["1", "|", "1", "/", "0"]),
+    ("xp40-and-short-circuit", "strict", "", "", "", ["0", "&", "1", "/", "0"]),
+    # ---- ':' BRE (POSIX basic, anchored at the start; winux_regex) ----
+    ("xp41-colon", "strict", "", "", "", ["abc123", ":", "[a-z]*"]),
+    ("xp42-colon-capture", "strict", "", "", "", ["abc", ":", "a\\(b\\)c"]),
+    ("xp43-colon-nomatch", "strict", "", "", "", ["abc", ":", "x*"]),
+    ("xp44-colon-anchored", "strict", "", "", "", ["bc", ":", "abc"]),
+    # An unmatched capture group is the empty string, not 0 (GNU 9.4).
+    ("xp45-colon-empty-capture", "strict", "", "", "", ["abc", ":", "\\(x\\)*"]),
+    ("xp46-colon-bre-dot", "strict", "", "", "", ["abc", ":", "."]),
+    # "match" as the first token is not the keyword; the keyword form needs
+    # match STRING REGEXP, so this bare token is a syntax error (probed).
+    ("xp47-match-token-syntax", "strict", "", "", "", ["abc123", "match", "x"]),
+    ("xp48-match-capture", "strict", "", "", "",
+     ["match", "abc123", "[a-z]*\\([0-9]*\\)"]),
+    # ---- substr / index / length ----
+    ("xp49-substr", "strict", "", "", "", ["substr", "hello", "2", "3"]),
+    ("xp50-substr-past-end", "strict", "", "", "",
+     ["substr", "hello", "4", "10"]),
+    # POS 0 is null (empty output, rc 1), not an error.
+    ("xp51-substr-zero-pos", "strict", "", "", "",
+     ["substr", "hello", "0", "2"]),
+    ("xp52-index", "strict", "", "", "", ["index", "hello", "l"]),
+    ("xp53-index-missing", "strict", "", "", "", ["index", "hello", "z"]),
+    ("xp54-length", "strict", "", "", "", ["length", "hello"]),
+    ("xp55-length-empty", "strict", "", "", "", ["length", "@EMPTY@"]),
+    ("xp56-length-num", "strict", "", "", "", ["length", "42"]),
+    # Character units, not bytes: héllo is 5.
+    ("xp57-length-utf8", "strict", "", "", "", ["length", "héllo"]),
+    ("xp58-substr-utf8", "strict", "", "", "", ["substr", "héllo", "2", "2"]),
+    ("xp59-index-utf8", "strict", "", "", "", ["index", "héllo", "é"]),
+    # ---- '+ TOKEN' quoting and keyword shapes ----
+    ("xp60-plus-keyword", "strict", "", "", "", ["+", "length"]),
+    ("xp61-plus-operator", "strict", "", "", "", ["+", "*"]),
+    ("xp62-plus-empty", "strict", "", "", "", ["+", "@EMPTY@"]),
+    ("xp63-length-of-plus", "strict", "", "", "", ["length", "+", "length"]),
+    ("xp64-keyword-prefix-literal", "strict", "", "", "", ["lengthy"]),
+    ("xp65-length-paren", "strict", "", "", "",
+     ["length", "(", "abc", ")"]),
+    ("xp66-single-value", "strict", "", "", "", ["1"]),
+    ("xp67-zero-value-status", "strict", "", "", "", ["0"]),
+    ("xp68-empty-arg-null", "strict", "", "", "", ["@EMPTY@"]),
+    # ---- '--' handling ----
+    ("xp69-dashdash-value", "strict", "", "", "", ["--", "1", "+", "1"]),
+    ("xp70-dashdash-help", "strict", "", "", "", ["--", "--help"]),
+    ("xp71-dashdash-only", "strict", "", "", "", ["--"]),
+    ("xp72-bogus-sole-operand", "strict", "", "", "", ["--bogus"]),
+    # ---- invalid expression: EXPR_INVALID (2) ----
+    ("xp73-syntax-missing-after", "strict", "", "", "", ["1", "+"]),
+    ("xp74-syntax-stray-paren", "strict", "", "", "", ["1", ")"]),
+    ("xp75-syntax-unclosed-paren", "strict", "", "", "",
+     ["(", "1", "+", "2"]),
+    ("xp76-syntax-extra-arg", "strict", "", "", "", ["1", "2"]),
+    # --help is only special as the sole argument; behind an operand it is
+    # an ordinary token and therefore a syntax error (GNU probed).
+    ("xp77-syntax-help-not-sole", "strict", "", "", "", ["1", "--help"]),
+    ("xp78-non-integer", "strict", "", "", "", ["abc", "+", "1"]),
+    ("xp79-regex-error", "strict", "", "", "", ["abc", ":", "[*'"]),
+    # ---- sole --help/--version: branded dispatcher surface (win) ----
+    ("xp80-help", "win", "", "", "", ["--help"]),
+    ("xp81-version", "win", "", "", "", ["--version"]),
+]
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6310,6 +6626,7 @@ def collect():
         ("bracket", bracket_rows), ("basename", basename_rows),
         ("dirname", dirname_rows), ("printenv", printenv_rows),
         ("pwd", pwd_rows), ("mkdir", mkdir_rows), ("rmdir", rmdir_rows),
+        ("rm", rm_rows),
         ("readlink", readlink_rows), ("realpath", realpath_rows),
         ("chmod", chmod_rows), ("chown", chown_rows), ("df", df_rows),
         ("whoami", whoami_rows), ("nproc", nproc_rows), ("unlink", unlink_rows),
@@ -6363,6 +6680,11 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # dos2unix family (#1972 on the #1969 port; dos2unix 7.5.4 oracle)
+        ("dos2unix", d2u_rows),
+        ("unix2dos", u2d_rows),
+        # #1946: expr (rust2 port; shell-builtin sibling of test/[)
+        ("expr", expr_rows),
     ]
 
 
