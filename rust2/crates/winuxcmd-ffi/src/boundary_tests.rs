@@ -144,6 +144,9 @@ fn run(entry: Entry, c: &Call) -> (i32, Vec<u8>, Vec<u8>) {
                     &mut feeder as *mut SliceFeeder as *mut c_void,
                     &mut out,
                     &mut err,
+                    None,
+                    None,
+                    std::ptr::null_mut(),
                 )
             }
         }
@@ -190,6 +193,9 @@ unsafe fn raw_run(
             std::ptr::null_mut(),
             out,
             err,
+            None,
+            None,
+            std::ptr::null_mut(),
         ),
     }
 }
