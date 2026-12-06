@@ -294,6 +294,15 @@ fn parse_delay(text: &str) -> Option<f64> {
     text.parse::<f64>().ok().filter(|v| *v >= 0.0)
 }
 
+/// procps `case 'n'` (top.c:4331-4334): `mkfloat(cp, &tmp, 1)` plus
+/// `1.0 > tmp` rejects a zero or negative iteration count. Accepting `-n 0`
+/// silently is a divergence, not a nicety - GNU exits 1 with
+/// "bad iterations argument '0'".
+fn parse_iterations(v: &str) -> Option<u32> {
+    let n = v.parse::<u32>().ok()?;
+    (n >= 1).then_some(n)
+}
+
 fn parse_scale(text: &str, summary: bool) -> Option<usize> {
     if text.chars().count() != 1 {
         return None;
@@ -384,9 +393,9 @@ fn parse(args: &[OsString], out: &mut dyn Write) -> Result<Action, u32> {
                         Some(v) => v,
                         None => usage_err!("option '--iterations' requires an argument"),
                     };
-                    match v.parse::<u32>() {
-                        Ok(n) => cfg.max_iterations = Some(n),
-                        Err(_) => usage_err!("invalid argument '{v}' for '-n'"),
+                    match parse_iterations(&v) {
+                        Some(n) => cfg.max_iterations = Some(n),
+                        None => usage_err!("invalid argument '{v}' for '-n'"),
                     }
                 }
                 "sort-override" | "field-sort" => {
@@ -502,9 +511,9 @@ fn parse(args: &[OsString], out: &mut dyn Write) -> Result<Action, u32> {
                             Some(v) => v,
                             None => usage_err!("option requires an argument -- 'n'"),
                         };
-                        match v.parse::<u32>() {
-                            Ok(n) => cfg.max_iterations = Some(n),
-                            Err(_) => usage_err!("invalid argument '{v}' for '-n'"),
+                        match parse_iterations(&v) {
+                            Some(n) => cfg.max_iterations = Some(n),
+                            None => usage_err!("invalid argument '{v}' for '-n'"),
                         }
                         consume_cluster = true;
                     }
@@ -1732,6 +1741,40 @@ mod tests {
         );
     }
 
+    /// The WHOLE frame, byte for byte over a fixed Snapshot.
+    ///
+    /// This is the measurement that matters for a TUI: the gate cannot compare
+    /// live numbers, so if nothing pins the exact frame text then a
+    /// column-width or header-spacing regression would land unnoticed. The
+    /// per-line tests above would each still pass if a column moved by one
+    /// space in a line they do not cover.
+    #[test]
+    fn whole_frame_is_byte_golden() {
+        let cfg = Config {
+            batch_mode: true,
+            max_iterations: Some(1),
+            ..Config::default()
+        };
+        let out = render_frame(&snap(), &cfg, clock(), 200);
+        // The bytes below are the engine's own output over the fixed Snapshot
+        // above; every column width, the two blank separator lines and the
+        // task-header spacing are therefore pinned exactly.
+        let expected = "\
+top - 01:02:03 up 2 days, 3:04,  1 user,  load average: 0.10, 0.20, 0.30
+Tasks:    3 total,      1 running,    2 sleeping,   0 stopped,   0 zombie
+%Cpu(s):   6.0 us,   0.8 sy,   0.0 ni,  90.0 id,   0.0 wa,   0.0 hi,   0.0 si,   0.0 st
+MiB Mem :   8192.0 total,   2048.0 free,   6144.0 used,      0.0 cache
+MiB Swap:   4096.0 total,   1024.0 free,   3072.0 used. 2048.0 avail Mem
+
+
+  PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM   TIME+       COMMAND
+   50 cmx       RT   0     2.0    1.0    0.0 S  90.0   0.0   0:20:50.00  a.exe
+  100 cmx       NO   0     1.0    0.5    0.0 S   5.0   0.0   0:10:10.00  b.exe
+    7 other     ID   0     0.0    0.0    0.0 S   0.1   0.0   0:00:00.00  c.exe
+";
+        assert_eq!(out, expected, "the batch frame must be byte-identical");
+    }
+
     /// `-1` swaps the aggregate CPU line for one line per processor.
     #[test]
     fn per_cpu_lines() {
@@ -1992,13 +2035,22 @@ mod tests {
         );
     }
 
-    /// `-b -n 0` prints no frame and succeeds (the loop body never runs).
+    /// `-n 0` is REJECTED, not a silent no-op. procps top.c:4331-4334 gates on
+    /// `mkfloat(cp, &tmp, 1)` plus `1.0 > tmp`, so GNU exits 1 with
+    /// "bad iterations argument '0'". The port used to accept it and print
+    /// nothing, which the gate caught once the row stopped being `win`.
     #[test]
-    fn zero_iterations() {
-        let (rc, out, err) = run(&["-b", "-n", "0"]);
+    fn zero_iterations_rejected() {
+        let cases: [&[&str]; 2] = [&["-b", "-n", "0"], &["-n", "0"]];
+        for args in cases {
+            let (rc, out, err) = run(&args);
+            assert_eq!(rc, 1, "rc for {args:?}");
+            assert_eq!(out, "", "stdout for {args:?}");
+            assert_eq!(err, "top: invalid argument '0' for '-n'\n");
+        }
+        // A positive count still runs.
+        let (rc, _, _) = run(&["-b", "-n", "1", "--rows", "1"]);
         assert_eq!(rc, 0);
-        assert_eq!(out, "");
-        assert_eq!(err, "");
     }
 
     /// Every batch frame is exactly one header block: `-b -n 1` cannot emit a

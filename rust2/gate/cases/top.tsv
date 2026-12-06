@@ -2,24 +2,27 @@
 # id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
 # top gate cases (#1488 top lane) - TAB-separated
 # Oracle: procps-ng 4.0.4 in WSL (LC_ALL=C.UTF-8). top reads /proc,
-# Windows has none, so this port's data source is its own and the
-# NUMBERS are not comparable: every win/exit row below names what it
-# pins (a header layout, a sort ordering, an argument-parse rule, a
-# refresh flag) rather than saying 'not comparable'. Rows that could
-# only assert 'it printed something' are deliberately absent.
-# The procps rc quirk is recorded, not hidden: GNU top exits 0 after a
-# usage diagnostic (probed: --bogus, -d abc, -p abc are all rc 0),
-# while the wired product exits 1 because its generic option parser
-# rejects the value before the handler runs. Those rows are `win`
-# (Rust vs C++ status equality), which is the comparison that is
-# actually meaningful here.
-# Batch-frame rows will show r=c:no in the ledger. That is expected and
-# inherent: the samples are taken seconds apart, so the Mem/Swap
-# figures and the per-process percentages differ between the two
-# runs. Their LAYOUT is identical and is pinned by top::tests
-# (batch_header_shape, task_row_columns); the gate compares status,
-# which is the part that must agree. No row here asserts
-# 'it printed something'.
+# Windows has none, so this port's data source is its own and the live
+# NUMBERS are not comparable. Every remaining win row therefore names
+# what it pins (a header layout, a sort ordering, a documented
+# divergence) rather than saying 'not comparable'. Rows that could only
+# assert 'it printed something' are deliberately absent.
+# STATUS: every argument-parse rule is `exit`, i.e. the Rust driver is
+# scored against GNU directly. An earlier revision classified them `win`
+# on the belief that GNU exits 0 after a usage diagnostic; that was
+# measured wrongly (through a shell pipeline / $(), which report the
+# wrong process). Reading the child's own status shows GNU exits 1 for
+# all of them, and so does the port.
+# tp16 is the one REAL divergence left, and it is `win` so the row
+# records both sides rather than scoring it: with -E e GNU accepts the
+# scale and then dies in tty setup on a non-tty (rc 1, empty stdout,
+# 'top: failed tty get'), while the port renders frames and exits 0.
+# That is the interactive/no-tty boundary, not an argument-parse rule;
+# a gate cannot score it without pinning one side's tty model.
+# tp25/tp26 pin -n 0, which GNU rejects and the port now rejects too.
+# The batch-frame and -O/help rows stay win: their stdout is a live
+# sample or the product's own branded text, so Rust-vs-C++ status is the
+# meaningful comparison.
 tp01-list-fields	win				-O
 tp02-list-fields-long	win				--list-fields
 tp03-version-short	win				-V
@@ -28,24 +31,24 @@ tp05-version-legacy-v	win				-v
 tp06-help	win				--help
 tp07-bogus-long	exit				--bogus
 tp08-bogus-short	exit				-Z
-tp09-bad-delay	win				-d	abc
-tp10-bad-delay-fraction	win				-d	1.2.3
-tp11-bad-pid	win				-p	abc
-tp12-bad-pid-signed	win				-p	+4
-tp13-unknown-field	win				-o	BOGUS
-tp14-bad-summary-scale	win				-E	x
-tp15-bad-task-scale	win				-e	q
+tp09-bad-delay	exit				-d	abc
+tp10-bad-delay-fraction	exit				-d	1.2.3
+tp11-bad-pid	exit				-p	abc
+tp12-bad-pid-signed	exit				-p	+4
+tp13-unknown-field	exit				-o	BOGUS
+tp14-bad-summary-scale	exit				-E	x
+tp15-bad-task-scale	exit				-e	q
 tp16-summary-scale-e-allowed	win				-E	e
-tp17-task-scale-e-rejected	win				-e	e
-tp18-bad-iterations	win				-n	abc
-tp19-bad-rows	win				--rows	abc
-tp20-p-with-u-conflict	win				-p	4	-u	x
-tp21-p-with-U-conflict	win				-p	4	-U	x
-tp22-width-detached-is-operand	win				-w	40	-b	-n	0
-tp23-width-attached	win				-w40	-b	-n	0
-tp24-width-bad	win				-wxyz	-b	-n	0
-tp25-batch-zero-iterations	win				-b	-n	0
-tp26-batch-zero-long	win				--batch-mode	--iterations	0
+tp17-task-scale-e-rejected	exit				-e	e
+tp18-bad-iterations	exit				-n	abc
+tp19-bad-rows	exit				--rows	abc
+tp20-p-with-u-conflict	exit				-p	4	-u	x
+tp21-p-with-U-conflict	exit				-p	4	-U	x
+tp22-width-detached-is-operand	exit				-w	40	-b	-n	0
+tp23-width-attached	exit				-w40	-b	-n	0
+tp24-width-bad	exit				-wxyz	-b	-n	0
+tp25-batch-zero-iterations	exit				-b	-n	0
+tp26-batch-zero-long	exit				--batch-mode	--iterations	0
 tp27-batch-one-frame	win				-b	-n	1	--rows	1
 tp28-batch-threads-header	win				-b	-n	1	-H	--rows	1
 tp29-batch-cmdline	win				-b	-n	1	-c	--rows	1
@@ -69,6 +72,6 @@ tp46-pid-list	win				-b	-n	1	-p	0,4	--rows	5
 tp47-summary-scale-k	win				-b	-n	1	-E	k	--rows	1
 tp48-task-scale-k	win				-b	-n	1	-e	k	--rows	1
 tp49-scale-both	win				-b	-n	1	-E	g	-e	k	--rows	1
-tp50-stray-operand	win				-b	-n	0	t.txt
-tp51-dashdash	win				-b	-n	0	--
+tp50-stray-operand	exit				-b	-n	0	t.txt
+tp51-dashdash	exit				-b	-n	0	--
 tp52-frame-stdout	win				-b	-n	1	--rows	1

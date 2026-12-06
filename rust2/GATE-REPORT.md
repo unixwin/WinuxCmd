@@ -1632,7 +1632,7 @@ the port splits cleanly:
   and takes a `Snapshot`, so the layout is unit-testable byte for byte;
 * the **parser** is pure over `&[OsString]`.
 
-That is what makes the 16 unit tests able to pin exact header bytes on a
+That is what makes the 17 unit tests able to pin exact header bytes on a
 machine whose live numbers change every second.
 
 ### Windows value model (each choice is load-bearing)
@@ -1662,33 +1662,56 @@ machine whose live numbers change every second.
 * `-E` accepts `e`, `-e` does not (procps' summary set is `kmgtpe`, the task
   set is `kmgtp`).
 
-### Gate: 52 rows, every non-strict row names what it pins
+### Gate: 52 rows, 21 scored against GNU directly
 
 `rust2/gate/cases/top.tsv`, generated from `top_rows`. `run-gate.sh top` =
-**2 GNU-gated PASS / 0 FAIL + 50 win-only PASS / 0 FAIL**.
+**21 GNU-gated PASS / 0 FAIL + 31 win-only PASS / 0 FAIL**.
 
-The 50 `win` rows assert Rust-vs-C++ **status** equality (the comparison that
-is meaningful for a command whose stdout is a live sample), and each one is
-labelled with the deterministic thing it covers: the `-O` field list, the
-version/help surface, unknown-option rejection, twelve argument-validation
-rules, the `-w` grammar, `-b -n 0` silence, the batch frame, seven sort keys,
-PID selection, memory scales, and `--` handling. Rows that could only say
-"it printed something" are deliberately absent.
+An earlier revision classified the whole argument surface `win` on the belief
+that GNU top exits 0 after a usage diagnostic. That was a measurement error,
+and it is worth recording because it is a trap:
+
+* GNU exits **1** for every one of these (`--bogus`, `-Z`, `-d abc`,
+  `-d 1.2.3`, `-p abc`, `-p +4`, `-n 0`, `-n abc`, `-o BOGUS`, `-E x`, `-e x`,
+  `-wxyz`, `-p 4 -u x`), and so does the port.
+* The original probe read the status through a shell pipeline / `$()`, which
+  reports the wrong process. Reading the child's own status
+  (`subprocess.run(...).returncode`) gives 1, and `top.c:451-571` agrees:
+  `bye_bye(str)` calls `exit(EXIT_FAILURE)` whenever `str` is non-NULL, and
+  `error_exit()` always passes one.
+* In this environment `wsl -- bash -c 'cmd; echo $?'` is itself unusable for
+  status reads: the inner `$?` is expanded before the command runs, so it
+  prints 0 for anything (`false; echo $?` prints `0`). The wrapper's own exit
+  code is correct, which is why `LASTEXITCODE` was the trustworthy read.
+
+The argument-parse rules are therefore `exit` rows, scored Rust-vs-GNU. The 31
+`win` rows are the ones whose stdout is legitimately a live sample or the
+product's own branded text: the `-O` field list, version/help, the batch
+frame, the seven sort keys, PID selection, memory scales, and `-w`.
 
 Three rows are worth calling out:
 
-* `tp25`/`tp26` pin that `-b -n 0` is legal, silent and rc 0 — the loop body
-  never runs.
-* `tp22` pins that `-w 40` does **not** set the width.
-* `tp35`/`tp36` pin that `-PID` and `+PID` are the reversed/natural forms.
+* `tp25`/`tp26` pin `-n 0`. GNU **rejects** it (`top.c:4331` gates on
+  `mkfloat(...,1)` and `1.0 > tmp`, giving rc 1 with `bad iterations argument
+  '0'`). The port used to accept it silently; it now rejects it too. The gate
+  row only caught that once it stopped being `win`, and the fix landed with
+  this change.
+* `tp22` pins that `-w 40` does **not** set the width (procps `"w::"` is an
+  attached-only optional value).
+* `tp16` is the one genuine divergence left, kept `win` so the row records
+  both sides rather than scoring it: with `-E e` GNU accepts the scale and
+  then dies in tty setup on a non-tty (rc 1, empty stdout, `top: failed tty
+  get`), while the port renders frames and exits 0. That is the
+  interactive/no-tty boundary, not an argument rule.
 
 ### The `r=c:no` rows, explained rather than buried
 
 The batch-frame rows will read `r=c:no` in the ledger. That is inherent, not
 a defect: the two exes sample the machine seconds apart, so the Mem/Swap
 figures and the per-process percentages differ between the runs. Their
-**layout is identical** and is pinned by `top::tests::batch_header_shape`
-and `task_row_columns`; the gate compares status, which is the part that
+**layout is identical** and is pinned by `top::tests::whole_frame_is_byte_golden`
+(the whole frame against one exact string) and `task_row_columns`; the gate
+compares status, which is the part that
 must agree. The table note says this in the artifact itself.
 
 ### The GNU rc quirk, recorded not hidden
@@ -1702,9 +1725,10 @@ product actually has to win; the divergence is stated in the table note.
 
 ### Evidence
 
-* `bash rust2/gate/run-gate.sh top` → 2 GNU-gated / 50 win-only, **0 FAIL**.
+* `bash rust2/gate/run-gate.sh top` → **21 GNU-gated / 31 win-only, 0 FAIL**
+  (the count went 2 → 21 when the false rc claim was corrected).
 * `cargo test --locked -p winux-cmds --lib` → **1160 passed, 0 failed**
-  (16 of them `top::tests`).
+  (17 of them `top::tests`).
 * `gen-cases.py` emits 52 `top` rows.
 * `scripts/i18n_batch.py extract` succeeds.
 

@@ -587,9 +587,10 @@ jobs:
           - runner: windows-2025
             shard: process
             # top sits here: it is the process-table command of this family.
-            # Its rows are `win`/`exit` (Windows has no /proc, so the numbers
-            # are the port's own); the batch frame, sort order and argument
-            # grammar are what the table pins.
+            # Windows has no /proc, so the live numbers are the port's own;
+            # the argument grammar is scored against GNU as `exit` rows, and
+            # the batch frame / sort order / -O surface stay `win` because
+            # their stdout is a live sample or the product's branded text.
             commands: "xargs timeout nice nohup sleep tee top"
           - runner: windows-2025
             shard: system-id
