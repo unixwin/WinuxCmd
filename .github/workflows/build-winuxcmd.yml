@@ -626,13 +626,8 @@ jobs:
             commands: "xargs timeout nice nohup sleep tee top pldd time"
           - runner: windows-latest
             shard: system-id
-            # more rides here: it is the util-linux applet alongside the
-            # procfs/util-linux id family this shard already carries (uname,
-            # hostid, tty), and its 28 rows are milliseconds each. Appended
-            # after tty; no existing token moved. (The review's R2 named this
-            # shard for the util-linux family convention.)
-            commands: "uname hostname whoami nproc arch hostid tty tzset more"
-          - runner: windows-latest
+          - runner: windows-2025
+            commands: "uname hostname whoami nproc arch hostid tty tzset more logger"
             shard: system-accounts
             commands: "sync users groups id who pinky getconf date mkpasswd mkgroup" commands: "locale logname"
           # The content engines had no shard until 2026-11-16, so cp, egrep,
