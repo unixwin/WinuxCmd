@@ -12,7 +12,10 @@
 # on the belief that GNU exits 0 after a usage diagnostic; that was
 # measured wrongly (through a shell pipeline / $(), which report the
 # wrong process). Reading the child's own status shows GNU exits 1 for
-# all of them, and so does the port.
+# all of them, and so does the port. Method note:
+#   wsl -- bash -c 'c; echo $?'
+# pre-expands the inner $?, so the status it prints is not the child's;
+# only a real child-process status is trustworthy.
 # tp16 is the one REAL divergence left, and it is `win` so the row
 # records both sides rather than scoring it: with -E e GNU accepts the
 # scale and then dies in tty setup on a non-tty (rc 1, empty stdout,
