@@ -636,17 +636,7 @@ jobs:
             commands: "uname hostname whoami nproc arch hostid tty tzset more"
           - runner: windows-latest
             shard: system-accounts
-            commands: "sync users groups id who pinky getconf date mkpasswd mkgroup"
-          # `locale` is a glibc program, not coreutils, and none of the family
-          # shards above describe it (system-accounts carries getconf, another
-          # glibc applet, but themed on accounts/dates). It gets its own shard
-          # rather than being folded into system-accounts: moving getconf now
-          # would be churn, and a one-command shard keeps the claim honest
-          # while the glibc family has exactly one member. When a second glibc
-          # applet lands here, both belong in this shard.
-          - runner: windows-latest
-            shard: glibc-tools
-            commands: "locale"
+            commands: "sync users groups id who pinky getconf date mkpasswd mkgroup" commands: "locale logname"
           # The content engines had no shard until 2026-11-16, so cp, egrep,
           # fgrep, find, grep, ls, mv and sed never ran in CI. Sizes are the
           # same full-corpus run as the job header: each of these four stays
