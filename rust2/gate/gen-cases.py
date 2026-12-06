@@ -130,17 +130,14 @@ TABLE_NOTES = {
         "#     upstream parity for the depth/pattern/missing-operand surface even",
         "#     though the bytes are platform-form-bound.",
         "#   * `note` — a documented status divergence, registered in",
-        "#     gate/note-registry.tsv, never gated. Four classes: options",
-        "#     upstream has and this port does not (--noreport, -i); `-h`, which",
-        "#     upstream reads as human-readable sizes while this port's argopt",
-        "#     maps a bare -h to --help (both rc 0, different meaning); `-L 0`,",
-        "#     which upstream rejects (tree.c strtoul-1 < 0) and the port accepts",
-        "#     as an empty depth; and a missing operand, where upstream exits 2",
-        "#     and the port exits 1.",
-        "#   * `-C` is a note, not an exit/win row, because the port's colour",
-        "#     gate is hardcoded to a pipe StdioMeta (tree.rs `colorize`), so -C",
-        "#     can never colour even on a real tty. The row records that rather",
-        "#     than gating a claim the port does not keep.",
+        "#     gate/note-registry.tsv, never gated. Two classes remain: options",
+        "#     upstream has and this port does not (--noreport, -i), and a missing",
+        "#     operand, where upstream exits 2 and the port exits 1.",
+        "# `-h` and `-L 0` were promoted out of `note` once the port matched",
+        "# upstream: -h/--human-readable is a real option now, and -L 0 takes",
+        "# upstream's own `n >= 1` bound. -C keys off the INJECTED isatty(1)",
+        "# (tree_with_meta), and the gate always redirects, so its row is the",
+        "# uncoloured-stream exit row the harness can actually observe.",
     ],
 }
 
@@ -6475,10 +6472,10 @@ tree_rows = [
     ("tr06-depth-1", "exit", TREE_FX, "", "", ["-L", "1", "treefx"]),
     ("tr07-depth-2", "exit", TREE_FX, "", "", ["-L", "2", "treefx"]),
     # -L 0: upstream rejects it (tree.c: Level = strtoul(...)-1; Level < 0),
-    # the port accepts it as an empty depth and prints 0 directories, 0 files.
-    # rc 1 vs rc 0 -> note, registered (MASKED-DIVERGENCE: the port should
-    # adopt upstream's n >= 1 validation).
-    ("tr08-depth-0", "note", TREE_FX, "", "", ["-L", "0", "treefx"]),
+    # and the port now takes upstream's own n >= 1 bound, so both reject with
+    # rc 1 and the same "Invalid level" wording: this row is an `exit` row,
+    # promoted from `note` now that the port matches.
+    ("tr08-depth-0", "exit", TREE_FX, "", "", ["-L", "0", "treefx"]),
     # A non-numeric level: both reject with rc 1. Upstream words it
     # "Invalid level, must be greater than 0." and so does the port; the C++
     # predecessor words it "invalid argument 'abc' for '-L'", but this row
@@ -6487,16 +6484,15 @@ tree_rows = [
     # ---- -f full path prefix ----
     ("tr10-full-path", "exit", TREE_FX, "", "", ["-f", "treefx"]),
     # ---- -s size in bytes ----
-    # Upstream prints [       3] (raw bytes), the port [3B] (humanized). The
-    # switch parses and the walk succeeds on both, so the status gates; the
-    # unit divergence is a predecessor-inherited O1 gap, not a new regression.
+    # Upstream prints [       3] (raw bytes in an 11-wide field) and the port
+    # now matches that field shape; the switch parses and the walk succeeds on
+    # both sides, so the status gates.
     ("tr11-size-bytes", "exit", TREE_FX, "", "", ["-s", "treefx"]),
     # ---- -h ----
-    # Divergent meaning: upstream -h/--human-readable prints [   3], this
-    # port's argopt maps a bare -h to --help. Both rc 0, so exit mode would
-    # pass for the wrong reason; note records the real divergence
-    # (MASKED-DIVERGENCE: -h is not in TREE_OPTIONS at all).
-    ("tr12-human-sizes", "note", TREE_FX, "", "", ["-h", "treefx"]),
+    # The port registers -h/--human-readable with upstream's own psize field
+    # shape, so the row is a normal exit row rather than the old note about a
+    # bare -h falling through to --help.
+    ("tr12-human-sizes", "exit", TREE_FX, "", "", ["-h", "treefx"]),
     # ---- --noreport ----
     # Upstream has it; the port registers no long option by that name and
     # exits 1 with "unrecognized option". note, registered.
@@ -6505,15 +6501,16 @@ tree_rows = [
     # Upstream's no-indent switch; the port does not implement it and rejects
     # the short option (rc 1). note, registered.
     ("tr14-no-indent", "note", TREE_FX, "", "", ["-i", "treefx"]),
-    # ---- -C colour, off by default ----
-    # The port's colour gate is `p.has("C") && StdioMeta::pipe().is_tty(1)`,
-    # and StdioMeta::pipe() is tty: [false; 3] by construction, so -C is a
-    # no-op on the product too (no driver branch injects the real tty). The
-    # row records that instead of gating a colour claim the port cannot keep.
-    ("tr15-color-off-by-default", "note", TREE_FX, "", "", ["-C", "treefx"]),
+    # ---- -C colour ----
+    # -C now keys off the INJECTED isatty(1) (tree_with_meta), and the gate
+    # driver composes the real stdout handle, so the gate rows redirect into a
+    # file and see the uncoloured stream with rc 0 on both sides. The control
+    # stays beside it: the default listing must also be uncoloured.
+    ("tr15-color-piped", "exit", TREE_FX, "", "", ["-C", "treefx"]),
     # The control: the default listing must stay uncoloured, so it exits 0 on
-    # both sides and carries no ANSI byte. Pinned as exit; the absence of ESC
-    # is asserted where the bytes are readable (rust2 unit tests), not here.
+    # both sides and carries no ANSI byte. Pinned as exit; the colour-on-tty
+    # claim is pinned by the rust2 unit test (tree_colorize_uses_the_injected_tty)
+    # because the gate harness always redirects.
     ("tr16-color-absent-default", "exit", TREE_FX, "", "", ["treefx"]),
     # ---- missing-directory diagnostic ----
     # Upstream: "nosuch  [error opening dir]" on stdout, 0 directories,

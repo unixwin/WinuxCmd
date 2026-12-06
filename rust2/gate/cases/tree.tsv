@@ -21,17 +21,14 @@
 #     upstream parity for the depth/pattern/missing-operand surface even
 #     though the bytes are platform-form-bound.
 #   * `note` — a documented status divergence, registered in
-#     gate/note-registry.tsv, never gated. Four classes: options
-#     upstream has and this port does not (--noreport, -i); `-h`, which
-#     upstream reads as human-readable sizes while this port's argopt
-#     maps a bare -h to --help (both rc 0, different meaning); `-L 0`,
-#     which upstream rejects (tree.c strtoul-1 < 0) and the port accepts
-#     as an empty depth; and a missing operand, where upstream exits 2
-#     and the port exits 1.
-#   * `-C` is a note, not an exit/win row, because the port's colour
-#     gate is hardcoded to a pipe StdioMeta (tree.rs `colorize`), so -C
-#     can never colour even on a real tty. The row records that rather
-#     than gating a claim the port does not keep.
+#     gate/note-registry.tsv, never gated. Two classes remain: options
+#     upstream has and this port does not (--noreport, -i), and a missing
+#     operand, where upstream exits 2 and the port exits 1.
+# `-h` and `-L 0` were promoted out of `note` once the port matched
+# upstream: -h/--human-readable is a real option now, and -L 0 takes
+# upstream's own `n >= 1` bound. -C keys off the INJECTED isatty(1)
+# (tree_with_meta), and the gate always redirects, so its row is the
+# uncoloured-stream exit row the harness can actually observe.
 tr01-default-operand	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			treefx
 tr02-no-operand	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp		
 tr03-dot-operand	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			.
@@ -39,14 +36,14 @@ tr04-all	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; print
 tr05-dirs-only	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			-d	treefx
 tr06-depth-1	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			-L	1	treefx
 tr07-depth-2	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			-L	2	treefx
-tr08-depth-0	note	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			-L	0	treefx
+tr08-depth-0	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			-L	0	treefx
 tr09-depth-nonnumeric	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			-L	abc	treefx
 tr10-full-path	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			-f	treefx
 tr11-size-bytes	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			-s	treefx
-tr12-human-sizes	note	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			-h	treefx
+tr12-human-sizes	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			-h	treefx
 tr13-noreport	note	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			--noreport	treefx
 tr14-no-indent	note	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			-i	treefx
-tr15-color-off-by-default	note	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			-C	treefx
+tr15-color-piped	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			-C	treefx
 tr16-color-absent-default	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			treefx
 tr17-missing-dir	note				nosuch-tree-operand
 tr18-empty-dir	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			treefx/empty
