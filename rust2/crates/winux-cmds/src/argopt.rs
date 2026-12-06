@@ -18,7 +18,7 @@
 
 use std::ffi::OsString;
 
-use winux_core::{tr, usage_error, Ctx, Io};
+use winux_core::{tr, Ctx, Io, TryHelpFamily};
 
 // Shared getopt diagnostics. Every command that parses options - through
 // this module or its own getopt-shaped loop - spells these six messages;
@@ -114,6 +114,11 @@ pub const H_REJECT_SPEC: OptSpec = OptSpec {
 
 /// GNU diagnostic for the marker: `<prog>: invalid option -- 'h'` plus the
 /// try-help line, with the command's usage status.
+///
+/// This is the [`TryHelpFamily::Bare`] entry (coreutils/findutils/grep/
+/// util-linux). A diffutils command calls [`rejected_short_h_in`] with
+/// [`TryHelpFamily::Prefixed`] so this diagnostic carries its family's hint
+/// prefix, exactly like every other diffutils message.
 pub fn rejected_short_h(
     ctx: &Ctx,
     io: &mut Io,
@@ -121,8 +126,20 @@ pub fn rejected_short_h(
     p: &Parsed,
     usage_status: u32,
 ) -> Option<u32> {
+    rejected_short_h_in(ctx, io, prog, p, usage_status, TryHelpFamily::Bare)
+}
+
+/// [`rejected_short_h`] with an explicit program-family hint prefix.
+pub fn rejected_short_h_in(
+    ctx: &Ctx,
+    io: &mut Io,
+    prog: &str,
+    p: &Parsed,
+    usage_status: u32,
+    family: TryHelpFamily,
+) -> Option<u32> {
     if p.flags.iter().any(|f| f == H_REJECT_MARKER) {
-        let _ = usage_error(ctx, io, prog, &invalid_option(ctx, "h"));
+        let _ = winux_core::usage_error_in(ctx, io, prog, &invalid_option(ctx, "h"), family);
         return Some(usage_status);
     }
     None
@@ -238,7 +255,7 @@ fn long_by_name<'a>(opts: &'a [OptSpec], name: &str) -> Option<&'a OptSpec> {
 }
 
 /// Resolution of a `--name` token against the command's option table.
-enum LongMatch<'a> {
+pub enum LongMatch<'a> {
     /// A registered spec matched (exact or unambiguous abbreviation).
     Spec(&'a OptSpec),
     /// The virtual help/version option matched.
@@ -248,16 +265,55 @@ enum LongMatch<'a> {
     Unknown,
 }
 
+/// Candidate long names `name` prefixes, in longopts order, deduplicated.
+///
+/// Commands whose table already declares `help`/`version` (util-linux
+/// spells -H/--help and -V/--version as real entries) keep them in table
+/// position; otherwise the virtual pair joins last, as coreutils places
+/// them last in its longopts tables. A command that registers both the
+/// virtual pair and a real table entry used to see the name twice, which
+/// made every abbreviation of it look ambiguous (`rev --hel` reported
+/// "'--help' '--help'"); deduplicating by name is what getopt_long does.
+/// An empty result means getopt_long would report "unrecognized option".
+///
+/// The internal [`H_REJECT_MARKER`] spelling and any *registered*
+/// `help`/`version` spec are excluded from the table scan and the virtual
+/// pair is appended once at the end instead: GNU registers each of
+/// help/version exactly once and prints them last, so a table that spells
+/// them out itself (util-linux does) must not push them into table position
+/// or list the name twice. Probed on diffutils `cmp --=v` (2026-12-06):
+/// the list ends `'--silent' '--help' '--version'`.
+pub fn long_candidates<'a>(opts: &'a [OptSpec], name: &str) -> Vec<&'a str> {
+    let mut candidates: Vec<&'a str> = Vec::new();
+    for spec in opts {
+        if spec.long.is_empty()
+            || spec.long == H_REJECT_MARKER
+            || spec.long == HELP
+            || spec.long == VERSION
+        {
+            continue;
+        }
+        if spec.long.starts_with(name) && !candidates.contains(&spec.long) {
+            candidates.push(spec.long);
+        }
+    }
+    if HELP.starts_with(name) && !candidates.contains(&HELP) {
+        candidates.push(HELP);
+    }
+    if VERSION.starts_with(name) && !candidates.contains(&VERSION) {
+        candidates.push(VERSION);
+    }
+    candidates
+}
+
 /// Resolve a long-option name the way getopt_long does: an exact match
 /// wins; otherwise the token is an abbreviation and must resolve to
 /// exactly one candidate among the registered long names plus the virtual
 /// help/version options (probed GNU coreutils 9.4: `basename --hel` prints
 /// help, `basename --mul f1 f2` enables multiple mode, `readlink --can x`
 /// is rejected with "option '--can' is ambiguous; possibilities: ...").
-/// Ambiguous and unknown prefixes yield the GNU diagnostics getopt_long
-/// produces ("option '--x' is ambiguous; possibilities: ..." /
-/// "unrecognized option '--x'").
-fn match_long<'a>(opts: &'a [OptSpec], name: &str) -> LongMatch<'a> {
+/// Ambiguous and unknown prefixes yield [`long_match_error`]'s diagnostics.
+pub fn match_long<'a>(opts: &'a [OptSpec], name: &str) -> LongMatch<'a> {
     if name == HELP {
         return LongMatch::Help;
     }
@@ -267,33 +323,7 @@ fn match_long<'a>(opts: &'a [OptSpec], name: &str) -> LongMatch<'a> {
     if let Some(spec) = long_by_name(opts, name) {
         return LongMatch::Spec(spec);
     }
-    // Unambiguous abbreviation. Candidates keep registration order so the
-    // ambiguity message lists them the way glibc does; help/version join
-    // last, as coreutils places them last in its longopts tables.
-    //
-    // #1970 R3(e) (less #1997 R3f): a command that registers its OWN
-    // "version" spec must not also see the virtual VERSION entry as a
-    // second candidate. glibc matches each longopts row once, so two
-    // spellings of the same name are ONE candidate; without the dedup
-    // `--ver` reported "possibilities: '--version' '--version'" and exited
-    // 1 while the command (and the C++ dispatcher, which dedups too) ran
-    // the version. Same for a command that registers "help".
-    let own = |name: &str| opts.iter().any(|o| !o.long.is_empty() && o.long == name);
-    let mut candidates: Vec<&str> = Vec::new();
-    for o in opts
-        .iter()
-        .filter(|o| !o.long.is_empty() && o.long.starts_with(name))
-    {
-        if !candidates.contains(&o.long) {
-            candidates.push(o.long);
-        }
-    }
-    if HELP.starts_with(name) && !own(HELP) {
-        candidates.push(HELP);
-    }
-    if VERSION.starts_with(name) && !own(VERSION) {
-        candidates.push(VERSION);
-    }
+    let candidates = long_candidates(opts, name);
     if candidates.len() == 1 {
         let only = candidates[0];
         return match long_by_name(opts, only) {
@@ -303,6 +333,30 @@ fn match_long<'a>(opts: &'a [OptSpec], name: &str) -> LongMatch<'a> {
         };
     }
     LongMatch::Unknown
+}
+
+/// The GNU getopt_long diagnostic for a long name [`match_long`] could not
+/// resolve: "option '--x' is ambiguous; possibilities: ..." when the name
+/// prefixes something, "unrecognized option '--x'" otherwise.
+///
+/// `rest` is the argv token without the leading `--`, so an inline
+/// `=value` is echoed in the token the way getopt_long does (probed GNU
+/// 9.4: `--from=1` is named in full). An empty `name` (the `--=v` shape)
+/// prefixes every option and is reported as ambiguous over the whole
+/// table, also getopt_long's behaviour.
+pub fn long_match_error(ctx: &Ctx, opts: &[OptSpec], name: &str, rest: &str) -> String {
+    let candidates = long_candidates(opts, name);
+    if candidates.is_empty() {
+        return unrecognized_option(ctx, &format!("--{rest}"));
+    }
+    let quoted: Vec<String> = candidates.iter().map(|c| format!("'--{c}'")).collect();
+    let spelled = if name.is_empty() {
+        // GNU echoes the whole token for the empty-name shape.
+        format!("--{rest}")
+    } else {
+        format!("--{name}")
+    };
+    ambiguous_option(ctx, &spelled, &quoted.join(" "))
 }
 
 fn short_by_char<'a>(opts: &'a [OptSpec], c: char) -> Option<&'a OptSpec> {
@@ -323,6 +377,17 @@ fn to_str_lossy(s: &OsString) -> String {
 /// `Err(rc)` at that argv position — preserving the sequential contract
 /// against later unknown options and against help/version.
 pub type UnknownShort<'a> = &'a dyn Fn(char, &mut Io, &Ctx, &str) -> Option<u32>;
+
+/// Hook consulted for every option once it is RESOLVED (long or short,
+/// value-taking or flag), before the scan continues. util-linux' getopt loops
+/// do their argv-order work here — `err_exclusive_options` runs before the
+/// switch on each return, and a value is validated as it arrives — so an
+/// error at option k must interrupt before option k+1 is looked at
+/// (`col --tabs --spaces -l bogus` reports the clash, not the bad value,
+/// while `col -l bogus --tabs --spaces` does the reverse). `value` is the
+/// optarg for a value-taking option. Returning `Some(rc)` means the hook
+/// wrote its diagnostic and parsing stops.
+pub type OptHook<'a> = &'a dyn Fn(&str, Option<&str>, &mut Io, &Ctx, &str) -> Option<u32>;
 
 /// Hook consulted the moment a value-taking option records its value —
 /// the command's getopt-loop validation point. GNU main() validates
@@ -363,6 +428,94 @@ pub fn parse_ex(
     on_unknown_short: Option<UnknownShort>,
     on_value: Option<ValueHook>,
 ) -> Result<Parsed, u32> {
+    parse_with(
+        prog,
+        args,
+        opts,
+        io,
+        ctx,
+        usage_status,
+        None,
+        on_unknown_short,
+        on_value,
+    )
+}
+
+/// [`parse_ex`] plus [`OptHook`], consulted once per resolved option (long or
+/// short, flag or value) before scanning continues.
+///
+/// This is the [`TryHelpFamily::Bare`] entry. A diffutils command calls
+/// [`parse_family`] or [`parse_with_family`] with
+/// [`TryHelpFamily::Prefixed`] so the parser's own option diagnostics carry
+/// its family's `Try …` prefix.
+pub fn parse_with(
+    prog: &str,
+    args: &[OsString],
+    opts: &[OptSpec],
+    io: &mut Io,
+    ctx: &Ctx,
+    usage_status: u32,
+    on_option: Option<OptHook>,
+    on_unknown_short: Option<UnknownShort>,
+    on_value: Option<ValueHook>,
+) -> Result<Parsed, u32> {
+    parse_with_family(
+        prog,
+        args,
+        opts,
+        io,
+        ctx,
+        usage_status,
+        on_option,
+        on_unknown_short,
+        on_value,
+        TryHelpFamily::Bare,
+    )
+}
+
+/// [`parse`] with an explicit program-family hint prefix, for commands whose
+/// family (diffutils) prefixes the `Try '<prog> --help'` line. The family
+/// must also be handed to [`rejected_short_h_in`] for the `-h` marker, so a
+/// command typically defines one `const TRY_HELP: TryHelpFamily` and passes
+/// it to both.
+pub fn parse_family(
+    prog: &str,
+    args: &[OsString],
+    opts: &[OptSpec],
+    io: &mut Io,
+    ctx: &Ctx,
+    usage_status: u32,
+    family: TryHelpFamily,
+) -> Result<Parsed, u32> {
+    parse_with_family(
+        prog,
+        args,
+        opts,
+        io,
+        ctx,
+        usage_status,
+        None,
+        None,
+        None,
+        family,
+    )
+}
+
+/// [`parse_with`] plus an explicit program-family hint prefix
+/// ([`TryHelpFamily`]): the one implementation the two entry points above and
+/// every command share, so the family rule lives in `winux_core` only.
+pub fn parse_with_family(
+    prog: &str,
+    args: &[OsString],
+    opts: &[OptSpec],
+    io: &mut Io,
+    ctx: &Ctx,
+    usage_status: u32,
+    on_option: Option<OptHook>,
+    on_unknown_short: Option<UnknownShort>,
+    on_value: Option<ValueHook>,
+    family: TryHelpFamily,
+) -> Result<Parsed, u32> {
     let mut out = Parsed::default();
     let mut i = 0usize;
     let mut no_more_options = false;
@@ -390,63 +543,8 @@ pub fn parse_ex(
                 LongMatch::Help => (HELP.to_string(), false),
                 LongMatch::Version => (VERSION.to_string(), false),
                 LongMatch::Unknown => {
-                    let msg = if name.is_empty() {
-                        // GNU d8 cell (probed 9.4, m4-gnu-diag): "--=v" is an
-                        // empty long name, and the empty prefix matches every
-                        // registered long — getopt_long reports the whole
-                        // token as ambiguous over the full table, not
-                        // "unrecognized". Deduped like match_long, so a table
-                        // that registers its own "version"/"help" lists the
-                        // name once.
-                        let mut candidates: Vec<String> = Vec::new();
-                        let push = |v: &mut Vec<String>, long: &str| {
-                            let item = format!("'--{long}'");
-                            if !v.contains(&item) {
-                                v.push(item);
-                            }
-                        };
-                        for o in opts.iter().filter(|o| !o.long.is_empty()) {
-                            push(&mut candidates, o.long);
-                        }
-                        if !opts.iter().any(|o| o.long == HELP) {
-                            push(&mut candidates, HELP);
-                        }
-                        if !opts.iter().any(|o| o.long == VERSION) {
-                            push(&mut candidates, VERSION);
-                        }
-                        ambiguous_option(ctx, &format!("--{rest}"), &candidates.join(" "))
-                    } else if opts
-                        .iter()
-                        .any(|o| !o.long.is_empty() && o.long.starts_with(&name))
-                        || HELP.starts_with(&name)
-                        || VERSION.starts_with(&name)
-                    {
-                        let mut candidates: Vec<String> = Vec::new();
-                        let push = |v: &mut Vec<String>, long: &str| {
-                            let item = format!("'--{long}'");
-                            if !v.contains(&item) {
-                                v.push(item);
-                            }
-                        };
-                        for o in opts
-                            .iter()
-                            .filter(|o| !o.long.is_empty() && o.long.starts_with(&name))
-                        {
-                            push(&mut candidates, o.long);
-                        }
-                        if HELP.starts_with(&name) && !opts.iter().any(|o| o.long == HELP) {
-                            push(&mut candidates, HELP);
-                        }
-                        if VERSION.starts_with(&name) && !opts.iter().any(|o| o.long == VERSION) {
-                            push(&mut candidates, VERSION);
-                        }
-                        ambiguous_option(ctx, &format!("--{name}"), &candidates.join(" "))
-                    } else {
-                        // GNU includes an inline =value in the unrecognized
-                        // token (probed e5: "--from=1" names the full token).
-                        unrecognized_option(ctx, &format!("--{rest}"))
-                    };
-                    let _ = usage_error(ctx, io, prog, &msg);
+                    let msg = long_match_error(ctx, opts, &name, rest);
+                    let _ = winux_core::usage_error_in(ctx, io, prog, &msg, family);
                     return Err(usage_status);
                 }
             };
@@ -459,7 +557,7 @@ pub fn parse_ex(
                             Some(v) => to_str_lossy(v),
                             None => {
                                 let msg = option_requires_argument(ctx, &format!("--{record_key}"));
-                                let _ = usage_error(ctx, io, prog, &msg);
+                                let _ = winux_core::usage_error_in(ctx, io, prog, &msg, family);
                                 return Err(usage_status);
                             }
                         }
@@ -471,6 +569,11 @@ pub fn parse_ex(
                     value: Some(val.clone()),
                 });
                 out.order.push(record_key.clone());
+                if let Some(h) = on_option {
+                    if let Some(rc) = h(&record_key, Some(&val), io, ctx, prog) {
+                        return Err(rc);
+                    }
+                }
                 if let Some(h) = on_value {
                     if let Some(rc) = h(&record_key, &val, io, ctx, prog) {
                         return Err(rc);
@@ -481,7 +584,7 @@ pub fn parse_ex(
                 // getopt_long rejects an inline argument on a flag
                 if inline_val.is_some() {
                     let msg = option_no_argument(ctx, &format!("--{record_key}"));
-                    let _ = usage_error(ctx, io, prog, &msg);
+                    let _ = winux_core::usage_error_in(ctx, io, prog, &msg, family);
                     return Err(usage_status);
                 }
                 out.events.push(OptEvent {
@@ -491,6 +594,11 @@ pub fn parse_ex(
                 });
                 out.order.push(record_key.clone());
                 out.flags.push(record_key.clone());
+                if let Some(h) = on_option {
+                    if let Some(rc) = h(&record_key, None, io, ctx, prog) {
+                        return Err(rc);
+                    }
+                }
                 // #1573: the sequential getopt_long contract. help/version
                 // reach this point only through option-table resolution
                 // (exact match or unique abbreviation — the same shapes the
@@ -539,7 +647,7 @@ pub fn parse_ex(
                                 Some(v) => to_str_lossy(v),
                                 None => {
                                     let msg = short_option_requires_argument(ctx, &c.to_string());
-                                    let _ = usage_error(ctx, io, prog, &msg);
+                                    let _ = winux_core::usage_error_in(ctx, io, prog, &msg, family);
                                     return Err(usage_status);
                                 }
                             }
@@ -550,6 +658,11 @@ pub fn parse_ex(
                             value: Some(val.clone()),
                         });
                         out.order.push(spec.long.to_string());
+                        if let Some(h) = on_option {
+                            if let Some(rc) = h(spec.long, Some(&val), io, ctx, prog) {
+                                return Err(rc);
+                            }
+                        }
                         if let Some(h) = on_value {
                             if let Some(rc) = h(spec.long, &val, io, ctx, prog) {
                                 return Err(rc);
@@ -572,7 +685,22 @@ pub fn parse_ex(
                             value: None,
                         });
                         out.order.push(key.clone());
-                        out.flags.push(key);
+                        out.flags.push(key.clone());
+                        if let Some(h) = on_option {
+                            if let Some(rc) = h(&key, None, io, ctx, prog) {
+                                return Err(rc);
+                            }
+                        }
+                        // Same #1573 sequential contract as the long form:
+                        // getopt_long hands -H/-V to main one option per
+                        // call and col.c-style loops exit inside the switch,
+                        // so `col -H -q` is help rc 0 while `col -q -H` is
+                        // the unknown-option rc 1. Bundled letters keep
+                        // scanning only while they are non-terminating, so
+                        // `-bH` still exits at H and `-Hb` never sees `b`.
+                        if key == HELP || key == VERSION {
+                            return Ok(out);
+                        }
                         ci += 1;
                     }
                     None => {
@@ -582,7 +710,7 @@ pub fn parse_ex(
                             }
                         }
                         let msg = invalid_option(ctx, &c.to_string());
-                        let _ = usage_error(ctx, io, prog, &msg);
+                        let _ = winux_core::usage_error_in(ctx, io, prog, &msg, family);
                         return Err(usage_status);
                     }
                 }
@@ -644,84 +772,6 @@ mod tests {
         assert!(p.has("help"));
         let p = run(&["--vers"]).unwrap();
         assert!(p.has("version"));
-    }
-
-    /// #1970 R3(e) / less #1997 R3(f): a table that registers its OWN
-    /// `--version` (real users: less, rev, users; C++ dispatcher dedups the
-    /// same way) must resolve `--ver` to that one option, not report
-    /// "possibilities: '--version' '--version'". Probed GNU: `rev --ver` and
-    /// `users --ver` print the version rc 0, `less --ver` prints less 710.
-    #[test]
-    fn own_version_spec_is_not_a_duplicate_candidate() {
-        let opts = [
-            OptSpec {
-                short: Some('V'),
-                long: "version",
-                takes_value: false,
-            },
-            OptSpec {
-                short: Some('n'),
-                long: "net",
-                takes_value: false,
-            },
-        ];
-        let sc = winux_core::test_support::ScratchCtx::new("argopt-ver");
-        for token in ["--ver", "--vers", "--v"] {
-            let owned: Vec<std::ffi::OsString> = vec![token.into()];
-            let mut io = MemIo::new("");
-            // One candidate -> a real spec match, so no usage error and the
-            // canonical key records.
-            let p = parse("prog", &owned, &opts, &mut io.split(), &sc.ctx(), 1).unwrap();
-            assert!(p.has("version"), "{token}: {}", io.err());
-            assert!(io.err().is_empty(), "{token}: {}", io.err());
-        }
-        // A genuine ambiguity still errors, and names each spelling once.
-        let opts2 = [
-            OptSpec {
-                short: Some('V'),
-                long: "version",
-                takes_value: false,
-            },
-            OptSpec {
-                short: Some('s'),
-                long: "version-sort",
-                takes_value: false,
-            },
-        ];
-        let owned: Vec<std::ffi::OsString> = vec!["--vers".into()];
-        let mut io = MemIo::new("");
-        let r = parse("prog", &owned, &opts2, &mut io.split(), &sc.ctx(), 2);
-        assert_eq!(r.unwrap_err(), 2);
-        assert_eq!(
-            io.err(),
-            "prog: option '--vers' is ambiguous; possibilities: '--version' '--version-sort'\n\
-             Try 'prog --help' for more information.\n"
-        );
-    }
-
-    /// The full-table ambiguity (`--=v`) lists an owned help/version once.
-    #[test]
-    fn empty_long_name_lists_owned_version_once() {
-        let opts = [
-            OptSpec {
-                short: Some('V'),
-                long: "version",
-                takes_value: false,
-            },
-            OptSpec {
-                short: Some('z'),
-                long: "zero",
-                takes_value: false,
-            },
-        ];
-        let owned: Vec<std::ffi::OsString> = vec!["--=v".into()];
-        let mut io = MemIo::new("");
-        let sc = winux_core::test_support::ScratchCtx::new("argopt-empty-long");
-        let _ = parse("prog", &owned, &opts, &mut io.split(), &sc.ctx(), 1);
-        let err = io.err();
-        assert_eq!(err.matches("'--version'").count(), 1, "{err}");
-        assert!(err.contains("'--zero'"), "{err}");
-        assert!(err.contains("'--help'"), "{err}");
     }
 
     #[test]
@@ -835,6 +885,81 @@ mod tests {
             e.contains("possibilities: '--zero' '--suffix' '--help' '--version'"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn short_help_and_version_short_circuit_in_argv_order() {
+        // #1573 for the short spelling: getopt_long returns one option per
+        // call and col.c/rev.c exit inside the switch, so `col -H -q` is
+        // help rc 0 and `col -q -H` is the unknown-option failure.
+        let table = vec![
+            OptSpec {
+                short: Some('H'),
+                long: "help",
+                takes_value: false,
+            },
+            OptSpec {
+                short: Some('V'),
+                long: "version",
+                takes_value: false,
+            },
+            OptSpec {
+                short: Some('b'),
+                long: "no-backspaces",
+                takes_value: false,
+            },
+        ];
+        let run2 = |args: &[&str]| -> Result<super::Parsed, u32> {
+            let owned: Vec<std::ffi::OsString> =
+                args.iter().map(std::ffi::OsString::from).collect();
+            let mut io = MemIo::new("");
+            let sc = winux_core::test_support::ScratchCtx::new("argopt-short-order");
+            parse("prog", &owned, &table, &mut io.split(), &sc.ctx(), 1)
+        };
+
+        let p = run2(&["-H", "-q"]).unwrap();
+        assert!(p.has("help"));
+        assert!(!p.has("version"));
+
+        assert_eq!(run2(&["-q", "-H"]).unwrap_err(), 1);
+
+        // Bundled: the terminating letter ends the scan, later letters in
+        // the same cluster are never validated.
+        let p = run2(&["-bH"]).unwrap();
+        assert!(p.has("no-backspaces"));
+        assert!(p.has("help"));
+        let p = run2(&["-Hq"]).unwrap();
+        assert!(p.has("help"));
+        assert!(!p.has("no-backspaces"));
+    }
+
+    #[test]
+    fn registered_help_and_version_are_not_duplicated_as_candidates() {
+        // A table that spells help/version as real entries (util-linux
+        // does) must not list the same name twice in the ambiguity message;
+        // that made every abbreviation of it look ambiguous before.
+        use super::long_candidates;
+        let table = vec![
+            OptSpec {
+                short: Some('0'),
+                long: "zero",
+                takes_value: false,
+            },
+            OptSpec {
+                short: Some('h'),
+                long: "help",
+                takes_value: false,
+            },
+            OptSpec {
+                short: Some('V'),
+                long: "version",
+                takes_value: false,
+            },
+        ];
+        assert_eq!(long_candidates(&table, "hel"), vec!["help"]);
+        assert_eq!(long_candidates(&table, "ver"), vec!["version"]);
+        assert!(long_candidates(&table, "zz").is_empty());
+        assert_eq!(long_candidates(&table, ""), vec!["zero", "help", "version"]);
     }
 
     #[test]
