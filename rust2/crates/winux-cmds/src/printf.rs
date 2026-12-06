@@ -1509,96 +1509,89 @@ impl Ext80 {
             Ext80Kind::Normal => {}
         }
 
-        // Convert Normal (sig * 2^exp2) to exact decimal digits + dec_exp
-        // Wait: for large |exp2|, approximate via f64 for extreme exponents,
-        // and use exact BigUint for normal range (|exp2| <= 500).
-        if self.exp2.abs() > 500 {
-            let f = (self.sig as f64) * 2f64.powi(self.exp2);
-            let mut spec = FormatSpec::default();
-            spec.conversion = conv;
-            spec.has_precision = has_prec;
-            spec.precision = prec.to_string();
-            if alt {
-                spec.flags.push('#');
-            }
-            return format_float_spec_f64(&spec, f);
-        }
+        // Exact decimal digits below: the significand is 64 bits, so the
+        // scale-and-shift conversion is O(64 + precision) digits whatever
+        // the binary exponent is.
 
-        // Exact decimal conversion of sig * 2^exp2
-        let (mut num, mut den) = if self.exp2 >= 0 {
-            let mut n = BigUint::from_u64(self.sig);
-            n.shl_bits(self.exp2 as usize);
-            (n, BigUint::from_u64(1))
+        // Exact decimal digits for value = sig * 2^exp2.
+        //
+        // An 80-bit significand has a FINITE decimal expansion, so no
+        // approximation is ever needed:
+        //   exp2 >= 0  ->  value = sig << exp2                (an integer)
+        //   exp2 <  0  ->  value = sig * 5^(-exp2) * 10^exp2
+        // Digits therefore stay exact at every magnitude: 1e4930 is 2^16384
+        // and 1e-4950 is a subnormal near 2^-16445, both the same cheap
+        // shape (<= ~16500 decimal digits from a 64-bit significand).
+        let exp2 = i64::from(self.exp2);
+        let mut significand = if exp2 >= 0 {
+            let mut v = BigUint::from_u64(self.sig);
+            v.shl_bits(exp2 as usize);
+            v
         } else {
-            let mut d = BigUint::from_u64(1);
-            d.shl_bits((-self.exp2) as usize);
-            (BigUint::from_u64(self.sig), d)
+            let mut v = BigUint::from_u64(self.sig);
+            v.mul_pow5((-exp2) as usize);
+            v
         };
+        // digits = the exact decimal digits of `significand`, most
+        // significant first, and the value is significand * 10^exp2.
+        let mut digits = Vec::new();
+        if significand.is_zero() {
+            digits.push(0u8);
+        } else {
+            while !significand.is_zero() {
+                digits.push(significand.div_u32(10) as u8);
+            }
+            digits.reverse();
+        }
+        // Decimal point: `int_len` digits sit before it. Every digit is
+        // exact down to weight 10^(int_len - digits.len()); there is no
+        // infinite tail, which makes the half-even tie test exact.
+        // The trailing 10^exp2 of a negative exponent is a decimal shift;
+        // a non-negative one was already folded into `significand`.
+        let int_len: i64 = digits.len() as i64 + if exp2 < 0 { exp2 } else { 0 };
 
-        // Integer part and fractional part
-        let (int_q, mut rem) = num.div_rem_big(&den);
-        let mut int_digits = Vec::new();
-        {
-            let mut iq = int_q;
-            if iq.is_zero() {
-                int_digits.push(0u8);
+        // Round the (finite) digit string to `keep` digits starting at
+        // weight `top_w`, half to even. Returns the kept digits and the
+        // (possibly advanced) top weight.
+        let round_to = |digits: &[u8], int_len: i64, top_w: i64, keep: i64| -> (Vec<u8>, i64) {
+            if keep <= 0 {
+                return (Vec::new(), top_w);
+            }
+            // Index of the digit at weight `w` in `digits`.
+            let idx_of = |w: i64| -> i64 { int_len - 1 - w };
+            let mut kept = Vec::with_capacity(keep as usize);
+            for j in 0..keep {
+                let i = idx_of(top_w - j);
+                let d = if i < 0 || i >= digits.len() as i64 {
+                    0
+                } else {
+                    digits[i as usize]
+                };
+                kept.push(d);
+            }
+            let next_i = idx_of(top_w - keep);
+            let next_d = if next_i < 0 || next_i >= digits.len() as i64 {
+                0
             } else {
-                while !iq.is_zero() {
-                    int_digits.push(iq.div_u32(10) as u8);
-                }
-                int_digits.reverse();
-            }
-        }
-
-        // Helper: generate k fractional digits + remainder comparison
-        let mut frac_digits = Vec::new();
-        let needed_frac = match conv {
-            'f' | 'F' => p + 2,
-            'e' | 'E' => p + 25,
-            'g' | 'G' => p.max(1) + 25,
-            _ => p + 2,
-        };
-        for _ in 0..needed_frac {
-            if rem.is_zero() {
-                frac_digits.push(0);
-                continue;
-            }
-            rem.mul_add_u32(10, 0);
-            let (q, r2) = rem.div_rem_big(&den);
-            frac_digits.push(q.to_u64() as u8);
-            rem = r2;
-        }
-        let rem_nz = !rem.is_zero();
-
-        // Round half-to-even at position `round_at` in combined digit stream
-        let mut all = int_digits.clone();
-        let int_len = int_digits.len();
-        all.extend_from_slice(&frac_digits);
-
-        let first_nz = all.iter().position(|&d| d != 0).unwrap_or(0);
-        let round_at = match conv {
-            'f' | 'F' => int_len + p,
-            'e' | 'E' => first_nz + p + 1,
-            'g' | 'G' => first_nz + p.max(1),
-            _ => int_len + p,
-        };
-
-        if round_at < all.len() {
-            let next_d = all[round_at];
-            let has_tail = all[round_at + 1..].iter().any(|&d| d != 0) || rem_nz;
+                digits[next_i as usize]
+            };
+            let tail_nz = digits
+                .iter()
+                .enumerate()
+                .any(|(i, &d)| d != 0 && (i as i64) > next_i && i as i64 >= 0);
             let round_up = if next_d > 5 {
                 true
             } else if next_d < 5 {
                 false
-            } else if has_tail {
+            } else if tail_nz {
                 true
             } else {
-                round_at > 0 && (all[round_at - 1] & 1) != 0
+                kept.last().map_or(false, |d| d & 1 != 0)
             };
-            all.truncate(round_at);
+            let mut top = top_w;
             if round_up {
                 let mut carry = 1u8;
-                for d in all.iter_mut().rev() {
+                for d in kept.iter_mut().rev() {
                     let s = *d + carry;
                     *d = s % 10;
                     carry = s / 10;
@@ -1607,48 +1600,96 @@ impl Ext80 {
                     }
                 }
                 if carry > 0 {
-                    all.insert(0, carry);
+                    kept.insert(0, carry);
+                    kept.pop();
+                    top += 1;
                 }
             }
-        }
-        let carry_len = all.len() as isize - round_at as isize;
-        let new_int_len = (int_len as isize + carry_len).max(0) as usize;
+            (kept, top)
+        };
 
+        let all_zero = digits.iter().all(|&d| d == 0);
+        if all_zero {
+            return match conv {
+                'f' | 'F' => {
+                    if p == 0 {
+                        if alt {
+                            "0.".into()
+                        } else {
+                            "0".into()
+                        }
+                    } else {
+                        format!("0.{}", "0".repeat(p))
+                    }
+                }
+                'e' | 'E' => {
+                    let ech = if upper { 'E' } else { 'e' };
+                    if p == 0 {
+                        if alt {
+                            format!("0.{ech}+00")
+                        } else {
+                            format!("0{ech}+00")
+                        }
+                    } else {
+                        format!("0.{}{ech}+00", "0".repeat(p))
+                    }
+                }
+                'g' | 'G' => {
+                    if alt {
+                        let sig = p.max(1);
+                        if sig <= 1 {
+                            "0.".into()
+                        } else {
+                            format!("0.{}", "0".repeat(sig - 1))
+                        }
+                    } else {
+                        "0".into()
+                    }
+                }
+                _ => "0".into(),
+            };
+        }
+
+        // Leading significant digit weight (ignoring the leading zeros of a
+        // value below 1).
+        let first_nz = digits.iter().position(|&d| d != 0).unwrap_or(0) as i64;
+        let lead_exp = int_len - 1 - first_nz;
+
+        // Render from (kept digits, top weight). `kd(w)` is the kept digit
+        // at decimal weight 10^w, zero outside the kept window.
         match conv {
             'f' | 'F' => {
-                while all.len() < new_int_len + p {
-                    all.push(0);
-                }
-                let int_s: String = all[..new_int_len]
-                    .iter()
-                    .map(|d| (b'0' + *d) as char)
-                    .collect();
-                let frac_s: String = all[new_int_len..new_int_len + p]
-                    .iter()
-                    .map(|d| (b'0' + *d) as char)
-                    .collect();
-                if p == 0 {
-                    if alt {
-                        format!("{int_s}.")
+                let keep = (int_len + p as i64).max(0);
+                let (kept, top) = round_to(&digits, int_len, int_len - 1, keep);
+                let kd = |w: i64| -> u8 {
+                    let idx = top - w;
+                    if idx < 0 || idx >= kept.len() as i64 {
+                        0
                     } else {
-                        int_s
+                        kept[idx as usize]
                     }
-                } else {
-                    format!("{int_s}.{frac_s}")
+                };
+                let int_digits: i64 = if top < 0 { 1 } else { top + 1 };
+                let mut out = String::with_capacity(int_digits as usize + p + 2);
+                for j in 0..int_digits {
+                    out.push((b'0' + kd(int_digits - 1 - j)) as char);
                 }
+                if p > 0 {
+                    out.push('.');
+                    for j in 1..=p as i64 {
+                        out.push((b'0' + kd(-j)) as char);
+                    }
+                } else if alt {
+                    out.push('.');
+                }
+                out
             }
             'e' | 'E' => {
-                let fnz = all.iter().position(|&d| d != 0).unwrap_or(0);
-                let exp10 = (new_int_len as i32) - 1 - (fnz as i32);
-                let lead = (b'0' + all[fnz]) as char;
-                let mut frac_s = String::new();
-                for k in 1..=p {
-                    let d = all.get(fnz + k).copied().unwrap_or(0);
-                    frac_s.push((b'0' + d) as char);
-                }
+                let (kept, top) = round_to(&digits, int_len, lead_exp, p as i64 + 1);
                 let ech = if upper { 'E' } else { 'e' };
-                let esign = if exp10 < 0 { '-' } else { '+' };
-                let eabs = exp10.unsigned_abs();
+                let esign = if top < 0 { '-' } else { '+' };
+                let eabs = top.unsigned_abs();
+                let lead = (b'0' + kept.first().copied().unwrap_or(0)) as char;
                 if p == 0 {
                     if alt {
                         format!("{lead}.{ech}{esign}{eabs:02}")
@@ -1656,179 +1697,69 @@ impl Ext80 {
                         format!("{lead}{ech}{esign}{eabs:02}")
                     }
                 } else {
+                    let frac_s: String = (1..=p)
+                        .map(|j| (b'0' + kept.get(j).copied().unwrap_or(0)) as char)
+                        .collect();
                     format!("{lead}.{frac_s}{ech}{esign}{eabs:02}")
                 }
             }
             'g' | 'G' => {
-                let sig = p.max(1);
-                let fnz = all.iter().position(|&d| d != 0).unwrap_or(0);
-                let exp10 = (new_int_len as i32) - 1 - (fnz as i32);
-                if exp10 < -4 || exp10 >= sig as i32 {
-                    let lead = (b'0' + all[fnz]) as char;
-                    let mut frac_s = String::new();
-                    for k in 1..sig {
-                        let d = all.get(fnz + k).copied().unwrap_or(0);
-                        frac_s.push((b'0' + d) as char);
+                let sig = p.max(1) as i64;
+                let (kept, top) = round_to(&digits, int_len, lead_exp, sig);
+                let kd = |w: i64| -> u8 {
+                    let idx = top - w;
+                    if idx < 0 || idx >= kept.len() as i64 {
+                        0
+                    } else {
+                        kept[idx as usize]
                     }
+                };
+                let ech = if upper { 'E' } else { 'e' };
+                let esign = if top < 0 { '-' } else { '+' };
+                let eabs = top.unsigned_abs();
+                if top < -4 || top >= sig {
+                    let lead = (b'0' + kd(top)) as char;
+                    let mut frac_s: String =
+                        (1..sig).map(|j| (b'0' + kd(top - j)) as char).collect();
                     if !alt {
                         while frac_s.ends_with('0') {
                             frac_s.pop();
                         }
                     }
-                    let ech = if upper { 'E' } else { 'e' };
-                    let esign = if exp10 < 0 { '-' } else { '+' };
-                    let eabs = exp10.unsigned_abs();
                     if frac_s.is_empty() && !alt {
                         format!("{lead}{ech}{esign}{eabs:02}")
                     } else {
                         format!("{lead}.{frac_s}{ech}{esign}{eabs:02}")
                     }
                 } else {
-                    let dec_prec = (sig as i32 - 1 - exp10).max(0) as usize;
-                    while all.len() < new_int_len + dec_prec {
-                        all.push(0);
+                    let int_digits: i64 = if top < 0 { 1 } else { top + 1 };
+                    let dec_prec = (sig - 1 - top).max(0);
+                    let mut out = String::new();
+                    for j in 0..int_digits {
+                        out.push((b'0' + kd(int_digits - 1 - j)) as char);
                     }
-                    let int_s: String = all[..new_int_len]
-                        .iter()
-                        .map(|d| (b'0' + *d) as char)
-                        .collect();
-                    let mut frac_s: String = all[new_int_len..new_int_len + dec_prec]
-                        .iter()
-                        .map(|d| (b'0' + *d) as char)
-                        .collect();
-                    if !alt {
-                        while frac_s.ends_with('0') {
-                            frac_s.pop();
+                    if dec_prec > 0 {
+                        let mut frac_s: String =
+                            (1..=dec_prec).map(|j| (b'0' + kd(-j)) as char).collect();
+                        if !alt {
+                            while frac_s.ends_with('0') {
+                                frac_s.pop();
+                            }
                         }
+                        if !frac_s.is_empty() {
+                            out.push('.');
+                            out.push_str(&frac_s);
+                        } else if alt {
+                            out.push('.');
+                        }
+                    } else if alt {
+                        out.push('.');
                     }
-                    if frac_s.is_empty() && !alt {
-                        int_s
-                    } else {
-                        format!("{int_s}.{frac_s}")
-                    }
+                    out
                 }
             }
             _ => unreachable!(),
         }
-    }
-}
-
-fn format_float_spec_f64(spec: &FormatSpec, val: f64) -> String {
-    let plus = spec.flags.contains('+');
-    let space = spec.flags.contains(' ');
-    let alt = spec.flags.contains('#');
-    let zero_pad = !spec.left_adjust && spec.flags.contains('0');
-    let upper = spec.conversion.is_ascii_uppercase();
-    let prec = if spec.has_precision {
-        parse_count(&spec.precision, 0)
-    } else {
-        6
-    };
-
-    let neg = val.is_sign_negative() && !val.is_nan();
-    let sign = if neg {
-        "-"
-    } else if plus {
-        "+"
-    } else if space {
-        " "
-    } else {
-        ""
-    };
-    let abs_v = val.abs();
-
-    let body = if abs_v.is_nan() {
-        if upper {
-            "NAN".to_string()
-        } else {
-            "nan".to_string()
-        }
-    } else if abs_v.is_infinite() {
-        if upper {
-            "INF".to_string()
-        } else {
-            "inf".to_string()
-        }
-    } else {
-        match spec.conversion {
-            'f' | 'F' => {
-                let mut s = format!("{abs_v:.prec$}");
-                if alt && prec == 0 && !s.contains('.') {
-                    s.push('.');
-                }
-                s
-            }
-            'e' | 'E' => {
-                let raw = format!("{abs_v:.prec$e}");
-                let (mant, exp_part) = raw.split_once('e').unwrap_or((&raw, "0"));
-                let exp_i: i32 = exp_part.parse().unwrap_or(0);
-                let exp_ch = if upper { 'E' } else { 'e' };
-                let exp_sign = if exp_i < 0 { '-' } else { '+' };
-                let exp_abs = exp_i.unsigned_abs();
-                let mut m = mant.to_string();
-                if alt && prec == 0 && !m.contains('.') {
-                    m.push('.');
-                }
-                format!("{m}{exp_ch}{exp_sign}{exp_abs:02}")
-            }
-            'g' | 'G' => {
-                let sig = prec.max(1);
-                let exp = if abs_v == 0.0 {
-                    0
-                } else {
-                    abs_v.log10().floor() as i32
-                };
-                if exp < -4 || exp >= sig as i32 {
-                    let p = sig - 1;
-                    let raw = format!("{abs_v:.p$e}");
-                    let (mant, exp_part) = raw.split_once('e').unwrap_or((&raw, "0"));
-                    let exp_i: i32 = exp_part.parse().unwrap_or(0);
-                    let exp_ch = if upper { 'E' } else { 'e' };
-                    let exp_sign = if exp_i < 0 { '-' } else { '+' };
-                    let mut m = mant.to_string();
-                    if !alt && m.contains('.') {
-                        while m.ends_with('0') {
-                            m.pop();
-                        }
-                        if m.ends_with('.') {
-                            m.pop();
-                        }
-                    } else if alt && !m.contains('.') {
-                        m.push('.');
-                    }
-                    format!("{m}{exp_ch}{exp_sign}{:02}", exp_i.unsigned_abs())
-                } else {
-                    let dec_prec = (sig as i32 - 1 - exp).max(0) as usize;
-                    let mut m = format!("{abs_v:.dec_prec$}");
-                    if !alt && m.contains('.') {
-                        while m.ends_with('0') {
-                            m.pop();
-                        }
-                        if m.ends_with('.') {
-                            m.pop();
-                        }
-                    } else if alt && !m.contains('.') {
-                        m.push('.');
-                    }
-                    m
-                }
-            }
-            _ => format!("{abs_v}"),
-        }
-    };
-
-    let width = parse_count(&spec.width, 0);
-    let total = sign.len() + body.len();
-    if width <= total {
-        return format!("{sign}{body}");
-    }
-    let pad = width - total;
-    if spec.left_adjust {
-        format!("{sign}{body}{}", " ".repeat(pad))
-    } else if zero_pad && abs_v.is_finite() {
-        format!("{sign}{}{body}", "0".repeat(pad))
-    } else {
-        format!("{}{sign}{body}", " ".repeat(pad))
     }
 }
 
@@ -2372,6 +2303,37 @@ mod tests {
         let (rc, out, err) = run(&["%.2e %.2f %.2f %.0f", "2.455", "2.455", "0.125", "0.5"]);
         assert_eq!(rc, 0, "err={err}");
         assert_eq!(out, "2.45e+00 2.45 0.12 0");
+    }
+
+    // The `L` length modifier is the long-double face: printf parses an 80-bit
+    // significand and renders it exactly. These four pins are the three Ext80
+    // fix commits' own cases (65-bit quotient, cloned remainder, exact digit
+    // render) plus a magnitude the old f64 fallback could not survive.
+    #[test]
+    fn long_double_decimal_is_exact() {
+        let (rc, out, err) = run(&["%.2Lf|%8.2Lf|%.2Lf|%.20Lf", "0.125", "1.5", "2.455", "0.1"]);
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "0.12|    1.50|2.45|0.10000000000000000000");
+
+        // 0.1's 80-bit value differs from its f64 value from digit 18, so a
+        // formatter that ever round-trips through f64 fails on this line.
+        let (rc, out, _) = run(&["%.25Lf", "2.455"]);
+        assert_eq!(rc, 0);
+        assert_eq!(out, "2.4549999999999999999306111");
+
+        // 2^16384 and a 2^-16445 subnormal: both far outside u64, and the
+        // subnormal is GNU's ERANGE shape (value still printed, status 1).
+        let (rc, out, err) = run(&["%.0Lg|%.20Le", "1e4930", "1e-4935"]);
+        assert_eq!(rc, 1, "err={err}");
+        assert_eq!(out, "1e+4930|9.99999999999999909534e-4936");
+
+        let (rc, out, _) = run(&["%Lf", "1.7976931348623157e308"]);
+        assert_eq!(rc, 0);
+        assert!(
+            out.starts_with("1797693134862315699959210467741044340"),
+            "out={out}"
+        );
+        assert_eq!(out.len(), 316);
     }
 
     #[test]

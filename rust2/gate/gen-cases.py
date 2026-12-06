@@ -51,6 +51,17 @@ TABLE_NOTES = {
         "#              `-v VAR` extension WinuxCmd declares",
         "#   pf100-pf111 the rest of the probe surface: ERANGE, inf/nan,",
         "#              glibc %a, -0, length modifiers, a 100000-wide field",
+        "#   pf114-pf124 the long double (Ext80) decimal face: the 65-bit",
+        "#              quotient normalisation, clone-rem-before-shift, exact",
+        "#              digit rendering, an umax %Lf, 2^16384 and a",
+        "#              2^-16445 subnormal (GNU ERANGE). No prior row ever",
+        "#              fed printf a long double.",
+        "#   pf125-pf127 the `*` operand validated as int: above INT_MAX is",
+        "#              fatal with GNU's invalid-width/precision diagnostic.",
+        "#   pf128 is note: the R3-h allocation cap - GNU attempts the",
+        "#              printf(3) field and dies with a write error, the port",
+        "#              caps at 1e6 and prints. Registered in note-registry.tsv,",
+        "#              never gated (stdbuf note-row precedent).",
         "# pf112/pf113 are win: the sole --help/--version go through the",
         "# branded dispatcher in the product, so only Rust-vs-C++ status is",
         "# comparable (echo ec29/ec30 precedent).",
@@ -6481,6 +6492,48 @@ printf_rows = [
     ("pf103-hex-float-glue", "strict", "", "", "", ["%a", "1.5"]),
     ("pf104-hex-float-repeating", "strict", "", "", "", ["%a", "0.1"]),
     ("pf105-negative-zero", "strict", "", "", "", ["%f|%a", "-0", "-0"]),
+
+    # ---- long double: the Ext80 decimal face (#1990 e9fc6466/88f44120/227a4257).
+    # These three commits exist to make 80-bit decimal formatting match
+    # glibc, and until now no row ever fed printf a long double. The
+    # conversions are the same `L`-modified decimal ones GNU prints through
+    # strtold + %Lf/%Le/%Lg: the port has to parse a long double and render
+    # it, so the rows pin the Ext80 path end to end.
+    # 65-bit quotient normalisation (227a4257): 0.125 and 1.5 both scale to
+    # a 65-bit quotient in Ext80::parse.
+    ("pf114-Lf-65bit-quotient", "strict", "", "", "",
+     ["%.2Lf\\n", "0.125"]),
+    ("pf115-Lf-65bit-width", "strict", "", "", "",
+     ["%8.2Lf\\n", "1.5"]),
+    # clone-rem-before-shift (88f44120): the half comparison needs its own
+    # remainder, and 2.455 is the tie input that commit names.
+    ("pf116-Lf-clone-rem-tie", "strict", "", "", "",
+     ["%.2Lf\\n", "2.455"]),
+    ("pf117-Lf-exact-tail", "strict", "", "", "",
+     ["%.25Lf\\n", "2.455"]),
+    # Ext80 decimal render itself (e9fc6466): 0.1's 80-bit value differs
+    # from its f64 value past 17 digits, so %.20Lf can only pass if the
+    # long-double digits are exact.
+    ("pf118-Lf-exact-digits", "strict", "", "", "",
+     ["%.20Lf\\n", "0.1"]),
+    ("pf119-Lg-strips", "strict", "", "", "",
+     ["%.20Lg\\n", "0.1"]),
+    ("pf120-Le-tie", "strict", "", "", "",
+     ["%+.3Le\\n", "1.005"]),
+    # The umax long double (1.7976931348623157e308 is a double, which a
+    # long double holds exactly): %Lf prints ~309 exact integer digits, the
+    # case the old f64 fallback could not produce.
+    ("pf121-Lf-large-exact", "strict", "", "", "",
+     ["%Lf\\n", "1.7976931348623157e308"]),
+    # 2^16384 and a 2^-16445 subnormal: outside u64 entirely, and the
+    # subnormal is GNU's ERANGE shape (rc 1 with the value still printed).
+    ("pf122-Lg-huge", "strict", "", "", "",
+     ["%.0Lg\\n", "1e4930"]),
+    ("pf123-Le-subnormal-erange", "strict", "", "", "",
+     ["%Le\\n", "1e-4950"]),
+    ("pf124-Le-near-subnormal", "strict", "", "", "",
+     ["%.20Le\\n", "1e-4935"]),
+
     ("pf106-int-length-modifier", "strict", "", "", "", ["%ld", "42"]),
     ("pf107-left-beats-zero", "strict", "", "", "", ["[%-05d]", "42"]),
     ("pf108-percent-plus-zero", "strict", "", "", "", ["%+d", "0"]),
@@ -6488,6 +6541,25 @@ printf_rows = [
     # 100000 is the largest field the shard spends time on (the port caps
     # abusive literal widths; a `*` value above INT_MAX is fatal instead).
     ("pf109-width-100000", "strict", "", "", "", ["[%100000d]", "1"]),
+
+    # ---- a `*` width above INT_MAX is fatal, exactly like GNU ----
+    # GNU validates the `*` operand as an int and exits 1 with
+    # "invalid field width: '<operand>'"; the port does the same. These rows
+    # are the claim the PR body makes, measured.
+    ("pf125-star-width-over-int", "strict", "", "", "",
+     ["%*d", "2147483648", "1"]),
+    ("pf126-star-width-over-int-neg", "strict", "", "", "",
+     ["%*d", "-2147483649", "1"]),
+    ("pf127-star-precision-over-int", "strict", "", "", "",
+     ["%.*f", "2147483648", "1.5"]),
+
+    # ---- the R3-h cap: recorded, not gated ----
+    # GNU attempts the printf(3) allocation and dies with "write error" (rc
+    # 1); the port caps the field at 1e6 and prints. Raising or removing the
+    # cap moves this row, which is exactly what the registry entry exists to
+    # keep visible (the stdbuf note-row precedent).
+    ("pf128-literal-width-cap", "note", "", "", "",
+     ["%9223372036854775807d", "1"]),
 
     # ---- WinuxCmd product surface: Rust-vs-C++ status only ----
     # pf97 is the -v VAR extension (GNU has no -v at all), pf112/pf113 are

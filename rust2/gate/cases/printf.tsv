@@ -24,6 +24,17 @@
 #              `-v VAR` extension WinuxCmd declares
 #   pf100-pf111 the rest of the probe surface: ERANGE, inf/nan,
 #              glibc %a, -0, length modifiers, a 100000-wide field
+#   pf114-pf124 the long double (Ext80) decimal face: the 65-bit
+#              quotient normalisation, clone-rem-before-shift, exact
+#              digit rendering, an umax %Lf, 2^16384 and a
+#              2^-16445 subnormal (GNU ERANGE). No prior row ever
+#              fed printf a long double.
+#   pf125-pf127 the `*` operand validated as int: above INT_MAX is
+#              fatal with GNU's invalid-width/precision diagnostic.
+#   pf128 is note: the R3-h allocation cap - GNU attempts the
+#              printf(3) field and dies with a write error, the port
+#              caps at 1e6 and prints. Registered in note-registry.tsv,
+#              never gated (stdbuf note-row precedent).
 # pf112/pf113 are win: the sole --help/--version go through the
 # branded dispatcher in the product, so only Rust-vs-C++ status is
 # comparable (echo ec29/ec30 precedent).
@@ -130,11 +141,26 @@ pf102-float-nan	strict				%f	nan
 pf103-hex-float-glue	strict				%a	1.5
 pf104-hex-float-repeating	strict				%a	0.1
 pf105-negative-zero	strict				%f|%a	-0	-0
+pf114-Lf-65bit-quotient	strict				%.2Lf\n	0.125
+pf115-Lf-65bit-width	strict				%8.2Lf\n	1.5
+pf116-Lf-clone-rem-tie	strict				%.2Lf\n	2.455
+pf117-Lf-exact-tail	strict				%.25Lf\n	2.455
+pf118-Lf-exact-digits	strict				%.20Lf\n	0.1
+pf119-Lg-strips	strict				%.20Lg\n	0.1
+pf120-Le-tie	strict				%+.3Le\n	1.005
+pf121-Lf-large-exact	strict				%Lf\n	1.7976931348623157e308
+pf122-Lg-huge	strict				%.0Lg\n	1e4930
+pf123-Le-subnormal-erange	strict				%Le\n	1e-4950
+pf124-Le-near-subnormal	strict				%.20Le\n	1e-4935
 pf106-int-length-modifier	strict				%ld	42
 pf107-left-beats-zero	strict				[%-05d]	42
 pf108-percent-plus-zero	strict				%+d	0
 pf110-float-prec-zero-tie	strict				%.0f	2.5
 pf109-width-100000	strict				[%100000d]	1
+pf125-star-width-over-int	strict				%*d	2147483648	1
+pf126-star-width-over-int-neg	strict				%*d	-2147483649	1
+pf127-star-precision-over-int	strict				%.*f	2147483648	1.5
+pf128-literal-width-cap	note				%9223372036854775807d	1
 pf97-leading-v-extension	win				-v	var	%s\n	x
 pf112-help	win				--help
 pf113-version	win				--version
