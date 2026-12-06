@@ -570,7 +570,10 @@ jobs:
             commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath"
           - runner: windows-2025
             shard: fs-meta
-            commands: "stat df du pathchk basename dirname"
+            # updatedb joins the file-index family next to locate's lane
+            # (stat/df/du/pathchk/basename/dirname): it maintains the
+            # database locate reads. #1936 review R2.
+            commands: "stat df du pathchk basename dirname updatedb"
           - runner: windows-2025
             shard: fs-owner
             commands: "mknod mkfifo chmod chgrp chown chcon runcon"
@@ -740,6 +743,31 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "dos2unix 7.5.4 build failed ($LASTEXITCODE); the text-fields shard scores it as the oracle" }
           wsl -d Ubuntu-24.04 -- sh -c 'dos2unix --version | head -1; unix2dos --version | head -1'
           if ($LASTEXITCODE -ne 0) { throw 'dos2unix/unix2dos are not runnable after the build' }
+
+      # The fs-meta shard scores `updatedb` (#1936), and Ubuntu 24.04 ships
+      # no `updatedb` at all: findutils 4.9.0's package does not install one
+      # (GNU removed it from the binary package; the shipped script is not
+      # even configured), and the one `run-gate.sh` reaches through
+      # `env updatedb` comes from `plocate`. Without this step the preflight
+      # below exits 3 on `MISSING GNU program: updatedb` before a single row
+      # is scored - the same failure #1937 hit for `locate` in this shard.
+      #
+      # The shape is #1937's, reused rather than duplicated: seed
+      # /etc/updatedb.conf first (dpkg keeps an existing conffile, and
+      # plocate's updatedb honours PRUNEPATHS) so the postinst's database
+      # build skips the 9p Windows mounts, and bound each apt call. If the
+      # locate install lands first (its own branch bumps this same shard) the
+      # presence check short-circuits and nothing is installed twice.
+      - name: "Install plocate (fs-meta oracle: locate + updatedb)"
+        if: matrix.shard == 'fs-meta'
+        shell: pwsh
+        run: |
+          wsl -d Ubuntu-24.04 -- sh -c 'command -v updatedb >/dev/null 2>&1'
+          if ($LASTEXITCODE -eq 0) { Write-Host 'updatedb is already present'; exit 0 }
+          wsl -d Ubuntu-24.04 -u root -- sh -c 'set -e; printf "PRUNE_BIND_MOUNTS=\"yes\"\nPRUNEFS=\"9p cifs nfs smbfs\"\nPRUNEPATHS=\"/mnt /media /proc /sys /dev /run /tmp\"\n" > /etc/updatedb.conf; DEBIAN_FRONTEND=noninteractive timeout 180 apt-get update -qq -o Acquire::Retries=2 -o Acquire::http::Timeout=15; DEBIAN_FRONTEND=noninteractive timeout 240 apt-get install -y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold plocate'
+          if ($LASTEXITCODE -ne 0) { throw "plocate install failed ($LASTEXITCODE); the fs-meta shard scores updatedb as its oracle" }
+          wsl -d Ubuntu-24.04 -- sh -c 'updatedb --version | head -1'
+          if ($LASTEXITCODE -ne 0) { throw 'updatedb is not runnable after installing plocate' }
 
       # Fail loud BEFORE any row is scored: every program this shard drives
       # must resolve in the distro, and the distro's tools must actually be
