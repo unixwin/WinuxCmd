@@ -1123,11 +1123,14 @@ pub fn od_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let string_min: Option<usize> = match p.value_of("strings") {
         None => None,
         Some(v) => {
-            let q = if v.is_empty() {
-                "''".to_string()
-            } else {
-                format!("'{}'", quotef(v))
-            };
+            // GNU's `invalid -S argument %s` uses quotearg's "quote always"
+            // style: a single `'…'` around the value no matter what it
+            // contains, with no escaping of an embedded quote (coreutils
+            // 9.4: `od -S 'a b'` -> "od: invalid -S argument 'a b'";
+            // `od -S "a'b"` -> "od: invalid -S argument 'a'b'"). That is
+            // `winux_core::q`, not `quotef` — wrapping `quotef` in a
+            // second pair produced `''a b''`.
+            let q = winux_core::q(v);
             match parse_bytes_arg(v) {
                 Some(n) if n <= usize::MAX as u64 => Some(n as usize),
                 Some(_) => {
@@ -1846,6 +1849,19 @@ mod tests {
         assert_eq!(
             run(&["--strings="], "x").2,
             "od: invalid --strings argument ''\n"
+        );
+        // An unsafe value is quoted once, not twice: GNU coreutils 9.4,
+        // probed with C.UTF-8, prints `od: invalid -S argument 'a b'`
+        // (and `... --strings argument 'a b'`) through quotearg's
+        // "quote always" style, so the value always carries exactly one
+        // pair of single quotes.
+        assert_eq!(
+            run(&["-S", "a b"], "x").2,
+            "od: invalid -S argument 'a b'\n"
+        );
+        assert_eq!(
+            run(&["--strings=a b"], "x").2,
+            "od: invalid --strings argument 'a b'\n"
         );
         assert_eq!(
             run(&["-S999999999999999999999"], "x").2,

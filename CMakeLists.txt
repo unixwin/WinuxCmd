@@ -77,7 +77,7 @@ endif()
 # source, three REGISTER_COMMANDs): the split-engine wire keeps grep.cpp
 # in the build for the -P/PCRE2 face even with rust2 ON, and the OFF
 # filter below drops all three applets together (no dual track).
-set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;cat;cksum;csplit;cut;d2u;date;df;dirname;dos2unix;du;echo;expand;expr;factor;false;find;fmt;fold;getconf;getfacl;grep;groups;head;hostid;hostname;id;join;ln;ls;md5sum;mkdir;mkfifo;mknod;mktemp;mv;nice;nohup;nproc;numfmt;od;paste;pinky;printenv;ptx;pwd;readlink;realpath;rev;rm;rmdir;sed;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shuf;sleep;sort;stat;sum;sync;tac;tail;tee;test;test_bracket;timeout;touch;tr;true;truncate;tsort;tty;u2d;uname;unexpand;uniq;unix2dos;unlink;users;who;whoami")
+set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;basenc;cat;cksum;col;cp;cpio;csplit;cut;cygpath;d2u;date;dd;df;diff;diff3;dir;dirname;dos2unix;du;echo;env;expand;expr;factor;false;find;fmt;fold;getconf;getfacl;grep;groups;head;hostid;hostname;id;join;less;ln;locale;locate;ls;man;md5sum;mkdir;mkfifo;mkgroup;mknod;mkpasswd;mktemp;more;mv;nice;nl;nohup;nproc;numfmt;od;paste;pinky;pldd;pr;printenv;printf;ptx;pwd;readlink;realpath;rev;rm;rmdir;sdiff;sed;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shuf;sleep;sort;stat;strings;stty;sum;sync;tac;tail;tee;test;test_bracket;time;timeout;top;touch;tr;tree;true;truncate;tsort;tty;tzset;u2d;uname;unexpand;uniq;unix2dos;unlink;updatedb;users;vdir;wc;who;whoami;xxd")
 
 # Guard the command-set union itself (#195).
 #
@@ -778,7 +778,9 @@ endif()
 # (run_command_with_stdin_streaming): segmentation matrix vs the v1
 # whole-buffer entry, the 124 / -2 status paths, real-stdin byte equality
 # (pipe + redirected file), and the 64 MiB memory ledger. Defined in the
-# TOP-LEVEL tree — NOT tests/ — because tests/CMakeLists.txt re-enables
+# TOP-LEVEL tree 闂?NOT tests/ 闂?because tests/CMakeLists.txt re-enables
+# TOP-LEVEL tree 闂?NOT tests/ 闂?because tests/CMakeLists.txt re-enables
+# TOP-LEVEL tree 闂?NOT tests/ 闂?because tests/CMakeLists.txt re-enables
 # /EHsc while the bridge module world compiles without exceptions: a
 # consumer of the bridge/module BMIs must share the producing target's ABI
 # flags (no exceptions, static CRT, RTTI off).
