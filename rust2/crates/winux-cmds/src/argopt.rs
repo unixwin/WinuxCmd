@@ -410,8 +410,8 @@ pub fn parse_ex(
     )
 }
 
-/// [`parse_ex`] plus [`OptHook`], the per-option hook every short character
-/// passes through before table resolution.
+/// [`parse_ex`] plus [`OptHook`], consulted once per resolved option (long or
+/// short, flag or value) before scanning continues.
 pub fn parse_with(
     prog: &str,
     args: &[OsString],
