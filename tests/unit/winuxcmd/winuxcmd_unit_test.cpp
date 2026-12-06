@@ -674,6 +674,7 @@ TEST(winuxcmd, bare_help_groups_commands_into_coreutils_style_sections) {
   EXPECT_TRUE(r.stdout_text.find("winuxcmd --list-all") != std::string::npos);
   EXPECT_TRUE(r.stdout_text.find("wpm search <capability>") !=
               std::string::npos);
+  EXPECT_TRUE(r.stdout_text.find("winuxcmd update") != std::string::npos);
 }
 
 TEST(winuxcmd, bare_help_sections_are_alphabetically_sorted) {
@@ -1264,4 +1265,36 @@ TEST(winuxcmd, winuxcmd_help_does_not_advertise_dash_v_issue1714) {
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_TRUE(r.stdout_text.find("--version") != std::string::npos);
   EXPECT_TRUE(r.stdout_text.find("-V, --version") == std::string::npos);
+}
+
+// #2027: `winuxcmd update` is a driver-only verb delegating to `wpm update winuxcmd`.
+TEST(winuxcmd, update_verb_help_and_not_an_applet) {
+  {
+    Pipeline p;
+    p.set_env(L"WINUX_LANG", L"en");
+    p.add(L"winuxcmd.exe", {L"update", L"--help"});
+    auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_TRUE(r.stdout_text.find("Usage: winuxcmd update") !=
+                std::string::npos);
+  }
+  {
+    Pipeline p;
+    p.set_env(L"WINUX_LANG", L"en");
+    p.add(L"winuxcmd.exe", {L"--list-all"});
+    auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    const auto names = command_names(parse_command_summaries(r.stdout_text));
+    EXPECT_TRUE(std::find(names.begin(), names.end(), "update") == names.end());
+  }
+}
+
+TEST(winuxcmd, update_verb_rejects_positional_package_argument) {
+  Pipeline p;
+  p.set_env(L"WINUX_LANG", L"en");
+  p.add(L"winuxcmd.exe", {L"update", L"ripgrep"});
+  auto r = p.run();
+  EXPECT_NE(r.exit_code, 0);
+  EXPECT_TRUE(r.stderr_text.find("unexpected argument 'ripgrep'") !=
+              std::string::npos);
 }
