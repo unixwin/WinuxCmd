@@ -1433,6 +1433,21 @@ base64_rows = [
     ("b64a28-help", "strict", "", "", "", ["--help"]),
     ("b64a29-version", "strict", "", "", "", ["--version"]),
     ("b64a30-binary", "strict", "", "", "Zm9vYmFy", ["-d"]),
+    # -- garbage inside a pad run (GNU 9.4 probes) -------------------------
+    # Without -i the garbage breaks the run: rc 1 with the accepted prefix.
+    # With -i basenc.c strips it before decoding, so "Zg=*=" is "Zg==" -> rc 0.
+    # An alphabet byte is never garbage ("Zg=2=" -i -> rc 1) and a newline is
+    # never skipped inside a base64 pad run ("Zg=\n==" -i -> rc 1), even
+    # though base32 does skip newlines there (b32a31). The newline shapes use
+    # a file operand because the stdin column cannot carry a newline.
+    ("b64a31-pad-garbage", "strict", "", "", "Zg=*=", ["-d"]),
+    ("b64a32-pad-garbage-ignore", "strict", "", "", "Zg=*=", ["-d", "-i"]),
+    ("b64a33-pad-space-ignore", "strict", "", "", "Zg=  =", ["-d", "-i"]),
+    ("b64a34-pad-space", "strict", "", "", "Zg=  =", ["-d"]),
+    ("b64a35-pad-alphabet-ignore", "strict", "", "", "Zg=2=", ["-d", "-i"]),
+    ("b64a36-newline-pad-run", "strict", "printf 'Zg=\\n==' > b5", "", "", ["-d", "b5"]),
+    ("b64a37-newline-pad-ignore", "strict", "printf 'Zg=\\n==' > b6", "", "", ["-d", "-i", "b6"]),
+    ("b64a38-newline-before-pads", "strict", "printf 'Zg\\n==' > b7", "", "", ["-d", "b7"]),
 ]
 
 base32_rows = [
@@ -1460,6 +1475,27 @@ base32_rows = [
     ("b32a22-decode-file", "strict", "printf MZXW6YTBOI====== > c4", "", "", ["-d", "c4"]),
     ("b32a23-help", "strict", "", "", "", ["--help"]),
     ("b32a24-version", "strict", "", "", "", ["--version"]),
+    # -- invalid character inside a decode window (GNU 9.4 probes) ---------
+    # GNU consumes fixed 8-char windows and keeps what the failing window had
+    # already emitted, so the kept prefix grows with the accepted chars and is
+    # empty when fewer than 8 non-newline chars remain from the group start.
+    # These were the faces the old corpus never fed; the 24 rows above were
+    # green while 152 of 2060 differential cases mismatched.
+    ("b32a25-bad-mid-window", "strict", "", "", "MZ*XW6YTB", ["-d"]),
+    ("b32a26-bad-third", "strict", "", "", "MZXW*6YTB", ["-d"]),
+    ("b32a27-bad-seventh", "strict", "", "", "MZXW6YT*B", ["-d"]),
+    ("b32a28-bad-short-window", "strict", "", "", "MZXW6*", ["-d"]),
+    ("b32a29-bad-short-window2", "strict", "", "", "MZXW6Y*", ["-d"]),
+    ("b32a30-bad-after-group", "strict", "", "", "MZXW6YTB*", ["-d"]),
+    ("b32a31-bad-in-pad-run", "strict", "", "", "MZ=====*", ["-d"]),
+    ("b32a32-bad-mid-window-ignore", "strict", "", "", "MZ*XW6YTB", ["-d", "-i"]),
+    # -- newline inside a pad run (base32 skips it; base64 does not) --------
+    # "MY=\n=====" is the 8-char window "MY======" once the newline is
+    # stripped, so it decodes cleanly to "f".
+    ("b32a33-newline-in-pad-run", "strict", "printf 'MY=\\n=====' > c5", "", "", ["-d", "c5"]),
+    ("b32a34-newline-in-pad-ignore", "strict", "printf 'MY=\\n=====' > c6", "", "", ["-d", "-i", "c6"]),
+    ("b32a35-newline-before-last-pad", "strict", "printf 'MY=====\\n=' > c7", "", "", ["-d", "c7"]),
+    ("b32a36-newline-nine-chars", "strict", "printf 'MY=\\n======' > c8", "", "", ["-d", "c8"]),
 ]
 
 b2sum_rows = [
