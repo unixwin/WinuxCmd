@@ -960,6 +960,12 @@ jobs:
             rust2/target/gate-${{ matrix.shard }}/timing.tsv
             rust2/target/gate-${{ matrix.shard }}/symlink-capability.txt
             rust2/target/gate-${{ matrix.shard }}/gnu-stderr-samples.txt
+            # Shadow stderr ledger (diagnostic, never gated): rows whose
+            # stderr differs from GNU's, with the gate verdict each already
+            # holds. Lets a reviewer count "would turn red if stderr were
+            # gated" from the CI run without re-running anything.
+            rust2/target/gate-${{ matrix.shard }}/shadow-stderr.tsv
+            rust2/target/gate-${{ matrix.shard }}/shadow-stderr-posix.tsv
           retention-days: 3
           if-no-files-found: warn
 

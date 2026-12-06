@@ -7131,6 +7131,17 @@ def do_coverage():
         "  nothing; every one is a gate-mechanism bug (see the bracket",
         "  family, fixed 2026-11-10 in run-gate.sh).",
         "",
+        "> **stderr is NOT gated.** Every percentage in this table covers",
+        "> stdout bytes + exit status only. Diagnostics on stderr are never",
+        "> compared, so a GREEN row is not evidence that the message wording",
+        "> matches GNU — do not read \"GNU direct 100%\" as \"the wording is",
+        "> verified\". `gate/STDERR-SHADOW.md` measures the gap: a shadow",
+        "> byte-compare of stderr (`gate/run-gate.sh` writes",
+        "> `target/gate/shadow-stderr.tsv`) found 66 of 1059 currently-green",
+        "> rows in the three text shards with differing stderr — 57 of them",
+        "> pure ASCII-vs-curly quote glyphs and 6 with real content deltas",
+        "> (`tac`, `csplit` x3, `fmt`, `ptx`).",
+        "",
     ]
     if not ledger:
         lines += [
