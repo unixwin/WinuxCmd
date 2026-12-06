@@ -327,13 +327,87 @@ auto run_with_stdin_source(const char* name, std::span<std::string_view> args,
       winuxcmd_run_stream(name, static_cast<int>(call.argv.size()),
                           call.argv.empty() ? nullptr : call.argv.data(),
                           call.envp.data(), call.cwd.c_str(), stdin_read,
-                          stdin_user_data, &out, &err);
+                          stdin_user_data, &out, &err,
+                          /*page=*/nullptr, /*names=*/nullptr,
+                          /*page_user_data=*/nullptr);
   return drain_result(name, status, out, err);
+}
+
+// ---- man page-source seam (#1488 man lane) ----
+//
+// `man` needs the REGISTER-rendered page text, which only the dispatcher's
+// core module can produce (`CommandRegistry::getManPage`). The bridge module
+// does not import `core`, and should not: instead `man.cpp` — which already
+// imports it — passes the lookup in, and this module only forwards the
+// callbacks to the ABI. The page bytes are borrowed from the caller's
+// scratch storage for one call; Rust copies them immediately.
+
+/// Run `man` with a caller-supplied page lookup. `page` renders a name's
+/// page text into `scratch->page` and returns true when the page exists.
+auto run_man(std::span<std::string_view> args,
+             bool (*page)(void* scratch, std::string_view name,
+                          std::string* out),
+             void* scratch) noexcept -> int {
+  if (!abi_version_ok("man")) return kAbiFailureStatus;
+
+  struct State {
+    bool (*page)(void*, std::string_view, std::string*);
+    void* scratch;
+    std::string page_buf;
+  } state{page, scratch, {}};
+
+  auto page_cb = [](void* user_data, const char* name,
+                    const unsigned char** out, size_t* out_len) -> int {
+    auto* s = static_cast<State*>(user_data);
+    if (s == nullptr || name == nullptr || s->page == nullptr) return 0;
+    s->page_buf.clear();
+    if (!s->page(s->scratch, std::string_view(name), &s->page_buf)) return 0;
+    *out = reinterpret_cast<const unsigned char*>(s->page_buf.data());
+    *out_len = s->page_buf.size();
+    return 1;
+  };
+
+  auto names_cb = [](void* user_data, const unsigned char** out,
+                     size_t* out_len) -> int {
+    auto* s = static_cast<State*>(user_data);
+    if (s == nullptr) return 0;
+    winuxcmd_cbuf names{nullptr, 0, 0};
+    if (winuxcmd_command_names(&names) != 1) return 0;
+    s->page_buf.assign(reinterpret_cast<const char*>(names.ptr), names.len);
+    winuxcmd_free_buf(&names);
+    *out = reinterpret_cast<const unsigned char*>(s->page_buf.data());
+    *out_len = s->page_buf.size();
+    return 1;
+  };
+
+  HostCall call(args);
+  winuxcmd_cbuf out{nullptr, 0, 0};
+  winuxcmd_cbuf err{nullptr, 0, 0};
+  const int status =
+      winuxcmd_run_stream("man", static_cast<int>(call.argv.size()),
+                          call.argv.empty() ? nullptr : call.argv.data(),
+                          call.envp.data(), call.cwd.c_str(),
+                          /*stdin_read=*/nullptr, /*stdin_user_data=*/nullptr,
+                          &out, &err, page_cb, names_cb, &state);
+  return drain_result("man", status, out, err);
 }
 
 }  // namespace
 
 export namespace winux::rust2 {
+
+/// Run `man` with a page lookup supplied by the calling command unit.
+///
+/// The page text lives in `CommandRegistry` (the dispatcher's `core` module),
+/// which this bridge deliberately does not import. `man.cpp` imports `core`,
+/// so it hands the lookup in; `scratch` is opaque to this module and only
+/// ever passed back to `page`. `page` writes the rendered text into `*out`
+/// and returns false when there is no such page.
+int run_man_with_pages(std::span<std::string_view> args,
+                       bool (*page)(void*, std::string_view, std::string*),
+                       void* scratch) noexcept {
+  return run_man(args, page, scratch);
+}
 
 /// Routing query for the grep wire (#1488 grep lane): 1 when this
 /// grep/egrep/fgrep argument vector selects the Perl matcher, judged by
@@ -365,6 +439,10 @@ int grep_uses_perl(std::span<std::string_view> args) noexcept {
 /// kRust2StdinCommands), as the v1 whole buffer: slurp-then-run. All other
 /// commands keep the pass-nothing contract, which keeps fd 0 live for
 /// pipeline consumers and spawned children.
+///
+/// `man` does not come through here: it needs the REGISTER page text, which
+/// only the command's own translation unit (which imports `core`) can look
+/// up, so `man.cpp` calls `run_man` with its own lookup instead.
 int run_command(const char* name, std::span<std::string_view> args) noexcept {
   // Whole-buffer forwarding for the declared stdin readers only. A slurp
   // error (closed fd 0) hands the command empty stdin — the v1 buffer ABI

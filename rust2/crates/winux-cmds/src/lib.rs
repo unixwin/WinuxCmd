@@ -52,6 +52,7 @@ pub mod id;
 pub mod join;
 pub mod ln;
 pub mod ls;
+pub mod man;
 pub mod messages;
 pub mod mkdir;
 pub mod mkfifo;
@@ -176,6 +177,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("seq", seq::seq_cmd),
         ("tee", tee::tee_cmd),
         ("stat", stat::stat_cmd),
+        ("man", man::man_cmd),
         ("touch", touch::touch_cmd),
         ("ln", ln::ln_cmd),
         ("join", join::join_cmd),

@@ -41,6 +41,47 @@ pub fn footer(prog: &str, info_node: &str) -> String {
     )
 }
 
+/// `man --help`: the product's own usage block, unchanged from the pre-port
+/// body. Unlike the coreutils commands, `man` is man-db's program and the
+/// product has always documented its own option subset; the strict gate rows
+/// for `man` are the option *errors*, not this block.
+pub fn man_usage(ctx: &winux_core::Ctx) -> String {
+    winux_core::i18n::text(
+        ctx,
+        "command.man.usage",
+        "\
+Usage: man [OPTION]... [COMMAND]...
+Print the manual page for a WinuxCmd command.
+
+  -l, --list          list all available commands
+  -w, --where         print physical location of manual page
+  -a, --all           display all matching manual pages
+  -k, --apropos       search page names and descriptions
+  -C, --config-file   use this user configuration file
+  -d, --debug         emit debugging messages
+  -7, --ascii         display ASCII translation of characters
+  -P, --pager         use program PAGER to display output
+  -V, --version       print program version
+",
+    )
+}
+
+/// `man --version` / `-V`: the product's branded block.
+///
+/// Printing `man 2.12.0` would be a false claim about which program this is —
+/// it is man-db's version, and the product is not man-db. So the block is
+/// WinuxCmd-branded and the version row is `win`, by design.
+pub fn man_version(ctx: &winux_core::Ctx) -> String {
+    winux_core::i18n::text(
+        ctx,
+        "command.man.version",
+        "man (WinuxCmd) 1.2.4\nCopyright (C) 2026 WinuxCmd contributors.\n\
+         This is free software; see the source for copying conditions.\n\
+         There is NO warranty; not even for MERCHANTABILITY or FITNESS FOR A\n\
+         PARTICULAR PURPOSE.\n",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

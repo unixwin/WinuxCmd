@@ -605,7 +605,14 @@ jobs:
             commands: "sed"
           - runner: windows-2025
             shard: engines-find
-            commands: "find"
+            # man and stty ride here: they are the commands that own
+            # their --help/--version handler in the Rust body instead of the
+            # dispatcher's REGISTER metadata, so their help rows compare
+            # Rust-vs-C++ status (win) rather than GNU bytes. Both are
+            # fixture-free and add only seconds - well under the matrix's
+            # long pole. The claim is what the aggregate's "every case table
+            # is claimed by a shard" check requires.
+            commands: "find stty man"
           - runner: windows-2025
             shard: engines-search
             commands: "grep egrep fgrep"
