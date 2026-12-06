@@ -1212,4 +1212,31 @@ mod tests {
             .err()
             .contains("head: cannot open '*.nomatch' for reading:"));
     }
+
+    #[test]
+    fn posix_absolute_glob_operand_expands() {
+        // #1973: the drive dialect folds in the glob entry point, so a
+        // "/c/..." pattern expands over the named directory.
+        let sc = ScratchCtx::new("head-posix-glob");
+        std::fs::write(sc.path("p1.txt"), "one\n").unwrap();
+        std::fs::write(sc.path("p2.txt"), "two\n").unwrap();
+        let ctx = sc.ctx();
+        let pattern = format!("{}/p*.txt", sc.posix());
+        let mut io = MemIo::new("");
+        let owned: Vec<OsString> = ["-n", "1", pattern.as_str()]
+            .iter()
+            .map(Into::into)
+            .collect();
+        let r = head_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 0);
+        // Two files, one line each, headers in sorted expansion order.
+        assert_eq!(
+            io.out()
+                .lines()
+                .filter(|l| *l == "one" || *l == "two")
+                .count(),
+            2
+        );
+        assert_eq!(io.out().matches("txt <==").count(), 2);
+    }
 }
