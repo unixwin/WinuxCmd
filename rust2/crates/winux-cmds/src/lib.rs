@@ -169,6 +169,7 @@ pub mod xxd;
 pub mod yes;
 pub mod renice;
 pub mod pidof;
+pub mod toe;
 
 use std::ffi::OsString;
 
@@ -372,6 +373,8 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("yes", yes::yes_cmd),
         ("renice", renice::renice_cmd),
         ("pidof", pidof::pidof_cmd),
+        ("toe", toe::toe_cmd),
+        ("tic", toe::tic_cmd),
     ]
 }
 
