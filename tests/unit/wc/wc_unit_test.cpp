@@ -138,9 +138,12 @@ TEST(wc, wc_debug_reports_counting_path_without_changing_stdout) {
 
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_EQ_TEXT(r.stdout_text, "2\n");
-  EXPECT_TRUE(r.stderr_text.find("wc: debug:") != std::string::npos);
-  EXPECT_TRUE(r.stderr_text.find("line count implementation") !=
-              std::string::npos);
+  // GNU 9.4 prints the line-count implementation ONLY in the -l branch,
+  // as "wc: using <impl> hardware support" (probed on the x86_64 oracle:
+  // "wc: using avx2 hardware support"). It was once the invented
+  // "wc: debug: line count implementation: <name>" line in every mode.
+  EXPECT_TRUE(r.stderr_text.find("wc: using ") != std::string::npos);
+  EXPECT_TRUE(r.stderr_text.find("hardware support") != std::string::npos);
 }
 
 TEST(wc, wc_combined_options) {

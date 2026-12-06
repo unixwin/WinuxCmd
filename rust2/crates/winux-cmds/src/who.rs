@@ -211,11 +211,16 @@ mod ffi {
             kernel: *mut u64,
             user: *mut u64,
         ) -> i32;
-        pub fn CloseHandle(handle: isize) -> i32;
         pub fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize;
         pub fn Process32FirstW(snapshot: isize, entry: *mut ProcessEntry32W) -> i32;
         pub fn Process32NextW(snapshot: isize, entry: *mut ProcessEntry32W) -> i32;
     }
+
+    /// The shared `HANDLE`-shaped declaration (`crate::wincon`): `who` closes
+    /// the process handles it already stores as `isize`, and a second spelling
+    /// of this one import is a `clashing_extern_declarations` warning on every
+    /// build. Call sites cast their `isize` handle at the call.
+    pub use crate::wincon::CloseHandle;
 
     #[repr(C)]
     pub struct ProcessEntry32W {
@@ -354,12 +359,12 @@ fn collect_leader_pids() -> std::collections::BTreeMap<u32, i64> {
                             leaders.insert(session_id, i64::from(entry.process_id));
                         }
                     }
-                    ffi::CloseHandle(process);
+                    ffi::CloseHandle(process as *mut std::ffi::c_void);
                 }
             }
             ok = ffi::Process32NextW(snapshot, &mut entry);
         }
-        ffi::CloseHandle(snapshot);
+        ffi::CloseHandle(snapshot as *mut std::ffi::c_void);
     }
     leaders
 }
