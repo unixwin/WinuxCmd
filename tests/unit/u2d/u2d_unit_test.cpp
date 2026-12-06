@@ -52,11 +52,17 @@ TEST(u2d, u2d_verbose) {
   TEST_LOG_EXIT_CODE(r);
   TEST_LOG("u2d stdout", r.stdout_text);
 
+  // #1972: unix2dos 7.5.4 reports on stderr: the -v line-break count
+  // during the conversion, then the per-file message.
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("converted") != std::string::npos);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_EQ_TEXT(r.stderr_text,
+                 "u2d: Converted 2 out of 2 line breaks.\n"
+                 "u2d: converting file unix.txt to DOS format...\n");
 }
 
 // [#1211] piped stdin is a byte stream: fd 0 must not drop data at 0x1A.
+// #1972: 0x1A is a binary symbol for upstream unix2dos, hence -f.
 TEST(u2d, u2d_stdin_bytes_issue1211) {
   const std::string payload(
       "a\nb\n\x1a"
@@ -68,7 +74,7 @@ TEST(u2d, u2d_stdin_bytes_issue1211) {
       10);
   Pipeline p;
   p.set_stdin(payload);
-  p.add(L"u2d.exe", {});
+  p.add(L"u2d.exe", {L"-f"});
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
@@ -98,7 +104,9 @@ TEST(u2d, u2d_file_operand_uses_shell_root_issue1385) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("converted") != std::string::npos);
+  // #1972: the upstream message (stderr) names the operand as typed.
+  EXPECT_TRUE(r.stderr_text.find("u2d: converting file /ra.txt to DOS "
+                                 "format...") != std::string::npos);
   EXPECT_EQ_TEXT(u2d_issue1385::read_file(payload.path / L"ra.txt"),
                  "a\r\nb\r\n");
   // The raw spelling must not have landed a stray copy on the cwd's drive.
