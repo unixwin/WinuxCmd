@@ -1611,3 +1611,69 @@ came with #1715. `scripts/i18n_batch.py extract` (3806 keys) and
 `catalog/make-cp-patch.py` -> `validate` = `valid`; patch, filtered base
 and the key list live under `catalog/`. The shared
 `unixwin/winuxcmd-i18n` repository was not touched by this lane.
+
+## updatedb wire — findutils/plocate family, port rework (#1488, #1936, 2026-12-06)
+
+21 rows in `gate/cases/updatedb.tsv` (generated from `updatedb_rows`),
+claimed by the `fs-meta` shard beside stat/df/du/pathchk/basename/dirname.
+
+| command | cases | strict | exit | win | note | GNU-gated result | C++ parity (rc+stdout) |
+|---|---|---|---|---|---|---|---|
+| updatedb | 21 | 7 | 0 | 9 | 5 | GREEN (7/7 strict) | 21/21 |
+
+**No oracle compares this command's walk.** Both candidate upstreams were
+built and probed on this host; neither is comparable, and the table header
+records why:
+
+* findutils 4.10.0 (configured and built from the ftp.gnu.org tarball -
+  `frcode`, `find`, `locate` and `updatedb` all produced): its `updatedb` is
+  `updatedb.sh`, long-option-only with `--name=value` mandatory (a detached
+  value reaches find as an unknown predicate), `--version` prints an
+  unsubstituted `updatedb (@PACKAGE_NAME@) @VERSION@`, help embeds the script
+  path, and its surface is `--localpaths/--netpaths/--prunepaths/--prunefs/`
+  `--output/--findoptions/--dbformat/--changecwd` with no `-d/-e/-x/-f/-s`.
+* plocate 1.1.19 is the `updatedb` Ubuntu 24.04 installs and the binary
+  `run-gate.sh` reaches through `env updatedb`: different option set,
+  different help screen, a different getopt surface.
+
+So the 7 `strict` rows are the getopt shapes all three spell alike and that
+exit before any walk (`--bogus`, `-Z`, `--help=x`, and the missing-value
+diagnostics for `--output`/`--prunepaths`/`-e`/`-o`; rc 1, empty stdout).
+Their stderr is byte-identical to plocate's apart from this port's
+`Try 'updatedb --help'` tail, which the gate does not compare - the gate owns
+stdout + status, so each row is still a real verdict.
+
+The 9 `win` rows are the surface no oracle speaks: the full `--help` table,
+the `0.3.0` `--version` line, and the documented walk over a fixture (`-x`,
+`-e`, `--localpaths`, `-v`, a missing root, a directory as the output operand,
+the `LOCALAPPDATA` default database). All 9 are Rust/C++ rc+stdout equal.
+
+The 5 `note` rows carry the measured deviations, each in
+`gate/note-registry.tsv`: `--` and a lone `-` are operands here where plocate
+exits 1; findutils splits on `'='` before matching so `--help=extra` is rc 0
+upstream while this port reports it (like plocate); a bare operand is not a
+walk root (the predecessor read only `-d`/`--localpaths`); and the
+empty-database message is this port's own wording.
+
+### Port rework in the same change
+
+* `tr!` coverage: the port had none, so every user-visible string was a raw
+  literal and the drift gate only stayed green after three retired `legacy.*`
+  keys were absorbed into the baseline. Seven keys now carry the messages;
+  the baseline is byte-identical to `origin/main` again and the three
+  entries are dropped in the i18n repository PR (VERSION 0.6.58 -> 0.6.59),
+  with the single producer of each cited by `file:line`.
+* Walk roots absolutize lexically again (`GetFullPathNameW`-equivalent
+  `.`/`..` fold after the #1364 operand fold, no `canonicalize`), so a root
+  spelled through a junction keeps the walked spelling and every descendant
+  entry follows it; `--prunepaths` compares as given. Both pinned by tests
+  (a real `mklink /J` junction, and a relative-vs-absolute prune case).
+* The atomic write appends a literal `.tmp` (`-o notes.txt` no longer stages
+  `notes.db.tmp`), the directory test uses the followed identity with the
+  reparse bit reserved for the don't-descend rule, and `--help`/`--version`
+  are the full table and `0.3.0` matching the bumped `@Version` header.
+
+Tests: 11 `updatedb::tests` cases pass; `cargo test -p winux-cmds --lib`
+1150 passed / 4 failed (`tail::follow_*`, `timeout::*`, identical on pristine
+`origin/main`); the 9 `tests/unit/updatedb` CTest cases pass, including the
+#1364 `-d /` shell-root case.
