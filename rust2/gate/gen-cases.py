@@ -7298,6 +7298,70 @@ pldd_rows = [
 ]
 
 
+UPD_FIXTURE = (
+    "mkdir -p t/sub t/skip; printf 'x' > t/one.txt; "
+    "printf 'y' > t/sub/two.txt; printf 'z' > t/skip/three.txt"
+)
+
+updatedb_rows = [
+    # ---- strict: getopt shapes every updatedb spells alike ----
+    # probed: plocate "updatedb: unrecognized option '--bogus'", rc 1, empty
+    # stdout; 4.10.0 script: "updatedb: invalid option --bogus", rc 1.
+    ("up01-bogus-long", "strict", "", "", "", ["--bogus"]),
+    # plocate "invalid option -- 'Z'"; 4.10.0 "invalid option -Z"; both rc 1.
+    ("up02-bogus-short", "strict", "", "", "", ["-Z"]),
+    # The four value options this port shares with plocate, given no value.
+    # plocate: "option '--output' requires an argument" / "option requires an
+    # argument -- 'e'", rc 1, empty stdout - byte-identical diagnostics.
+    ("up03-output-no-value", "strict", "", "", "", ["--output"]),
+    ("up04-prunepaths-no-value", "strict", "", "", "", ["--prunepaths"]),
+    ("up05-e-no-value", "strict", "", "", "", ["-e"]),
+    ("up06-o-no-value", "strict", "", "", "", ["-o"]),
+    # A long option that takes no value, given one. plocate words this
+    # "option '--help' doesn't allow an argument" (rc 1); the 4.10.0 script
+    # splits on '=' before matching and exits 0, which is the up19 note row.
+    ("up07-help-with-argument", "strict", "", "", "", ["--help=x"]),
+    # ---- win: the port's own help/version surface (brand/table divergence) ----
+    ("up08-help", "win", "", "", "", ["--help"]),
+    ("up09-version", "win", "", "", "", ["--version"]),
+    # ---- win: the documented walk over a fixture, Rust vs C++ ----
+    # -x prunes a directory by NAME; the probe confirmed skip/ is absent from
+    # both sides' databases and every kept path matches byte for byte.
+    ("up10-walk-exclude-dir", "win", UPD_FIXTURE, "", "", ["-d", "t", "-x", "skip", "-o", "out.db"]),
+    # -e prunes entries whose PATH contains the pattern (same fixture).
+    ("up11-walk-exclude-path", "win", UPD_FIXTURE, "", "", ["-d", "t", "-e", "skip", "-o", "out.db"]),
+    # --localpaths walks several roots (semicolon list); both faces agree.
+    ("up12-walk-multi-root", "win", UPD_FIXTURE, "", "", ["--localpaths=t;t/sub", "-o", "out.db"]),
+    # -v wording: "Walking <root>...", "Found N paths. Database written to X."
+    ("up13-verbose", "win", UPD_FIXTURE, "", "", ["-d", "t", "-v", "-o", "out.db"]),
+    # a missing root reports "<root>: <reason>" and exits 1.
+    ("up14-missing-root", "win", UPD_FIXTURE, "", "", ["-d", "absent", "-o", "out.db"]),
+    # a directory as the output operand: the atomic rename fails, rc 1.
+    ("up15-output-is-directory", "win", UPD_FIXTURE, "", "", ["-d", "t", "-o", "t"]),
+    # the default database location rides LOCALAPPDATA (a Windows contract
+    # with no oracle at all); both faces must agree on the status.
+    ("up16-default-database-location", "win", UPD_FIXTURE, "LOCALAPPDATA=la", "", ["-d", "t"]),
+    # ---- note: measured deviations, each registered in note-registry.tsv ----
+    # `--` and `-` are operands to this port (rc 0, walk of the default root);
+    # plocate exits 1 for both ("unexpected operand on command line" and a
+    # lone "-" is an operand it rejects). Measured 2026-12-06.
+    ("up17-dashdash-operand", "note", UPD_FIXTURE, "", "", ["--", "-o", "out.db"]),
+    ("up18-single-dash-operand", "note", UPD_FIXTURE, "", "", ["-", "-o", "out.db"]),
+    # findutils 4.10.0 splits on '=' BEFORE matching, so upstream answers rc 0
+    # while this port (like plocate) reports the stray argument.
+    ("up19-findutils-help-eq", "note", "", "", "", ["--help=extra"]),
+    # a bare operand is not a walk root here (the predecessor read only
+    # -d/--directory); plocate rejects the operand outright.
+    ("up20-bare-operand-is-not-a-root", "note", UPD_FIXTURE, "", "", ["t", "-o", "out.db"]),
+    # an empty result is reported ("new database would be empty"), rc stays 0,
+    # and no database is written. Both implementations say this in words that
+    # only resemble each other (plocate: "updatedb: No files found"), and no
+    # oracle shares this port's --prunepaths separator, so the row records the
+    # port's own contract instead of claiming parity.
+    ("up21-empty-database", "note", UPD_FIXTURE, "", "", ["-d", "t/skip", "--prunepaths=t/skip", "-o", "out.db"]),
+]
+
+
 if __name__ == "__main__":
 
     if "--coverage" in sys.argv:
