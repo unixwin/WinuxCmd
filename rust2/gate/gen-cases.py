@@ -7362,6 +7362,71 @@ updatedb_rows = [
 ]
 
 
+LOC_DB = "printf 'proj/src/main.rs\\nproj/docs/README.md\\nproj/tests/a.rs\\n' > plain.db"
+
+
+def _l(cid, mode, args, setup=""):
+    return (cid, mode, setup, "", "", list(args))
+
+
+locate_rows = [
+    # ---- strict: diagnostics worded identically by plocate and mlocate ----
+    _l("loc01-no-pattern", "strict", []),
+    _l("loc02-bogus-long", "strict", ["--bogus"]),
+    _l("loc03-bogus-short", "strict", ["-Z"]),
+    _l("loc04-help-eq-arg", "strict", ["--help=x"]),
+    _l("loc05-limit-bad", "strict", ["-l", "x", "pat"]),
+    _l("loc06-limit-negative", "strict", ["-l", "-1", "pat"]),
+    _l("loc07-no-such-long", "strict", ["--no-such"]),
+    _l("loc08-db-missing", "strict", ["-d", "nosuch.db", "pat"]),
+    _l("loc09-db-missing-count", "strict", ["-c", "-d", "nosuch.db", "pat"]),
+    # ---- win: help/version text (mlocate shape; no plocate comparison) ----
+    _l("loc10-help", "win", ["--help"]),
+    _l("loc11-help-short", "win", ["-h"]),
+    _l("loc12-version", "win", ["--version"]),
+    _l("loc13-version-short", "win", ["-V"]),
+    # ---- win: documented option surface over a plain-line database ----
+    _l("loc14-search", "win", ["-d", "plain.db", "rs"], LOC_DB),
+    _l("loc15-count", "win", ["-c", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc16-basename", "win", ["-b", "-d", "plain.db", "main.rs"], LOC_DB),
+    _l("loc17-ignore-case", "win", ["-i", "-d", "plain.db", "readme"], LOC_DB),
+    _l("loc18-null", "win", ["-0", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc19-limit", "win", ["-l", "1", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc20-all", "win", ["-A", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc21-existing", "win", ["-e", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc22-non-existing", "win", ["-E", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc23-follow", "win", ["-L", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc24-mmap", "win", ["-m", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc25-nofollow", "win", ["-P", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc26-quiet", "win", ["-q", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc27-stdio", "win", ["-s", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc28-statistics", "win", ["-S", "-d", "plain.db"], LOC_DB),
+    # -r/--regexp takes its pattern as the option argument (mlocate's
+    # "regexp" longopt is required_argument, optstring "r:"), so the
+    # pattern is the -r value, not a trailing operand.
+    _l("loc29-regexp", "win", ["-r", "a\\.rs$", "-d", "plain.db"], LOC_DB),
+    _l("loc30-wholename", "win", ["-w", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc31-print", "win", ["-p", "-d", "plain.db", "rs"], LOC_DB),
+    _l("loc32-dashdash-pattern", "win", ["-d", "plain.db", "--", "--help"], LOC_DB),
+]
+
+
+
+# expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
+# Row map:
+#   xp01-xp17  arithmetic: + - * / %, trunc-toward-zero, bignum, precedence,
+#              parentheses (BigInt == GMP, no 64-bit overflow)
+#   xp18-xp19  division by zero for / and %, rc 2 "division by zero"
+#   xp20-xp33  comparisons: numeric vs lexicographic, == and =, <=>=, rc 0/1
+#   xp34-xp40  logical | and &: value semantics and short-circuiting
+#   xp41-xp48  ':' BRE matching: anchored, capture, no-match, empty capture,
+#              'match' keyword form
+#   xp49-xp59  substr/index/length, POS/LENGTH saturation, UTF-8 char units
+#   xp60-xp68  '+ TOKEN' quoting, keyword prefixes, parenthesised keyword
+#   xp69-xp72  '--' handling
+#   xp73-xp79  the invalid-expression surface, all rc 2
+#   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
+
 if __name__ == "__main__":
 
     if "--coverage" in sys.argv:
