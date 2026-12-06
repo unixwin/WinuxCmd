@@ -43,6 +43,7 @@ pub mod env;
 pub mod expand;
 pub mod expr;
 pub mod factor;
+pub mod file;
 pub mod find;
 
 pub mod fmt;
@@ -208,6 +209,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("env", env::env_cmd),
         ("rev", rev::rev_cmd),
         ("factor", factor::factor_cmd),
+        ("file", file::file_cmd),
         ("arch", arch::arch_cmd),
         ("groups", groups::groups_cmd),
         // wave3a (#1488): alphabetical insertions
