@@ -6006,6 +6006,47 @@ mod tests {
             assert_eq!(err, "", "{prog}: stderr");
             assert_eq!(out, out_ls, "{prog}: listing must match ls");
         }
+    /// #1973: a drive-dialect wildcard operand expands under
+    /// WINUX_SHELL_GLOB=native (the ls port globs only under that opt-in).
+    #[cfg(windows)]
+    #[test]
+    fn posix_absolute_glob_operand_expands() {
+        let mut sc = ScratchCtx::new("ls-posix-glob");
+        std::fs::write(sc.path("l1.txt"), "x").unwrap();
+        std::fs::write(sc.path("l2.txt"), "x").unwrap();
+        sc.env.set("WINUX_SHELL_GLOB", "native");
+        let ctx = sc.ctx();
+        let pattern = format!("{}/l*.txt", sc.posix());
+        let owned: Vec<OsString> = ["-1", pattern.as_str()]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        let mut io = MemIo::new("");
+        let r = ls_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 0, "{}", io.err());
+        assert_eq!(io.err(), "");
+        let out = io.out();
+        assert_eq!(
+            out.lines().filter(|l| l.ends_with(".txt")).count(),
+            2,
+            "{out}"
+        );
+    }
+
+    /// Control: the same operand without the opt-in stays literal, so the
+    /// shell-owned-glob default is untouched.
+    #[cfg(windows)]
+    #[test]
+    fn posix_glob_without_the_native_optin_stays_literal() {
+        let sc = ScratchCtx::new("ls-posix-literal");
+        std::fs::write(sc.path("l1.txt"), "x").unwrap();
+        let ctx = sc.ctx();
+        let pattern = format!("{}/l*.txt", sc.posix());
+        let owned: Vec<OsString> = [pattern.as_str()].iter().map(OsString::from).collect();
+        let mut io = MemIo::new("");
+        let r = ls_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        assert_ne!(r, 0);
+        assert!(io.err().contains("cannot access"), "{}", io.err());
     }
 
     /// #2050: probe_path records the primary probe's real Win32 error
