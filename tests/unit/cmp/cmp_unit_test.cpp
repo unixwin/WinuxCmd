@@ -283,10 +283,9 @@ TEST(cmp, cmp_extra_operand_reports_help_hint) {
 
   EXPECT_EQ(r.exit_code, 2);
   EXPECT_TRUE(r.stdout_text.empty());
-  EXPECT_EQ_TEXT(
-      r.stderr_text,
-      "cmp: extra operand 'extra'\n"
-      "cmp: Try 'cmp --help' for more information.\n");
+  EXPECT_EQ_TEXT(r.stderr_text,
+                 "cmp: extra operand 'extra'\n"
+                 "cmp: Try 'cmp --help' for more information.\n");
 }
 
 // [#1212] `cmp - FILE` compared an empty text-mode stdin and reported EOF.
