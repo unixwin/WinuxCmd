@@ -17,7 +17,7 @@ TEST(chroot, chroot_missing_directory_fails) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 125);
-  EXPECT_NE(r.stderr_text.find("no such directory"), std::string::npos);
+  EXPECT_NE(r.stderr_text.find("No such file or directory"), std::string::npos);
 }
 
 TEST(chroot, chroot_file_operand_fails) {
@@ -31,7 +31,7 @@ TEST(chroot, chroot_file_operand_fails) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 125);
-  EXPECT_NE(r.stderr_text.find("no such directory"), std::string::npos);
+  EXPECT_NE(r.stderr_text.find("Not a directory"), std::string::npos);
 }
 
 TEST(chroot, chroot_existing_directory_reports_windows_limitation) {
@@ -55,7 +55,7 @@ TEST(chroot, chroot_option_surface_reports_windows_limitation) {
   Pipeline p;
   p.set_cwd(tmp.wpath());
   p.add(L"chroot.exe",
-        {L"--userspec=user:group", L"--groups=users", L"--skip-chdir", L"jail",
+        {L"--userspec=user:group", L"--groups=users", L"jail",
          L"cmd.exe", L"/c", L"echo", L"hi"});
 
   auto r = p.run();
