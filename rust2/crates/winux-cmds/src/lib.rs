@@ -99,6 +99,7 @@ pub mod numfmt;
 pub mod od;
 
 pub mod paste;
+pub mod patch;
 pub mod pathchk;
 pub mod pgrep;
 pub mod pinky;
@@ -242,6 +243,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("fmt", fmt::fmt_cmd),
         ("fold", fold::fold_cmd),
         ("paste", paste::paste_cmd),
+        ("patch", patch::patch_cmd),
         ("seq", seq::seq_cmd),
         ("tee", tee::tee_cmd),
         ("stat", stat::stat_cmd),
