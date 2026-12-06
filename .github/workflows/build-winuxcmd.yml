@@ -857,6 +857,47 @@ jobs:
           echo "::error::rust2-gate-shards result: ${{ needs.rust2-gate-shards.result }}"
           exit 1
 
+  # A gate that did not run must not read as one that passed.
+  #
+  # `rust2-gate-shards` needs `build-windows`, and `rust2-gate` is skipped
+  # when the matrix is skipped, so a build failure - including an
+  # infrastructure-only one - collapses the whole gate into
+  # `rust2-gate: skipped`. GitHub renders that as neutral, not red, and
+  # branch protection requires no status check, so nothing blocks the merge
+  # and nothing warns. #1881 sat in that state until it was closed on
+  # 2026-12-05; three of the five PRs in it on 2026-12-06 were there for an
+  # infrastructure reason (LNK1181 @cmake_cxx_std@synth_*.obj).
+  #
+  # This job is unconditional, so it always produces a verdict: both legs
+  # must have executed and succeeded. Anything else - skipped, cancelled,
+  # failed, missing - is a red `gate-ran`. Making it a required check is the
+  # branch-protection half and lives outside this file.
+  gate-ran:
+    name: gate-ran (every gate leg executed and passed)
+    needs: [rust2-gate-shards, rust2-gate]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require rust2-gate-shards and rust2-gate to have succeeded
+        shell: bash
+        run: |
+          set -u
+          shards="${{ needs.rust2-gate-shards.result }}"
+          gate="${{ needs.rust2-gate.result }}"
+          echo "rust2-gate-shards=$shards"
+          echo "rust2-gate=$gate"
+          ok=1
+          if [ "$shards" != "success" ]; then
+            echo "::error::rust2-gate-shards did not run to success (result=$shards). The gate is unmeasured for this head; a skipped gate is not a passing gate."
+            ok=0
+          fi
+          if [ "$gate" != "success" ]; then
+            echo "::error::rust2-gate did not run to success (result=$gate). The aggregate verdict is missing, so the shard ledgers were never scored."
+            ok=0
+          fi
+          [ "$ok" = "1" ]
+
   # Cross-arch Rust surface consistency (#1488): the x64 and arm64 legs
   # must carry the SAME rust2 command library. The arm64 binary cannot be
   # executed on the x64 runner (Windows does not emulate ARM64 on x64), so
