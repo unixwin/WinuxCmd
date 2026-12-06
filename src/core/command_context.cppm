@@ -168,6 +168,19 @@ export auto option_policy_for_command(std::string_view command)
   if (command == "sed") {
     policy.all_args_are_positionals = true;
   }
+  // [GNU] pr.c owns its whole argument language too: the digit-accumulated
+  // "-COLUMN" grammar (-3, -3 -2 => 32, -a3, -30) is not expressible with
+  // the generic option table, and the wired rust2 body
+  // (rust2/crates/winux-cmds/src/pr.rs, #1488 pr lane) reproduces pr.c's
+  // getopt_long run — the old-option translation of -w/-s, the abbreviated
+  // long options, the +FIRST[:LAST] operand form and the xstrtol
+  // diagnostics. The generic parser must therefore not consume or reject any
+  // token, and the abbreviation/help/version pre-passes stand down with it,
+  // so `pr --hel` keeps getopt's own "ambiguous"-family error while
+  // `pr --help` is the library's probed GNU text.
+  if (command == "pr") {
+    policy.all_args_are_positionals = true;
+  }
   // [GNU] users owns its argv the same way #2030 argued for cmp: the wired
   // rust2 body (rust2/crates/winux-cmds/src/users.rs) is a getopt_long run
   // that reports an empty or ambiguous long name itself. The registration

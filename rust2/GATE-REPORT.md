@@ -1612,68 +1612,98 @@ came with #1715. `scripts/i18n_batch.py extract` (3806 keys) and
 and the key list live under `catalog/`. The shared
 `unixwin/winuxcmd-i18n` repository was not touched by this lane.
 
-## updatedb wire — findutils/plocate family, port rework (#1488, #1936, 2026-12-06)
+## pr port + wire — GNU coreutils 9.4 semantics on the product path (#1488, 2026-12-06)
 
-21 rows in `gate/cases/updatedb.tsv` (generated from `updatedb_rows`),
-claimed by the `fs-meta` shard beside stat/df/du/pathchk/basename/dirname.
+`pr` was one of the six remaining C++-only commands with no rust2
+registration. This lane ports pr.c function-by-function
+(`rust2/crates/winux-cmds/src/pr.rs`), wires the C++ handler down to the
+bridge call, and gives it a generated gate table with a shard claim.
 
-| command | cases | strict | exit | win | note | GNU-gated result | C++ parity (rc+stdout) |
-|---|---|---|---|---|---|---|---|
-| updatedb | 21 | 7 | 0 | 9 | 5 | GREEN (7/7 strict) | 21/21 |
+### Oracle
 
-**No oracle compares this command's walk.** Both candidate upstreams were
-built and probed on this host; neither is comparable, and the table header
-records why:
+WSL coreutils 9.4 (`pr (GNU coreutils) 9.4`, Ubuntu 24.04.4, LC_ALL=C.UTF-8),
+probed 2026-12-06. Every expectation in the module doc-comment is quoted from
+pr.c v9.4 and re-derived from probes.
 
-* findutils 4.10.0 (configured and built from the ftp.gnu.org tarball -
-  `frcode`, `find`, `locate` and `updatedb` all produced): its `updatedb` is
-  `updatedb.sh`, long-option-only with `--name=value` mandatory (a detached
-  value reaches find as an unknown predicate), `--version` prints an
-  unsubstituted `updatedb (@PACKAGE_NAME@) @VERSION@`, help embeds the script
-  path, and its surface is `--localpaths/--netpaths/--prunepaths/--prunefs/`
-  `--output/--findoptions/--dbformat/--changecwd` with no `-d/-e/-x/-f/-s`.
-* plocate 1.1.19 is the `updatedb` Ubuntu 24.04 installs and the binary
-  `run-gate.sh` reaches through `env updatedb`: different option set,
-  different help screen, a different getopt surface.
+Confirmed GNU shapes worth naming, because each one was a real port trap:
 
-So the 7 `strict` rows are the getopt shapes all three spell alike and that
-exit before any walk (`--bogus`, `-Z`, `--help=x`, and the missing-value
-diagnostics for `--output`/`--prunepaths`/`-e`/`-o`; rc 1, empty stdout).
-Their stderr is byte-identical to plocate's apart from this port's
-`Try 'updatedb --help'` tail, which the gate does not compare - the gate owns
-stdout + status, so each row is still a real verdict.
+* `-D ""` is a REAL empty format (`if (! date_format)` distinguishes unset
+  from empty), so the header collapses to ` date  file  Page N` with the two
+  literal spaces the printf format carries.
+* The page ends WITHOUT a form feed by default: `pad_down` writes `-l`
+  newlines worth of padding unless `-F`/`-f` is set, which then writes
+  exactly one `\f` in place of ALL that padding.
+* `-l` <= 10 implies `-t` (extrema off) but the body capacity is then
+  `lines_per_page` itself, not `-l - 10`.
+* `-3 -2` accumulates to **32** columns; `-3 f -2` is 2 (`n_digits` resets
+  after any non-digit return, `column_count_string` does not).
+* `-a3` is a cluster: `a` then the digit option 3.
+* `-t` keeps an input `\f` (emitted as the page separation), `-T` drops it.
+* A directory operand is EISDIR at the READ (GNU's fopen succeeds): `pr dir`
+  prints `pr: dir: Is a directory`, rc 1, no output.
+* `+FIRST` past the last page is a diagnostic WITHOUT a status change
+  (`starting page number N exceeds page count M`, rc 0), and a merely
+  `+...`-shaped string that does not parse as a range (e.g. `+2:1`, `+0`) is
+  a FILE name — only a bare `+` or a non-numeric one is the fatal
+  `invalid + argument`.
+* `-o 8` with column output tabifies the margin twice: once before the two
+  blank header lines (`pad_across_to` + `print_white_space`) and once as the
+  printf `%*s` literal.
 
-The 9 `win` rows are the surface no oracle speaks: the full `--help` table,
-the `0.3.0` `--version` line, and the documented walk over a fixture (`-x`,
-`-e`, `--localpaths`, `-v`, a missing root, a directory as the output operand,
-the `LOCALAPPDATA` default database). All 9 are Rust/C++ rc+stdout equal.
+### Gate a (run-gate.sh, RUST_BIN = driver, CPP_BIN = wired exe)
 
-The 5 `note` rows carry the measured deviations, each in
-`gate/note-registry.tsv`: `--` and a lone `-` are operands here where plocate
-exits 1; findutils splits on `'='` before matching so `--help=extra` is rc 0
-upstream while this port reports it (like plocate); a bare operand is not a
-walk root (the predecessor read only `-d`/`--localpaths`); and the
-empty-database message is this port's own wording.
+`bash rust2/gate/run-gate.sh pr` = **107 GNU-gated PASS / 0 FAIL**,
+0 win-only, 0 skipped. Every row is `strict`; `r=c:yes` on all 107 (the
+wired product matches the old C++ exe byte-for-byte). No `note` rows: the
+surface is fixed-width ASCII with a pinned `-D`, so a failing row really is a
+layout bug.
 
-### Port rework in the same change
+Corpus shape: page geometry (default page, `-h`, `-h ""`, `-D ""`, `-o`),
+`-t`/`-T`, `-l` (12/11/10/5/0/abc/-3/overflow), `-w`/`-W` and truncation,
+the full `-COLUMN` grammar, `-s`/`-S`, `-n`/`-N`, `-d`, `-F`/`-f`, `-e`,
+`-m` (plus its two conflicts), `+FIRST[:LAST]` and `--pages`, stdin/`-`/
+missing/directory/empty/no-final-newline operands, option grammar
+(abbreviation, ambiguity, `--`, permutation, missing values), help/version,
+and a multi-page balance/store walk.
 
-* `tr!` coverage: the port had none, so every user-visible string was a raw
-  literal and the drift gate only stayed green after three retired `legacy.*`
-  keys were absorbed into the baseline. Seven keys now carry the messages;
-  the baseline is byte-identical to `origin/main` again and the three
-  entries are dropped in the i18n repository PR (VERSION 0.6.58 -> 0.6.59),
-  with the single producer of each cited by `file:line`.
-* Walk roots absolutize lexically again (`GetFullPathNameW`-equivalent
-  `.`/`..` fold after the #1364 operand fold, no `canonicalize`), so a root
-  spelled through a junction keeps the walked spelling and every descendant
-  entry follows it; `--prunepaths` compares as given. Both pinned by tests
-  (a real `mklink /J` junction, and a relative-vs-absolute prune case).
-* The atomic write appends a literal `.tmp` (`-o notes.txt` no longer stages
-  `notes.db.tmp`), the directory test uses the followed identity with the
-  reparse bit reserved for the don't-descend rule, and `--help`/`--version`
-  are the full table and `0.3.0` matching the bumped `@Version` header.
+### Gate b
 
-Tests: 11 `updatedb::tests` cases pass; `cargo test -p winux-cmds --lib`
-1150 passed / 4 failed (`tail::follow_*`, `timeout::*`, identical on pristine
-`origin/main`); the 9 `tests/unit/updatedb` CTest cases pass, including the
-#1364 `-d /` shell-root case.
+`cargo test --locked -p winux-cmds --lib` = **1144 passed, 0 failed**
+(22 of them `pr::tests`, pinning the default page shape including the
+5-line header/footer and no form feed, the `-w` column layout, `-t`, `-n`/
+`-N`, `-l` and the implied `-t`, `-h`/`-D ""`, `-F`, and the file-open
+diagnostic for a missing operand and for a directory).
+
+### I18N
+
+Five keys, all pre-existing: `command.pr.error.invalid_number`,
+`.invalid_line_offset`, `.page_width_narrow`, `.page_exceeds`, and
+`.extra_characters` (published positionally by the C++ helper and named by
+the Rust `tr!`, so `POSITIONAL_TO_NAMED` gains one entry). The two `-m`
+conflicts keep their `legacy.*` hashed keys, which the published zh-CN
+catalog already carries, so the Chinese translation still resolves and
+`scripts/check_i18n_drift.py` reports **204 recorded items, none new** —
+no baseline edit. `scripts/i18n_batch.py extract` succeeds.
+
+The product `REGISTER_COMMAND` metadata is byte-identical, including the
+`command.pr.description` text (its catalog entry has no placeholder; changing
+it to name `FILE` would have been a catalog change and grown the drift
+ratchet).
+
+### Shard claim
+
+`text-fields` (expand unexpand fold fmt pr tac rev seq csplit ptx). pr is the
+layout-heavy text formatter of that family: fixed-width pages, the
+down-column store/balance path and tab clumps. It shares the text-lines
+column machinery, not any field-splitting grammar (that would be
+`text-lines`), and has no numeric/word-count surface (`sort-num`,
+`digest`).
+
+### Retired C++ surface
+
+`src/commands/pr.cpp` keeps only `REGISTER_COMMAND` and the bridge call, and
+the dispatcher's `rewrite_pr_legacy_column_args` / `rewrite_pr_args` hook is
+deleted: the digit grammar now lives entirely in the Rust parser (the
+generic parser is marked `all_args_are_positionals` for `pr`, like `sed`, so
+no pre-pass touches a token). `pr` joins `kRust2StdinCommands` — the handler
+also picks `run_command_with_stdin` for the no-operand and `-` shapes.

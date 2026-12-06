@@ -81,6 +81,7 @@ pub mod od;
 pub mod paste;
 pub mod pathchk;
 pub mod pinky;
+pub mod pr;
 pub mod pldd;
 pub mod printenv;
 pub mod printf;
@@ -238,7 +239,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("nice", nice::nice_cmd),
         // #1587: nohup lands with its spawn family 闂?it shares the
         ("nl", nl::nl_cmd),
-        // #1587: nohup lands with its spawn family 鈥?it shares the
+        // #1587: nohup lands with its spawn family 閳?it shares the
         // childproc resolver with timeout (same non-PE child surface).
         // wave4b (#1488)
         ("factor", factor::factor_cmd),
@@ -246,6 +247,9 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("csplit", csplit::csplit_cmd),
         ("shuf", shuf::shuf_cmd),
         ("ptx", ptx::ptx_cmd),
+        // #1488 pr lane: GNU coreutils 9.4 pr, the last layout-heavy
+        // text command without a rust2 registration.
+        ("pr", pr::pr_cmd),
         ("nohup", nohup::nohup_cmd),
         ("groups", groups::groups_cmd),
         ("who", who::who_cmd),
