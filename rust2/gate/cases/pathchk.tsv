@@ -31,3 +31,8 @@ pk28-version	strict				--version
 pk29-two-one-bad	strict	touch regfile; mkdir -p missingdir/inner			okname	regfile/file
 pk30-reserved-stem	win				con.txt
 pk31-short-h-rejected	strict				-h
+pk32-long-posix-portable-rejected	strict				--posix-portable	ok.txt
+pk33-long-extra-portability-rejected	strict				--extra-portability	ok.txt
+pk34-portability-abbrev	strict				--port	ok.txt
+pk35-repeated-separators-P	strict				-P	safe//nested///path/
+pk36-repeated-separators-default	strict				safe//nested///path/
