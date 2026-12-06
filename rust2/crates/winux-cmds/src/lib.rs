@@ -27,6 +27,7 @@ pub mod date;
 pub mod df;
 pub mod digest;
 pub mod digestsum;
+pub mod dircolors;
 pub mod dirname;
 pub mod du;
 pub mod echo;
@@ -125,6 +126,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("[", test_cmd::bracket_cmd),
         ("basename", basename::basename_cmd),
         ("cat", cat::cat_cmd),
+        ("dircolors", dircolors::dircolors_cmd),
         ("dirname", dirname::dirname_cmd),
         ("printenv", printenv::printenv_cmd),
         ("pwd", pwd::pwd_cmd),
