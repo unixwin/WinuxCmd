@@ -11,7 +11,12 @@
 #   mode : strict | sorted | exit | win | posix | posix-exit   (see below)
 #   setup: POSIX sh snippet run inside the per-side scratch dir (may be empty)
 #   env  : comma-separated K=V assignments (may be empty)
-#   stdin: literal bytes for stdin (no newlines in cases; may be empty)
+#   stdin: literal bytes for stdin (no newlines in cases; may be empty).
+#          A column starting with the `@ESC@` marker is a printf(1) %b escape
+#          string instead, so a row can feed arbitrary bytes (\x08 backspaces,
+#          invalid UTF-8, multi-byte spaces) to both sides. Without the marker
+#          the text stays literal — every pre-existing row keeps its current
+#          meaning, backslash sequences included.
 #
 # Modes:
 #   strict     : stdout bytes AND exit status must equal GNU; C++ equality recorded
@@ -245,6 +250,19 @@ psq() {
     printf "'%s'" "$s"
 }
 
+# Split the case table's stdin column into the printf form that materialises
+# it and its payload. A `@ESC@` prefix selects printf(1) %b so a row can feed
+# arbitrary bytes (\x08 backspaces, invalid UTF-8, multi-byte spaces);
+# everything else stays a literal %s payload, which is what every
+# pre-existing row means. Prints "<fmt><TAB><payload>".
+stdin_spec() {
+    local s="$1"
+    case "$s" in
+        @ESC@*) printf 'b\t%s' "${s#@ESC@}" ;;
+        *) printf 's\t%s' "$s" ;;
+    esac
+}
+
 # MSYS-form path -> Windows form for the PowerShell side (no-op fallback
 # when cygpath is absent, e.g. running the gate from a native shell)
 winpath() {
@@ -414,8 +432,15 @@ run_posix_win_side() {
             argstr="$argstr $(cmdq "$a")"
         done
         if [ -n "$stdin" ]; then
+            IFS=$'\t' read -r sin_fmt sin_payload <<< "$(stdin_spec "$stdin")"
+            if [ "$sin_fmt" = b ]; then
+                # PowerShell's Set-Content cannot materialise raw bytes from a
+                # printf escape string; no posix-mode row uses the marker.
+                echo "posix-mode row $scase needs @ESC@ stdin, which this path cannot write" >&2
+                return 9
+            fi
             printf 'Set-Content -LiteralPath %s -Value %s -NoNewline -Encoding Ascii\n' \
-                "$(psq "$sdir_win/.stdin")" "$(psq "$stdin")"
+                "$(psq "$sdir_win/.stdin")" "$(psq "$sin_payload")"
             printf '$p = Start-Process -FilePath %s -ArgumentList %s -Wait -PassThru -NoNewWindow -RedirectStandardInput %s -RedirectStandardOutput %s -RedirectStandardError %s\n' \
                 "$(psq "$exe_win")" "$(psq "$argstr")" \
                 "$(psq "$sdir_win/.stdin")" "$(psq "$sdir_win/.out")" "$(psq "$sdir_win/.err")"
@@ -476,7 +501,9 @@ run_case() {
                 printf 'export LC_ALL=%s\n' "$(qsh "${GATE_GNU_LOCALE:-C.UTF-8}")"
                 printf 'export WSLENV="${WSLENV:+$WSLENV:}LC_ALL:LC_CTYPE:LANG"\n'
                 [ -n "$setup" ] && printf '%s\n' "$setup"
-                printf 'printf %%s %s > .stdin\n' "$(qsh "$stdin")"
+                local sin_fmt sin_payload
+                IFS=$'\t' read -r sin_fmt sin_payload <<< "$(stdin_spec "$stdin")"
+                printf 'printf %%%s %s > .stdin\n' "$sin_fmt" "$(qsh "$sin_payload")"
                 printf '%s %s %s' "$envpre" "$WIN_TIMEOUT" "$exe_q"
                 printf ' %s' "$(qsh "$prog")"
                 local a
@@ -566,7 +593,9 @@ run_case() {
             printf ' || exit 97\n'
         fi
         [ -n "$setup" ] && printf '%s\n' "$setup"
-        printf 'printf %%s %s > .stdin\n' "$(qsh "$stdin")"
+        local sin_fmt sin_payload
+        IFS=$'\t' read -r sin_fmt sin_payload <<< "$(stdin_spec "$stdin")"
+        printf 'printf %%%s %s > .stdin\n' "$sin_fmt" "$(qsh "$sin_payload")"
         # `env <name>` invokes the real coreutils binary with argv[0] equal to
         # the bare command name, so GNU's program-name prefix in verbose and
         # usage messages matches what the Rust driver prints ("rmdir:", not
