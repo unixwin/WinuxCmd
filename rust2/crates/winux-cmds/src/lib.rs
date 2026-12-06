@@ -81,6 +81,7 @@ pub mod rmdir;
 pub mod runcon;
 pub mod sed;
 pub mod seq;
+pub mod shred;
 pub mod shuf;
 pub mod sleep;
 pub mod sort;
@@ -208,6 +209,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("factor", factor::factor_cmd),
         ("pathchk", pathchk::pathchk_cmd),
         ("csplit", csplit::csplit_cmd),
+        ("shred", shred::shred_cmd),
         ("shuf", shuf::shuf_cmd),
         ("ptx", ptx::ptx_cmd),
         ("nohup", nohup::nohup_cmd),
