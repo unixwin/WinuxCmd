@@ -89,6 +89,20 @@ TABLE_NOTES = {
         "# Rust-vs-C++ can be compared. mn20/mn21 are win for the sole",
         "# --help/--version branded product surface (mkfifo precedent).",
     ],
+    "expr": [
+        "# expr gate cases (rust2 port, #1946) — TAB-separated",
+        "# Probed against WSL GNU coreutils 9.4 under LC_ALL=C.UTF-8; every",
+        "# row is a strict byte/status comparison except xp80/xp81.",
+        "# Exit-status contract: GNU pins 0 (true/non-null), 1 (null/0),",
+        "# 2 (invalid expression: syntax, division by zero, non-integer,",
+        "# regex compile), and 3 (EXPR_FAILURE, an internal-error path via",
+        "# error(EXPR_FAILURE, ...) on ERANGE / matcher failure that argv",
+        "# cannot reach). 0/1/2 each get named rows here; 3 is documented,",
+        "# not row-tested, because no argument string drives it.",
+        "# xp80/xp81 are win: the wired product answers a sole --help/--version",
+        "# with the WinuxCmd-branded dispatcher surface (suite-wide convention",
+        "# on cat/cut/tr/uniq), not GNU text; Rust-vs-C++ status only.",
+    ],
     "mv": [
         "# mv gate cases (rust2 mv lane, WP-J) — TAB-separated",
         "# Probed against WSL coreutils 9.4 via rust2/target/probe/mv-probe*.sh.",
@@ -6543,6 +6557,137 @@ mv_rows = [
 ]
 
 
+# expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
+# Row map:
+#   xp01-xp17  arithmetic: + - * / %, trunc-toward-zero, bignum, precedence,
+#              parentheses (BigInt == GMP, no 64-bit overflow)
+#   xp18-xp19  division by zero for / and %, rc 2 "division by zero"
+#   xp20-xp33  comparisons: numeric vs lexicographic, == and =, <=>=, rc 0/1
+#   xp34-xp40  logical | and &: value semantics and short-circuiting
+#   xp41-xp48  ':' BRE matching: anchored, capture, no-match, empty capture,
+#              'match' keyword form
+#   xp49-xp59  substr/index/length, POS/LENGTH saturation, UTF-8 char units
+#   xp60-xp68  '+ TOKEN' quoting, keyword prefixes, parenthesised keyword
+#   xp69-xp72  '--' handling
+#   xp73-xp79  the invalid-expression surface, all rc 2
+#   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
+expr_rows = [
+    # ---- arithmetic ----
+    ("xp01-add", "strict", "", "", "", ["2", "+", "3"]),
+    ("xp02-sub", "strict", "", "", "", ["10", "-", "4"]),
+    ("xp03-mul", "strict", "", "", "", ["6", "*", "7"]),
+    ("xp04-div", "strict", "", "", "", ["7", "/", "2"]),
+    ("xp05-div-neg-trunc", "strict", "", "", "", ["-7", "/", "2"]),
+    ("xp06-mod", "strict", "", "", "", ["7", "%", "3"]),
+    ("xp07-mod-neg-trunc", "strict", "", "", "", ["-7", "%", "2"]),
+    ("xp08-add-neg", "strict", "", "", "", ["-3", "+", "-4"]),
+    # 5-5 is 0: stdout "0", and the null result makes the status 1, not 0.
+    ("xp09-zero-result-status", "strict", "", "", "", ["5", "-", "5"]),
+    ("xp10-negative-result", "strict", "", "", "", ["1", "-", "5"]),
+    ("xp11-big-add", "strict", "", "", "",
+     ["100000000000000000000", "+", "23"]),
+    ("xp12-big-mul", "strict", "", "", "",
+     ["99999999999999999999", "*", "99999999999999999999"]),
+    ("xp13-big-div", "strict", "", "", "",
+     ["100000000000000000000000000000", "/", "7"]),
+    ("xp14-big-mod", "strict", "", "", "", ["100000000000000000000", "%", "7"]),
+    ("xp15-precedence", "strict", "", "", "", ["2", "+", "3", "*", "4"]),
+    ("xp16-paren", "strict", "", "", "", ["(", "2", "+", "3", ")", "*", "4"]),
+    ("xp17-paren-nested", "strict", "", "", "",
+     ["(", "(", "1", "+", "2", ")", ")", "*", "3"]),
+    # ---- division by zero: rc 2, the same EXPR_INVALID as a syntax error ----
+    ("xp18-div-zero", "strict", "", "", "", ["1", "/", "0"]),
+    ("xp19-mod-zero", "strict", "", "", "", ["1", "%", "0"]),
+    # ---- comparison: numeric iff both sides look like integers ----
+    ("xp20-eq-num", "strict", "", "", "", ["1", "=", "1"]),
+    ("xp21-eq-num-false", "strict", "", "", "", ["1", "=", "2"]),
+    ("xp22-double-eq", "strict", "", "", "", ["2", "==", "2"]),
+    ("xp23-ne", "strict", "", "", "", ["1", "!=", "2"]),
+    ("xp24-eq-str", "strict", "", "", "", ["a", "=", "a"]),
+    ("xp25-eq-str-false", "strict", "", "", "", ["a", "=", "b"]),
+    # 007 vs 7: both look like integers, so the compare is numeric (1), not
+    # byte-lexicographic. Probed GNU 9.4.
+    ("xp26-eq-leading-zero-numeric", "strict", "", "", "", ["007", "=", "7"]),
+    # +5 = 5: "+5" is not an integer spelling, so this compare is
+    # lexicographic and "-" < "+", hence 0 / rc 1.
+    ("xp27-eq-plus-str-lex", "strict", "", "", "", ["+5", "=", "5"]),
+    ("xp28-lt-num", "strict", "", "", "", ["2", "<", "10"]),
+    ("xp29-lt-str", "strict", "", "", "", ["abc", "<", "abd"]),
+    ("xp30-le", "strict", "", "", "", ["2", "<=", "2"]),
+    ("xp31-gt", "strict", "", "", "", ["3", ">", "2"]),
+    ("xp32-ge-false", "strict", "", "", "", ["2", ">=", "3"]),
+    ("xp33-cmp-negative", "strict", "", "", "", ["-1", "<", "0"]),
+    # ---- logical | and & ----
+    ("xp34-or-first", "strict", "", "", "", ["1", "|", "2"]),
+    ("xp35-or-null-first", "strict", "", "", "", ["0", "|", "2"]),
+    ("xp36-or-both-null", "strict", "", "", "", ["0", "|", "0"]),
+    ("xp37-and-both", "strict", "", "", "", ["1", "&", "2"]),
+    ("xp38-and-null", "strict", "", "", "", ["0", "&", "2"]),
+    # Short-circuit: the dead branch's division by zero must not fire.
+    ("xp39-or-short-circuit", "strict", "", "", "", ["1", "|", "1", "/", "0"]),
+    ("xp40-and-short-circuit", "strict", "", "", "", ["0", "&", "1", "/", "0"]),
+    # ---- ':' BRE (POSIX basic, anchored at the start; winux_regex) ----
+    ("xp41-colon", "strict", "", "", "", ["abc123", ":", "[a-z]*"]),
+    ("xp42-colon-capture", "strict", "", "", "", ["abc", ":", "a\\(b\\)c"]),
+    ("xp43-colon-nomatch", "strict", "", "", "", ["abc", ":", "x*"]),
+    ("xp44-colon-anchored", "strict", "", "", "", ["bc", ":", "abc"]),
+    # An unmatched capture group is the empty string, not 0 (GNU 9.4).
+    ("xp45-colon-empty-capture", "strict", "", "", "", ["abc", ":", "\\(x\\)*"]),
+    ("xp46-colon-bre-dot", "strict", "", "", "", ["abc", ":", "."]),
+    # "match" as the first token is not the keyword; the keyword form needs
+    # match STRING REGEXP, so this bare token is a syntax error (probed).
+    ("xp47-match-token-syntax", "strict", "", "", "", ["abc123", "match", "x"]),
+    ("xp48-match-capture", "strict", "", "", "",
+     ["match", "abc123", "[a-z]*\\([0-9]*\\)"]),
+    # ---- substr / index / length ----
+    ("xp49-substr", "strict", "", "", "", ["substr", "hello", "2", "3"]),
+    ("xp50-substr-past-end", "strict", "", "", "",
+     ["substr", "hello", "4", "10"]),
+    # POS 0 is null (empty output, rc 1), not an error.
+    ("xp51-substr-zero-pos", "strict", "", "", "",
+     ["substr", "hello", "0", "2"]),
+    ("xp52-index", "strict", "", "", "", ["index", "hello", "l"]),
+    ("xp53-index-missing", "strict", "", "", "", ["index", "hello", "z"]),
+    ("xp54-length", "strict", "", "", "", ["length", "hello"]),
+    ("xp55-length-empty", "strict", "", "", "", ["length", "@EMPTY@"]),
+    ("xp56-length-num", "strict", "", "", "", ["length", "42"]),
+    # Character units, not bytes: héllo is 5.
+    ("xp57-length-utf8", "strict", "", "", "", ["length", "héllo"]),
+    ("xp58-substr-utf8", "strict", "", "", "", ["substr", "héllo", "2", "2"]),
+    ("xp59-index-utf8", "strict", "", "", "", ["index", "héllo", "é"]),
+    # ---- '+ TOKEN' quoting and keyword shapes ----
+    ("xp60-plus-keyword", "strict", "", "", "", ["+", "length"]),
+    ("xp61-plus-operator", "strict", "", "", "", ["+", "*"]),
+    ("xp62-plus-empty", "strict", "", "", "", ["+", "@EMPTY@"]),
+    ("xp63-length-of-plus", "strict", "", "", "", ["length", "+", "length"]),
+    ("xp64-keyword-prefix-literal", "strict", "", "", "", ["lengthy"]),
+    ("xp65-length-paren", "strict", "", "", "",
+     ["length", "(", "abc", ")"]),
+    ("xp66-single-value", "strict", "", "", "", ["1"]),
+    ("xp67-zero-value-status", "strict", "", "", "", ["0"]),
+    ("xp68-empty-arg-null", "strict", "", "", "", ["@EMPTY@"]),
+    # ---- '--' handling ----
+    ("xp69-dashdash-value", "strict", "", "", "", ["--", "1", "+", "1"]),
+    ("xp70-dashdash-help", "strict", "", "", "", ["--", "--help"]),
+    ("xp71-dashdash-only", "strict", "", "", "", ["--"]),
+    ("xp72-bogus-sole-operand", "strict", "", "", "", ["--bogus"]),
+    # ---- invalid expression: EXPR_INVALID (2) ----
+    ("xp73-syntax-missing-after", "strict", "", "", "", ["1", "+"]),
+    ("xp74-syntax-stray-paren", "strict", "", "", "", ["1", ")"]),
+    ("xp75-syntax-unclosed-paren", "strict", "", "", "",
+     ["(", "1", "+", "2"]),
+    ("xp76-syntax-extra-arg", "strict", "", "", "", ["1", "2"]),
+    # --help is only special as the sole argument; behind an operand it is
+    # an ordinary token and therefore a syntax error (GNU probed).
+    ("xp77-syntax-help-not-sole", "strict", "", "", "", ["1", "--help"]),
+    ("xp78-non-integer", "strict", "", "", "", ["abc", "+", "1"]),
+    ("xp79-regex-error", "strict", "", "", "", ["abc", ":", "[*'"]),
+    # ---- sole --help/--version: branded dispatcher surface (win) ----
+    ("xp80-help", "win", "", "", "", ["--help"]),
+    ("xp81-version", "win", "", "", "", ["--version"]),
+]
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6604,6 +6749,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # #1946: expr (rust2 port; shell-builtin sibling of test/[)
+        ("expr", expr_rows),
         # pr lane (#1488): the layout-heavy text command
         ("pr", pr_rows),
     ]
