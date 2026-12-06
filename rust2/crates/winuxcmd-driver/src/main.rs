@@ -631,6 +631,12 @@ fn run_abi_stream(argv: &[std::ffi::OsString], feed_chunk: Option<usize>) -> i32
             &mut state as *mut FeedState as *mut c_void,
             &mut out,
             &mut err,
+            // No page source in the driver: it links winux-cmds only, so
+            // `man` answers existence from the Rust registry and has no page
+            // text. This is the supported default the ABI documents.
+            None,
+            None,
+            std::ptr::null_mut(),
         )
     };
     emit_outputs(drain_cbuf(&mut out), drain_cbuf(&mut err));

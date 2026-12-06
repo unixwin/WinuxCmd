@@ -27,8 +27,22 @@ use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
+use winux_core::page::{NameListFn, PageFn, PageSource};
 use winux_core::stream::{StreamReadFn, StreamReader};
 use winux_core::{Ctx, Io, MapEnv};
+
+/// The `HostServices` the ABI hands a command: the host's page source for
+/// this one invocation, nothing else. Message lookup stays at the default
+/// (no catalog), which is the ABI's documented behaviour.
+struct DispatchHost {
+    page_source: PageSource,
+}
+
+impl winux_core::host::HostServices for DispatchHost {
+    fn page_source(&self) -> PageSource {
+        self.page_source
+    }
+}
 
 #[cfg(test)]
 mod stream_tests;
@@ -73,11 +87,16 @@ struct HostInputs {
     cwd: PathBuf,
 }
 
-/// ABI surface version, bumped on signature changes. 2 since the C++ side
-/// adopted `winuxcmd_run_stream` (see the module docs).
+/// ABI surface version, bumped on signature changes.
+///
+/// 2 since the C++ side adopted `winuxcmd_run_stream`. 3 since that entry
+/// gained the `man` page-source parameters (`page`/`names`/`page_user_data`,
+/// #1488 man lane): the C++ mirror `src/shared/rust2_abi.h` changed in the
+/// same commit and the bridge refuses a mismatch, so an old header cannot
+/// call a new library with the wrong argument count.
 #[no_mangle]
 pub extern "C" fn winuxcmd_abi_version() -> c_int {
-    2
+    3
 }
 
 /// Parse the explicit host strings into owned Rust data. `Err(())` on a
@@ -126,10 +145,12 @@ unsafe fn parse_host_inputs(
 fn dispatch_and_collect(
     h: &HostInputs,
     stdin: &mut dyn Read,
+    page_source: PageSource,
     stdout_buf: *mut CBuf,
     stderr_buf: *mut CBuf,
 ) -> Result<u32, ()> {
-    let ctx = Ctx::new(h.cwd.clone(), &h.env);
+    let host = DispatchHost { page_source };
+    let ctx = Ctx::with_host(h.cwd.clone(), &h.env, &host);
     let mut out: Vec<u8> = Vec::new();
     let mut err_out: Vec<u8> = Vec::new();
     let status = {
@@ -188,7 +209,8 @@ pub unsafe extern "C" fn winuxcmd_run(
             std::slice::from_raw_parts(stdin_buf, stdin_len).to_vec()
         };
         let mut reader = std::io::Cursor::new(input);
-        let status = dispatch_and_collect(&h, &mut reader, stdout_buf, stderr_buf)?;
+        let status =
+            dispatch_and_collect(&h, &mut reader, PageSource::none(), stdout_buf, stderr_buf)?;
         Ok(status as i32)
     };
 
@@ -219,6 +241,14 @@ pub unsafe extern "C" fn winuxcmd_run(
 /// for the duration of one invocation; Rust never stores the pointer.
 /// Threading: the callback is invoked synchronously on the caller's thread
 /// (single-threaded model; the wrapper is `!Send + !Sync`).
+///
+/// `page_source` (#1488 man lane) is the additive page/registry seam: the
+/// host may supply a `page(name)` callback (and, optionally, a names
+/// callback) so `man` reads the C++ REGISTER metadata, which the Rust
+/// library cannot see. It is nullable and per-invocation; a NULL source is
+/// the supported default (the driver and the ABI default), and `man` then
+/// answers from `winux_cmds::registry` for existence only. The C++ caller
+/// passes NULL unless it is driving `man`.
 #[no_mangle]
 pub unsafe extern "C" fn winuxcmd_run_stream(
     name: *const c_char,
@@ -230,6 +260,9 @@ pub unsafe extern "C" fn winuxcmd_run_stream(
     stdin_user_data: *mut std::ffi::c_void,
     stdout_buf: *mut CBuf,
     stderr_buf: *mut CBuf,
+    page: Option<PageFn>,
+    names: Option<NameListFn>,
+    page_user_data: *mut std::ffi::c_void,
 ) -> c_int {
     let run = || -> Result<(i32, bool), ()> {
         if stdout_buf.is_null() || stderr_buf.is_null() {
@@ -242,7 +275,17 @@ pub unsafe extern "C" fn winuxcmd_run_stream(
             Some(r) => r,
             None => &mut empty,
         };
-        let status = dispatch_and_collect(&h, stdin, stdout_buf, stderr_buf)?;
+        // A page callback is what makes this a host-driven `man`; without one
+        // there is no page source at all (the supported default).
+        let page_source = match page {
+            Some(p) => PageSource::Host {
+                user_data: page_user_data,
+                page: p,
+                names,
+            },
+            None => PageSource::none(),
+        };
+        let status = dispatch_and_collect(&h, stdin, page_source, stdout_buf, stderr_buf)?;
         // The flag is read AFTER dispatch: the callback fires while the
         // command reads, so nothing can be known before the run.
         let timed_out = reader.as_ref().map(|r| r.timed_out()).unwrap_or(false);
@@ -292,6 +335,28 @@ pub extern "C" fn winuxcmd_has_command(name: *const c_char) -> c_int {
     } else {
         0
     }
+}
+
+/// The rust2 registry's command names as one newline-separated buffer,
+/// sorted so two calls agree byte-for-byte. Additive export for the `man`
+/// name-list callback (#1488 man lane): the host hands this list back to
+/// `man` so the `-l`/`-k` faces answer from the same set the driver does.
+/// Free the buffer with `winuxcmd_free_buf`.
+#[no_mangle]
+pub unsafe extern "C" fn winuxcmd_command_names(out: *mut CBuf) -> c_int {
+    if out.is_null() {
+        return 0;
+    }
+    let mut names: Vec<&str> = winux_cmds::registry().into_iter().map(|(n, _)| n).collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut text = String::new();
+    for n in names {
+        text.push_str(n);
+        text.push('\n');
+    }
+    *out = CBuf::from_vec(text.into_bytes());
+    1
 }
 
 /// Host argv span (`argc` NUL-terminated UTF-8 strings, argv[0] NOT

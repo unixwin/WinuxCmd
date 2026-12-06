@@ -28,12 +28,18 @@ pub mod cut;
 pub mod cygpath;
 
 pub mod date;
+pub mod dd;
 pub mod df;
+pub mod diff;
+pub mod diff3;
+pub mod diff_engine;
 pub mod digest;
 pub mod digestsum;
+pub mod dir;
 pub mod dirname;
 pub mod du;
 pub mod echo;
+pub mod env;
 pub mod expand;
 pub mod expr;
 pub mod factor;
@@ -60,6 +66,7 @@ pub mod ln;
 pub mod locate;
 pub mod locale;
 pub mod ls;
+pub mod man;
 pub mod messages;
 pub mod mkdir;
 pub mod mkfifo;
@@ -80,6 +87,7 @@ pub mod od;
 pub mod paste;
 pub mod pathchk;
 pub mod pinky;
+pub mod pr;
 pub mod pldd;
 pub mod printenv;
 pub mod printf;
@@ -90,6 +98,7 @@ pub mod realpath;
 pub mod rev;
 pub mod rm;
 pub mod rmdir;
+pub mod sdiff;
 pub mod runcon;
 pub mod sed;
 pub mod seq;
@@ -107,6 +116,7 @@ pub mod tee;
 pub mod test_cmd;
 pub mod time;
 pub mod timeout;
+pub mod top;
 pub mod touch;
 pub mod tr;
 pub mod tree;
@@ -122,6 +132,7 @@ pub mod uniq;
 pub mod unlink;
 pub mod updatedb;
 pub mod users;
+pub mod wc;
 pub mod who;
 pub mod whoami;
 pub mod wincon;
@@ -146,7 +157,9 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("[", test_cmd::bracket_cmd),
         ("basename", basename::basename_cmd),
         ("cat", cat::cat_cmd),
+        ("dir", dir::dir_cmd),
         ("dirname", dirname::dirname_cmd),
+        ("vdir", dir::vdir_cmd),
         ("printenv", printenv::printenv_cmd),
         ("pwd", pwd::pwd_cmd),
         ("mkdir", mkdir::mkdir_cmd),
@@ -190,6 +203,9 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("sha512sum", digestsum::sha512sum_cmd),
         // wave6 (#1488): simple text/applet family
         ("echo", echo::echo_cmd),
+        // env lane (#1488): the command itself is the gate's oracle wrapper,
+        // so this one is wired and gated with extra care.
+        ("env", env::env_cmd),
         ("rev", rev::rev_cmd),
         ("factor", factor::factor_cmd),
         ("arch", arch::arch_cmd),
@@ -201,8 +217,11 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("seq", seq::seq_cmd),
         ("tee", tee::tee_cmd),
         ("stat", stat::stat_cmd),
+        ("man", man::man_cmd),
         ("stty", stty::stty_cmd),
         ("touch", touch::touch_cmd),
+        // #1488 top lane: procps-ng 4.0.4 compatible process viewer.
+        ("top", top::top_cmd),
         ("ln", ln::ln_cmd),
         ("locate", locate::locate_cmd),
         ("join", join::join_cmd),
@@ -213,6 +232,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("tsort", tsort::tsort_cmd),
         ("hostid", hostid::hostid_cmd),
         ("users", users::users_cmd),
+        ("wc", wc::wc_cmd),
         ("timeout", timeout::timeout_cmd),
         ("expand", expand::expand_cmd),
         ("expr", expr::expr_cmd),
@@ -232,7 +252,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("nice", nice::nice_cmd),
         // #1587: nohup lands with its spawn family 闂?it shares the
         ("nl", nl::nl_cmd),
-        // #1587: nohup lands with its spawn family 鈥?it shares the
+        // #1587: nohup lands with its spawn family 闂?it shares the
         // childproc resolver with timeout (same non-PE child surface).
         // wave4b (#1488)
         ("factor", factor::factor_cmd),
@@ -240,6 +260,9 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("csplit", csplit::csplit_cmd),
         ("shuf", shuf::shuf_cmd),
         ("ptx", ptx::ptx_cmd),
+        // #1488 pr lane: GNU coreutils 9.4 pr, the last layout-heavy
+        // text command without a rust2 registration.
+        ("pr", pr::pr_cmd),
         ("nohup", nohup::nohup_cmd),
         ("groups", groups::groups_cmd),
         ("who", who::who_cmd),
@@ -256,6 +279,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("cksum", cksum::cksum_cmd),
         ("col", col::col_cmd),
         ("date", date::date_cmd),
+        ("dd", dd::dd_cmd),
         ("du", du::du_cmd),
         ("pinky", pinky::pinky_cmd),
         ("pldd", pldd::pldd_cmd),
@@ -284,6 +308,9 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("more", more::more_cmd),
         ("less", less::less_cmd),
         ("locale", locale::locale_cmd),
+        ("sdiff", sdiff::sdiff_cmd),
+        ("diff", diff::diff_cmd),
+        ("diff3", diff3::diff3_cmd),
     ]
 }
 

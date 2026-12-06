@@ -168,6 +168,28 @@ export auto option_policy_for_command(std::string_view command)
   if (command == "sed") {
     policy.all_args_are_positionals = true;
   }
+  // [procps] top owns its whole argv language too: `-w[COLUMNS]` is an
+  // optional ATTACHED value, `-o`/`--sort-override` take a `+`/`-` prefixed
+  // field name, and `-O`/`-o` are case-sensitive neighbours. The wired rust2
+  // body (rust2/crates/winux-cmds/src/top.rs, #1488 top lane) reproduces
+  // procps' getopt_long run and its diagnostics, so no generic pre-pass may
+  // consume or reject a token first. Scoped to this command only.
+  if (command == "top") {
+    policy.all_args_are_positionals = true;
+  }
+  // [GNU] pr.c owns its whole argument language too: the digit-accumulated
+  // "-COLUMN" grammar (-3, -3 -2 => 32, -a3, -30) is not expressible with
+  // the generic option table, and the wired rust2 body
+  // (rust2/crates/winux-cmds/src/pr.rs, #1488 pr lane) reproduces pr.c's
+  // getopt_long run — the old-option translation of -w/-s, the abbreviated
+  // long options, the +FIRST[:LAST] operand form and the xstrtol
+  // diagnostics. The generic parser must therefore not consume or reject any
+  // token, and the abbreviation/help/version pre-passes stand down with it,
+  // so `pr --hel` keeps getopt's own "ambiguous"-family error while
+  // `pr --help` is the library's probed GNU text.
+  if (command == "pr") {
+    policy.all_args_are_positionals = true;
+  }
   // [GNU] users owns its argv the same way #2030 argued for cmp: the wired
   // rust2 body (rust2/crates/winux-cmds/src/users.rs) is a getopt_long run
   // that reports an empty or ambiguous long name itself. The registration
@@ -235,8 +257,7 @@ export auto option_policy_for_command(std::string_view command)
   // as positionals for find itself to judge (#1380).
   if (command == "find") {
     policy.allow_long_options = false;
-    policy.allow_unknown_short_options_as_positionals = true;
-    // #1718: findutils parses its own argv in one left-to-right pass, so
+    policy.allow_unknown_short_options_as_positionals = true;    // #1718: findutils parses its own argv in one left-to-right pass, so
     // an unknown predicate must be answered before a later malformed one.
     // Any generic option pass runs earlier and would pre-empt the
     // expression: `find . -foo -context` reported the ctx pre-parse's
@@ -247,6 +268,17 @@ export auto option_policy_for_command(std::string_view command)
     // the wired 4.9-compatible expression parser in
     // rust2/crates/winux-cmds/src/find/ (parse.rs handles -context by
     // reporting "invalid predicate -context: SELinux is not enabled.").
+    policy.all_args_are_positionals = true;
+  }
+  // [GNU] man-db owns its whole argument language too: its getopt_long run
+  // produces man's own wording ("unrecognized option '--x'" but the Try line
+  // is "Try 'man --help' or 'man --usage' ...", not coreutils'), and the
+  // rust2 body (rust2/crates/winux-cmds/src/man.rs, #1488) emits it. The
+  // generic option pass would pre-empt it with the coreutils Try line, which
+  // is exactly what the unit test caught on `man --bogus`. Handing every
+  // token to man as an operand (the sed/find treatment) leaves the
+  // diagnostics to the body.
+  if (command == "man") {
     policy.all_args_are_positionals = true;
   }
   // less owns its whole argument language too (#1997 R3a/R3b): the rust2
@@ -263,7 +295,6 @@ export auto option_policy_for_command(std::string_view command)
   if (command == "less") {
     policy.allow_long_options = false;
     policy.allow_unknown_short_options_as_positionals = true;
-    policy.all_args_are_positionals = true;
   }
   return policy;
 }

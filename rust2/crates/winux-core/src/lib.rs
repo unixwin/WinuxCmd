@@ -22,9 +22,14 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
+pub use quote::{quoteaf, quotef};
+
 pub mod host;
 pub mod i18n;
+pub mod locale;
+pub mod page;
 pub mod path;
+pub mod quote;
 pub mod stream;
 
 /// Explicit IO bundle injected by the caller.
@@ -210,13 +215,6 @@ pub fn try_help(ctx: &Ctx, prog: &str) -> String {
         format!("Try '{prog} --help' for more information."),
         &[("prog", prog)],
     )
-}
-
-/// Quote a word for GNU-style verbose stdout messages (straight quotes,
-/// e.g. `mkdir: created directory 'x'`). These go to *stdout* in GNU and are
-/// gate-strict, so the quoting must match byte-for-byte.
-pub fn q(s: &str) -> String {
-    format!("'{s}'")
 }
 
 /// Resolve `path` against the explicit `ctx.cwd` (not the process cwd).
