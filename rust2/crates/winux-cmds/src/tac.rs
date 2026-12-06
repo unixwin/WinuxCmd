@@ -216,22 +216,15 @@ pub fn tac_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
     // Compile once up front so an invalid regex fails before any file is
     // read, like GNU (re_compile_pattern runs before processing). GNU's
-    // tac.c prints the generic "Invalid regular expression" wording for
-    // every re_compile_pattern failure, not the engine's specific
-    // diagnostic — the 1.x body said the same.
+    // tac.c prints the engine's own message (`error (EXIT_FAILURE, 0,
+    // "%s", error_message)`), so an unterminated bracket class reports
+    // glibc's "Unmatched [, [^, [:, [., or [=" — the same text the shared
+    // BRE engine now produces for that malformed class.
     let compiled = if regex_mode {
         match Regex::compile(&separator) {
             Ok(re) => Some(re),
-            Err(_) => {
-                let _ = writeln!(
-                    io.stderr,
-                    "tac: {}",
-                    tr!(
-                        ctx,
-                        "command.tac.error.invalid_regex",
-                        "Invalid regular expression"
-                    )
-                );
+            Err(message) => {
+                let _ = writeln!(io.stderr, "tac: {message}");
                 return Ok(1);
             }
         }
@@ -440,6 +433,22 @@ mod tests {
         let r = super::tac_cmd(&args, &mut io.split(), &ctx).unwrap();
         assert_eq!(r, 1);
         assert!(io.out().is_empty());
+    }
+
+    #[test]
+    fn invalid_regex_reports_engine_message() {
+        // tac.c prints glibc's re_compile_pattern message verbatim
+        // (`error (EXIT_FAILURE, 0, "%s", error_message)`), so an
+        // unterminated bracket class is "Unmatched [, [^, [:, [., or [=",
+        // not a generic "Invalid regular expression". Probed coreutils
+        // 9.4, C.UTF-8: "tac: Unmatched [, [^, [:, [., or [=" rc 1.
+        let sc = ScratchCtx::new("tac-bad-regex");
+        let ctx = sc.ctx();
+        let mut io = MemIo::new("");
+        let args: Vec<OsString> = vec!["-r".into(), "-s".into(), "[a".into()];
+        let r = super::tac_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 1);
+        assert_eq!(io.err(), "tac: Unmatched [, [^, [:, [., or [=\n");
     }
 
     #[test]
