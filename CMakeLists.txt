@@ -731,7 +731,7 @@ endif()
 # (run_command_with_stdin_streaming): segmentation matrix vs the v1
 # whole-buffer entry, the 124 / -2 status paths, real-stdin byte equality
 # (pipe + redirected file), and the 64 MiB memory ledger. Defined in the
-# TOP-LEVEL tree 鈥?NOT tests/ 鈥?because tests/CMakeLists.txt re-enables
+# TOP-LEVEL tree 閳?NOT tests/ 閳?because tests/CMakeLists.txt re-enables
 # /EHsc while the bridge module world compiles without exceptions: a
 # consumer of the bridge/module BMIs must share the producing target's ABI
 # flags (no exceptions, static CRT, RTTI off).

@@ -319,14 +319,23 @@ fn run_direct(argv: &[std::ffi::OsString]) -> i32 {
                 Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
             }
         }
+        // tree -C keys off isatty(1) exactly like GNU's `outfile == stdout`
+        // colour gate; the real stdout handle is composed here and the
+        // library only sees the fact (the mv/tty precedent).
+        "tree" => {
+            let meta = stdio_meta();
+            match winux_cmds::tree::tree_with_meta(&args, &mut io, &ctx, &meta) {
+                Ok(s) => s as i32,
+                Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
+            }
+        }
         "test" => {
             let meta = stdio_meta();
             match winux_cmds::test_cmd::test_with_meta(&args, &mut io, &ctx, &meta) {
                 Ok(s) => s as i32,
                 Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
             }
-        }
-        "[" => {
+        }        "[" => {
             let meta = stdio_meta();
             match winux_cmds::test_cmd::bracket_with_meta(&args, &mut io, &ctx, &meta) {
                 Ok(s) => s as i32,

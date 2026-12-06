@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use crate::argopt::{self, OptSpec};
 use crate::fsutil;
 use crate::gnuhelp;
-use winux_core::{abs_path, strip_verbatim, tr, CmdResult, Ctx, Io};
+use winux_core::{abs_path, strip_verbatim, tr, CmdResult, Ctx, Io, StdioMeta};
 
 const OPTS: &[OptSpec] = &[
     OptSpec { short: Some('a'), long: "all", takes_value: false },
@@ -22,6 +22,7 @@ const OPTS: &[OptSpec] = &[
     OptSpec { short: Some('P'), long: "", takes_value: true },
     OptSpec { short: Some('C'), long: "", takes_value: false },
     OptSpec { short: Some('s'), long: "", takes_value: false },
+    OptSpec { short: Some('h'), long: "", takes_value: false },
     OptSpec { short: Some('t'), long: "", takes_value: false },
     OptSpec { short: Some('o'), long: "", takes_value: true },
 ];
@@ -39,6 +40,7 @@ List contents of directories in a tree-like format.
   -P pattern      list only those files that match the given pattern
   -C              colorize the output
   -s              print the size in bytes of each file
+  -h              print the size in a more human readable way (implies -s)
   -t              sort files by last modification time
   -o filename     output to file instead of stdout
       --help      display this help and exit
@@ -54,6 +56,7 @@ struct Config {
     include_pattern: String,
     colorize: bool,
     show_size: bool,
+    human_sizes: bool,
     sort_by_time: bool,
 }
 
@@ -61,9 +64,17 @@ struct FileInfo {
     name: String,
     full_path: PathBuf,
     is_dir: bool,
+    is_link: bool,
     is_hidden: bool,
     size: u64,
-    mod_time: SystemTime,
+    /// mtime as `time_t` seconds: tree.c's mtimesort compares `st_mtime`, so
+    /// sub-second precision must not reorder entries. The raw SystemTime is
+    /// kept only long enough to derive this.
+    mod_time: i64,
+    /// `readlink` result when the entry is a symbolic link and `-l` was not
+    /// given; missing targets keep their spelling (upstream prints them too,
+    /// it only marks them orphaned).
+    link_target: Option<String>,
 }
 
 fn wildcard_match(pat: &str, text: &str) -> bool {
@@ -77,6 +88,14 @@ fn wildcard_match(pat: &str, text: &str) -> bool {
             }
             (Some(&'?'), Some(_)) => go(&p[1..], &t[1..]),
             (Some(&'['), Some(&tc)) => {
+                // tree.c patmatch() is NOT fnmatch: it only stops the class
+                // scan at a ']' after `pat++` past the '[', so `[]a]` opens a
+                // class whose first character is that ']' and the while-loop
+                // never runs — the class matches nothing, then the ']' is
+                // consumed and "a]" must match literally. Probed tree 2.1.1:
+                // `-I '[]a]'` and `-I '[]]'` exclude nothing. Keeping the
+                // empty-class read here is what matches the oracle; adding the
+                // POSIX/fnmatch leading-] member rule would diverge from it.
                 if let Some(end) = p[1..].iter().position(|&c| c == ']') {
                     let cls = &p[1..1 + end];
                     let (neg, chars) = if cls.first() == Some(&'!') || cls.first() == Some(&'^') {
@@ -113,6 +132,17 @@ fn wildcard_match(pat: &str, text: &str) -> bool {
         }
     }
     go(&p, &t)
+}
+
+/// GNU strerror spelling for a failed operand probe: the Win32 reason table
+/// (fs_win::win32_reason, the #2050 shape) when the io::Error carries a raw
+/// OS code, GNU's own fallback otherwise. Keeps `cannot access` honest on
+/// EACCES / sharing violations instead of pinning ENOENT for every failure.
+fn operand_reason(err: &std::io::Error) -> &'static str {
+    match err.raw_os_error() {
+        Some(code) if code > 0 => crate::fs_win::win32_reason(code as u32),
+        _ => "No such file or directory",
+    }
 }
 
 fn is_hidden_entry(name: &str, meta: &fs::Metadata) -> bool {
@@ -155,15 +185,30 @@ fn file_color(name: &str, is_dir: bool, is_hidden: bool) -> &'static str {
     }
 }
 
-fn format_size(size: u64) -> String {
+/// tree.c psize() + fillinfo(): psize() writes a leading space then the
+/// number field (`%4d` below one KiB, `%3.0f%c` / `%3.1f%c` above it against
+/// the IEC "BKMGTPEZY" ladder, or `%11lld` for raw -s), and fillinfo() turns
+/// that leading space into the opening '['. These return the field BETWEEN the
+/// brackets, so the padding is exactly what upstream leaves inside them.
+fn format_size(size: u64, human: bool) -> String {
+    if !human {
+        return format!("{size:>11}");
+    }
+    const UNITS: &[u8] = b"BKMGTPEZY";
     if size < 1024 {
-        format!("{size}B")
-    } else if size < 1024 * 1024 {
-        format!("{}K", size / 1024)
-    } else if size < 1024 * 1024 * 1024 {
-        format!("{}M", size / (1024 * 1024))
+        return format!("{size:>4}");
+    }
+    let mut value = size;
+    let mut idx = 1usize;
+    while value >= 1024 * 1024 && idx + 1 < UNITS.len() {
+        idx += 1;
+        value /= 1024;
+    }
+    let scaled = value as f64 / 1024.0;
+    if value / 1024 >= 10 {
+        format!("{scaled:>3.0}{}", UNITS[idx] as char)
     } else {
-        format!("{}G", size / (1024 * 1024 * 1024))
+        format!("{scaled:>3.1}{}", UNITS[idx] as char)
     }
 }
 
@@ -182,10 +227,28 @@ fn collect_directory(path: &Path, cfg: &Config, depth: usize) -> Vec<FileInfo> {
         if name == "." || name == ".." {
             continue;
         }
-        let Ok(meta) = item.metadata() else {
+        // tree.c getinfo(): lstat() first, stat() only to classify a symlink's
+        // target. The listing must not follow the link — the entry is the link
+        // itself, and its target is printed as " -> target" (tree.c:795-812).
+        let Ok(lst) = fs::symlink_metadata(item.path()) else {
             continue;
         };
-        let is_hidden = is_hidden_entry(&name, &meta);
+        let is_link = lst.file_type().is_symlink();
+        // A link's directory-ness comes from its target (tree.c getinfo() reads
+        // isdir from the stat() of the target), so -d keeps a symlinked
+        // directory and the link is counted as one. The descend guard in
+        // print_tree stops at the link, though: tree.c only recurses real
+        // directories unless -l is given, which this port does not implement.
+        let (is_dir, link_target) = if is_link {
+            let target_dir = fs::metadata(item.path()).map(|m| m.is_dir()).unwrap_or(false);
+            let target = fs::read_link(item.path())
+                .ok()
+                .map(|t| t.to_string_lossy().into_owned());
+            (target_dir, target)
+        } else {
+            (lst.is_dir(), None)
+        };
+        let is_hidden = is_hidden_entry(&name, &lst);
         if is_hidden && !cfg.show_all {
             continue;
         }
@@ -195,18 +258,24 @@ fn collect_directory(path: &Path, cfg: &Config, depth: usize) -> Vec<FileInfo> {
         if !cfg.include_pattern.is_empty() && !wildcard_match(&cfg.include_pattern, &name) {
             continue;
         }
-        let is_dir = meta.is_dir();
         if !is_dir && cfg.dirs_only {
             continue;
         }
-        let mod_time = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let mod_time = lst
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
         entries.push(FileInfo {
             name,
             full_path: item.path(),
             is_dir,
+            is_link,
             is_hidden,
-            size: meta.len(),
+            size: lst.len(),
             mod_time,
+            link_target,
         });
     }
     if cfg.sort_by_time {
@@ -236,8 +305,14 @@ fn print_tree(
         } else {
             entry.name.clone()
         };
+        // tree.c: the " -> target" suffix is appended to the printed name
+        // (after the -f prefix), and the size column still describes the link.
+        let display = match &entry.link_target {
+            Some(target) => format!("{display} -> {target}"),
+            None => display,
+        };
         let size_part = if cfg.show_size {
-            format!("[{}] ", format_size(entry.size))
+            format!("[{}]  ", format_size(entry.size, cfg.human_sizes))
         } else {
             String::new()
         };
@@ -249,7 +324,9 @@ fn print_tree(
         }
         if entry.is_dir {
             *total_dirs += 1;
-            if cfg.max_depth.map_or(true, |max_d| depth + 1 < max_d) {
+            // tree.c links are never walked (only real directories recurse;
+            // -l, which would follow them, is not implemented here).
+            if !entry.is_link && cfg.max_depth.map_or(true, |max_d| depth + 1 < max_d) {
                 let sub = collect_directory(&entry.full_path, cfg, depth + 1);
                 if !sub.is_empty() {
                     let sub_prefix = if is_last {
@@ -267,7 +344,22 @@ fn print_tree(
     Ok(())
 }
 
+/// `tree` entry point. The library face composes with
+/// `StdioMeta::pipe()`: a buffer harness never has a terminal on stdout, and
+/// the ABI bridge is the same class (an injected capture buffer is not a
+/// terminal, and the ABI carries no isatty channel yet— README "the ABI
+/// metadata channel for other hosts is the wiring wave's input-metadata
+/// item"). The wired process path goes through [`tree_with_meta`], which
+/// receives the real fd 1 fact (the `mv_with_meta` / `tty_with_meta`
+/// precedent).
 pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+    tree_with_meta(args, io, ctx, &StdioMeta::pipe())
+}
+
+/// `tree_with_meta` is the seam the process-IO tier drives: `-C` keys off the
+/// injected `isatty(1)` exactly like GNU tree's `outfile == stdout && isatty(1)`
+/// condition, and the library never reaches for the process handle itself.
+pub fn tree_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) -> CmdResult {
     let p = match argopt::parse("tree", args, OPTS, io, ctx, 1) {
         Ok(p) => p,
         Err(rc) => return Ok(rc),
@@ -281,9 +373,13 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(0);
     }
 
+    // Upstream tree 2.1.1: tree.c parses -L with strtoul and then does
+    // `Level -= 1`; a level of 0 underflows the int and lands in the
+    // `Level < 0` rejection ("Invalid level, must be greater than 0.", rc 1).
+    // The lower bound is therefore 1, not 0.
     let max_depth = match p.value_of("L") {
         Some(v) => match v.parse::<isize>() {
-            Ok(n) if n >= 0 => Some(n as usize),
+            Ok(n) if n >= 1 => Some(n as usize),
             _ => {
                 writeln!(
                     io.stderr,
@@ -301,7 +397,11 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     };
 
     let output_file = p.value_of("o").map(|s| s.to_string());
-    let colorize = p.has("C") && winux_core::StdioMeta::pipe().is_tty(1) && output_file.is_none();
+    // tree.c: colour is on when -C is given, the stream is a terminal, and the
+    // listing does not go to a file. The tty fact is INJECTED: the library must
+    // not call isatty(1) itself (the StdioMeta contract), so a real process
+    // path supplies it through tree_with_meta.
+    let colorize = p.has("C") && stdio.is_tty(1) && output_file.is_none();
 
     let cfg = Config {
         show_all: p.has("all"),
@@ -311,7 +411,8 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         exclude_pattern: p.value_of("I").unwrap_or("").to_string(),
         include_pattern: p.value_of("P").unwrap_or("").to_string(),
         colorize,
-        show_size: p.has("s"),
+        show_size: p.has("s") || p.has("h"),
+        human_sizes: p.has("h"),
         sort_by_time: p.has("t"),
     };
 
@@ -377,15 +478,26 @@ pub fn tree_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             writeln!(out, "{display_root}\n")?;
         }
 
-        let Ok(meta) = fs::metadata(&resolved) else {
+        let root_meta = fs::metadata(&resolved);
+        let Ok(meta) = root_meta else {
+            // GNU tree says "No such file or directory", but a probe can also
+            // fail for EACCES or a sharing violation (#2050, fixed for ls in
+            // the same wave). Report the real reason when the platform gives
+            // one; the wording otherwise keeps ENOENT.
+            let reason = root_meta
+                .as_ref()
+                .err()
+                .map(operand_reason)
+                .unwrap_or("No such file or directory");
             writeln!(
                 out,
                 "tree: {}",
                 tr!(
                     ctx,
                     "command.tree.error.cannot_access",
-                    "cannot access '{path}': No such file or directory",
-                    path = spelling
+                    "cannot access '{path}': {reason}",
+                    path = spelling,
+                    reason = reason
                 )
             )?;
             return Ok(1);
@@ -471,8 +583,8 @@ mod tests {
     fn tree_rejects_non_numeric_level() {
         // Upstream tree 2.1.1: "Invalid level, must be greater than 0." rc 1
         // for both a non-numeric and a zero level (tree.c Level = strtoul-1;
-        // Level < 0). The port matches the non-numeric half today; -L 0 is
-        // gate row tr08 (note) because the port still accepts it.
+        // Level < 0). Both halves are pinned here and by gate row tr08, which
+        // is now an `exit` row.
         let sb = ScratchCtx::new("tree-bad-level");
         let ctx = sb.ctx();
         let mut h = MemIo::new("");
@@ -484,5 +596,255 @@ mod tests {
             h.err().trim_end(),
             "tree: Invalid level, must be greater than 0."
         );
+
+        // -L 0 is the same upstream rejection, not an empty depth: tree.c
+        // underflows strtoul("0") - 1 to a negative Level.
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        let rc = tree_cmd(&os(&["-L", "0"]), &mut io, &ctx).unwrap();
+        assert_eq!(rc, 1, "-L 0 must be rejected like upstream");
+        assert_eq!(
+            h.err().trim_end(),
+            "tree: Invalid level, must be greater than 0."
+        );
+        assert_eq!(h.out(), "", "-L 0 prints no listing");
+    }
+
+    #[test]
+    fn tree_prints_symlink_target_suffix() {
+        // tree.c:795 prints " -> real-path" after the link's name; the entry is
+        // the link (lstat), not its target.
+        let sb = ScratchCtx::new("tree-symlink");
+        fs::write(sb.path("target.txt"), "hi").unwrap();
+        let link = sb.path("link.txt");
+        if !make_symlink(Path::new("target.txt"), &link) {
+            eprintln!("skipping tree_prints_symlink_target_suffix: no symlink privilege");
+            return;
+        }
+
+        let ctx = sb.ctx();
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        let rc = tree_cmd(&os(&[]), &mut io, &ctx).unwrap();
+
+        assert_eq!(rc, 0);
+        let out = h.out();
+        assert!(out.contains("link.txt -> target.txt"), "{out}");
+        // The link is not descended as a directory, so the file count is 2.
+        assert!(out.contains("0 directories, 2 files"), "{out}");
+    }
+
+    #[test]
+    fn tree_human_sizes_match_upstream_field_shape() {
+        // tree.c psize(): -h prints " %4d" below one KiB and " %3.1f%c" above,
+        // ONE decimal below ten units; -h implies -s. The bracket in the
+        // listing is fillinfo()'s rewrite of psize's leading space, so the
+        // padding sits inside the brackets, and unix.c separates the info
+        // field from the name with two spaces.
+        let sb = ScratchCtx::new("tree-human");
+        fs::write(sb.path("three"), "abc").unwrap();
+        fs::write(sb.path("big"), vec![0u8; 4096]).unwrap();
+
+        let ctx = sb.ctx();
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        let rc = tree_cmd(&os(&["-h"]), &mut io, &ctx).unwrap();
+
+        assert_eq!(rc, 0);
+        let out = h.out();
+        assert!(out.contains("[   3]  three"), "{out}");
+        assert!(out.contains("[4.0K]  big"), "{out}");
+        assert!(!out.contains("[3B]"), "-h is not the 13B shape: {out}");
+    }
+
+    #[test]
+    fn tree_raw_sizes_are_byte_counts_not_humanized() {
+        // -s without -h is the raw byte count in tree.c's %11lld field, not
+        // the predecessor's "[13B]" shape (#1952 item 4).
+        let sb = ScratchCtx::new("tree-raw-size");
+        fs::write(sb.path("three"), "abc").unwrap();
+        let ctx = sb.ctx();
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        tree_cmd(&os(&["-s"]), &mut io, &ctx).unwrap();
+        let out = h.out();
+        assert!(out.contains("[          3]  three"), "{out}");
+        assert!(!out.contains("3B"), "-s must not humanize: {out}");
+    }
+
+    #[test]
+    fn tree_without_s_prints_no_size_column() {
+        let sb = ScratchCtx::new("tree-no-size");
+        fs::write(sb.path("three"), "abc").unwrap();
+        let ctx = sb.ctx();
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        tree_cmd(&os(&[]), &mut io, &ctx).unwrap();
+        assert!(!h.out().contains("[   3]"), "{}", h.out());
+    }
+
+    #[test]
+    fn tree_colorize_uses_the_injected_tty() {
+        // -C must colour only when fd 1 is a terminal (tree.c), and the fact
+        // must be the INJECTED StdioMeta, never a process probe inside the
+        // library. A pipe meta is the no-colour face; a tty meta colours.
+        let sb = ScratchCtx::new("tree-color");
+        fs::write(sb.path("a.txt"), "hi").unwrap();
+        fs::create_dir_all(sb.path("sub")).unwrap();
+
+        let ctx = sb.ctx();
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        tree_with_meta(&os(&["-C"]), &mut io, &ctx, &StdioMeta::pipe()).unwrap();
+        assert!(
+            !h.out().contains('\x1b'),
+            "-C on a pipe must not colour: {:?}",
+            h.out()
+        );
+
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        tree_with_meta(
+            &os(&["-C"]),
+            &mut io,
+            &ctx,
+            &StdioMeta::with_tty([false, true, false]),
+        )
+        .unwrap();
+        let out = h.out();
+        assert!(out.contains('\x1b'), "-C on a tty must colour: {out:?}");
+        assert!(out.contains("\x1b[1;34m"), "directory colour: {out:?}");
+
+        // -o writes to a file, which is never a terminal: no colour even when
+        // fd 1 is one (tree.c requires outfile == stdout).
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        tree_with_meta(
+            &os(&["-C", "-o", "out.txt"]),
+            &mut io,
+            &ctx,
+            &StdioMeta::with_tty([false, true, false]),
+        )
+        .unwrap();
+        assert!(!h.out().contains('\x1b'), "-o must not colour: {:?}", h.out());
+    }
+
+    #[test]
+    fn tree_wildcard_class_matches_upstream_patmatch() {
+        // tree.c patmatch() is NOT fnmatch: after `pat++` past the '[', its
+        // class scan stops only at a LATER ']', so "[]" reads as an empty
+        // class and "[]a]" / "[]]" match nothing (the trailing "a]" then has
+        // to match literally). Probed tree 2.1.1 agrees: `-I '[]a]'` and
+        // `-I '[]]'` exclude nothing from a plain name set. Pinning the
+        // fnmatch leading-] rule here would diverge from the oracle.
+        assert!(!wildcard_match("[]a]", "]"));
+        assert!(!wildcard_match("[]a]", "a"));
+        assert!(!wildcard_match("[]]", "]"));
+        assert!(wildcard_match("[a]", "a"));
+        assert!(wildcard_match("[!a]", "]"));
+        assert!(!wildcard_match("[!a]", "a"));
+        assert!(wildcard_match("[a-c]", "b"));
+        assert!(!wildcard_match("[a-c]", "d"));
+        assert!(wildcard_match("a*", "abc"));
+        assert!(wildcard_match("a?", "ab"));
+        assert!(!wildcard_match("a?", "a"));
+    }
+
+    #[test]
+    fn tree_depth_zero_gate_row_is_an_exit_parity() {
+        // The tr08 row's reason for being a note (the port accepted -L 0) is
+        // gone: both sides now reject it with rc 1.
+        let sb = ScratchCtx::new("tree-depth0");
+        fs::create_dir_all(sb.path("sub")).unwrap();
+        let ctx = sb.ctx();
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        let rc = tree_cmd(&os(&["-L", "0", "."]), &mut io, &ctx).unwrap();
+        assert_eq!(rc, 1);
+    }
+
+    #[test]
+    fn tree_dirs_only_counts_symlinked_directories() {
+        // -d keeps a symlink to a directory (tree.c reads isdir from stat()).
+        let sb = ScratchCtx::new("tree-dirs-only");
+        fs::create_dir_all(sb.path("realdir")).unwrap();
+        fs::write(sb.path("file.txt"), "x").unwrap();
+        if !make_symlink(Path::new("realdir"), &sb.path("dirlink")) {
+            eprintln!("skipping tree_dirs_only_counts_symlinked_directories");
+            return;
+        }
+        let ctx = sb.ctx();
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        tree_cmd(&os(&["-d"]), &mut io, &ctx).unwrap();
+        let out = h.out();
+        assert!(out.contains("dirlink"), "{out}");
+        assert!(out.contains("realdir"), "{out}");
+        assert!(!out.contains("file.txt"), "-d hides files: {out}");
+    }
+
+    #[test]
+    fn tree_missing_operand_reports_the_real_reason() {
+        let sb = ScratchCtx::new("tree-missing");
+        let ctx = sb.ctx();
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        let rc = tree_cmd(&os(&["nosuch-tree-operand"]), &mut io, &ctx).unwrap();
+        assert_eq!(rc, 1);
+        let out = h.out();
+        assert!(out.contains("cannot access 'nosuch-tree-operand'"), "{out}");
+        assert!(out.contains("No such file or directory"), "{out}");
+    }
+
+    #[test]
+    fn tree_human_readable_is_not_the_help_flag() {
+        // Before -h existed, argopt mapped a bare -h to --help: same rc 0 but
+        // the usage screen instead of a listing. -h must now list.
+        let sb = ScratchCtx::new("tree-h-not-help");
+        fs::write(sb.path("a.txt"), "hi").unwrap();
+        let ctx = sb.ctx();
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        let rc = tree_cmd(&os(&["-h"]), &mut io, &ctx).unwrap();
+        assert_eq!(rc, 0);
+        assert!(!h.out().contains("Usage: tree"), "{}", h.out());
+        assert!(h.out().contains("a.txt"), "{}", h.out());
+    }
+
+    #[test]
+    fn tree_h_is_short_only_like_upstream() {
+        // tree 2.1.1 registers -h and NO long spelling of it: `--help` is the
+        // only long option starting "h", so `--human-readable` must be
+        // rejected exactly as upstream rejects it (rc 1, "Invalid argument").
+        let sb = ScratchCtx::new("tree-h-short-only");
+        fs::write(sb.path("a.txt"), vec![0u8; 2048]).unwrap();
+        let ctx = sb.ctx();
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        let rc = tree_cmd(&os(&["--human-readable"]), &mut io, &ctx).unwrap();
+        assert_eq!(rc, 1, "{}", h.out());
+        assert!(!h.out().contains("a.txt"), "must not list: {}", h.out());
+
+        // --help still resolves (help is the real long option).
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        let rc = tree_cmd(&os(&["--help"]), &mut io, &ctx).unwrap();
+        assert_eq!(rc, 0);
+        assert!(h.out().contains("Usage: tree"), "{}", h.out());
+    }
+
+    /// Create a file symlink; returns false when the host refuses (Windows
+    /// without Developer Mode), so the test can skip instead of failing on an
+    /// environment privilege.
+    fn make_symlink(target: &Path, link: &Path) -> bool {
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(target, link).is_ok()
+                || std::os::windows::fs::symlink_dir(target, link).is_ok()
+        }
+        #[cfg(not(windows))]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
     }
 }
