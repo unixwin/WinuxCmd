@@ -1,4 +1,9 @@
 # id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+# mg02 is win, not exit: there is no Cygwin mkgroup in the gate distro, so exit
+# mode would compare the port's rc against a live GNU rc of 127
+# (command-not-found), which measures nothing. Win mode compares against the
+# preserved C++ body, which is the oracle this row actually had. A Cygwin oracle
+# in the gate image would let it return to exit.
 mg01-current	win				--current
-mg02-extra	exit				extra
+mg02-extra	win				extra
 mg03-help	win				--help
