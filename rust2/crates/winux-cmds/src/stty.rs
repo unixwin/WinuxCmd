@@ -3,7 +3,6 @@
 //! Ported from `src/commands/stty.cpp` (`std`-only, explicit `Io`/`Ctx`).
 
 use std::ffi::OsString;
-use std::io::Write;
 use std::path::Path;
 
 use winux_core::{i18n, tr, CmdResult, Ctx, Io};
@@ -175,73 +174,36 @@ mod sys {
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
 
+    // The console entry points and their layouts live in one crate-wide
+    // module (crate::wincon): `ls` declares the same symbols, and two
+    // spellings of one import made rustc warn on every build.
+    /// Re-exported so the command body can name the handle type in its own
+    /// signatures (`fn apply_setting(h: sys::Handle, ...)`).
+    pub use crate::wincon::Handle;
+    use crate::wincon::{
+        CloseHandle, ConsoleScreenBufferInfo, Coord, CreateFileW, GetConsoleMode,
+        GetConsoleScreenBufferInfo, GetStdHandle, SetConsoleMode, SetConsoleScreenBufferSize,
+        SetConsoleWindowInfo, SmallRect, INVALID_HANDLE_VALUE,
+    };
+
     pub const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
     pub const ENABLE_LINE_INPUT: u32 = 0x0002;
     pub const ENABLE_ECHO_INPUT: u32 = 0x0004;
     pub const ENABLE_ECHO_NEWLINE: u32 = 0x0004;
 
-    #[repr(C)]
-    #[derive(Default)]
-    struct Coord {
-        x: i16,
-        y: i16,
-    }
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct SmallRect {
-        left: i16,
-        top: i16,
-        right: i16,
-        bottom: i16,
-    }
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct ConsoleScreenBufferInfo {
-        dw_size: Coord,
-        dw_cursor_position: Coord,
-        w_attributes: u16,
-        sr_window: SmallRect,
-        dw_maximum_window_size: Coord,
-    }
-
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn GetStdHandle(nStdHandle: u32) -> isize;
-        fn CreateFileW(
-            lpFileName: *const u16,
-            dwDesiredAccess: u32,
-            dwShareMode: u32,
-            lpSecurityAttributes: *const u8,
-            dwCreationDisposition: u32,
-            dwFlagsAndAttributes: u32,
-            hTemplateFile: isize,
-        ) -> isize;
-        fn CloseHandle(hObject: isize) -> i32;
-        fn GetConsoleMode(hConsoleHandle: isize, lpMode: *mut u32) -> i32;
-        fn SetConsoleMode(hConsoleHandle: isize, dwMode: u32) -> i32;
-        fn GetConsoleScreenBufferInfo(
-            hConsoleOutput: isize,
-            lpConsoleScreenBufferInfo: *mut ConsoleScreenBufferInfo,
-        ) -> i32;
-        fn SetConsoleWindowInfo(
-            hConsoleOutput: isize,
-            bAbsolute: i32,
-            lpConsoleWindow: *const SmallRect,
-        ) -> i32;
-        fn SetConsoleScreenBufferSize(hConsoleOutput: isize, dwSize: Coord) -> i32;
         fn GetLastError() -> u32;
     }
 
     pub struct HandleGuard {
-        pub handle: isize,
+        pub handle: Handle,
         close_on_drop: bool,
     }
 
     impl Drop for HandleGuard {
         fn drop(&mut self) {
-            if self.close_on_drop && self.handle != 0 && self.handle != -1 {
+            if self.close_on_drop && self.handle != INVALID_HANDLE_VALUE && !self.handle.is_null() {
                 unsafe {
                     CloseHandle(self.handle);
                 }
@@ -250,8 +212,7 @@ mod sys {
     }
 
     pub fn open_stdin_console() -> HandleGuard {
-        const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
-        let h = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        let h = unsafe { GetStdHandle(crate::wincon::STD_INPUT_HANDLE) };
         HandleGuard {
             handle: h,
             close_on_drop: false,
@@ -263,8 +224,7 @@ mod sys {
     /// not stdin (the stdin handle has no screen buffer, which is why `size`
     /// used to fail and `-a` fell back to `rows 0; columns 0`).
     pub fn open_stdout_console() -> HandleGuard {
-        const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
-        let h = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+        let h = unsafe { GetStdHandle(crate::wincon::STD_OUTPUT_HANDLE) };
         HandleGuard {
             handle: h,
             close_on_drop: false,
@@ -293,13 +253,13 @@ mod sys {
                 wide.as_ptr(),
                 GENERIC_READ | GENERIC_WRITE,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
-                std::ptr::null(),
+                std::ptr::null_mut(),
                 OPEN_EXISTING,
                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS,
-                0,
+                std::ptr::null_mut(),
             )
         };
-        if h == -1 || h == 0 {
+        if h == INVALID_HANDLE_VALUE || h.is_null() {
             Err(unsafe { GetLastError() })
         } else {
             Ok(HandleGuard {
@@ -309,20 +269,20 @@ mod sys {
         }
     }
 
-    pub fn get_console_mode(h: isize) -> Option<u32> {
+    pub fn get_console_mode(h: Handle) -> Option<u32> {
         let mut mode = 0u32;
-        if h != -1 && unsafe { GetConsoleMode(h, &mut mode) } != 0 {
+        if h != INVALID_HANDLE_VALUE && unsafe { GetConsoleMode(h, &mut mode) } != 0 {
             Some(mode)
         } else {
             None
         }
     }
 
-    pub fn set_console_mode(h: isize, mode: u32) -> bool {
+    pub fn set_console_mode(h: Handle, mode: u32) -> bool {
         unsafe { SetConsoleMode(h, mode) != 0 }
     }
 
-    pub fn console_window_size(h: isize) -> Option<(i32, i32)> {
+    pub fn console_window_size(h: Handle) -> Option<(i32, i32)> {
         if let Some(size) = query_window_size(h) {
             return Some(size);
         }
@@ -333,7 +293,7 @@ mod sys {
         query_window_size(conout.handle)
     }
 
-    pub fn set_console_window(h: isize, rows: i32, cols: i32) -> bool {
+    pub fn set_console_window(h: Handle, rows: i32, cols: i32) -> bool {
         // CONOUT$ is opened read/write and must stay open until the ioctl
         // pair is done, so the guard lives in this binding rather than in the
         // match arm.
@@ -385,9 +345,9 @@ mod sys {
         true
     }
 
-    fn query_window_size(h: isize) -> Option<(i32, i32)> {
+    fn query_window_size(h: Handle) -> Option<(i32, i32)> {
         let mut csbi = ConsoleScreenBufferInfo::default();
-        if h == -1 || unsafe { GetConsoleScreenBufferInfo(h, &mut csbi) } == 0 {
+        if h == INVALID_HANDLE_VALUE || unsafe { GetConsoleScreenBufferInfo(h, &mut csbi) } == 0 {
             return None;
         }
         let cols = (csbi.sr_window.right - csbi.sr_window.left + 1) as i32;
@@ -404,40 +364,50 @@ mod sys {
 mod sys {
     use std::path::Path;
 
+    /// The handle type the command body threads through `apply_setting` and
+    /// the two printing helpers. On Windows it is a real `HANDLE`
+    /// (`*mut c_void`); here it only has to be a distinct placeholder.
+    pub type Handle = isize;
+    pub const INVALID_HANDLE_VALUE: Handle = -1;
+
     pub const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
     pub const ENABLE_LINE_INPUT: u32 = 0x0002;
     pub const ENABLE_ECHO_INPUT: u32 = 0x0004;
     pub const ENABLE_ECHO_NEWLINE: u32 = 0x0004;
 
     pub struct HandleGuard {
-        pub handle: isize,
+        pub handle: Handle,
     }
 
     pub fn open_stdin_console() -> HandleGuard {
-        HandleGuard { handle: -1 }
+        HandleGuard {
+            handle: INVALID_HANDLE_VALUE,
+        }
     }
 
     pub fn open_stdout_console() -> HandleGuard {
-        HandleGuard { handle: -1 }
+        HandleGuard {
+            handle: INVALID_HANDLE_VALUE,
+        }
     }
 
     pub fn open_device_console(_path: &Path) -> Result<HandleGuard, u32> {
         Err(2)
     }
 
-    pub fn get_console_mode(_h: isize) -> Option<u32> {
+    pub fn get_console_mode(_h: Handle) -> Option<u32> {
         None
     }
 
-    pub fn set_console_mode(_h: isize, _mode: u32) -> bool {
+    pub fn set_console_mode(_h: Handle, _mode: u32) -> bool {
         false
     }
 
-    pub fn console_window_size(_h: isize) -> Option<(i32, i32)> {
+    pub fn console_window_size(_h: Handle) -> Option<(i32, i32)> {
         None
     }
 
-    pub fn set_console_window(_h: isize, _rows: i32, _cols: i32) -> bool {
+    pub fn set_console_window(_h: Handle, _rows: i32, _cols: i32) -> bool {
         false
     }
 }
@@ -1011,7 +981,7 @@ impl Termios {
     }
 }
 
-fn print_console_settings(h: isize, io: &mut Io, ctx: &Ctx) {
+fn print_console_settings(h: sys::Handle, io: &mut Io, ctx: &Ctx) {
     let Some(mode) = sys::get_console_mode(h) else {
         let _ = writeln!(
             io.stderr,
@@ -1046,22 +1016,93 @@ fn print_console_settings(h: isize, io: &mut Io, ctx: &Ctx) {
 /// VSWTC VSTART VSTOP VSUSP VEOL VREPRINT VDISCARD VWERASE VLNEXT VEOL2 then
 /// the unused tail. VSTART is `0x11` (^Q, matching the `-a` listing's
 /// `start = ^Q`) and a disabled slot is `0` (`_POSIX_VDISABLE`), not `ff`.
-fn print_machine_readable(h: isize, io: &mut Io) {
+fn print_machine_readable(h: sys::Handle, io: &mut Io) {
     let Some(mode) = sys::get_console_mode(h) else {
         return;
     };
-    let t = Termios::from_console(mode);
+    let _ = writeln!(
+        io.stdout,
+        "{}",
+        recoverable_word(Termios::from_console(mode))
+    );
+}
+
+/// The `-g` text for one console state. Split out of
+/// [`print_machine_readable`] so the recover round trip can be exercised
+/// without a console: capture (`recoverable_word`) then [`recover_flag_words`]
+/// then [`recovered_console_mode`] is exactly what `stty "$(stty -g)"` does.
+fn recoverable_word(t: Termios) -> String {
     let mut out = format!("{:x}:{:x}:{:x}:{:x}", t.iflag, t.oflag, t.cflag, t.lflag);
     for cc in t.cc.iter() {
         out.push_str(&format!(":{cc:x}"));
     }
-    let _ = writeln!(io.stdout, "{out}");
+    out
 }
 
-fn apply_setting(h: isize, setting: &str) -> bool {
+/// The four flag words of a `-g` string in `recover_mode`'s order
+/// (`iflag:oflag:cflag:lflag`). Gated on [`is_recover_form`], so the parser
+/// and the validator that `validate_settings` runs can never disagree about
+/// what a recover form is.
+fn recover_flag_words(setting: &str) -> Option<[u32; 4]> {
+    if !is_recover_form(setting) {
+        return None;
+    }
+    let mut fields = setting.split(':');
+    let mut words = [0u32; 4];
+    for word in words.iter_mut() {
+        *word = u32::from_str_radix(fields.next()?, 16).ok()?;
+    }
+    Some(words)
+}
+
+/// The console bits a `-g` string stands for — the inverse of
+/// [`Termios::from_console`].
+///
+/// `from_console` ties each console bit to a termios family: processed input is
+/// `ISIG` (with `IEXTEN`) and `BRKINT|ICRNL|IXON`, canonical input is `ICANON`,
+/// echoing is `ECHO` (with `ECHOE`/`ECHOCTL`/`ECHOKE`). A string this port
+/// printed sets a family as a whole; a foreign string that carries only part of
+/// one still means the behaviour is on, so any member turns the console bit on.
+///
+/// The rest of the word has no console counterpart: `oflag`/`cflag` are the
+/// console's fixed `OPOST|ONLCR` and `CREAD|CS8|B38400`, and `cc` has no
+/// per-character slot at all (Windows decides erase/kill itself). Restoring the
+/// three mode bits is therefore the honest scope of `recover_mode` here — the
+/// same bits `stty sane`, `raw` and `echo`/`icanon`/`isig` already write.
+fn console_mode_from_recoverable(iflag: u32, lflag: u32) -> u32 {
+    let mut mode = 0;
+    if lflag & (ISIG | IEXTEN) != 0 || iflag & (BRKINT | ICRNL | IXON) != 0 {
+        mode |= sys::ENABLE_PROCESSED_INPUT;
+    }
+    if lflag & ICANON != 0 {
+        mode |= sys::ENABLE_LINE_INPUT;
+    }
+    if lflag & (ECHO | ECHOE | ECHOCTL | ECHOKE) != 0 {
+        mode |= sys::ENABLE_ECHO_INPUT;
+    }
+    mode
+}
+
+/// The console mode a recover form produces on a console that is currently in
+/// `current`: the three represented bits are replaced, everything else
+/// (`ENABLE_WINDOW_INPUT`, `ENABLE_VIRTUAL_TERMINAL_INPUT`, ...) is left as the
+/// console had it, because a termios word says nothing about those.
+fn recovered_console_mode(current: u32, iflag: u32, lflag: u32) -> u32 {
+    const REPRESENTED: u32 =
+        sys::ENABLE_PROCESSED_INPUT | sys::ENABLE_LINE_INPUT | sys::ENABLE_ECHO_INPUT;
+    (current & !REPRESENTED) | console_mode_from_recoverable(iflag, lflag)
+}
+
+fn apply_setting(h: sys::Handle, setting: &str) -> bool {
     let mut mode = sys::get_console_mode(h).unwrap_or(0);
-    if is_recover_form(setting) {
-        return true;
+    // `stty "$(stty -g)"`: GNU's `recover_mode` sets the whole termios from
+    // the string. Anything else is a silent no-op, which is the family R3(l)
+    // was held for (rows/cols accepted and ignored). Only the representable
+    // mode bits are written; see `console_mode_from_recoverable` for why the
+    // cc values and oflag/cflag are not, and the merge below for why the
+    // bits the string says nothing about survive.
+    if let Some([iflag, _oflag, _cflag, lflag]) = recover_flag_words(setting) {
+        return sys::set_console_mode(h, recovered_console_mode(mode, iflag, lflag));
     }
     match setting {
         "sane" => {
@@ -1593,6 +1634,112 @@ mod tests {
         // rejected here.
         let old = "100:0:bf:8a3b:0:3:1c:7f:15:4:0:1:ff:13:13:1a:ff:12:f:17:16:ff:0:0:0:0:0:0:0:0:0:0:0:0:38400:38400";
         assert!(!is_recover_form(old));
+    }
+
+    /// The save/restore pair the `-g` output exists for: capture the word,
+    /// feed it back as a setting, and the console bits must move — rc 0 alone
+    /// is exactly the hollow acceptance R3(a2) caught.
+    ///
+    /// `apply_setting` needs a real console handle, so the round trip is
+    /// pinned at the mapping it uses (`recoverable_word` ->
+    /// `recover_flag_words` -> `recovered_console_mode`): capture from one
+    /// console state, recover onto another, and the result is the captured
+    /// state, not the one the console was in before.
+    #[test]
+    fn recover_form_round_trip_moves_the_console_bits() {
+        let flags = [
+            sys::ENABLE_PROCESSED_INPUT,
+            sys::ENABLE_LINE_INPUT,
+            sys::ENABLE_ECHO_INPUT,
+        ];
+        for bits in 0u32..8 {
+            let captured = flags
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| bits & (1 << i) != 0)
+                .fold(0, |acc, (_, flag)| acc | flag);
+            let word = recoverable_word(Termios::from_console(captured));
+            assert!(is_recover_form(&word), "{word}");
+            let [iflag, _oflag, _cflag, lflag] = recover_flag_words(&word).expect("parses");
+
+            // Applied onto every other state, the captured state comes back.
+            for (start_bits, other) in [
+                (0u32, 0),
+                (1u32, sys::ENABLE_PROCESSED_INPUT),
+                (2u32, sys::ENABLE_LINE_INPUT),
+                (4u32, sys::ENABLE_ECHO_INPUT),
+                (7u32, flags[0] | flags[1] | flags[2]),
+            ] {
+                assert_eq!(
+                    recovered_console_mode(other, iflag, lflag),
+                    captured,
+                    "{bits:03b} applied onto {start_bits:03b}: {word}"
+                );
+                // ...and when that other state was different, it really moved:
+                // the recover branch is not a no-op that happens to leave the
+                // right bits alone.
+                if start_bits != bits {
+                    assert_ne!(
+                        recovered_console_mode(other, iflag, lflag),
+                        other,
+                        "{bits:03b} from {start_bits:03b}: {word}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Bits a termios word says nothing about survive the recover: the
+    /// console's window-input / VT-input bits are not modelled by the four
+    /// flag words, so a restore must not switch them off.
+    #[test]
+    fn recover_form_leaves_unrepresented_console_bits_alone() {
+        const WINDOW_INPUT: u32 = 0x0008;
+        const VIRTUAL_TERMINAL_INPUT: u32 = 0x0200;
+        let untouched = WINDOW_INPUT | VIRTUAL_TERMINAL_INPUT;
+        let raw =
+            "0:0:bf:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0";
+        let [iflag, _oflag, _cflag, lflag] = recover_flag_words(raw).expect("parses");
+        assert_eq!(
+            recovered_console_mode(
+                untouched
+                    | sys::ENABLE_PROCESSED_INPUT
+                    | sys::ENABLE_LINE_INPUT
+                    | sys::ENABLE_ECHO_INPUT,
+                iflag,
+                lflag
+            ),
+            untouched
+        );
+    }
+
+    /// `raw` (`-g` with every flag word zero) must clear the bits that
+    /// `sane` set, and the inverse map is per family: a word that keeps ECHO
+    /// but drops ICANON restores echo only.
+    #[test]
+    fn recover_form_clears_bits_it_does_not_carry() {
+        // `stty raw; stty -g` on GNU 9.4: iflag 0, oflag 0, cflag bf, lflag 0.
+        let raw =
+            "0:0:bf:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0";
+        let [iflag, _oflag, _cflag, lflag] = recover_flag_words(raw).expect("parses");
+        assert_eq!(console_mode_from_recoverable(iflag, lflag), 0);
+
+        let mut t = Termios::from_console(
+            sys::ENABLE_PROCESSED_INPUT | sys::ENABLE_LINE_INPUT | sys::ENABLE_ECHO_INPUT,
+        );
+        t.lflag &= !ICANON;
+        let word = recoverable_word(t);
+        let [iflag, _oflag, _cflag, lflag] = recover_flag_words(&word).expect("parses");
+        assert_eq!(
+            console_mode_from_recoverable(iflag, lflag),
+            sys::ENABLE_PROCESSED_INPUT | sys::ENABLE_ECHO_INPUT,
+            "{word}"
+        );
+
+        // Anything that is not a recover form has no flag words, so it falls
+        // through to the ordinary setting match.
+        assert!(recover_flag_words("echo").is_none());
+        assert!(recover_flag_words("0:0:0:0:0:0:0:0:0:0").is_none());
     }
 
     /// The `-a` listing follows GNU's `display_all`: speed header, control

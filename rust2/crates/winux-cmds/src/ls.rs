@@ -1454,9 +1454,9 @@ mod plat {
             ret: *mut u32,
             overlapped: *mut core::ffi::c_void,
         ) -> i32;
-        fn GetStdHandle(which: u32) -> Handle;
-        fn GetConsoleMode(h: Handle, mode: *mut u32) -> i32;
-        fn GetConsoleScreenBufferInfo(h: Handle, info: *mut Csbi) -> i32;
+        // GetStdHandle / GetConsoleMode / GetConsoleScreenBufferInfo come from
+        // crate::wincon: `stty` needs the same three, and two declarations of
+        // one import warn on every build (R0 of the #1981 review).
         fn GetComputerNameA(buf: *mut u8, size: *mut u32) -> i32;
         fn GetSystemTimeAsFileTime(ft: *mut u64);
         fn FileTimeToLocalFileTime(utc: *const u64, local: *mut u64) -> i32;
@@ -1805,20 +1805,23 @@ mod plat {
     }
 
     pub fn stdout_is_console() -> bool {
-        const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
         let mut mode: u32 = 0;
-        unsafe { GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mut mode) != 0 }
+        unsafe {
+            crate::wincon::GetConsoleMode(
+                crate::wincon::GetStdHandle(crate::wincon::STD_OUTPUT_HANDLE),
+                &mut mode,
+            ) != 0
+        }
     }
 
     /// GetConsoleScreenBufferInfo window columns (0 on non-console).
     pub fn console_width() -> i32 {
-        const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
-        let h = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
-        let mut csbi: Csbi = unsafe { std::mem::zeroed() };
-        if unsafe { GetConsoleScreenBufferInfo(h, &mut csbi) } == 0 {
+        let h = unsafe { crate::wincon::GetStdHandle(crate::wincon::STD_OUTPUT_HANDLE) };
+        let mut csbi = crate::wincon::ConsoleScreenBufferInfo::default();
+        if unsafe { crate::wincon::GetConsoleScreenBufferInfo(h, &mut csbi) } == 0 {
             return 0;
         }
-        let cols = (csbi.window[2] - csbi.window[0] + 1) as i32;
+        let cols = (csbi.sr_window.right - csbi.sr_window.left + 1) as i32;
         if cols > 0 {
             cols
         } else {

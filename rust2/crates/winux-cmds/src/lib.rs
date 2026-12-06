@@ -105,6 +105,7 @@ pub mod unlink;
 pub mod users;
 pub mod who;
 pub mod whoami;
+pub mod wincon;
 pub mod winsys;
 pub mod xargs;
 
