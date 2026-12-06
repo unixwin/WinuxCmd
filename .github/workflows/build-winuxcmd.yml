@@ -571,7 +571,10 @@ jobs:
             commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath"
           - runner: windows-2025
             shard: fs-meta
-            commands: "stat df du pathchk basename dirname"
+            # updatedb joins the file-index family next to locate's lane
+            # (stat/df/du/pathchk/basename/dirname): it maintains the
+            # database locate reads. #1936 review R2.
+            commands: "stat df du pathchk basename dirname updatedb"
           - runner: windows-2025
             shard: fs-owner
             commands: "mknod mkfifo chmod chgrp chown chcon runcon"

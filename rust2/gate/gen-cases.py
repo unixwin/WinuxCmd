@@ -6531,6 +6531,116 @@ expr_rows = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# #1936 updatedb (findutils/plocate family) - NOT coreutils.
+#
+# This table has no GNU comparison for the walk itself, and the review's premise
+# that "a pristine 4.10.0 oracle exists" does not survive a measurement: it does
+# exist (configured+build from ftp.gnu.org findutils-4.10.0 above), but it is NOT
+# comparable to this command.
+#
+#   * findutils 4.10.0 `updatedb` is `updatedb.sh`, which takes its options ONLY
+#     in the `--name=value` form; a detached value or a bare-word option is
+#     passed to find ("find: unknown predicate '--localpaths'"). Its `--version`
+#     prints an unsubstituted template ("updatedb (@PACKAGE_NAME@) @VERSION@")
+#     from the release tarball, and its help/usage line embeds the script path.
+#     Its option set is long-only (--localpaths/--prunepaths/--prunefs/--output/
+#     --netpaths/--findoptions/--dbformat/--changecwd) - no -d/-e/-x/-f/-s.
+#   * plocate 1.1.19 is the `updatedb` Ubuntu 24.04 actually installs, i.e. the
+#     binary `run-gate.sh` reaches through `env updatedb`: also a different
+#     option set, a different help screen, and a getopt error surface.
+#   * This port deliberately keeps the option surface of the C++ body it
+#     replaced (-d/-e/-f/--localpaths/-o/--prunepaths/-s/-v/-x, detached values,
+#     GNU getopt diagnostics). ASSESSMENT: that is not an upstream-compatible
+#     surface, so no row below claims oracle parity for an option this port
+#     invented - see the `win` rows, and the review item recorded for it.
+#
+# What the table does own, measured on this host (2026-12-06) against both
+# `/usr/bin/updatedb` (plocate) and the freshly built findutils 4.10.0 script:
+#
+#   strict rows are the getopt SHAPES all three implementations spell alike and
+#   that exit before any filesystem walk: an unrecognized long (`--bogus`), an
+#   invalid short (`-Z`), a no-argument option given one (`--help=x`), and the
+#   missing-argument diagnostics for the option names this port and plocate
+#   share (`--output`, `--prunepaths`, `-e`, `-o`). stdout is empty and rc is 1
+#   on all three sides - a real strict verdict (plocate probe: identical words;
+#   4.10.0: its own "invalid option" wording, recorded below).
+#   win rows compare the Rust driver against the C++ dispatcher for the surface
+#   no oracle can speak to: this port's full --help table, its 0.3.0 --version
+#   line, the documented walk options over a fixture, and the two diagnostics
+#   whose wording is this port's own ("new database would be empty",
+#   "failed to replace database").
+#   note rows are the deliberate deviations, each registered in
+#   gate/note-registry.tsv.
+# ---------------------------------------------------------------------------
+
+# The fixture rows walk `t`: one kept file, one kept subdirectory tree, and a
+# `skip/` subtree the -e/-x rows prune. Built by the gate's setup column on
+# every side, so all three scratch dirs have the same shape.
+UPD_FIXTURE = (
+    "mkdir -p t/sub t/skip; printf 'x' > t/one.txt; "
+    "printf 'y' > t/sub/two.txt; printf 'z' > t/skip/three.txt"
+)
+
+updatedb_rows = [
+    # ---- strict: getopt shapes every updatedb spells alike ----
+    # probed: plocate "updatedb: unrecognized option '--bogus'", rc 1, empty
+    # stdout; 4.10.0 script: "updatedb: invalid option --bogus", rc 1.
+    ("up01-bogus-long", "strict", "", "", "", ["--bogus"]),
+    # plocate "invalid option -- 'Z'"; 4.10.0 "invalid option -Z"; both rc 1.
+    ("up02-bogus-short", "strict", "", "", "", ["-Z"]),
+    # The four value options this port shares with plocate, given no value.
+    # plocate: "option '--output' requires an argument" / "option requires an
+    # argument -- 'e'", rc 1, empty stdout - byte-identical diagnostics.
+    ("up03-output-no-value", "strict", "", "", "", ["--output"]),
+    ("up04-prunepaths-no-value", "strict", "", "", "", ["--prunepaths"]),
+    ("up05-e-no-value", "strict", "", "", "", ["-e"]),
+    ("up06-o-no-value", "strict", "", "", "", ["-o"]),
+    # A long option that takes no value, given one. plocate words this
+    # "option '--help' doesn't allow an argument" (rc 1); the 4.10.0 script
+    # splits on '=' before matching and exits 0, which is the up19 note row.
+    ("up07-help-with-argument", "strict", "", "", "", ["--help=x"]),
+    # ---- win: the port's own help/version surface (brand/table divergence) ----
+    ("up08-help", "win", "", "", "", ["--help"]),
+    ("up09-version", "win", "", "", "", ["--version"]),
+    # ---- win: the documented walk over a fixture, Rust vs C++ ----
+    # -x prunes a directory by NAME; the probe confirmed skip/ is absent from
+    # both sides' databases and every kept path matches byte for byte.
+    ("up10-walk-exclude-dir", "win", UPD_FIXTURE, "", "", ["-d", "t", "-x", "skip", "-o", "out.db"]),
+    # -e prunes entries whose PATH contains the pattern (same fixture).
+    ("up11-walk-exclude-path", "win", UPD_FIXTURE, "", "", ["-d", "t", "-e", "skip", "-o", "out.db"]),
+    # --localpaths walks several roots (semicolon list); both faces agree.
+    ("up12-walk-multi-root", "win", UPD_FIXTURE, "", "", ["--localpaths=t;t/sub", "-o", "out.db"]),
+    # -v wording: "Walking <root>...", "Found N paths. Database written to X."
+    ("up13-verbose", "win", UPD_FIXTURE, "", "", ["-d", "t", "-v", "-o", "out.db"]),
+    # a missing root reports "<root>: <reason>" and exits 1.
+    ("up14-missing-root", "win", UPD_FIXTURE, "", "", ["-d", "absent", "-o", "out.db"]),
+    # a directory as the output operand: the atomic rename fails, rc 1.
+    ("up15-output-is-directory", "win", UPD_FIXTURE, "", "", ["-d", "t", "-o", "t"]),
+    # the default database location rides LOCALAPPDATA (a Windows contract
+    # with no oracle at all); both faces must agree on the status.
+    ("up16-default-database-location", "win", UPD_FIXTURE, "LOCALAPPDATA=la", "", ["-d", "t"]),
+    # ---- note: measured deviations, each registered in note-registry.tsv ----
+    # `--` and `-` are operands to this port (rc 0, walk of the default root);
+    # plocate exits 1 for both ("unexpected operand on command line" and a
+    # lone "-" is an operand it rejects). Measured 2026-12-06.
+    ("up17-dashdash-operand", "note", UPD_FIXTURE, "", "", ["--", "-o", "out.db"]),
+    ("up18-single-dash-operand", "note", UPD_FIXTURE, "", "", ["-", "-o", "out.db"]),
+    # findutils 4.10.0 splits on '=' BEFORE matching, so upstream answers rc 0
+    # while this port (like plocate) reports the stray argument.
+    ("up19-findutils-help-eq", "note", "", "", "", ["--help=extra"]),
+    # a bare operand is not a walk root here (the predecessor read only
+    # -d/--directory); plocate rejects the operand outright.
+    ("up20-bare-operand-is-not-a-root", "note", UPD_FIXTURE, "", "", ["t", "-o", "out.db"]),
+    # an empty result is reported ("new database would be empty"), rc stays 0,
+    # and no database is written. Both implementations say this in words that
+    # only resemble each other (plocate: "updatedb: No files found"), and no
+    # oracle shares this port's --prunepaths separator, so the row records the
+    # port's own contract instead of claiming parity.
+    ("up21-empty-database", "note", UPD_FIXTURE, "", "", ["-d", "t/skip", "--prunepaths=t/skip", "-o", "out.db"]),
+]
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6594,6 +6704,8 @@ def collect():
         ("mv", mv_rows),
         # #1946: expr (rust2 port; shell-builtin sibling of test/[)
         ("expr", expr_rows),
+        # #1936: updatedb (findutils/plocate family, fs-meta)
+        ("updatedb", updatedb_rows),
     ]
 
 
