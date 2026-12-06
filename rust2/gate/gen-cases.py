@@ -108,6 +108,14 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    "pldd": [
+        "# pldd gate cases (#1488 rust2 port) — TAB-separated",
+        "# Oracle is glibc pldd 2.39 (argp), NOT coreutils: exit 1 for a bad or",
+        "# unopenable PID, 64 for an unknown option. -n is predecessor WinuxCmd",
+        "# surface with no glibc counterpart, so every -n row is win (Rust vs",
+        "# C++ status); the positive -n row names @SELF_PID@, a helper the",
+        "# harness parks in each side's own process table.",
+    ],
 }
 
 
@@ -6531,6 +6539,38 @@ expr_rows = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# pldd (rust2 port, #1488): the process-module walker
+# ---------------------------------------------------------------------------
+# The oracle is glibc's pldd (Ubuntu 24.04, GLIBC 2.39), not coreutils: it
+# reads /proc/<pid>/maps, takes exactly one PID, and its own options are
+# argp's -?/--help, --usage and -V/--version. `-n`/`--name` is predecessor
+# WinuxCmd surface (upstream glibc answers "invalid option -- 'n'" rc 64) and
+# has no GNU counterpart, so every -n row is `win`: Rust-vs-C++ status only.
+# Exit statuses probed on the 2.39 oracle: invalid/nonexistent PID and a
+# failed /proc open are 1, an unknown option is 64 (argp's EX_USAGE).
+pldd_rows = [
+    ("pd01-missing-pid", "exit", "", "", "", []),
+    ("pd02-invalid-pid", "exit", "", "", "", ["not-a-pid"]),
+    ("pd03-zero-pid", "exit", "", "", "", ["0"]),
+    ("pd04-help", "win", "", "", "", ["--help"]),
+    ("pd05-version", "win", "", "", "", ["-V"]),
+    # R2 round-2: the -n positive case. @SELF_PID@ parks a `sleep` in each
+    # side's own process table, so the operand names a live process on the
+    # oracle AND on the Windows sides (one side's pid number would be a
+    # fabricated target in the other's table). win: the module list is
+    # platform-inherent (glibc prints DSOs, Windows prints DLLs).
+    ("pd06-name-live-pid", "win", "", "", "", ["-n", "@SELF_PID@"]),
+    # R2 round-2: a nonexistent PID is the module-walk failure path (an
+    # unreaped/unopenable target): rc 1, no stdout. exit mode — the
+    # diagnostic text is the platform's strerror, the status is the contract.
+    ("pd07-nonexistent-pid", "exit", "", "", "", ["2147483647"]),
+    # R2 round-2: pldd takes exactly one PID; a second operand is the usage
+    # error (glibc argp: rc 1 here, not 64 — that is the option-error status).
+    ("pd08-multi-pid", "exit", "", "", "", ["1", "2"]),
+]
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -6594,6 +6634,8 @@ def collect():
         ("mv", mv_rows),
         # #1946: expr (rust2 port; shell-builtin sibling of test/[)
         ("expr", expr_rows),
+        # #1488: pldd (rust2 port; glibc 2.39 oracle, not coreutils)
+        ("pldd", pldd_rows),
     ]
 
 

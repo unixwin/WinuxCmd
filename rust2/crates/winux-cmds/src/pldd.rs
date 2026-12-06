@@ -5,11 +5,35 @@
 //! `Module32FirstW`, and `Module32NextW` on Windows, with explicit `Io`/`Ctx`.
 
 use std::ffi::OsString;
-use std::io::Write;
 
-use crate::argopt;
+use crate::argopt::{self, OptSpec};
 use crate::gnuhelp;
-use winux_core::{usage_error, CmdResult, Ctx, Io};
+use winux_core::{CmdResult, Ctx, Io};
+
+// GNU pldd is an argp program in glibc: its own table is only -?, --help,
+// --usage and -V, --version, and `-n`/`--name` is predecessor WinuxCmd
+// surface (upstream glibc has no -n; probed distro pldd 2.39 answers
+// "invalid option -- 'n'" rc 64), kept because the C++ applet shipped it.
+// The table therefore holds -n/--name and -V/--version; argopt supplies
+// getopt_long's long-option abbreviation rule (--vers, --nam) and the
+// help/version short-circuit, and its bare `-h` -> help mapping carries
+// the predecessor's -h spelling without registering an -h spec.
+const OPTS: &[OptSpec] = &[
+    OptSpec {
+        short: Some('n'),
+        long: "name",
+        takes_value: false,
+    },
+    // Short-only: --help/--version are argopt's virtual entries (registering
+    // a spec whose long name repeats them would list the candidate twice in
+    // the ambiguity diagnostic), and the bare `-h` -> help mapping is
+    // argopt's own, so `-h` needs no spec either.
+    OptSpec {
+        short: Some('V'),
+        long: "",
+        takes_value: false,
+    },
+];
 
 const PLDD_HELP: &str = "\
 Usage: pldd [OPTION]... PID
@@ -18,6 +42,12 @@ List DLLs and executable modules loaded by a process.
   -n, --name     print module basenames instead of paths
   -h, --help     display this help and exit
   -V, --version  output version information and exit
+
+Examples:
+  pldd 1234
+  pldd --name 1234
+
+See also: lsof(1), ps(1), pgrep(1)
 ";
 
 #[cfg(windows)]
@@ -71,13 +101,29 @@ fn enumerate_modules(pid: u32) -> Result<Vec<(String, String)>, String> {
         sz_exe_path: [0; 260],
     };
 
+    // The first call is the one that reports a snapshot that was created but
+    // cannot be walked (protected process, 32/64-bit mismatch that survived
+    // the SNAPMODULE32 fallback): an empty list there is a failure, not an
+    // empty answer, so it takes the same Err path the predecessor's
+    // `enumerate_win32_modules` took (rc 1) instead of printing nothing with
+    // rc 0. Only exhaustion of the walk (`Module32NextW` false) ends the loop
+    // normally — ERROR_NO_MORE_FILES is the success terminator.
     let mut out = Vec::new();
-    let mut ok = unsafe { Module32FirstW(snap, &mut entry) };
-    while ok != 0 {
+    let first = unsafe { Module32FirstW(snap, &mut entry) };
+    if first == 0 {
+        let reason = std::io::Error::last_os_error();
+        unsafe {
+            CloseHandle(snap);
+        }
+        return Err(reason.to_string());
+    }
+    loop {
         let name = utf16_z(&entry.sz_module);
         let path = utf16_z(&entry.sz_exe_path);
         out.push((name, path));
-        ok = unsafe { Module32NextW(snap, &mut entry) };
+        if unsafe { Module32NextW(snap, &mut entry) } == 0 {
+            break;
+        }
     }
     unsafe {
         CloseHandle(snap);
@@ -102,56 +148,49 @@ fn enumerate_modules(pid: u32) -> Result<Vec<(String, String)>, String> {
 }
 
 pub fn pldd_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    let mut names_only = false;
-    let mut positionals: Vec<String> = Vec::new();
-    let mut no_more_opts = false;
-
-    for a in args {
-        let s = a.to_string_lossy();
-        if no_more_opts {
-            positionals.push(s.into_owned());
-            continue;
-        }
-        if s == "--" {
-            no_more_opts = true;
-            continue;
-        }
-        if s == "-h" || s == "--help" {
-            io.stdout.write_all(PLDD_HELP.as_bytes())?;
-            return Ok(0);
-        }
-        if s == "-V" || s == "--version" {
-            write!(
-                io.stdout,
-                "{}",
-                gnuhelp::coreutils_version("pldd", "WinuxCmd")
-            )?;
-            return Ok(0);
-        }
-        if s == "-n" || s == "--name" {
-            names_only = true;
-            continue;
-        }
-        if s.starts_with('-') && s.len() > 1 {
-            let msg = if let Some(rest) = s.strip_prefix("--") {
-                argopt::unrecognized_option(ctx, &format!("--{rest}"))
-            } else {
-                let c = s.chars().nth(1).unwrap();
-                argopt::invalid_option(ctx, &c.to_string())
-            };
-            let _ = usage_error(ctx, io, "pldd", &msg);
-            return Ok(1);
-        }
-        positionals.push(s.into_owned());
+    // argopt owns the getopt_long shape: --help/--version (and their
+    // unambiguous abbreviations, `--hel`/`--vers`), permutation of options
+    // past operands, `--` termination, clustered shorts, and the GNU
+    // diagnostics. pldd's PID operand is never a negative number in the
+    // accepted grammar, so the default short-cluster reading of `-1` as
+    // "invalid option -- '1'" matches glibc (`pldd -1` -> rc 64).
+    let p = match argopt::parse("pldd", args, OPTS, io, ctx, 1) {
+        Ok(p) => p,
+        Err(status) => return Ok(status),
+    };
+    // First of help/version in argv order wins (GNU getopt hands the option
+    // to main, which exits immediately; argopt stops the scan there). `-V`
+    // is registered short-only so it records under its character, the same
+    // key shape pinky's short-only table uses.
+    if let Some(which) = p
+        .flags
+        .iter()
+        .find(|f| f.as_str() == argopt::HELP || f.as_str() == argopt::VERSION || f.as_str() == "V")
+    {
+        return Ok(match which.as_str() {
+            "help" => {
+                io.stdout.write_all(PLDD_HELP.as_bytes())?;
+                0
+            }
+            _ => {
+                write!(
+                    io.stdout,
+                    "{}",
+                    gnuhelp::coreutils_version("pldd", "WinuxCmd")
+                )?;
+                0
+            }
+        });
     }
+    let names_only = p.has("name");
 
-    if positionals.len() != 1 {
+    if p.positionals.len() != 1 {
         writeln!(io.stderr, "pldd: exactly one PID is required")?;
         writeln!(io.stderr, "Try 'pldd --help' for more information.")?;
         return Ok(1);
     }
 
-    let pid_str = &positionals[0];
+    let pid_str = p.positionals[0].to_string_lossy().into_owned();
     let Ok(pid) = pid_str.parse::<u32>() else {
         writeln!(io.stderr, "pldd: invalid process ID '{pid_str}'")?;
         return Ok(1);
@@ -200,5 +239,89 @@ mod tests {
         let rc_self = pldd_cmd(&[OsString::from(self_pid)], &mut io_self.split(), &ctx).unwrap();
         assert_eq!(rc_self, 0);
         assert!(!io_self.out().is_empty());
+    }
+
+    fn run(args: &[&str]) -> (u32, String, String) {
+        let sc = ScratchCtx::new("pldd-args");
+        let mut io = MemIo::new("");
+        let owned: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let rc = pldd_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
+        (rc, io.out(), io.err())
+    }
+
+    #[test]
+    fn help_carries_the_registration_metadata() {
+        // R3(a): the rust body answers --help itself, so this constant is the
+        // live help text; the examples and see_also the C++ REGISTER_COMMAND
+        // metadata carried must appear here too.
+        let (rc, out, _) = run(&["--help"]);
+        assert_eq!(rc, 0);
+        assert!(out.starts_with("Usage: pldd [OPTION]... PID\n"), "{out}");
+        assert!(out.contains("  pldd 1234\n"), "{out}");
+        assert!(out.contains("  pldd --name 1234\n"), "{out}");
+        assert!(
+            out.contains("See also: lsof(1), ps(1), pgrep(1)\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn long_option_abbreviations_resolve() {
+        // N3: glibc's argp accepts unambiguous long-option abbreviations.
+        let (rc, out, err) = run(&["--vers"]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(out.starts_with("pldd (GNU coreutils) 9.4\n"), "{out}");
+        let (rc, out, _) = run(&["--hel"]);
+        assert_eq!(rc, 0);
+        assert!(out.starts_with("Usage: pldd [OPTION]... PID\n"), "{out}");
+        // --nam is --name, not an error: it reaches PID validation.
+        let (rc, _, err) = run(&["--nam", "not-a-pid"]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("invalid process ID 'not-a-pid'"), "{err}");
+        // Unknown longs keep the GNU diagnostic.
+        let (rc, _, err) = run(&["--bogus"]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("unrecognized option '--bogus'"), "{err}");
+    }
+
+    #[test]
+    fn option_parsing_matches_the_getopt_shape() {
+        // Options permute past the operand; `--` ends option processing; a
+        // negative PID is a short-cluster option error, not a number.
+        let self_pid = std::process::id().to_string();
+        let (rc, out, err) = run(&[self_pid.as_str(), "--name"]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(!out.is_empty());
+        let (rc, out, _) = run(&["--", self_pid.as_str()]);
+        assert_eq!(rc, 0);
+        assert!(!out.is_empty());
+        let (rc, _, err) = run(&["-1"]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("invalid option -- '1'"), "{err}");
+        // Two operands is the usage error, one PID is required.
+        let (rc, _, err) = run(&[self_pid.as_str(), "2"]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("exactly one PID is required"), "{err}");
+    }
+
+    #[test]
+    fn enumeration_failure_is_an_error_not_empty_output() {
+        // R3(b): the predecessor returned an error (rc 1) when the module
+        // walk could not start. PID 4 (System) is a live process Windows
+        // refuses to snapshot for an unelevated caller, so it exercises the
+        // failure arm on the platform this test runs on; on a host that can
+        // read it, the assertion is simply skipped.
+        #[cfg(windows)]
+        {
+            let sc = ScratchCtx::new("pldd-denied");
+            let mut io = MemIo::new("");
+            let rc = pldd_cmd(&[OsString::from("4")], &mut io.split(), &sc.ctx()).unwrap();
+            if rc == 0 {
+                return; // elevated: the walk succeeded, nothing to assert.
+            }
+            assert_eq!(rc, 1);
+            assert!(io.err().starts_with("pldd: 4: "), "{}", io.err());
+            assert!(io.out().is_empty(), "{}", io.out());
+        }
     }
 }

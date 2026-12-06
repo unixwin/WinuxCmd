@@ -12,6 +12,14 @@
 #   setup: POSIX sh snippet run inside the per-side scratch dir (may be empty)
 #   env  : comma-separated K=V assignments (may be empty)
 #   stdin: literal bytes for stdin (no newlines in cases; may be empty)
+#   args : one column per argv word. Two tokens are expanded per side:
+#     @EMPTY@     a literal empty-string argument;
+#     @SELF_PID@  the PID of a helper process THIS side owns. The harness
+#                 starts a sleep child next to the case, so every side has a
+#                 live PID it can enumerate: the GNU side reads the helper's
+#                 /proc entry, the Windows sides snapshot its modules. Rows
+#                 using it are `win` (the module list is platform-inherent),
+#                 so they gate Rust-vs-C++ status, never GNU bytes.
 #
 # Modes:
 #   strict     : stdout bytes AND exit status must equal GNU; C++ equality recorded
@@ -411,8 +419,20 @@ run_posix_win_side() {
         argstr="$(cmdq "$prog")"
         local a
         for a in "${args[@]}"; do
-            argstr="$argstr $(cmdq "$a")"
+            if [ "$a" = "@SELF_PID@" ]; then
+                argstr="$argstr \$SELF_PID"
+            else
+                argstr="$argstr $(cmdq "$a")"
+            fi
         done
+        # @SELF_PID@ under the PowerShell transport: Start-Process needs a
+        # concrete number, so park a helper through Start-Process and read
+        # its .Id into the argument string the invocation uses.
+        if [ "$has_self_pid" -eq 1 ]; then
+            printf '$SELF_PID = (Start-Process -FilePath "cmd.exe" -ArgumentList "/c ping -n 30 127.0.0.1 >NUL" -PassThru -NoNewWindow).Id\n'
+            printf '$SELF_PID_ARG = "$SELF_PID"\n'
+            argstr="${argstr//\$SELF_PID/\$SELF_PID_ARG}"
+        fi
         if [ -n "$stdin" ]; then
             printf 'Set-Content -LiteralPath %s -Value %s -NoNewline -Encoding Ascii\n' \
                 "$(psq "$sdir_win/.stdin")" "$(psq "$stdin")"
@@ -450,6 +470,17 @@ run_case() {
     local prog
     prog=$(invocation_name "$cmd")
 
+    # ---------- @SELF_PID@ ----------
+    # Some rows need a LIVE pid as an operand (pldd's positive `-n` case).
+    # The operand is expanded inside each side's own script, so every side
+    # names a process IT started: `sleep 30 &` then `$!`. That keeps the
+    # target honest — one side's pid number is meaningless in the other
+    # side's process table — and it needs no cross-shell pid translation.
+    has_self_pid=0
+    case " ${args[*]} " in
+        *" @SELF_PID@ "*) has_self_pid=1 ;;
+    esac
+
     # ---------- windows sides (Rust driver, C++ dispatcher) ----------
     if [ "$POSIX_MODE" -eq 1 ]; then
         run_posix_win_side rust "$scase" "$prog" "$setup" "$envstr" "$stdin" "${args[@]}"
@@ -475,16 +506,30 @@ run_case() {
                 printf 'export PATH="$PATH:%s"\n' "$(dirname "$CPP_BIN")"
                 printf 'export LC_ALL=%s\n' "$(qsh "${GATE_GNU_LOCALE:-C.UTF-8}")"
                 printf 'export WSLENV="${WSLENV:+$WSLENV:}LC_ALL:LC_CTYPE:LANG"\n'
+                # @SELF_PID@: park a helper in THIS side's process table and
+                # name its pid. The operand is expanded unquoted below, the
+                # value is a bare decimal.
+                if [ "$has_self_pid" -eq 1 ]; then
+                    printf 'sleep 30 >/dev/null 2>&1 &\n'
+                    printf 'SELF_PID=$!\n'
+                fi
                 [ -n "$setup" ] && printf '%s\n' "$setup"
                 printf 'printf %%s %s > .stdin\n' "$(qsh "$stdin")"
                 printf '%s %s %s' "$envpre" "$WIN_TIMEOUT" "$exe_q"
                 printf ' %s' "$(qsh "$prog")"
                 local a
                 for a in "${args[@]}"; do
-                    printf ' %s' "$(qsh "$a")"
+                    if [ "$a" = "@SELF_PID@" ]; then
+                        printf ' "$SELF_PID"'
+                    else
+                        printf ' %s' "$(qsh "$a")"
+                    fi
                 done
                 printf ' < .stdin > .out 2> .err\n'
                 printf 'echo $? > .rc\n'
+                if [ "$has_self_pid" -eq 1 ]; then
+                    printf 'kill "$SELF_PID" >/dev/null 2>&1\n'
+                fi
             } > "$sdir/run.sh"
             ( cd "$sdir" && bash run.sh >/dev/null 2>&1 )
         done
@@ -567,6 +612,13 @@ run_case() {
         fi
         [ -n "$setup" ] && printf '%s\n' "$setup"
         printf 'printf %%s %s > .stdin\n' "$(qsh "$stdin")"
+        # @SELF_PID@: park a helper in the oracle's own process table (the
+        # GNU pldd reads /proc/<pid>/maps, so the target must be a real WSL
+        # process) and name its pid.
+        if [ "$has_self_pid" -eq 1 ]; then
+            printf 'sleep 30 >/dev/null 2>&1 &\n'
+            printf 'SELF_PID=$!\n'
+        fi
         # `env <name>` invokes the real coreutils binary with argv[0] equal to
         # the bare command name, so GNU's program-name prefix in verbose and
         # usage messages matches what the Rust driver prints ("rmdir:", not
@@ -583,10 +635,17 @@ run_case() {
         printf ' %s' "$prog"
         local a
         for a in "${args[@]}"; do
-            printf ' %s' "$(qsh "$a")"
+            if [ "$a" = "@SELF_PID@" ]; then
+                printf ' "$SELF_PID"'
+            else
+                printf ' %s' "$(qsh "$a")"
+            fi
         done
         printf ' < .stdin > .out 2> .err\n'
         printf 'echo $? > .rc\n'
+        if [ "$has_self_pid" -eq 1 ]; then
+            printf 'kill "$SELF_PID" >/dev/null 2>&1\n'
+        fi
         if [ "$POSIX_MODE" -eq 1 ]; then
             # sandbox the prefixes the corpus writes to (see header); each
             # prefix its own argument — one quoted blob would rm a single
