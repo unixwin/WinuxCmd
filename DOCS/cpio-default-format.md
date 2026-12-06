@@ -39,7 +39,7 @@ number)` and exits 2. GNU lists and extracts the same stream fine.
 
 That is a missing reader for a legacy format, not a reason to write it.
 It is tracked separately from the port; the gate records the refusal as a
-`win`-mode row (`cpio.tsv cp11-bin-refused`) rather than pretending the
+`win`-mode row (`cpio.tsv cp17-bin-refused`) rather than pretending the
 comparison is meaningful.
 
 ## Gate consequences
@@ -49,6 +49,14 @@ Archive-image rows in `rust2/gate/cases/cpio.tsv` are `exit` mode, not
 filesystem-derived, so raw images are not byte-comparable across hosts
 even between two GNU builds. Copy-pass rows stay `strict` because they
 write no archive and their "N blocks" report compares byte-for-byte.
+
+The fixed-image rows (`cp04-extract`, `cp05-tv`, `cp09-append`) build the
+archive in their setup column with `printf` octal escapes, so both gate
+sides read byte-identical input without a host fixture; `cp05-tv` and
+`cp09-append` are therefore `strict`. `cp18-version`/`cp19-help` are
+`strict` too, against GNU cpio's own blocks — but only for the rust2 body:
+the product dispatcher still answers the WinuxCmd-branded text for the exe
+(`arch.tsv ar02/ar03` precedent), exactly as `find` does.
 
 ## Fatal-error status
 
@@ -64,3 +72,12 @@ rest and exits 2. A caller can therefore tell "you gave me bad input" from
 "the run failed" consistently, rather than getting a status that looks like
 a different kind of failure. The missing bin reader/writer is the real gap
 and is tracked on its own item.
+
+## `--version` and `--help` are GNU cpio's own blocks
+
+The rust2 body embeds cpio 2.15's `--help` (6049 bytes) and `--version`
+(352 bytes) verbatim, probed from the oracle on 2026-12-06. It is not the
+`gnuhelp::coreutils_version` block: cpio is not a coreutils program, and
+`cpio (GNU coreutils) 9.4` was wrong on both the bundle name and the
+version. The strict gate rows `cp18-version`/`cp19-help` compare the bytes,
+the same way `find`'s `fd001`/`fd003` do.

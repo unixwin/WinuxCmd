@@ -6,12 +6,11 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::argopt::{self, OptSpec};
-use crate::fsutil;
-use crate::gnuhelp;
-use winux_core::{CmdResult, Ctx, Io};
+use crate::{date, fs_win, fsutil};
+use winux_core::{tr, CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
     OptSpec {
@@ -126,37 +125,149 @@ const OPTS: &[OptSpec] = &[
     },
 ];
 
-const CPIO_HELP: &str = "\
-Usage: cpio [OPTION]... [destination-directory]
+/// GNU cpio 2.15 `--help`, probed byte-for-byte from the oracle
+/// (`env LC_ALL=C.UTF-8 cpio --help`, 2026-12-06). GNU cpio is not a
+/// coreutils program, so `gnuhelp::` helpers cannot supply its text; the
+/// block is embedded here the way find.rs embeds findutils' 4.9 blocks.
+/// The strict gate rows cp12/cp13 keep it honest.
+const CPIO_HELP: &str = r#"Usage: cpio [OPTION...] [destination-directory]
+GNU `cpio' copies files to and from archives
 
-Copy files to and from archives (newc 070701, crc 070702).
+Examples:
+  # Copy files named in name-list to the archive
+  cpio -o < name-list [> archive]
+  # Extract files from the archive
+  cpio -i [< archive]
+  # Copy files named in name-list to destination-directory
+  cpio -p destination-directory < name-list
 
-  -o, --create                    create archive
-  -i, --extract                   extract archive
-  -t, --list                      list archive contents
-  -p, --pass-through              run in copy-pass mode
-  -d, --make-directories          create leading directories where needed
-  -m, --preserve-modification-time
-                                  preserve modification time
-  -u, --unconditional             replace files unconditionally
-  -v, --verbose                   verbose output
-      --quiet                     do not print the number of blocks copied
-  -F, --file=FILE                 use given archive FILE instead of stdin/stdout
-  -H, --format=FORMAT             use given archive FORMAT (newc, crc)
-  -R, --owner=USER[:GROUP]        set the ownership of all files
-  -A, --append                    append to an existing archive
-      --absolute-filenames        do not strip leading '/' characters
-  -B                              set I/O block size to 5120 bytes
-      --block-size=BLOCK-SIZE     set I/O block size to BLOCK-SIZE x 512 bytes
-  -L, --dereference               dereference symbolic links
+ Main operation mode:
+  -i, --extract              Extract files from an archive (run in copy-in
+                             mode)
+  -o, --create               Create the archive (run in copy-out mode)
+  -p, --pass-through         Run in copy-pass mode
+  -t, --list                 Print a table of contents of the input
+
+ Operation modifiers valid in any mode:
+
+      --block-size=BLOCK-SIZE   Set the I/O block size to BLOCK-SIZE * 512
+                             bytes
+  -B                         Set the I/O block size to 5120 bytes
+  -c                         Use the old portable (ASCII) archive format
+  -C, --io-size=NUMBER       Set the I/O block size to the given NUMBER of
+                             bytes
+  -D, --directory=DIR        Change to directory DIR
+      --force-local          Archive file is local, even if its name contains
+                             colons
+  -H, --format=FORMAT        Use given archive FORMAT
+      --quiet                Do not print the number of blocks copied
+  -R, --owner=[USER][:.][GROUP]   Set the ownership of all files created to the
+                             specified USER and/or GROUP
+  -v, --verbose              Verbosely list the files processed
+  -V, --dot                  Print a "." for each file processed
+  -W, --warning=FLAG         Control warning display. Currently FLAG is one of
+                             'none', 'truncate', 'all'. Multiple options
+                             accumulate.
+
+ Operation modifiers valid in copy-in and copy-out modes
+
+  -F, --file=[[USER@]HOST:]FILE-NAME
+                             Use this FILE-NAME instead of standard input or
+                             output. Optional USER and HOST specify the user
+                             and host names in case of a remote archive
+  -M, --message=STRING       Print STRING when the end of a volume of the
+                             backup media is reached
+      --rsh-command=COMMAND  Use COMMAND instead of rsh
+
+ Operation modifiers valid only in copy-in mode:
+
+  -b, --swap                 Swap both halfwords of words and bytes of
+                             halfwords in the data. Equivalent to -sS
+  -f, --nonmatching          Only copy files that do not match any of the given
+                             patterns
+  -I [[USER@]HOST:]FILE-NAME Archive filename to use instead of standard input.
+                             Optional USER and HOST specify the user and host
+                             names in case of a remote archive
+  -n, --numeric-uid-gid      In the verbose table of contents listing, show
+                             numeric UID and GID
+  -r, --rename               Interactively rename files
+  -s, --swap-bytes           Swap the bytes of each halfword in the files
+  -S, --swap-halfwords       Swap the halfwords of each word (4 bytes) in the
+                             files
+      --to-stdout            Extract files to standard output
+
+  -E, --pattern-file=FILE    Read additional patterns specifying filenames to
+                             extract or list from FILE
+      --only-verify-crc      When reading a CRC format archive, only verify the
+                             CRC's of each file in the archive, don't actually
+                             extract the files
+
+ Operation modifiers valid only in copy-out mode:
+
+  -A, --append               Append to an existing archive.
       --device-independent, --reproducible
-                                  write reproducible archives
-  -D, --directory=DIR             change to directory DIR
-  -V, --dot                       print a dot for each file processed
-  -a, --reset-access-time         reset access times of input files
-      --help                      display this help and exit
-      --version                   output version information and exit
-";
+                             Create device-independent (reproducible) archives
+      --ignore-devno         Don't store device numbers
+      --ignore-dirnlink      ignore number of links of a directory; always
+                             assume 2
+  -O [[USER@]HOST:]FILE-NAME Archive filename to use instead of standard
+                             output. Optional USER and HOST specify the user
+                             and host names in case of a remote archive
+      --renumber-inodes      Renumber inodes
+
+ Operation modifiers valid only in copy-pass mode:
+
+  -l, --link                 Link files instead of copying them, when
+                             possible
+
+ Operation modifiers valid in copy-in and copy-out modes:
+
+      --absolute-filenames   Do not strip file system prefix components from
+                             the file names
+      --no-absolute-filenames   Create all files relative to the current
+                             directory
+
+ Operation modifiers valid in copy-out and copy-pass modes:
+
+  -0, --null                 Filenames in the list are delimited by null
+                             characters instead of newlines
+  -a, --reset-access-time    Reset the access times of files after reading
+                             them
+  -L, --dereference          Dereference  symbolic  links  (copy  the files
+                             that they point to instead of copying the links).
+
+ Operation modifiers valid in copy-in and copy-pass modes:
+
+  -d, --make-directories     Create leading directories where needed
+  -m, --preserve-modification-time
+                             Retain previous file modification times when
+                             creating files
+      --no-preserve-owner    Do not change the ownership of the files
+      --sparse               Write files with large blocks of zeros as sparse
+                             files
+  -u, --unconditional        Replace all files unconditionally
+
+  -?, --help                 give this help list
+      --usage                give a short usage message
+      --version              print program version
+
+Mandatory or optional arguments to long options are also mandatory or optional
+for any corresponding short options.
+
+Report bugs to <bug-cpio@gnu.org>.
+"#;
+
+/// GNU cpio 2.15 `--version`, same probe. The bundle name is `GNU cpio`,
+/// not coreutils, and the 2024 copyright/authors line is cpio's own.
+const CPIO_VERSION: &str = r#"cpio (GNU cpio) 2.15
+Copyright (C) 2024 Free Software Foundation, Inc.
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Written by Phil Nelson, David MacKenzie, John Oleynick,
+and Sergey Poznyakoff.
+"#;
 
 const HEADER_LEN: usize = 110;
 
@@ -243,7 +354,16 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (y, m as u32, d as u32)
 }
 
-fn list_date(mtime: u64) -> String {
+/// The date column of GNU's `long_format` (copyin.c): `ctime` text from
+/// position 4, with the year spliced in for members older than six months
+/// or in the future.
+///
+/// GNU renders it with `localtime`/`localtime_r`, so the column is in the
+/// LOCAL zone and the TZ environment decides it — the previous version
+/// formatted UTC straight out of `civil_from_days` and ignored TZ
+/// entirely. The zone comes from `date::effective_zone`, the one TZ
+/// implementation the library already gates (stat %y/%z, date, ls).
+fn list_date(mtime: u64, ctx: &Ctx) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
@@ -251,17 +371,17 @@ fn list_date(mtime: u64) -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let recent = mtime <= now && (now - mtime) < (31556952 / 2);
-    let days = (mtime / 86400) as i64;
-    let rem = mtime % 86400;
-    let (y, m, d) = civil_from_days(days);
-    let hh = rem / 3600;
-    let mm = (rem % 3600) / 60;
-    let mon = MONTHS.get((m.saturating_sub(1)) as usize).unwrap_or(&"Jan");
+    let when = mtime as i64;
+    let recent = when as u64 <= now && (now - when as u64) < (31556952 / 2);
+    let (offset, tzname) = date::effective_zone(false, ctx.env).at(when);
+    let dt = date::DateTime::from_epoch(when, offset, tzname);
+    let mon = MONTHS
+        .get((dt.month.saturating_sub(1)) as usize)
+        .unwrap_or(&"Jan");
     if recent {
-        format!("{mon} {d:2} {hh:02}:{mm:02}")
+        format!("{mon} {:2} {:02}:{:02}", dt.day, dt.hour, dt.minute)
     } else {
-        format!("{mon} {d:2}  {y:04}")
+        format!("{mon} {:2}  {:04}", dt.day, dt.year)
     }
 }
 
@@ -299,35 +419,105 @@ impl Config {
     }
 }
 
-fn is_rooted_name(name: &str) -> bool {
-    let b = name.as_bytes();
-    if b.is_empty() {
+fn is_rooted_name(name: &[u8]) -> bool {
+    if name.is_empty() {
         return false;
     }
-    b[0] == b'/' || b[0] == b'\\' || (b.len() >= 2 && b[1] == b':')
+    name[0] == b'/' || name[0] == b'\\' || (name.len() >= 2 && name[1] == b':')
 }
 
-fn member_source(cfg: &Config, ctx: &Ctx, name: &str) -> PathBuf {
-    if !cfg.directory.is_empty() && !is_rooted_name(name) {
+/// Archive member names are opaque bytes on the wire: GNU cpio never
+/// interprets them (copyout.c writes `c_name` and `strlen(c_name) + 1`
+/// verbatim, copyin.c hands the same bytes to `open`/`stat`).
+///
+/// The previous body decoded with `String::from_utf8_lossy` in both
+/// directions, so every invalid sequence became U+FFFD: two distinct byte
+/// names collapsed to one name (extraction wrote the wrong file) and the
+/// bytes could not be reproduced in the header. Names are therefore carried
+/// as `Vec<u8>` and only converted at the two boundaries:
+///
+/// * messages and `-tv` output use [`display_name`], which is `lossy` —
+///   identical to the old rendering for every message that already existed;
+/// * filesystem access uses [`os_name`], which is injective (valid UTF-8 is
+///   used verbatim; otherwise each byte maps into plane-15 private use), so
+///   distinct members never alias one path.
+fn display_name(name: &[u8]) -> String {
+    String::from_utf8_lossy(name).into_owned()
+}
+
+/// Injective byte-name -> filesystem name (see module note above).
+fn os_name(name: &[u8]) -> String {
+    match std::str::from_utf8(name) {
+        Ok(s) => s.to_string(),
+        Err(_) => name
+            .iter()
+            .map(|&b| char::from_u32(0xF0000 + b as u32).expect("plane-15 scalar"))
+            .collect(),
+    }
+}
+
+/// Split a name list on newlines without requiring the input to be UTF-8.
+/// GNU reads the list with `getdelim(&buf, &n, '\n', stdin)` and strips one
+/// trailing CR (copyout.c process_copy_out), so the delimiter scan is on
+/// bytes and only the trailing CR is removed; an empty line is skipped.
+fn name_list(input: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for raw in input.split(|&b| b == b'\n') {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if line.is_empty() {
+            continue;
+        }
+        out.push(line.to_vec());
+    }
+    out
+}
+
+fn member_source(cfg: &Config, ctx: &Ctx, name: &[u8]) -> PathBuf {
+    let name = os_name(name);
+    if !cfg.directory.is_empty() && !is_rooted_name(name.as_bytes()) {
         fsutil::resolve(ctx, format!("{}/{}", cfg.directory, name))
     } else {
         fsutil::resolve(ctx, name)
     }
 }
 
-fn member_target(cfg: &Config, ctx: &Ctx, name: &str) -> PathBuf {
+fn member_target(cfg: &Config, ctx: &Ctx, name: &[u8]) -> PathBuf {
     if cfg.absolute_filenames {
-        PathBuf::from(name)
+        PathBuf::from(os_name(name))
     } else {
         member_source(cfg, ctx, name)
     }
 }
 
-fn set_mtime(path: &Path, mtime: u64) {
-    if let Ok(f) = fs::OpenOptions::new().write(true).open(path) {
-        let t = UNIX_EPOCH + Duration::from_secs(mtime);
-        let _ = f.set_modified(t);
-    }
+/// Restamp `mtime` on a just-created member.
+///
+/// The old body opened the target for WRITE and called `set_modified`, which
+/// silently did nothing for a directory on Windows: `CreateFileW` with
+/// GENERIC_WRITE and no `FILE_FLAG_BACKUP_SEMANTICS` fails on a directory and
+/// the error was discarded, so `-m` never restored a directory's time. The
+/// shared `fs_win::set_file_times` opens with FILE_WRITE_ATTRIBUTES +
+/// BACKUP_SEMANTICS (what the 1.x `set_member_mtime_w` did), which works for
+/// files and directories alike.
+fn set_mtime(ctx: &Ctx, operand: &str, mtime: u64, is_dir: bool) {
+    let _ = fs_win::set_file_times(
+        ctx,
+        operand,
+        None,
+        None,
+        Some(fs_win::FileTime::from_epoch(mtime as i64, 0)),
+        is_dir,
+        false,
+    );
+}
+
+/// `mtime` of an on-disk path in Unix seconds (0 when unavailable), matching
+/// the header field the create path writes.
+fn path_mtime(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 struct Member {
@@ -339,7 +529,8 @@ struct Member {
     filesize: u64,
     check: u64,
     crc: bool,
-    name: String,
+    /// Raw on-wire name bytes, terminator excluded (see [`os_name`]).
+    name: Vec<u8>,
     data_offset: usize,
 }
 
@@ -350,6 +541,10 @@ impl Member {
             end += 1;
         }
         end
+    }
+
+    fn is_trailer(&self) -> bool {
+        self.name == b"TRAILER!!!"
     }
 }
 
@@ -378,8 +573,7 @@ fn parse_member(archive: &[u8], pos: usize) -> Option<Member> {
     if name_offset + namesize > archive.len() {
         return None;
     }
-    let name =
-        String::from_utf8_lossy(&archive[name_offset..name_offset + namesize - 1]).into_owned();
+    let name = archive[name_offset..name_offset + namesize - 1].to_vec();
     let mut data_offset = name_offset + namesize;
     while data_offset % 4 != 0 {
         data_offset += 1;
@@ -401,7 +595,7 @@ fn parse_member(archive: &[u8], pos: usize) -> Option<Member> {
 fn find_trailer_offset(archive: &[u8]) -> Option<usize> {
     let mut pos = 0usize;
     while let Some(m) = parse_member(archive, pos) {
-        if m.name == "TRAILER!!!" {
+        if m.is_trailer() {
             return Some(pos);
         }
         pos = m.span_end();
@@ -409,6 +603,7 @@ fn find_trailer_offset(archive: &[u8]) -> Option<usize> {
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_header(
     out: &mut Vec<u8>,
     magic: &[u8; 6],
@@ -436,7 +631,15 @@ fn append_header(
     push_hex8(out, check);
 }
 
-fn run_create(cfg: &Config, input: &str, existing: &[u8], io: &mut Io, ctx: &Ctx) -> CmdResult {
+/// Pad to the next 4-byte boundary, the newc/crc member alignment rule
+/// (header + name, then data, each padded from the header start).
+fn pad4(out: &mut Vec<u8>) {
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+}
+
+fn run_create(cfg: &Config, input: &[u8], existing: &[u8], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let magic = if cfg.crc_format { b"070702" } else { b"070701" };
     let mut archive = if cfg.append {
         let Some(trailer) = find_trailer_offset(existing) else {
@@ -454,35 +657,27 @@ fn run_create(cfg: &Config, input: &str, existing: &[u8], io: &mut Io, ctx: &Ctx
     let mut failed = false;
     let mut next_ino = 1u64;
 
-    for raw_line in input.lines() {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        if line.is_empty() {
-            continue;
-        }
-        let src = member_source(cfg, ctx, line);
+    for line in name_list(input) {
+        let shown = display_name(&line);
+        let src = member_source(cfg, ctx, &line);
         let meta = match fs::metadata(&src) {
             Ok(m) => m,
             Err(e) => {
-                writeln!(io.stderr, "cpio: {line}: {}", fsutil::reason(&e))?;
+                writeln!(io.stderr, "cpio: {shown}: {}", fsutil::reason(&e))?;
                 failed = true;
                 continue;
             }
         };
         let is_dir = meta.is_dir();
         let readonly = meta.permissions().readonly();
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let mtime = path_mtime(&meta);
         let content = if is_dir {
             Vec::new()
         } else {
             match fs::read(&src) {
                 Ok(b) => b,
                 Err(_) => {
-                    writeln!(io.stderr, "cpio: warning: cannot read file '{line}'")?;
+                    writeln!(io.stderr, "cpio: warning: cannot read file '{shown}'")?;
                     failed = true;
                     continue;
                 }
@@ -523,14 +718,12 @@ fn run_create(cfg: &Config, input: &str, existing: &[u8], io: &mut Io, ctx: &Ctx
             (line.len() + 1) as u64,
             check,
         );
-        archive.extend_from_slice(line.as_bytes());
+        archive.extend_from_slice(&line);
         archive.push(0);
-        while archive.len() % 4 != 0 {
-            archive.push(0);
-        }
+        pad4(&mut archive);
 
         if cfg.verbose {
-            writeln!(io.stderr, "{line}")?;
+            writeln!(io.stderr, "{shown}")?;
         }
         if cfg.dot {
             write!(io.stderr, ".")?;
@@ -538,9 +731,7 @@ fn run_create(cfg: &Config, input: &str, existing: &[u8], io: &mut Io, ctx: &Ctx
 
         if !is_dir {
             archive.extend_from_slice(&content);
-            while archive.len() % 4 != 0 {
-                archive.push(0);
-            }
+            pad4(&mut archive);
         }
     }
 
@@ -558,9 +749,7 @@ fn run_create(cfg: &Config, input: &str, existing: &[u8], io: &mut Io, ctx: &Ctx
     );
     archive.extend_from_slice(trailer);
     archive.push(0);
-    while archive.len() % 4 != 0 {
-        archive.push(0);
-    }
+    pad4(&mut archive);
 
     let block_bytes = cfg.effective_block_bytes() as usize;
     while archive.len() % block_bytes != 0 {
@@ -598,7 +787,7 @@ fn run_extract(cfg: &Config, archive: &[u8], io: &mut Io, ctx: &Ctx) -> CmdResul
             }
             break;
         };
-        if m.name == "TRAILER!!!" {
+        if m.is_trailer() {
             break;
         }
         any = true;
@@ -608,30 +797,34 @@ fn run_extract(cfg: &Config, archive: &[u8], io: &mut Io, ctx: &Ctx) -> CmdResul
         }
         let data = &archive[m.data_offset..m.data_offset + m.filesize as usize];
         let ftype = m.mode & 0o170000;
+        let shown = display_name(&m.name);
 
         if m.crc && ftype == 0o100000 {
             let computed = data_checksum(data);
             if computed != m.check {
                 let detail = format!(" (0x{computed:x}, should be 0x{:x})", m.check);
-                let msg = winux_core::i18n::format_with_fallback(
-                    ctx.host.message("command.cpio.error.checksum"),
-                    format!("cpio: {}: checksum error{detail}", m.name),
-                    &[("0", m.name.as_str()), ("1", detail.as_str())],
+                let msg = tr!(
+                    ctx,
+                    "command.cpio.error.checksum",
+                    "cpio: {name}: checksum error{detail}",
+                    name = shown,
+                    detail = detail
                 );
                 writeln!(io.stderr, "{msg}")?;
             }
         }
 
         if cfg.verbose {
-            writeln!(io.stderr, "{}", m.name)?;
+            writeln!(io.stderr, "{shown}")?;
         }
         if cfg.dot {
             write!(io.stderr, ".")?;
         }
 
         let target = member_target(cfg, ctx, &m.name);
+        let target = target.to_string_lossy().into_owned();
         if cfg.make_dirs {
-            if let Some(parent) = target.parent() {
+            if let Some(parent) = Path::new(&target).parent() {
                 let _ = fs::create_dir_all(parent);
             }
         }
@@ -639,67 +832,48 @@ fn run_extract(cfg: &Config, archive: &[u8], io: &mut Io, ctx: &Ctx) -> CmdResul
         if ftype == 0o040000 {
             let _ = fs::create_dir_all(&target);
             if cfg.preserve_time {
-                set_mtime(&target, m.mtime);
+                set_mtime(ctx, &target, m.mtime, true);
             }
         } else if ftype == 0o100000 || ftype == 0 {
             if !cfg.unconditional {
                 if let Ok(existing) = fs::metadata(&target) {
-                    if !existing.is_dir() {
-                        let existing_mtime = existing
-                            .modified()
-                            .ok()
-                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0);
-                        if m.mtime <= existing_mtime {
-                            let msg = winux_core::i18n::format_with_fallback(
-                                ctx.host.message("command.cpio.error.not_created"),
-                                format!(
-                                    "cpio: {} not created: newer or same age version exists",
-                                    m.name
-                                ),
-                                &[("0", m.name.as_str())],
-                            );
-                            writeln!(io.stderr, "{msg}")?;
-                            pos = end;
-                            continue;
-                        }
+                    if !existing.is_dir() && m.mtime <= path_mtime(&existing) {
+                        let msg = tr!(
+                            ctx,
+                            "command.cpio.error.not_created",
+                            "cpio: {name} not created: newer or same age version exists",
+                            name = shown
+                        );
+                        writeln!(io.stderr, "{msg}")?;
+                        pos = end;
+                        continue;
                     }
                 }
             }
             if fs::write(&target, data).is_err() {
-                writeln!(io.stderr, "cpio: warning: cannot write file '{}'", m.name)?;
+                writeln!(io.stderr, "cpio: warning: cannot write file '{shown}'")?;
             } else if cfg.preserve_time {
-                set_mtime(&target, m.mtime);
+                set_mtime(ctx, &target, m.mtime, false);
             }
         } else if ftype == 0o120000 {
-            let link_target = String::from_utf8_lossy(data).into_owned();
+            let link_target = display_name(data);
             let _ = fs::remove_file(&target);
             #[cfg(windows)]
             {
                 if std::os::windows::fs::symlink_file(&link_target, &target).is_err() {
-                    writeln!(
-                        io.stderr,
-                        "cpio: warning: cannot create symlink '{}'",
-                        m.name
-                    )?;
+                    writeln!(io.stderr, "cpio: warning: cannot create symlink '{shown}'")?;
                 }
             }
             #[cfg(unix)]
             {
                 if std::os::unix::fs::symlink(&link_target, &target).is_err() {
-                    writeln!(
-                        io.stderr,
-                        "cpio: warning: cannot create symlink '{}'",
-                        m.name
-                    )?;
+                    writeln!(io.stderr, "cpio: warning: cannot create symlink '{shown}'")?;
                 }
             }
         } else {
             writeln!(
                 io.stderr,
-                "cpio: warning: unsupported file type for '{}'",
-                m.name
+                "cpio: warning: unsupported file type for '{shown}'"
             )?;
         }
 
@@ -718,27 +892,25 @@ fn run_extract(cfg: &Config, archive: &[u8], io: &mut Io, ctx: &Ctx) -> CmdResul
     Ok(0)
 }
 
-fn run_pass(cfg: &Config, input: &str, io: &mut Io, ctx: &Ctx) -> CmdResult {
+fn run_pass(cfg: &Config, input: &[u8], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let dest_root = fsutil::resolve(ctx, &cfg.destination);
     if cfg.make_dirs {
         let _ = fs::create_dir_all(&dest_root);
     }
 
     let mut failed = false;
-    for raw_line in input.lines() {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        if line.is_empty() {
-            continue;
-        }
-        let src = member_source(cfg, ctx, line);
+    for line in name_list(input) {
+        let shown = display_name(&line);
+        let src = member_source(cfg, ctx, &line);
         let Ok(meta) = fs::metadata(&src) else {
-            writeln!(io.stderr, "cpio: {line}: No such file or directory")?;
+            writeln!(io.stderr, "cpio: {shown}: No such file or directory")?;
             failed = true;
             continue;
         };
-        let dst = fsutil::resolve(ctx, format!("{}/{}", cfg.destination, line));
+        let dst = fsutil::resolve(ctx, format!("{}/{}", cfg.destination, os_name(&line)));
+        let dst = dst.to_string_lossy().into_owned();
         if cfg.make_dirs {
-            if let Some(parent) = dst.parent() {
+            if let Some(parent) = Path::new(&dst).parent() {
                 let _ = fs::create_dir_all(parent);
             }
         }
@@ -748,27 +920,21 @@ fn run_pass(cfg: &Config, input: &str, io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
         } else {
             let Ok(content) = fs::read(&src) else {
-                writeln!(io.stderr, "cpio: {line}: Cannot open, skipped.")?;
+                writeln!(io.stderr, "cpio: {shown}: Cannot open, skipped.")?;
                 failed = true;
                 continue;
             };
             if fs::write(&dst, &content).is_err() {
-                writeln!(io.stderr, "cpio: warning: cannot write file '{line}'")?;
+                writeln!(io.stderr, "cpio: warning: cannot write file '{shown}'")?;
                 failed = true;
                 continue;
             }
             if cfg.preserve_time {
-                let mtime = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                set_mtime(&dst, mtime);
+                set_mtime(ctx, &dst, path_mtime(&meta), false);
             }
         }
         if cfg.verbose {
-            writeln!(io.stderr, "{}/{}", cfg.destination, line)?;
+            writeln!(io.stderr, "{}/{}", cfg.destination, shown)?;
         }
         if cfg.dot {
             write!(io.stderr, ".")?;
@@ -780,7 +946,7 @@ fn run_pass(cfg: &Config, input: &str, io: &mut Io, ctx: &Ctx) -> CmdResult {
     Ok(if failed { 1 } else { 0 })
 }
 
-fn run_list(cfg: &Config, archive: &[u8], io: &mut Io) -> CmdResult {
+fn run_list(cfg: &Config, archive: &[u8], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut pos = 0usize;
     let mut any = false;
     while pos < archive.len() {
@@ -794,7 +960,7 @@ fn run_list(cfg: &Config, archive: &[u8], io: &mut Io) -> CmdResult {
             }
             break;
         };
-        if m.name == "TRAILER!!!" {
+        if m.is_trailer() {
             break;
         }
         any = true;
@@ -809,19 +975,18 @@ fn run_list(cfg: &Config, archive: &[u8], io: &mut Io) -> CmdResult {
                 m.uid,
                 m.gid,
                 m.filesize,
-                list_date(m.mtime),
-                m.name
+                list_date(m.mtime, ctx),
+                display_name(&m.name)
             );
             if (m.mode & 0o170000) == 0o120000 {
-                let target = String::from_utf8_lossy(
-                    &archive[m.data_offset..m.data_offset + m.filesize as usize],
-                );
+                let target =
+                    display_name(&archive[m.data_offset..m.data_offset + m.filesize as usize]);
                 line_out.push_str(" -> ");
                 line_out.push_str(&target);
             }
             writeln!(io.stdout, "{line_out}")?;
         } else {
-            writeln!(io.stdout, "{}", m.name)?;
+            writeln!(io.stdout, "{}", display_name(&m.name))?;
         }
         pos = m.span_end();
     }
@@ -844,11 +1009,7 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(0);
     }
     if p.has(argopt::VERSION) {
-        write!(
-            io.stdout,
-            "{}",
-            gnuhelp::coreutils_version("cpio", "WinuxCmd")
-        )?;
+        write!(io.stdout, "{CPIO_VERSION}")?;
         return Ok(0);
     }
 
@@ -993,15 +1154,13 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         } else {
             Vec::new()
         };
-        let input_str = String::from_utf8_lossy(&input_bytes);
-        return run_create(&cfg, &input_str, &existing, io, ctx);
+        return run_create(&cfg, &input_bytes, &existing, io, ctx);
     }
     if cfg.pass_through {
-        let input_str = String::from_utf8_lossy(&input_bytes);
-        return run_pass(&cfg, &input_str, io, ctx);
+        return run_pass(&cfg, &input_bytes, io, ctx);
     }
     if cfg.list {
-        return run_list(&cfg, &input_bytes, io);
+        return run_list(&cfg, &input_bytes, io, ctx);
     }
     run_extract(&cfg, &input_bytes, io, ctx)
 }
@@ -1065,8 +1224,12 @@ mod tests {
         let mut h2 = MemIo::new("f\n");
         let mut io2 = h2.split();
         assert_eq!(
-            cpio_cmd(&os(&["-o", "-H", "crc", "--quiet", "-F", "c.cpio"]), &mut io2, &ctx)
-                .unwrap(),
+            cpio_cmd(
+                &os(&["-o", "-H", "crc", "--quiet", "-F", "c.cpio"]),
+                &mut io2,
+                &ctx
+            )
+            .unwrap(),
             0
         );
         let crc = fs::read(sb.path("c.cpio")).unwrap();
@@ -1102,6 +1265,121 @@ mod tests {
         assert_eq!(
             cpio_cmd(&os(&["-o", "-H", "bin", "--quiet"]), &mut h3.split(), &ctx).unwrap(),
             2
+        );
+    }
+
+    /// A checksum mismatch is reported once per regular member, with GNU
+    /// copyin.c's wording: `<name>: checksum error (0x<computed>,
+    /// should be 0x<stored>)`. This is one of only two i18n paths the port
+    /// has (`command.cpio.error.checksum`), and it had no pin at any level,
+    /// so a refactor could drop the message, print it for the wrong member,
+    /// or silently keep the corrupt bytes.
+    #[test]
+    fn crc_mismatch_reports_checksum_error() {
+        let sb = ScratchCtx::new("cpio-crc");
+        fs::write(sb.path("payload.txt"), b"checksum-me\n").unwrap();
+        let ctx = sb.ctx();
+
+        let mut h = MemIo::new("payload.txt\n");
+        let rc = cpio_cmd(
+            &os(&["-o", "-H", "crc", "--quiet", "-F", "bad.cpio"]),
+            &mut h.split(),
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+
+        // Corrupt one payload byte in place: the stored c_check no longer
+        // matches, exactly the archive damage GNU detects on copy-in.
+        let mut bytes = fs::read(sb.path("bad.cpio")).unwrap();
+        let at = bytes
+            .windows(b"checksum-me".len())
+            .position(|w| w == b"checksum-me")
+            .expect("payload in archive");
+        bytes[at] = b'X';
+        fs::write(sb.path("bad.cpio"), &bytes).unwrap();
+
+        let mut h2 = MemIo::new("");
+        let rc2 = cpio_cmd(
+            &os(&["-i", "--quiet", "-F", "bad.cpio", "-u"]),
+            &mut h2.split(),
+            &ctx,
+        )
+        .unwrap();
+        // GNU 2.15 keeps going after a checksum mismatch and exits 0; the
+        // message is the contract under test, not the status.
+        assert_eq!(rc2, 0);
+        let err = h2.err();
+        let computed = bytes_sum(b"Xhecksum-me\n");
+        let stored = bytes_sum(b"checksum-me\n");
+        let expect =
+            format!("cpio: payload.txt: checksum error (0x{computed:x}, should be 0x{stored:x})\n");
+        assert!(
+            err.starts_with(&expect),
+            "GNU copyin.c wording, got {err:?}"
+        );
+    }
+
+    fn bytes_sum(data: &[u8]) -> u64 {
+        data.iter().map(|&b| b as u64).sum::<u64>() & 0xffff_ffff
+    }
+
+    /// `-tv` prints GNU's `long_format` columns: the mode string, nlink,
+    /// uid/gid, size, the local-time date and the member name. The date
+    /// column is the one that regressed silently (it was pure UTC), so the
+    /// pin fixes the zone it must read: TZ decides, like `localtime` does
+    /// for GNU. TZ=UTC and TZ=UTC+8 (eight hours west) must differ by the
+    /// offset for the same archived mtime.
+    #[test]
+    fn tv_listing_uses_the_tz_zone() {
+        let sb = ScratchCtx::new("cpio-tv");
+        fs::write(sb.path("v.txt"), b"abc").unwrap();
+        let ctx = sb.ctx();
+        let mut h = MemIo::new("v.txt\n");
+        assert_eq!(
+            cpio_cmd(
+                &os(&["-o", "--quiet", "-F", "v.cpio"]),
+                &mut h.split(),
+                &ctx
+            )
+            .unwrap(),
+            0
+        );
+
+        // Long past the six-month "recent" window, so GNU prints the year
+        // form (`Mon DD  YYYY`) and the day/month/year carry the zone shift.
+        let mut bytes = fs::read(sb.path("v.cpio")).unwrap();
+        let mtime_offset = 6 + 8 * 5; // magic + ino, mode, uid, gid, nlink
+        bytes[mtime_offset..mtime_offset + 8].copy_from_slice(b"5f1a2b3c");
+        fs::write(sb.path("v.cpio"), &bytes).unwrap();
+
+        let run = |tz: &str| -> String {
+            let sb2 = ScratchCtx::new("cpio-tv-run");
+            fs::copy(sb.path("v.cpio"), sb2.path("v.cpio")).unwrap();
+            let mut sc = sb2;
+            sc.env.set("TZ", tz);
+            let ctx2 = sc.ctx();
+            let mut out = MemIo::new("");
+            assert_eq!(
+                cpio_cmd(
+                    &os(&["-t", "-v", "--quiet", "-F", "v.cpio"]),
+                    &mut out.split(),
+                    &ctx2
+                )
+                .unwrap(),
+                0
+            );
+            out.out()
+        };
+
+        let utc = run("UTC");
+        let west8 = run("UTC+8");
+        assert_eq!(utc.lines().count(), 1, "{utc:?}");
+        assert!(utc.starts_with("-rw-r--r--"), "{utc:?}");
+        assert!(utc.ends_with(" v.txt\n"), "{utc:?}");
+        assert_ne!(
+            utc, west8,
+            "the date column must honour TZ: {utc:?} vs {west8:?}"
         );
     }
 }

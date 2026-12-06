@@ -86,9 +86,17 @@ TABLE_NOTES = {
     ],
     "cpio": [
         "# cpio gate cases (#1958) — GNU cpio 2.15, LC_ALL=C",
-        "# strict rows are copy-pass (no archive bytes on stdout); stream",
-        "# rows are exit because a newc header embeds inode/mode, which are",
-        "# filesystem-derived and not byte-comparable across hosts.",
+        "# cp14/cp15 are strict: --version/--help are the GNU cpio blocks the",
+        "# rust2 body embeds, compared byte-for-byte (find's fd001/fd003",
+        "# precedent). cp15-help pins the help body through a pager-free pipe.",
+        "# Archive-image rows are exit because a newc header embeds",
+        "# inode/mode, which are filesystem-derived and not byte-comparable",
+        "# across hosts; copy-pass rows stay strict because no archive is",
+        "# written.",
+        "# cp09 passes -H newc on both sides: GNU's default writer is `bin`",
+        "# (070707), so it cannot append to the newc image the fixture builds",
+        "# unless the row names the format; this port's default is newc, a",
+        "# recorded decision (DOCS/cpio-default-format.md).",
         "# cp07-cp10 measure the fatal-error status (GNU 2), now matched.",
     ],
     "mv": [
@@ -6334,6 +6342,53 @@ mv_rows = [
 # getopt stops at the first non-option (leading '+'), so `cpio a.txt -o` is
 # a usage error upstream. Every row puts the mode option first. The stdin
 # column carries literal bytes only (no newlines).
+# Fixed newc image for the copy-in rows, byte-built in the setup column:
+# one regular member "a.txt" holding "hi\n" with uid/gid 12345/23456 and
+# mtime 1700000000 (2023-11-14), then the trailer. printf's octal escapes
+# and GNU printf agree on every byte, so the identical file appears on both
+# gate sides without a host fixture. The uid/gid values are deliberately
+# non-root: GNU's long format only prints numbers there (there is no passwd
+# lookup for an archived numeric id it cannot resolve), so the `-tv` row is
+# byte-comparable instead of environment-dependent.
+def _cpio_fixture() -> str:
+    """Setup snippet that writes the fixed copy-in image with printf.
+
+    One regular member `a.txt` holding `hi\n`, uid/gid 12345/23456 (deliberately
+    non-root: GNU's long format prints archived numeric ids verbatim when it
+    cannot resolve them, which keeps the `-tv` row host-independent) and mtime
+    1700000000 (2023-11-14), then the newc trailer. Every byte is emitted as a
+    printf octal escape, and bash's printf and GNU printf agree on those, so the
+    identical file appears on both gate sides with no host fixture.
+    """
+
+    def hdr(ino, mode, uid, gid, nlink, mtime, filesize, namesize):
+        fields = (ino, mode, uid, gid, nlink, mtime, filesize, 0, 0, 0, 0,
+                  namesize, 0)
+        # newc numeric fields are 8 upper-case-free hex digits; the magic is
+        # the literal ASCII "070701" every newc member (trailer included)
+        # carries.
+        return b"070701" + b"".join(b"%08x" % f for f in fields)
+
+    def member(name, data):
+        out = hdr(1, 0o100644, 12345, 23456, 1, 1700000000, len(data),
+                  len(name) + 1) + name + b"\0"
+        out += b"\0" * (-len(out) % 4)
+        out += data + b"\0" * (-len(data) % 4)
+        return out
+
+    trailer = hdr(0, 0, 0, 0, 1, 0, 0, len(b"TRAILER!!!") + 1) + b"TRAILER!!!\0"
+    trailer += b"\0" * (-len(trailer) % 4)
+    archive = member(b"a.txt", b"hi\n") + trailer
+    # Whole 512-byte IO block, exactly as GNU's copy-out pads: --append reads
+    # the existing archive in blocks and rejects a short one as "premature
+    # end of file" even though -t/-tv read the unpadded tail fine.
+    archive += b"\0" * (-len(archive) % 512)
+    octets = "".join("\\%03o" % byte for byte in archive)
+    return "printf '" + octets + "' > arc.cpio"
+
+
+CPIO_FIXTURE = _cpio_fixture()
+
 cpio_rows = [
     ("cp01-pass-quiet", "strict",
      "printf 'hello\\n' > a.txt; mkdir pdst", "", "", ["-p", "--quiet", "pdst"]),
@@ -6341,21 +6396,56 @@ cpio_rows = [
      "printf 'hello\\n' > a.txt", "", "", ["-p", "--quiet", "-d", "pdst"]),
     ("cp03-pass-into-dot", "strict",
      "printf 'hello\\n' > a.txt", "", "", ["-p", "--quiet", "."]),
-    ("cp04-create-newc", "exit",
+    # -i (copy-in): the fixed image above, read through -F because the stdin
+    # column cannot carry NUL bytes. The harness compares stdout and status
+    # only, and copy-in is silent, so this row measures the status; the
+    # extracted CONTENT is pinned by the cpio unit tests instead
+    # (cpio_empty_file_and_directory_roundtrip_issue1462 and friends).
+    ("cp04-extract", "exit", CPIO_FIXTURE, "", "", ["-i", "--quiet", "-F", "arc.cpio"]),
+    # -tv (long listing): GNU long_format columns, compared byte-for-byte.
+    # TZ is pinned in the env column so the date column is reproducible; the
+    # fixture's uid/gid (12345/23456) resolve to no account, so GNU prints
+    # them numerically the way this port always does.
+    ("cp05-tv", "strict", CPIO_FIXTURE, "TZ=UTC", "",
+     ["-t", "-v", "--quiet", "-F", "arc.cpio"]),
+    ("cp06-create-newc", "exit",
      "printf 'hello\\n' > a.txt", "", "a.txt", ["-o", "--quiet"]),
-    ("cp05-create-crc", "exit",
+    ("cp07-create-crc", "exit",
      "printf 'hello\\n' > a.txt", "", "a.txt", ["-o", "-H", "crc", "--quiet"]),
-    ("cp06-create-newc-explicit", "exit",
+    ("cp08-create-newc-explicit", "exit",
      "printf 'hello\\n' > a.txt", "", "a.txt", ["-o", "-H", "newc", "--quiet"]),
+    # --append: splice a member onto an existing archive. The archive is the
+    # fixed image, so the setup never invokes cpio (it would resolve to the
+    # product on the Windows sides and to GNU on the oracle side).
+    ("cp09-append", "exit",
+     CPIO_FIXTURE + "; printf 'b\\n' > b.txt", "", "b.txt",
+     ["-o", "-H", "newc", "-A", "-F", "arc.cpio", "--quiet"]),
+    # --append onto a stream with no trailer is the documented refusal.
+    ("cp10-append-no-trailer", "exit",
+     "printf 'not-an-archive' > bad.bin", "", "b.txt",
+     ["-o", "-A", "-F", "bad.bin", "--quiet"]),
+    # -B and --block-size: the block size only shows in the padded length, so
+    # the status is what is comparable here; the length itself is pinned by
+    # block_size_pads_archive_and_validates in the unit suite.
+    ("cp11-block-B", "exit",
+     "printf 'hello\\n' > a.txt", "", "a.txt", ["-o", "-B", "--quiet"]),
+    ("cp12-block-size-units", "exit",
+     "printf 'hello\\n' > a.txt", "", "a.txt",
+     ["-o", "--block-size", "10", "--quiet"]),
     # fatal-error status, GNU 2 (the port now matches; see the header note)
-    ("cp07-list-garbage", "exit",
+    ("cp13-list-garbage", "exit",
      "printf 'garbage-not-cpio' > bad.bin", "", "", ["-t", "-F", "bad.bin"]),
-    ("cp08-list-missing", "exit", "", "", "", ["-t", "-F", "nosuch.bin"]),
-    ("cp09-no-mode", "exit", "", "", "", []),
-    ("cp10-bad-format", "exit", "", "", "", ["-o", "-H", "nosuch"]),
-    ("cp11-bin-refused", "win", "", "", "", ["-o", "-H", "bin", "--quiet"]),
-    ("cp12-version", "win", "", "", "", ["--version"]),
-    ("cp13-help", "win", "", "", "", ["--help"]),
+    ("cp14-list-missing", "exit", "", "", "", ["-t", "-F", "nosuch.bin"]),
+    ("cp15-no-mode", "exit", "", "", "", []),
+    ("cp16-bad-format", "exit", "", "", "", ["-o", "-H", "nosuch"]),
+    ("cp17-bin-refused", "win", "", "", "", ["-o", "-H", "bin", "--quiet"]),
+    # --version/--help: strict against the oracle now that the body embeds
+    # cpio 2.15's own blocks (it used to print the coreutils 9.4 block). The
+    # product dispatcher still answers BRANDED text for the exe, so what is
+    # gated here is the rust2 body's own surface, exactly like find's
+    # fd001/fd003.
+    ("cp18-version", "strict", "", "", "", ["--version"]),
+    ("cp19-help", "strict", "", "", "", ["--help"]),
 ]
 
 

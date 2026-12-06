@@ -78,12 +78,16 @@ REGISTER_COMMAND(
     /* description */
     "Copy files to and from archives.\n"
     "Copy files to and from cpio archives in the new ASCII formats\n"
-    "(newc 070701, crc 070702 with checksum verification).",
+    "(newc 070701, crc 070702 with checksum verification). Supports\n"
+    "creating, extracting, listing archive contents, and copy-pass\n"
+    "mode (-p).",
 
     /* examples */
     "  find . | cpio -o > archive.cpio\n"
+    "  find . | cpio -o -H crc > archive.cpio\n"
     "  cpio -i < archive.cpio\n"
-    "  cpio -t < archive.cpio",
+    "  cpio -t < archive.cpio\n"
+    "  cpio -idmv < archive.cpio",
 
     /* see_also */
     "tar(1), pax(1)",
