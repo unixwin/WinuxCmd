@@ -133,6 +133,15 @@ TABLE_NOTES = {
         "# with the WinuxCmd-branded dispatcher surface (suite-wide convention",
         "# on cat/cut/tr/uniq), not GNU text; Rust-vs-C++ status only.",
     ],
+    "man": [
+        "# man gate cases (rust2 port, #1488 man lane) - TAB-separated",
+        "# Probed against man-db 2.12.0 (rust2/target/probe/man-strict.sh).",
+        "# Strict rows are the faces man-db also words and are name-source-",
+        "# independent: unknown page/keyword (rc 16, unprefixed), option grammar",
+        "# (man's own Try line), [DIFFERS] options, and no-operand. Win rows are",
+        "# the page body, -w's synthetic path, -l (product-only [EXT]), -k over",
+        "# 178 names vs man-db's 7313-page index, and --version/-V (branded).",
+    ],
     "mv": [
         "# mv gate cases (rust2 mv lane, WP-J) — TAB-separated",
         "# Probed against WSL coreutils 9.4 via rust2/target/probe/mv-probe*.sh.",
@@ -4418,6 +4427,47 @@ tty_rows = [
     ("ty22-operand-after-dashdash", "strict", "", "", "", ["--", "-", "x"]),
 ]
 
+# `man` gate rows (rust2 port, #1488 man lane).
+#
+# Probed against man-db 2.12.0. The strict rows are the faces man-db also
+# words, and they are name-source-independent by construction: the driver
+# answers from the rust2 registry and the product from REGISTER, but an
+# unknown name is unknown to both.
+#
+# The `win` rows are the ones whose bytes cannot equal the oracle's:
+#   * `page-known` — the body is `format_man_text`'s output, not a groff
+#     render of /usr/share/man (different title, NAME, SYNOPSIS, width);
+#   * `where-known` — the product's synthetic path is deliberately not a
+#     real /usr/share/man path (it would be unopenable on Windows);
+#   * `list` — product-only [EXT], no GNU meaning (`man -l` is --local-file
+#     in man-db);
+#   * `apropos-known` — man-db searches an index of 7313 pages, the product
+#     its 178 registered names: different questions;
+#   * `version`/`version-V` — the product prints its branded block; printing
+#     `man 2.12.0` would be a false claim about which program this is.
+man_rows = [
+    # strict: man-db's own wording, unprefixed, rc 16
+    ("ma01-unknown-page", "strict", "", "", "", ["nosuchcommand"]),
+    ("ma02-unknown-page-w", "strict", "", "", "", ["-w", "nosuchcommand"]),
+    ("ma03-unknown-keyword", "strict", "", "", "", ["-k", "zzzznokeyword"]),
+    ("ma04-unknown-keyword-2", "strict", "", "", "", ["-k", "qqqq"]),
+    # strict: option grammar, incl. man's own Try line (not coreutils')
+    ("ma05-bogus-long", "strict", "", "", "", ["--bogus"]),
+    ("ma06-missing-arg-C", "strict", "", "", "", ["-C"]),
+    ("ma07-no-operand", "strict", "", "", "", []),
+    # win: a [DIFFERS] option. GNU man-db actually renders these (groff is
+    # present on the distro), so the product's refusal cannot equal it; the
+    # row records the product's owned behaviour, not a comparison.
+    ("ma08-differs-troff", "win", "", "", "", ["-t", "cat"]),
+    ("ma09-differs-ditroff", "win", "", "", "", ["--ditroff", "cat"]),
+    # win: page/index/brand faces, by construction
+    ("ma10-page-known", "win", "", "", "", ["cat"]),
+    ("ma11-where-known", "win", "", "", "", ["-w", "cat"]),
+    ("ma12-list", "win", "", "", "", ["-l"]),
+    ("ma13-apropos-known", "win", "", "", "", ["-k", "cat"]),
+    ("ma14-version", "win", "", "", "", ["--version"]),
+    ("ma15-version-V", "win", "", "", "", ["-V"]),
+]
 mkfifo_rows = [
     ("mf01-plain", "strict", "printf x > reg", "", "", ["p"]),
     ("mf02-mode-600", "strict", "", "", "", ["-m", "600", "p"]),
@@ -6948,7 +6998,8 @@ def collect():
         ("rev", rev_rows),
         ("arch", arch_rows),
         # wave5 (#1488)
-        ("tty", tty_rows), ("mkfifo", mkfifo_rows), ("mknod", mknod_rows),
+        ("tty", tty_rows), ("man", man_rows), ("mkfifo", mkfifo_rows),
+        ("mknod", mknod_rows),
         ("chcon", chcon_rows), ("runcon", runcon_rows), ("cksum", cksum_rows),
         ("chgrp", chgrp_rows), ("du", du_rows), ("date", date_rows),
         ("pinky", pinky_rows),

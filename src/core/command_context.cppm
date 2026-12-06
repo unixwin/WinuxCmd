@@ -257,8 +257,7 @@ export auto option_policy_for_command(std::string_view command)
   // as positionals for find itself to judge (#1380).
   if (command == "find") {
     policy.allow_long_options = false;
-    policy.allow_unknown_short_options_as_positionals = true;
-    // #1718: findutils parses its own argv in one left-to-right pass, so
+    policy.allow_unknown_short_options_as_positionals = true;    // #1718: findutils parses its own argv in one left-to-right pass, so
     // an unknown predicate must be answered before a later malformed one.
     // Any generic option pass runs earlier and would pre-empt the
     // expression: `find . -foo -context` reported the ctx pre-parse's
@@ -269,6 +268,17 @@ export auto option_policy_for_command(std::string_view command)
     // the wired 4.9-compatible expression parser in
     // rust2/crates/winux-cmds/src/find/ (parse.rs handles -context by
     // reporting "invalid predicate -context: SELinux is not enabled.").
+    policy.all_args_are_positionals = true;
+  }
+  // [GNU] man-db owns its whole argument language too: its getopt_long run
+  // produces man's own wording ("unrecognized option '--x'" but the Try line
+  // is "Try 'man --help' or 'man --usage' ...", not coreutils'), and the
+  // rust2 body (rust2/crates/winux-cmds/src/man.rs, #1488) emits it. The
+  // generic option pass would pre-empt it with the coreutils Try line, which
+  // is exactly what the unit test caught on `man --bogus`. Handing every
+  // token to man as an operand (the sed/find treatment) leaves the
+  // diagnostics to the body.
+  if (command == "man") {
     policy.all_args_are_positionals = true;
   }
   // less owns its whole argument language too (#1997 R3a/R3b): the rust2
@@ -285,7 +295,6 @@ export auto option_policy_for_command(std::string_view command)
   if (command == "less") {
     policy.allow_long_options = false;
     policy.allow_unknown_short_options_as_positionals = true;
-    policy.all_args_are_positionals = true;
   }
   return policy;
 }

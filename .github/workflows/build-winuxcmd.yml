@@ -621,16 +621,7 @@ jobs:
             commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum cpio basenc"
           - runner: windows-2025
             shard: process
-<<<<<<< HEAD
-            # top sits here: it is the process-table command of this family.
-            # Windows has no /proc, so the live numbers are the port's own;
-            # the argument grammar is scored against GNU as `exit` rows, and
-            # the batch frame / sort order / -O surface stay `win` because
-            # their stdout is a live sample or the product's branded text.
-            commands: "xargs timeout nice nohup sleep tee top"
-=======
-            commands: "nice nohup pldd sleep tee timeout xargs time"
->>>>>>> origin/main
+            commands: "xargs timeout nice nohup sleep tee top pldd time"
           - runner: windows-2025
             shard: system-id
             # more rides here: it is the util-linux applet alongside the
@@ -677,7 +668,7 @@ jobs:
             # under the matrix's long pole. The claim is what the aggregate's
             # "every case table is claimed by a shard" check requires
             # (#1981 review R2).
-            commands: "find stty"
+            commands: "find stty man"
           - runner: windows-2025
             shard: engines-search
             commands: "grep egrep fgrep"

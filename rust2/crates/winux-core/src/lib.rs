@@ -24,6 +24,7 @@ use std::path::PathBuf;
 
 pub mod host;
 pub mod i18n;
+pub mod page;
 pub mod path;
 pub mod stream;
 

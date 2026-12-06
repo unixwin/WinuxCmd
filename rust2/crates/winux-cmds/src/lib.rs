@@ -65,6 +65,7 @@ pub mod ln;
 pub mod locate;
 pub mod locale;
 pub mod ls;
+pub mod man;
 pub mod messages;
 pub mod mkdir;
 pub mod mkfifo;
@@ -213,6 +214,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("seq", seq::seq_cmd),
         ("tee", tee::tee_cmd),
         ("stat", stat::stat_cmd),
+        ("man", man::man_cmd),
         ("stty", stty::stty_cmd),
         ("touch", touch::touch_cmd),
         // #1488 top lane: procps-ng 4.0.4 compatible process viewer.
@@ -247,7 +249,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("nice", nice::nice_cmd),
         // #1587: nohup lands with its spawn family 闂?it shares the
         ("nl", nl::nl_cmd),
-        // #1587: nohup lands with its spawn family 闁?it shares the
+        // #1587: nohup lands with its spawn family 闂?it shares the
         // childproc resolver with timeout (same non-PE child surface).
         // wave4b (#1488)
         ("factor", factor::factor_cmd),
