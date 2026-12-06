@@ -8938,6 +8938,64 @@ cmp_rows = [
 ]
 
 
+basenc_rows = [
+    # -- one row per encoding, encode side --
+    ("be01-encode-base64", "strict", "", "", "foobar", ["--base64"]),
+    ("be02-encode-base64url", "strict", "", "", "f", ["--base64url"]),
+    ("be03-encode-base32", "strict", "", "", "foobar", ["--base32"]),
+    ("be04-encode-base32hex", "strict", "", "", "hello", ["--base32hex"]),
+    ("be05-encode-base16", "strict", "", "", "hello", ["--base16"]),
+    ("be06-encode-base2msbf", "strict", "", "", "A", ["--base2msbf"]),
+    ("be07-encode-base2lsbf", "strict", "", "", "A", ["--base2lsbf"]),
+    ("be08-encode-z85", "strict", "", "", "abcd", ["--z85"]),
+    ("be09-z85-length-bad", "strict", "", "", "hello", ["--z85"]),
+    # -- decode side: base64/base64url/base32hex/base16/base2/z85 --
+    ("be10-decode-base64", "strict", "", "", "Zm9vYmFy", ["--base64", "-d"]),
+    ("be11-decode-base64-partial", "strict", "", "", "Zm9vYmF", ["--base64", "-d"]),
+    ("be12-decode-ignore-garbage", "strict", "", "", "Z***g==", ["--base64", "-d", "-i"]),
+    ("be13-decode-base64url-padded", "strict", "", "", "Wmc9PQ==", ["--base64url", "-d"]),
+    # 9.4 still requires padding on base64url (9.5 relaxed base32/base64 only;
+    # probed: unpadded dies "invalid input" rc 1 with "Zg==" already flushed).
+    ("be14-decode-base64url-unpadded", "strict", "", "", "Wmc9PQ", ["--base64url", "-d"]),
+    ("be15-decode-base32hex", "strict", "", "", "D1IMOR3F", ["--base32hex", "-d"]),
+    ("be16-decode-base16", "strict", "", "", "68656C6C6F", ["--base16", "-d"]),
+    # base16 lower-case is a 9.5 improvement; 9.4 rejects it after two nibbles.
+    ("be17-decode-base16-lower", "strict", "", "", "68656c6c6f", ["--base16", "-d"]),
+    ("be18-decode-base2msbf", "strict", "", "", "01000001", ["--base2msbf", "-d"]),
+    ("be19-decode-base2msbf-trunc", "strict", "", "", "0100000", ["--base2msbf", "-d"]),
+    ("be20-decode-z85", "strict", "", "", "Hello", ["--z85", "-d"]),
+    # -- -w: 0, mid-quantum wrap, junk, 64-bit overflow (all four are 9.4
+    #    contracts the base64/base32 tables already pin; same code path here) --
+    ("be21-wrap0", "strict", "", "", "foobar", ["--base64", "-w", "0"]),
+    ("be22-wrap2", "strict", "", "", "foobar", ["--base64", "-w", "2"]),
+    ("be23-wrap-bad", "strict", "", "", "foobar", ["--base64", "-w", "bad"]),
+    ("be24-wrap-overflow", "strict", "", "", "foobar", ["--base64", "-w", "99999999999999999999"]),
+    ("be25-wrap-eq", "strict", "", "", "foobar", ["--base64", "--wrap=3"]),
+    ("be26-wrap8-base2", "strict", "", "", "AB", ["--base2msbf", "-w", "8"]),
+    ("be27-wrap4-base16", "strict", "", "", "abc", ["--base16", "-w", "4"]),
+    # -- selector grammar: last selector wins, order is never an error ------
+    ("be28-selector-order", "strict", "", "", "hello", ["--base64", "--base32"]),
+    ("be29-selector-order2", "strict", "", "", "hello", ["--base32", "--base16"]),
+    # -- operand grammar and option errors --------------------------------
+    ("be30-no-encoding", "strict", "", "", "hello", []),
+    ("be31-bogus-option", "strict", "", "", "hello", ["--bogus"]),
+    ("be32-extra-operand", "strict", "printf foobar > d1; printf xy > d2", "", "", ["--base64", "d1", "d2"]),
+    ("be33-missing-file", "strict", "", "", "", ["--base16", "nosuchfile"]),
+    ("be34-file-encode", "strict", "printf foobar > d3", "", "", ["--base32", "d3"]),
+    ("be35-file-decode", "strict", "printf MZXW6YTBOI====== > d4", "", "", ["--base32", "-d", "d4"]),
+    ("be36-dash-operand", "strict", "", "", "hello", ["--base16", "-"]),
+    ("be37-empty-stdin", "strict", "", "", "", ["--base16"]),
+    ("be38-dir-operand", "strict", "mkdir d5", "", "", ["--base16", "d5"]),
+    # -- help/version: bare `basenc` (not the base64/base32 aliases) ------
+    ("be39-help", "strict", "", "", "", ["--help"]),
+    ("be40-version", "strict", "", "", "", ["--version"]),
+    # -- record-only: --base58 is coreutils 9.8, the 9.4 oracle has no such
+    #    option. The port implements it; a strict row would score a version
+    #    gap as a port bug. Registered in gate/note-registry.tsv. ----------
+    ("be41-base58-post94", "note", "", "", "hello world", ["--base58"]),
+    ("be42-base58-decode-post94", "note", "", "", "StV1DL6CwTryKyV", ["--base58", "-d"]),
+]
+
 if __name__ == "__main__":
 
     if "--coverage" in sys.argv:

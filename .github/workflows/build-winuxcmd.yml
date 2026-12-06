@@ -600,7 +600,7 @@ jobs:
             commands: "sort join tsort shuf factor numfmt"
           - runner: windows-2025
             shard: digest
-            commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum cpio"
+            commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum cpio basenc"
           - runner: windows-2025
             shard: process
             commands: "nice nohup pldd sleep tee timeout xargs time"
