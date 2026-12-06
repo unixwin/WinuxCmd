@@ -84,6 +84,29 @@ TABLE_NOTES = {
         "# Rust-vs-C++ can be compared. mn20/mn21 are win for the sole",
         "# --help/--version branded product surface (mkfifo precedent).",
     ],
+    "look": [
+        "# look gate cases (util-linux 2.39.3 oracle, /usr/bin/look from",
+        "# bsdextrautils, not coreutils). Recovered from the closed predecessor",
+        "# 47b22eea; every row re-probed by hand on this tree",
+        "# (WSL Ubuntu 24.04, LC_ALL=C.UTF-8).",
+        "# -h/-V are STRICT: the permissive-unknown-shorts option policy",
+        "# (command_context.cppm, restored with this table) routes them to the",
+        "# rust2 body, which prints the probed util-linux bytes (rev rv14/rv16",
+        "# precedent). The LONG --help/--version stay `win` because the wired",
+        "# dispatcher still answers those from registration metadata suite-wide.",
+        "# lk11/lk12: -d DELETES ignored bytes instead of folding them to blanks.",
+        "# lk13/lk14: -t truncates the KEY after (and including) the terminator.",
+        "# lk15: \\r is an ordinary byte, so CRLF lines keep their CR.",
+        "# lk16: an empty dictionary is the zero-size mmap EINVAL path.",
+        "# lk17: zero or three+ operands is `look: bad usage`, rc 1.",
+        "# lk18-lk20: getopt_long abbreviation resolves/unrecognizes/is ambiguous.",
+        "# lk21: -a only swaps the default dictionary path (inert with a FILE).",
+        "# lk22: a binary-search miss prints nothing, rc 1.",
+        "# lk25: a directory operand dies in mmap(2) with ENODEV, so look says",
+        "#        \"No such device\" where the read(2) ports say \"Is a directory\".",
+        "# lk26: one operand turns -d/-f on and reads WORDLIST (getenv + access).",
+        "# lk27: a final line without \\n is printed verbatim, no newline added.",
+    ],
     "expr": [
         "# expr gate cases (rust2 port, #1946) — TAB-separated",
         "# Probed against WSL GNU coreutils 9.4 under LC_ALL=C.UTF-8; every",
@@ -6399,6 +6422,77 @@ mv_rows = [
     ("mv158-empty-src", "strict", "printf A > a", "", "", ["@EMPTY@", "dst"]),
 ]
 
+# look — util-linux 2.39.3 (bsdextrautils), not coreutils: the WSL oracle is
+# /usr/bin/look. The mode column follows the same rule as rev: the SHORT
+# -h/-V spellings are win because the wired dispatcher still intercepts them
+# from registration metadata suite-wide, exactly like rev's rv13/rv15.
+LOOK_D = "printf 'alpha\\nbravo\\ncharlie\\ndelta\\n' > d0"
+LOOK_DT = "printf 'ab:1\\nab:2\\nac:1\\n' > d4"
+LOOK_ALNUM = "printf 'abc\\nab c\\nab-c\\n' > d6"
+LOOK_TERM = "printf 'ab:1\\nab:2\\nabc:9\\n' > d8"
+look_rows = [
+    ("lk01-basic", "strict", LOOK_D, "", "", ["bra", "d0"]),
+    ("lk02-case", "strict",
+     "printf 'alpha\\nbravo\\nCharlie\\ndelta\\n' > d1", "", "",
+     ["-f", "cha", "d1"]),
+    ("lk03-trailing-nl", "strict",
+     "printf 'alpha\\nbravo\\ncharlie\\ndelta\\n' > d2", "", "",
+     ["-f", "delt", "d2"]),
+    ("lk04-alphanum", "strict", "printf 'a-b\\na1\\nab\\n' > d3", "", "",
+     ["-d", "a-b", "d3"]),
+    ("lk05-terminate", "strict", LOOK_DT, "", "", ["-t", ":", "ab:x", "d4"]),
+    ("lk06-not-found", "exit", "printf 'alpha\\nbravo\\n' > d5", "", "",
+     ["zzz", "d5"]),
+    ("lk07-missing-file", "exit", "", "", "", ["a", "no_such_dict"]),
+    ("lk08-missing-op", "exit", "", "", "", []),
+    ("lk09-help-short", "strict", "", "", "", ["-h"]),
+    ("lk10-version-short", "strict", "", "", "", ["-V"]),
+    # -d deletes ignored bytes instead of folding them to blanks
+    ("lk11-alphanum-delete", "strict", LOOK_ALNUM, "", "", ["-d", "ab", "d6"]),
+    ("lk12-alphanum-key-blank", "strict",
+     "printf 'abc\\nab c\\nab-c\\n' > d7", "", "", ["-d", "ab c", "d7"]),
+    # -t truncates the KEY after (and including) the terminator
+    ("lk13-terminate-key-tail", "strict", LOOK_TERM, "", "",
+     ["-t", ":", "ab:zzz", "d8"]),
+    ("lk14-terminate-first-byte", "strict",
+     "printf 'ab:1\\nab:2\\nabc:9\\n' > d9", "", "",
+     ["-t", ":x", "ab", "d9"]),
+    # \r is an ordinary byte: CRLF lines keep their CR in the output
+    ("lk15-cr-is-data", "strict",
+     "printf 'alpha\\r\\nbravo\\r\\n' > d10", "", "", ["al", "d10"]),
+    # empty dictionary -> "Invalid argument" (zero-size mmap), rc 1
+    ("lk16-empty-file", "exit", ": > d11", "", "", ["a", "d11"]),
+    # three operands is bad usage
+    ("lk17-too-many-operands", "exit", "", "", "", ["a", "b", "c"]),
+    # getopt_long abbreviations: --alph resolves, --alpa is unrecognized
+    ("lk18-abbrev-alphanum", "strict", "printf 'ab\\n' > d12", "", "",
+     ["--alph", "a", "d12"]),
+    ("lk19-abbrev-unrecognized", "exit", "printf 'ab\\n' > d13", "", "",
+     ["--alpa", "a", "d13"]),
+    ("lk20-abbrev-ambiguous", "exit", "printf 'ab\\n' > d14", "", "",
+     ["--al", "a", "d14"]),
+    # -a only swaps the default dictionary path; with an explicit FILE it is inert
+    ("lk21-alternative", "strict",
+     "printf 'alpha\\nbravo\\ncharlie\\ndelta\\n' > d15", "", "",
+     ["-a", "bra", "d15"]),
+    # binary-search miss: a key ordered before every line prints nothing, rc 1
+    ("lk22-binary-search-miss", "exit",
+     "printf 'aa\\nbb\\ncc\\n' > d16", "", "", ["be", "d16"]),
+    ("lk23-long-help", "win", "", "", "", ["--help"]),
+    ("lk24-long-version", "win", "", "", "", ["--version"]),
+    # A directory operand opens fine on Linux and dies in mmap(2) with ENODEV,
+    # so look says "No such device" where the read(2)-based ports say
+    # "Is a directory".
+    ("lk25-dir-dict", "exit", "mkdir -p adir", "", "", ["a", "adir"]),
+    # one operand turns -d/-f on and reads WORDLIST (look.c: getenv + access)
+    ("lk26-wordlist-env", "strict",
+     "printf 'apple\\napricot\\nbanana\\n' > words", "WORDLIST=words", "",
+     ["ap"]),
+    # a final line without \n is printed verbatim, with no newline added
+    ("lk27-no-trailing-nl", "strict", "printf 'alpha\\nbravo' > d17", "", "",
+     ["bra", "d17"]),
+]
+
 
 # expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
 # Row map:
@@ -6592,6 +6686,7 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        ("look", look_rows),
         # #1946: expr (rust2 port; shell-builtin sibling of test/[)
         ("expr", expr_rows),
     ]

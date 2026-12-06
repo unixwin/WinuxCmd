@@ -581,9 +581,12 @@ jobs:
           - runner: windows-2025
             shard: text-fields
             commands: "expand unexpand fold fmt tac rev seq csplit ptx"
+          # look (util-linux, binary search over a SORTED dictionary) rides the
+          # ordered-data family: sort-num goes 366 -> 393 rows, still under the
+          # 411-row engines-fs maximum measured in the job header.
           - runner: windows-2025
             shard: sort-num
-            commands: "sort join tsort shuf factor numfmt"
+            commands: "sort join tsort shuf factor numfmt look"
           - runner: windows-2025
             shard: digest
             commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum"
