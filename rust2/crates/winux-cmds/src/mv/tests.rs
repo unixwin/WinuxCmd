@@ -405,3 +405,38 @@ fn option_errors_carry_gnu_wording() {
     assert_eq!(r.rc, 1);
     assert_eq!(r.err, "mv: multiple target directories specified\n");
 }
+
+/// #1973: a drive-dialect wildcard SOURCE expands under
+/// WINUX_SHELL_GLOB=native instead of being stat'ed literally.
+#[test]
+fn posix_absolute_glob_source_expands() {
+    let mut s = ScratchCtx::new("mv-posix-glob");
+    s.env.set("WINUX_SHELL_GLOB", "native");
+    fs::create_dir(s.path("src")).unwrap();
+    write(&s, "src/a1.txt", "A");
+    write(&s, "src/a2.txt", "B");
+    fs::create_dir(s.path("dest")).unwrap();
+    let pattern = format!("{}/src/a*.txt", s.posix());
+    let dest = s.path("dest").to_string_lossy().into_owned();
+    let r = run(&s, &[pattern.as_str(), dest.as_str()], "");
+    assert_eq!(r.rc, 0, "stderr: {}", r.err);
+    assert_eq!(read(&s, "dest/a1.txt"), "A");
+    assert_eq!(read(&s, "dest/a2.txt"), "B");
+    assert!(!s.path("src/a1.txt").exists());
+}
+
+/// The same source without the opt-in stays literal (GNU's literal
+/// `cannot stat '*.txt'` shape).
+#[test]
+fn posix_glob_source_without_the_optin_stays_literal() {
+    let s = ScratchCtx::new("mv-posix-literal");
+    fs::create_dir(s.path("src")).unwrap();
+    write(&s, "src/a1.txt", "A");
+    fs::create_dir(s.path("dest")).unwrap();
+    let pattern = format!("{}/src/a*.txt", s.posix());
+    let dest = s.path("dest").to_string_lossy().into_owned();
+    let r = run(&s, &[pattern.as_str(), dest.as_str()], "");
+    assert_eq!(r.rc, 1);
+    assert!(r.err.contains("cannot stat"), "{}", r.err);
+    assert!(s.path("src/a1.txt").exists());
+}
