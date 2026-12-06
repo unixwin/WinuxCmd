@@ -17,6 +17,18 @@
 #          invalid UTF-8, multi-byte spaces) to both sides. Without the marker
 #          the text stays literal — every pre-existing row keeps its current
 #          meaning, backslash sequences included.
+#          The exact sentinel @CLOSED@ means "run the gated command with fd 0
+#          CLOSED" (`<&-`) instead of redirecting a .stdin file. The Windows
+#          launch chain substitutes a live-but-empty handle for the closed
+#          descriptor (see corpus/cat/03-closed-stdin.case and
+#          tests/differential/README.md), which is exactly the deviation the
+#          nl81/nl82 rows record; WSL delivers a genuinely closed fd 0.
+#   args : one column per argv word. Two tokens are expanded per side:
+#          @EMPTY@     a literal empty-string argument;
+#          @SELF_PID@  the PID of a helper process THIS side owns. The harness
+#                      starts a helper next to the case and kills it afterwards,
+#                      so every side names a live process in its own process
+#                      table instead of receiving the token as literal text.
 #
 # Modes:
 #   strict     : stdout bytes AND exit status must equal GNU; C++ equality recorded
@@ -431,6 +443,15 @@ run_posix_win_side() {
     if [ "$side" = rust ]; then exe="$RUST_BIN"; else exe="$CPP_BIN"; fi
     local ps1="$sdir/run.ps1"
 
+    if [ "$stdin" = "@CLOSED@" ]; then
+        # Start-Process always hands the child a real redirected or inherited
+        # handle, so the @CLOSED@ premise cannot be expressed on this path.
+        # Refuse loudly instead of feeding the literal sentinel as stdin.
+        printf 'posix-mode cannot express the @CLOSED@ stdin premise (case %s)\n' \
+            "$scase" >&2
+        return 9
+    fi
+
     if [ -n "$setup" ] && ! posix_setup_is_applet_list "$setup"; then
         printf 'posix-mode setup must be an applet list, got: %s (case %s)\n' \
             "$setup" "$scase" >&2
@@ -480,12 +501,28 @@ run_posix_win_side() {
         fi
 
         # ---- gated invocation ----
-        local argstr
-        argstr="$(cmdq "$prog")"
+        # Start-Process joins an array argument list without adding quotes, so
+        # keep the harness's manual cmdq quoting inside each element. Keeping
+        # @SELF_PID@ as an array element lets the generated PowerShell replace
+        # exactly that element with the helper's live Id; embedding a dollar
+        # token in one single-quoted raw string would pass it literally.
+        local -a psargs
+        psargs=("$(psq "$(cmdq "$prog")")")
         local a
         for a in "${args[@]}"; do
-            argstr="$argstr $(cmdq "$a")"
+            psargs+=("$(psq "$(cmdq "$a")")")
         done
+        local arglist="" sep="" q
+        for q in "${psargs[@]}"; do
+            arglist="$arglist$sep$q"
+            sep=","
+        done
+        printf '$GATE_ARGS = @(%s)\n' "$arglist"
+        if [ "$has_self_pid" -eq 1 ]; then
+            printf '$SELF_PID = (Start-Process -FilePath "ping.exe" -ArgumentList "-n 30 127.0.0.1" -PassThru -NoNewWindow -RedirectStandardOutput %s).Id\n' \
+                "$(psq "$sdir_win/.self-pid-helper.out")"
+            printf 'for ($i = 0; $i -lt $GATE_ARGS.Count; $i++) { if ($GATE_ARGS[$i] -eq "@SELF_PID@") { $GATE_ARGS[$i] = [string]$SELF_PID } }\n'
+        fi
         if [ -n "$stdin" ]; then
             IFS=$'\t' read -r sin_fmt sin_payload <<< "$(stdin_spec "$stdin")"
             if [ "$sin_fmt" = b ]; then
@@ -496,16 +533,19 @@ run_posix_win_side() {
             fi
             printf 'Set-Content -LiteralPath %s -Value %s -NoNewline -Encoding Ascii\n' \
                 "$(psq "$sdir_win/.stdin")" "$(psq "$sin_payload")"
-            printf '$p = Start-Process -FilePath %s -ArgumentList %s -Wait -PassThru -NoNewWindow -RedirectStandardInput %s -RedirectStandardOutput %s -RedirectStandardError %s\n' \
-                "$(psq "$exe_win")" "$(psq "$argstr")" \
+            printf '$p = Start-Process -FilePath %s -ArgumentList $GATE_ARGS -Wait -PassThru -NoNewWindow -RedirectStandardInput %s -RedirectStandardOutput %s -RedirectStandardError %s\n' \
+                "$(psq "$exe_win")" \
                 "$(psq "$sdir_win/.stdin")" "$(psq "$sdir_win/.out")" "$(psq "$sdir_win/.err")"
         else
-            printf '$p = Start-Process -FilePath %s -ArgumentList %s -Wait -PassThru -NoNewWindow -RedirectStandardOutput %s -RedirectStandardError %s\n' \
-                "$(psq "$exe_win")" "$(psq "$argstr")" \
+            printf '$p = Start-Process -FilePath %s -ArgumentList $GATE_ARGS -Wait -PassThru -NoNewWindow -RedirectStandardOutput %s -RedirectStandardError %s\n' \
+                "$(psq "$exe_win")" \
                 "$(psq "$sdir_win/.out")" "$(psq "$sdir_win/.err")"
         fi
         printf 'Set-Content -LiteralPath %s -Value $p.ExitCode -Encoding Ascii\n' \
             "$(psq "$sdir_win/.rc")"
+        if [ "$has_self_pid" -eq 1 ]; then
+            printf 'Stop-Process -Id $SELF_PID -Force -ErrorAction SilentlyContinue\n'
+        fi
     } > "$ps1"
     powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$ps1" 2>/dev/null || printf '%s' "$ps1")" >/dev/null 2>&1
 }
@@ -529,6 +569,15 @@ run_case() {
     envpre=$(env_prefix "$envstr")
     local prog
     prog=$(invocation_name "$cmd")
+
+    # ---------- @SELF_PID@ ----------
+    # Rows needing a live pid expand the operand inside each side's own
+    # script: one side's pid number is meaningless in another side's process
+    # table, so each side starts and later kills its own helper.
+    local has_self_pid=0
+    case " ${args[*]} " in
+        *" @SELF_PID@ "*) has_self_pid=1 ;;
+    esac
 
     # ---------- windows sides (Rust driver, C++ dispatcher) ----------
     if [ "$POSIX_MODE" -eq 1 ]; then
@@ -555,18 +604,46 @@ run_case() {
                 printf 'export PATH="$PATH:%s"\n' "$(dirname "$CPP_BIN")"
                 printf 'export LC_ALL=%s\n' "$(qsh "${GATE_GNU_LOCALE:-C.UTF-8}")"
                 printf 'export WSLENV="${WSLENV:+$WSLENV:}LC_ALL:LC_CTYPE:LANG"\n'
+                if [ "$has_self_pid" -eq 1 ]; then
+                    printf 'sleep 30 >/dev/null 2>&1 &\n'
+                    printf 'SELF_PID=$!\n'
+                fi
                 [ -n "$setup" ] && printf '%s\n' "$setup"
                 local sin_fmt sin_payload
-                IFS=$'\t' read -r sin_fmt sin_payload <<< "$(stdin_spec "$stdin")"
-                printf 'printf %%%s %s > .stdin\n' "$sin_fmt" "$(qsh "$sin_payload")"
-                printf '%s %s %s' "$envpre" "$WIN_TIMEOUT" "$exe_q"
-                printf ' %s' "$(qsh "$prog")"
-                local a
-                for a in "${args[@]}"; do
-                    printf ' %s' "$(qsh "$a")"
-                done
-                printf ' < .stdin > .out 2> .err\n'
+                if [ "$stdin" = "@CLOSED@" ]; then
+                    # The MSYS launch chain reopens fd 0 onto a live-but-empty
+                    # handle for a native child, but `<&-` is still the honest
+                    # closed-stdin premise rather than materializing the token.
+                    printf '%s %s %s' "$envpre" "$WIN_TIMEOUT" "$exe_q"
+                    printf ' %s' "$(qsh "$prog")"
+                    local a
+                    for a in "${args[@]}"; do
+                        if [ "$a" = "@SELF_PID@" ]; then
+                            printf ' "$SELF_PID"'
+                        else
+                            printf ' %s' "$(qsh "$a")"
+                        fi
+                    done
+                    printf ' <&- > .out 2> .err\n'
+                else
+                    IFS=$'\t' read -r sin_fmt sin_payload <<< "$(stdin_spec "$stdin")"
+                    printf 'printf %%%s %s > .stdin\n' "$sin_fmt" "$(qsh "$sin_payload")"
+                    printf '%s %s %s' "$envpre" "$WIN_TIMEOUT" "$exe_q"
+                    printf ' %s' "$(qsh "$prog")"
+                    local a
+                    for a in "${args[@]}"; do
+                        if [ "$a" = "@SELF_PID@" ]; then
+                            printf ' "$SELF_PID"'
+                        else
+                            printf ' %s' "$(qsh "$a")"
+                        fi
+                    done
+                    printf ' < .stdin > .out 2> .err\n'
+                fi
                 printf 'echo $? > .rc\n'
+                if [ "$has_self_pid" -eq 1 ]; then
+                    printf 'kill "$SELF_PID" >/dev/null 2>&1\n'
+                fi
             } > "$sdir/run.sh"
             ( cd "$sdir" && bash run.sh >/dev/null 2>&1 )
         done
@@ -648,13 +725,21 @@ run_case() {
             printf ' || exit 97\n'
         fi
         [ -n "$setup" ] && printf '%s\n' "$setup"
+        if [ "$has_self_pid" -eq 1 ]; then
+            printf 'sleep 30 >/dev/null 2>&1 &\n'
+            printf 'SELF_PID=$!\n'
+        fi
         local sin_fmt sin_payload
-        IFS=$'\t' read -r sin_fmt sin_payload <<< "$(stdin_spec "$stdin")"
-        printf 'printf %%%s %s > .stdin\n' "$sin_fmt" "$(qsh "$sin_payload")"
+        if [ "$stdin" != "@CLOSED@" ]; then
+            IFS=$'\t' read -r sin_fmt sin_payload <<< "$(stdin_spec "$stdin")"
+            printf 'printf %%%s %s > .stdin\n' "$sin_fmt" "$(qsh "$sin_payload")"
+        fi
         # `env <name>` invokes the real coreutils binary with argv[0] equal to
         # the bare command name, so GNU's program-name prefix in verbose and
         # usage messages matches what the Rust driver prints ("rmdir:", not
         # "/usr/bin/rmdir:"). timeout wraps env so a stuck command is killed.
+        # WSL's bash honours `<&-` for the exec'd child, so @CLOSED@ reaches
+        # GNU as a genuinely closed fd 0.
         printf 'timeout 10 env'
         if [ -n "$envstr" ]; then
             local kv
@@ -667,10 +752,21 @@ run_case() {
         printf ' %s' "$prog"
         local a
         for a in "${args[@]}"; do
-            printf ' %s' "$(qsh "$a")"
+            if [ "$a" = "@SELF_PID@" ]; then
+                printf ' "$SELF_PID"'
+            else
+                printf ' %s' "$(qsh "$a")"
+            fi
         done
-        printf ' < .stdin > .out 2> .err\n'
+        if [ "$stdin" = "@CLOSED@" ]; then
+            printf ' <&- > .out 2> .err\n'
+        else
+            printf ' < .stdin > .out 2> .err\n'
+        fi
         printf 'echo $? > .rc\n'
+        if [ "$has_self_pid" -eq 1 ]; then
+            printf 'kill "$SELF_PID" >/dev/null 2>&1\n'
+        fi
         if [ "$POSIX_MODE" -eq 1 ]; then
             # sandbox the prefixes the corpus writes to (see header); each
             # prefix its own argument — one quoted blob would rm a single
