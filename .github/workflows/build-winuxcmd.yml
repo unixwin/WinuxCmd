@@ -611,6 +611,13 @@ jobs:
           - runner: windows-2025
             shard: system-accounts
             commands: "sync users groups id who pinky getconf date mkpasswd mkgroup"
+          # locale is glibc's own applet and carries its own oracle, so it keeps
+          # its own shard (restored: the wave merge dropped this block, leaving
+          # locale.tsv unclaimed by any shard while the aggregate check requires
+          # every case table to be claimed).
+          - runner: windows-2025
+            shard: glibc-tools
+            commands: "locale"
           # The content engines had no shard until 2026-11-16, so cp, egrep,
           # fgrep, find, grep, ls, mv and sed never ran in CI. Sizes are the
           # same full-corpus run as the job header: each of these four stays
