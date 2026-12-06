@@ -631,40 +631,96 @@ impl<'a> Filter<'a> {
     }
 }
 
+/// col.c `parse_options`' `-l` handler: strtou32_or_err plus `* 2`, and the
+/// "bad -l argument" diagnostic. getopt validates the value the moment it
+/// returns the option, so `col -l bogus --bogus` reports the bad value, not
+/// the later unknown option - the parse loop calls this through its
+/// value hook to keep that argv order.
+fn lines_error_message(value: &str, error: LinesError) -> String {
+    let suffix = match error {
+        LinesError::Bad => "",
+        LinesError::OutOfRange => ": Numerical result out of range",
+    };
+    format!("col: bad -l argument: '{value}'{suffix}")
+}
+
 /// The getopt_long loop as col.c spells it: `err_exclusive_options` runs on
 /// every option, then the switch, and -H/-V exit where they appear.
 fn parse_options(args: &[OsString], io: &mut Io, ctx: &Ctx) -> Result<Config, u32> {
-    let p = match argopt::parse("col", args, OPTS, io, ctx, 1) {
+    // -l's value is validated the moment getopt returns the option, so
+    // `col -l bogus --bogus` reports the bad value rather than the later
+    // unknown option; the parse loop's value hook is that position.
+    let mut cfg = Config::default();
+    // util-linux runs err_exclusive_options on EVERY option before its
+    // switch, so `-h -x -l bogus` reports the clash, not the bad value, and
+    // `-l bogus -h -x` reports the value. Post-parse order is enough for two
+    // flags, but the interrupt only comes out right at the parse position.
+    // Cell keeps the hook `Fn` (argopt takes a shared reference) while the
+    // post-parse walk below reads the same state.
+    let seen_tabs = std::cell::Cell::new(false);
+    let seen_spaces = std::cell::Cell::new(false);
+    let option_hook =
+        |key: &str, value: Option<&str>, io: &mut Io, _: &Ctx, _: &str| -> Option<u32> {
+            // err_exclusive_options, at the argv position getopt returns.
+            if key == "tabs" || key == "spaces" {
+                let (mine, other) = if key == "tabs" {
+                    (&seen_tabs, &seen_spaces)
+                } else {
+                    (&seen_spaces, &seen_tabs)
+                };
+                if other.get() {
+                    let _ = writeln!(
+                        io.stderr,
+                        "col: mutually exclusive arguments: --tabs --spaces"
+                    );
+                    return Some(1);
+                }
+                mine.set(true);
+            }
+            // -l's value, validated the moment the option arrives.
+            if key == "lines" {
+                let value = value.unwrap_or_default();
+                if let Err(e) = parse_lines_value(value) {
+                    let _ = writeln!(io.stderr, "{}", lines_error_message(value, e));
+                    return Some(1);
+                }
+            }
+            None
+        };
+    let p = match argopt::parse_with(
+        "col",
+        args,
+        OPTS,
+        io,
+        ctx,
+        1,
+        Some(&option_hook),
+        None,
+        None,
+    ) {
         Ok(p) => p,
         Err(status) => return Err(status),
     };
-    let mut cfg = Config::default();
-    let mut seen_tabs = false;
-    let mut seen_spaces = false;
 
     for event in &p.events {
-        // UL_EXCL: the two column modes are mutually exclusive, and the
-        // diagnostic names both long options whichever spelling was used.
+        // The short spellings were already judged by the option hook at their
+        // argv position, sharing seen_tabs/seen_spaces; this walk covers the
+        // long ones (`--tabs --spaces`) and the mixed pairs. Whichever side
+        // sees a clash first returns, so the diagnostic never repeats.
         if event.key == "tabs" || event.key == "spaces" {
-            if event.key == "tabs" {
-                if seen_spaces {
-                    let _ = writeln!(
-                        io.stderr,
-                        "col: mutually exclusive arguments: --tabs --spaces"
-                    );
-                    return Err(1);
-                }
-                seen_tabs = true;
+            let (mine, other) = if event.key == "tabs" {
+                (&seen_tabs, &seen_spaces)
             } else {
-                if seen_tabs {
-                    let _ = writeln!(
-                        io.stderr,
-                        "col: mutually exclusive arguments: --tabs --spaces"
-                    );
-                    return Err(1);
-                }
-                seen_spaces = true;
+                (&seen_spaces, &seen_tabs)
+            };
+            if other.get() {
+                let _ = writeln!(
+                    io.stderr,
+                    "col: mutually exclusive arguments: --tabs --spaces"
+                );
+                return Err(1);
             }
+            mine.set(true);
         }
         match event.key.as_str() {
             argopt::HELP => {
@@ -685,11 +741,7 @@ fn parse_options(args: &[OsString], io: &mut Io, ctx: &Ctx) -> Result<Config, u3
                 match parse_lines_value(value) {
                     Ok(n) => cfg.max_bufd_lines = n,
                     Err(e) => {
-                        let suffix = match e {
-                            LinesError::Bad => "",
-                            LinesError::OutOfRange => ": Numerical result out of range",
-                        };
-                        let _ = writeln!(io.stderr, "col: bad -l argument: '{value}'{suffix}");
+                        let _ = writeln!(io.stderr, "{}", lines_error_message(value, e));
                         return Err(1);
                     }
                 }
@@ -952,6 +1004,47 @@ mod tests {
             assert_eq!(out, "col from util-linux 2.39.3\n", "{flag}");
             assert!(err.is_empty(), "{flag}: {err}");
         }
+    }
+
+    /// getopt validates an option the moment it returns, so an error at
+    /// option k interrupts before option k+1 is examined. col.c's
+    /// err_exclusive_options runs on every return, ahead of the switch.
+    #[test]
+    fn option_errors_follow_argv_order() {
+        // A bad -l value wins over a later unknown option, and over help.
+        let (rc, _, err) = run_mem(&["-l", "bogus", "--bogus"], "a\n");
+        assert_eq!(rc, 1);
+        assert!(err.contains("bad -l argument: 'bogus'"), "{err}");
+
+        let (rc, _, err) = run_mem(&["-l", "bogus", "-H"], "a\n");
+        assert_eq!(rc, 1);
+        assert!(err.contains("bad -l argument: 'bogus'"), "{err}");
+
+        // A later error never pre-empts an earlier good option's successor:
+        // --help first still exits 0.
+        let (rc, out, _) = run_mem(&["-H", "-l", "bogus"], "a\n");
+        assert_eq!(rc, 0);
+        assert_eq!(out, COL_HELP);
+
+        // The exclusive pair is judged at its position, before later values,
+        // whichever spelling came first.
+        let (rc, _, err) = run_mem(&["-h", "-x", "-l", "bogus"], "a\n");
+        assert_eq!(rc, 1);
+        assert!(err.contains("mutually exclusive"), "{err}");
+
+        let (rc, _, err) = run_mem(&["--tabs", "--spaces", "-l", "bogus"], "a\n");
+        assert_eq!(rc, 1);
+        assert!(err.contains("mutually exclusive"), "{err}");
+
+        // ...and an earlier bad value still wins over a later clash.
+        let (rc, _, err) = run_mem(&["-l", "bogus", "-h", "-x"], "a\n");
+        assert_eq!(rc, 1);
+        assert!(err.contains("bad -l argument: 'bogus'"), "{err}");
+
+        // An unknown option before the clash is the unknown option.
+        let (rc, _, err) = run_mem(&["--bogus", "-h", "-x"], "a\n");
+        assert_eq!(rc, 1);
+        assert!(err.contains("unrecognized option '--bogus'"), "{err}");
     }
 
     /// getopt_long validates each option as it arrives, and col.c exits

@@ -347,6 +347,17 @@ fn to_str_lossy(s: &OsString) -> String {
 /// against later unknown options and against help/version.
 pub type UnknownShort<'a> = &'a dyn Fn(char, &mut Io, &Ctx, &str) -> Option<u32>;
 
+/// Hook consulted for every option once it is RESOLVED (long or short,
+/// value-taking or flag), before the scan continues. util-linux' getopt loops
+/// do their argv-order work here — `err_exclusive_options` runs before the
+/// switch on each return, and a value is validated as it arrives — so an
+/// error at option k must interrupt before option k+1 is looked at
+/// (`col --tabs --spaces -l bogus` reports the clash, not the bad value,
+/// while `col -l bogus --tabs --spaces` does the reverse). `value` is the
+/// optarg for a value-taking option. Returning `Some(rc)` means the hook
+/// wrote its diagnostic and parsing stops.
+pub type OptHook<'a> = &'a dyn Fn(&str, Option<&str>, &mut Io, &Ctx, &str) -> Option<u32>;
+
 /// Hook consulted the moment a value-taking option records its value —
 /// the command's getopt-loop validation point. GNU main() validates
 /// each optarg as getopt returns it, so an invalid value at argv
@@ -383,6 +394,32 @@ pub fn parse_ex(
     io: &mut Io,
     ctx: &Ctx,
     usage_status: u32,
+    on_unknown_short: Option<UnknownShort>,
+    on_value: Option<ValueHook>,
+) -> Result<Parsed, u32> {
+    parse_with(
+        prog,
+        args,
+        opts,
+        io,
+        ctx,
+        usage_status,
+        None,
+        on_unknown_short,
+        on_value,
+    )
+}
+
+/// [`parse_ex`] plus [`OptHook`], the per-option hook every short character
+/// passes through before table resolution.
+pub fn parse_with(
+    prog: &str,
+    args: &[OsString],
+    opts: &[OptSpec],
+    io: &mut Io,
+    ctx: &Ctx,
+    usage_status: u32,
+    on_option: Option<OptHook>,
     on_unknown_short: Option<UnknownShort>,
     on_value: Option<ValueHook>,
 ) -> Result<Parsed, u32> {
@@ -439,6 +476,11 @@ pub fn parse_ex(
                     value: Some(val.clone()),
                 });
                 out.order.push(record_key.clone());
+                if let Some(h) = on_option {
+                    if let Some(rc) = h(&record_key, Some(&val), io, ctx, prog) {
+                        return Err(rc);
+                    }
+                }
                 if let Some(h) = on_value {
                     if let Some(rc) = h(&record_key, &val, io, ctx, prog) {
                         return Err(rc);
@@ -459,6 +501,11 @@ pub fn parse_ex(
                 });
                 out.order.push(record_key.clone());
                 out.flags.push(record_key.clone());
+                if let Some(h) = on_option {
+                    if let Some(rc) = h(&record_key, None, io, ctx, prog) {
+                        return Err(rc);
+                    }
+                }
                 // #1573: the sequential getopt_long contract. help/version
                 // reach this point only through option-table resolution
                 // (exact match or unique abbreviation — the same shapes the
@@ -518,6 +565,11 @@ pub fn parse_ex(
                             value: Some(val.clone()),
                         });
                         out.order.push(spec.long.to_string());
+                        if let Some(h) = on_option {
+                            if let Some(rc) = h(spec.long, Some(&val), io, ctx, prog) {
+                                return Err(rc);
+                            }
+                        }
                         if let Some(h) = on_value {
                             if let Some(rc) = h(spec.long, &val, io, ctx, prog) {
                                 return Err(rc);
@@ -541,6 +593,11 @@ pub fn parse_ex(
                         });
                         out.order.push(key.clone());
                         out.flags.push(key.clone());
+                        if let Some(h) = on_option {
+                            if let Some(rc) = h(&key, None, io, ctx, prog) {
+                                return Err(rc);
+                            }
+                        }
                         // Same #1573 sequential contract as the long form:
                         // getopt_long hands -H/-V to main one option per
                         // call and col.c-style loops exit inside the switch,
