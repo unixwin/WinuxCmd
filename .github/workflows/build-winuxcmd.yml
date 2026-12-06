@@ -578,9 +578,14 @@ jobs:
           - runner: windows-2025
             shard: text-lines
             commands: "cat head tail cut tr od paste uniq"
+          # col rides text-fields: it is util-linux' reverse-line-feed filter,
+          # the same family as the fold/expand/unexpand column filters and the
+          # util-linux rev beside it. Ubuntu ships it in bsdextrautils, which
+          # 24.04 pulls in as a bsdutils recommendation, so preflight resolves
+          # it (checked: /usr/bin/col, `col from util-linux 2.39.3`).
           - runner: windows-2025
             shard: text-fields
-            commands: "expand unexpand fold fmt tac rev seq csplit ptx"
+            commands: "expand unexpand fold fmt tac rev seq csplit ptx col"
           - runner: windows-2025
             shard: sort-num
             commands: "sort join tsort shuf factor numfmt"
