@@ -32,6 +32,7 @@ pub mod du;
 pub mod echo;
 pub mod envsubst;
 pub mod expand;
+pub mod expr;
 pub mod factor;
 pub mod find;
 
@@ -100,6 +101,7 @@ pub mod tsort;
 pub mod tty;
 pub mod uname;
 pub mod unexpand;
+pub mod uniq;
 pub mod unlink;
 pub mod users;
 pub mod who;
@@ -184,7 +186,9 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("users", users::users_cmd),
         ("timeout", timeout::timeout_cmd),
         ("expand", expand::expand_cmd),
+        ("expr", expr::expr_cmd),
         ("unexpand", unexpand::unexpand_cmd),
+        ("uniq", uniq::uniq_cmd),
         ("numfmt", numfmt::numfmt_cmd),
         // wave4a (#1488): alphabetical insertions
         ("head", head::head_cmd),

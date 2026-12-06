@@ -562,10 +562,13 @@ jobs:
         include:
           - runner: windows-2025
             shard: shell-builtins
-            commands: "true false test bracket echo printenv pwd"
+            # expr joins the shard as test/'[''s sibling: same shell-builtin
+            # family and the same 0/1/2 status convention, with the #1946
+            # table (81 rows) claimed here.
+            commands: "true false test bracket echo printenv pwd expr"
           - runner: windows-2025
             shard: fs-dirs
-            commands: "mkdir rmdir touch truncate mktemp ln unlink readlink realpath"
+            commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath"
           - runner: windows-2025
             shard: fs-meta
             commands: "stat df du pathchk basename dirname"
@@ -574,7 +577,7 @@ jobs:
             commands: "mknod mkfifo chmod chgrp chown chcon runcon"
           - runner: windows-2025
             shard: text-lines
-            commands: "head tail cut tr od paste"
+            commands: "cat head tail cut tr od paste uniq"
           - runner: windows-2025
             shard: text-fields
             commands: "expand unexpand fold fmt tac rev seq csplit ptx"
