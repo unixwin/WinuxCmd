@@ -38,6 +38,8 @@ using cmd::meta::OptionType;
 auto constexpr LN_OPTIONS = std::array{
     // [GNU]
     OPTION("-s", "--symbolic", "make symbolic links instead of hard links"),
+    // [EXTENSION] Windows-only directory junction (no privilege required)
+    OPTION("-j", "--junction", "create a directory junction [EXTENSION]"),
     // [GNU]
     OPTION("-f", "--force", "remove existing destination files"),
     // [GNU]
@@ -87,6 +89,7 @@ REGISTER_COMMAND(
     "Create links between files. By default, make hard links.\n"
     "\n"
     "  -s, --symbolic         make symbolic links instead of hard links\n"
+    "  -j, --junction         create a directory junction [EXTENSION]\n"
     "  -f, --force            remove existing destination files\n"
     "  -i, --interactive      prompt whether to remove destinations\n"
     "  -b, --backup           make a backup of each existing destination\n"
