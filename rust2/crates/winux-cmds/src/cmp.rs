@@ -32,9 +32,18 @@ const OPTS: &[OptSpec] = &[
         long: "print-bytes",
         takes_value: false,
     },
+    // diffutils' getopt_long table carries `print-chars` as a HIDDEN alias of
+    // -c (cmp.c: {"print-chars", no_argument, 0, 'c'}), so `--print-chars`
+    // works while `--help` never mentions it. Registering the name also makes
+    // `--print` genuinely ambiguous between `--print-bytes` and
+    // `--print-chars`, which is what diffutils 3.10 reports (probed 2026-12-06:
+    // `cmp --print` -> "option '--print' is ambiguous; possibilities:
+    // '--print-bytes' '--print-chars'", rc 2). Without the name the port
+    // said "unrecognized option '--print-chars'" and silently resolved
+    // `--print` to print-bytes.
     OptSpec {
         short: Some('c'),
-        long: "",
+        long: "print-chars",
         takes_value: false,
     },
     OptSpec {
@@ -390,7 +399,7 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 cmp_type = 2;
                 quiet = true;
             }
-            "print-bytes" | "c" => {
+            "print-bytes" | "print-chars" => {
                 print_bytes = true;
             }
             "ignore-initial" => {
@@ -1027,6 +1036,42 @@ mod tests {
         let owned: Vec<OsString> = args.iter().map(Into::into).collect();
         let r = cmp_cmd(&owned, &mut io.split(), &ctx).unwrap();
         (r, io.out())
+    }
+
+    /// #2030 (5): diffutils registers `print-chars` as a HIDDEN long alias of
+    /// `-c` (cmp.c's longopts table), so `--print-chars` compares like `-c`
+    /// while `--help` never lists it — and, because the name exists, `--print`
+    /// is genuinely ambiguous between `--print-bytes` and `--print-chars`
+    /// (probed 3.10, 2026-12-06). Registering -c with an empty long name made
+    /// `--print-chars` "unrecognized" and silently resolved `--print` to
+    /// print-bytes; both are pinned here.
+    #[test]
+    fn print_chars_is_the_hidden_c_alias_and_makes_print_ambiguous() {
+        let sc = ScratchCtx::new("cmp-print-chars");
+        std::fs::write(sc.path("a"), "abc\n").unwrap();
+        std::fs::write(sc.path("b"), "abX\n").unwrap();
+
+        let (r_c, out_c, err_c) = run_in(&sc, &["-c", "a", "b"], "");
+        let (r_long, out_long, err_long) = run_in(&sc, &["--print-chars", "a", "b"], "");
+        assert_eq!((r_c, r_long), (1, 1));
+        assert_eq!(out_c, out_long, "--print-chars must render exactly like -c");
+        assert_eq!(out_long, "a b differ: byte 3, line 1 is 143 c 130 X\n");
+        assert!(err_c.is_empty() && err_long.is_empty());
+
+        // --print is ambiguous between the two print options, in GNU's order.
+        let (r, out, err) = run_in(&sc, &["--print", "a", "b"], "");
+        assert_eq!(r, 2);
+        assert!(out.is_empty());
+        assert_eq!(
+            err,
+            "cmp: option '--print' is ambiguous; possibilities: \
+             '--print-bytes' '--print-chars'\ncmp: Try 'cmp --help' for more information.\n"
+        );
+
+        // An unambiguous prefix still resolves (probed 3.10: --print-c works).
+        let (r, out, _) = run_in(&sc, &["--print-c", "a", "b"], "");
+        assert_eq!(r, 1);
+        assert_eq!(out, out_c);
     }
 
     /// #2030 (2): the plain report's noun is `hard_locale (LC_CTYPE)`'s,

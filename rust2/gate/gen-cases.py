@@ -118,6 +118,8 @@ TABLE_NOTES = {
         "# cm102/cm103 gate -v (--version) and the rejected bare -h, which",
         "# diffutils' \"bci:ln:sv\" optstring defines. cm35-cm40 gate the -s",
         "# directory diagnostic and GNU's same-object rc-0 shortcut.",
+        "# cm17/cm18 gate the hidden --print-chars alias of -c and the --print",
+        "# ambiguity it creates (diffutils' longopts table).",
         "# cm110/cm111 gate the diffutils --help/--version text (cmp is a",
         "# diffutils program, not coreutils: the banner reads \"(GNU diffutils)",
         "# 3.10\" and the footer points at bug-diffutils@gnu.org).",
@@ -6608,6 +6610,15 @@ cmp_rows = [
     ("cm14-c-alias", "strict", CMP_FX, "", "", ["-c", "a", "b"]),
     ("cm15-cb-bundled", "strict", CMP_FX, "", "", ["-cb", "a", "b"]),
     ("cm16-c-and-b", "strict", CMP_FX, "", "", ["-c", "-b", "a", "b"]),
+    # diffutils registers `print-chars` as a HIDDEN long alias of -c, so the
+    # hidden name works while `--help` never lists it - and the consequence,
+    # `--print` being genuinely ambiguous between --print-bytes and
+    # --print-chars (both spellings probed on 3.10, 2026-12-06). The port used
+    # to register -c with an empty long name: `--print-chars` was
+    # "unrecognized" and `--print` silently resolved to print-bytes.
+    ("cm17-print-chars-long", "strict", CMP_FX, "", "",
+     ["--print-chars", "a", "b"]),
+    ("cm18-print-ambiguous", "strict", CMP_FX, "", "", ["--print", "a", "b"]),
     # ---- -l: every differing byte, 1-based offset then octal values ----
     ("cm20-l-all", "strict", CMP_G, "", "", ["-l", "g1", "g2"]),
     ("cm21-l-bundled-glyphs", "strict", CMP_G, "", "", ["-lb", "g1", "g2"]),
@@ -6633,15 +6644,15 @@ cmp_rows = [
     ("cm39-same-dir-s", "strict", CMP_DIR, "", "", ["-s", "d1", "d1"]),
     ("cm40-same-dir-l", "strict", CMP_DIR, "", "", ["-l", "d1", "d1"]),
     # ---- -n: compare at most LIMIT bytes ----
-    ("cm40-n-prefix-equal", "strict", CMP_P, "", "", ["-n", "5", "p1", "p2"]),
-    ("cm41-n-at-difference", "strict", CMP_P, "LC_ALL=C", "",
+    ("cm41-n-prefix-equal", "strict", CMP_P, "", "", ["-n", "5", "p1", "p2"]),
+    ("cm42-n-at-difference", "strict", CMP_P, "LC_ALL=C", "",
      ["-n", "6", "p1", "p2"]),
-    ("cm42-n-zero", "strict", CMP_P, "", "", ["-n", "0", "p1", "p2"]),
-    ("cm43-n-zero-silent", "strict", CMP_G, "", "", ["-s", "-n", "0", "g1", "g2"]),
-    ("cm44-n-suffix-K", "strict", CMP_FX, "LC_ALL=C", "", ["-n", "1K", "a", "b"]),
-    ("cm45-n-long-eq", "strict", CMP_G, "LC_ALL=C", "",
+    ("cm43-n-zero", "strict", CMP_P, "", "", ["-n", "0", "p1", "p2"]),
+    ("cm44-n-zero-silent", "strict", CMP_G, "", "", ["-s", "-n", "0", "g1", "g2"]),
+    ("cm45-n-suffix-K", "strict", CMP_FX, "LC_ALL=C", "", ["-n", "1K", "a", "b"]),
+    ("cm46-n-long-eq", "strict", CMP_G, "LC_ALL=C", "",
      ["--bytes=5", "g1", "g2"]),
-    ("cm46-n-long-space", "strict", CMP_P, "", "", ["--bytes", "5", "p1", "p2"]),
+    ("cm47-n-long-space", "strict", CMP_P, "", "", ["--bytes", "5", "p1", "p2"]),
     # ---- -i / SKIP: skip the head of one or both inputs ----
     ("cm50-i-both", "strict", CMP_S, "LC_ALL=C", "", ["-i", "2", "s1", "s2"]),
     ("cm51-i-pair", "strict", CMP_S, "LC_ALL=C", "",
@@ -6668,9 +6679,9 @@ cmp_rows = [
     ("cm75-dash-empty-file", "strict", CMP_FX, "", "", ["-", "e"]),
     # ---- EOF diagnostics (the rc and empty stdout are gated here; the
     # exact wording is byte-checked by gate/stderr-check.sh cmp) ----
-    ("cm80-eof-empty", "strict", CMP_FX, "", "", ["e", "six"]),
-    ("cm81-eof-newline", "strict", CMP_FX, "", "", ["c", "a"]),
-    ("cm82-eof-in-line", "strict", CMP_FX, "", "", ["nonl", "six"]),
+    ("cm76-eof-empty", "strict", CMP_FX, "", "", ["e", "six"]),
+    ("cm77-eof-newline", "strict", CMP_FX, "", "", ["c", "a"]),
+    ("cm78-eof-in-line", "strict", CMP_FX, "", "", ["nonl", "six"]),
     # ---- missing / directory / empty operands ----
     ("cm85-missing-file", "strict", CMP_FX, "", "", ["nosuch", "a"]),
     ("cm86-missing-first", "strict", CMP_FX, "", "", ["nosuch1", "nosuch2"]),
