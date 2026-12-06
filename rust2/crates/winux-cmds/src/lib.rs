@@ -167,6 +167,7 @@ pub mod winsys;
 pub mod xargs;
 pub mod xxd;
 pub mod yes;
+pub mod renice;
 
 use std::ffi::OsString;
 
@@ -368,6 +369,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("diff", diff::diff_cmd),
         ("diff3", diff3::diff3_cmd),
         ("yes", yes::yes_cmd),
+        ("renice", renice::renice_cmd),
     ]
 }
 
