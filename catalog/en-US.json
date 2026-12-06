@@ -2663,7 +2663,7 @@
   "command.stat.option.terse": "print the information in terse form",
   "command.stat.synopsis": "stat [OPTION]... FILE...",
   "command.stdbuf.description": "Run COMMAND, with modified buffering operations for its standard streams.",
-  "command.stdbuf.error.invalid_mode": "invalid mode '{}'",
+  "command.stdbuf.error.invalid_mode": "invalid mode '{mode}'",
   "command.stdbuf.error.mode_required": "you must specify a buffering mode option",
   "command.stdbuf.synopsis": "stdbuf [OPTION]... COMMAND [ARG]...",
   "command.strings.description": "Print printable strings from FILE(s).\n\nFor each FILE, write to standard output all printable character sequences\nthat are at least MIN characters long. With no FILE, read standard input.\n\nMandatory arguments to long options are mandatory for short options too.\n\n  -a, --all                scan each file in its entirety (default)\n  -n, --bytes=MIN          print sequences of at least MIN characters (default 4)\n  -t, --radix=RADIX        print offset before each string: o=octal, d=decimal, x=hex\n  -e, --encoding=ENCODING  select character encoding:\n                             s=7-bit-ascii (default), S=8-bit-UTF8,\n                             b=16-bit-big-endian, l=16-bit-little-endian,\n                             B=32-bit-big-endian, L=32-bit-little-endian\n  -o                       print offset before each string (alias for -t o)\n\nExit status:\n  0  if any string was found\n  1  if no string was found or error occurred",
