@@ -25,7 +25,9 @@
 //! * Non-canonical bits decode silently ("ZZZZ" -> 65 96 59, rc 0).
 
 const B64_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64URL_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const B32_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const B32HEX_ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUV";
 
 pub struct Codec {
     /// encode table (64 chars for base64, 32 for base32)
@@ -67,8 +69,16 @@ pub fn base64_codec() -> Codec {
     codec_for(B64_ALPHABET, 4, 6, b64_pads_for)
 }
 
+pub fn base64url_codec() -> Codec {
+    codec_for(B64URL_ALPHABET, 4, 6, b64_pads_for)
+}
+
 pub fn base32_codec() -> Codec {
     codec_for(B32_ALPHABET, 8, 5, b32_pads_for)
+}
+
+pub fn base32hex_codec() -> Codec {
+    codec_for(B32HEX_ALPHABET, 8, 5, b32_pads_for)
 }
 
 fn codec_for(

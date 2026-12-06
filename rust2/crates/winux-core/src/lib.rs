@@ -22,9 +22,14 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
+pub use quote::{quoteaf, quotef};
+
 pub mod host;
 pub mod i18n;
+pub mod locale;
+pub mod page;
 pub mod path;
+pub mod quote;
 pub mod stream;
 
 /// Explicit IO bundle injected by the caller.
@@ -140,6 +145,30 @@ impl From<std::io::Error> for CmdError {
 /// error on its handles. 125 is GNU's "internal/abnormal" convention.
 pub const ABI_FAILURE_STATUS: u32 = 125;
 
+/// How a program's family prefixes the `Try '<prog> --help' …` hint that GNU
+/// prints after a usage diagnostic. The wording is family-specific and was
+/// probed command-by-command against the Ubuntu 24.04 oracles (2026-12-06):
+///
+/// * [`TryHelpFamily::Bare`] — coreutils (`ls`, `cat`, `mv`, …), findutils
+///   (`xargs`), grep and util-linux (`rev`, `col`, `hexdump`) print
+///   `Try '<prog> --help' for more information.` with no program-name prefix.
+/// * [`TryHelpFamily::Prefixed`] — **diffutils** (`cmp`, and the upcoming
+///   `diff`/`diff3`/`sdiff` ports) print `<prog>: Try '<prog> --help' …`,
+///   because their `try_help` is `error (0, 0, …)`-wrapped and carries the
+///   program name like every other diffutils diagnostic.
+///
+/// A rust2 command picks its family once (in its entry point) and passes it
+/// to [`usage_error_in`] / `argopt::rejected_short_h_in`; the rule lives only
+/// here, so `diff` inherits it instead of growing a copy.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TryHelpFamily {
+    /// `<prog>: <msg>\nTry '<prog> --help' for more information.`
+    #[default]
+    Bare,
+    /// `<prog>: <msg>\n<prog>: Try '<prog> --help' for more information.`
+    Prefixed,
+}
+
 /// Write a GNU-style usage diagnostic to stderr:
 /// `<prog>: <msg>\nTry '<prog> --help' for more information.\n`
 ///
@@ -149,11 +178,31 @@ pub const ABI_FAILURE_STATUS: u32 = 125;
 /// always used), so every caller gets the translation for free: the host
 /// lookup wins, otherwise the English line is rendered from `prog`.
 ///
+/// This is [`usage_error_in`] with [`TryHelpFamily::Bare`] — correct for
+/// coreutils/findutils/grep/util-linux. A diffutils command calls
+/// [`usage_error_in`] with [`TryHelpFamily::Prefixed`] instead.
+///
 /// Wording is recorded by the gate, not gated byte-for-byte (GNU quotes with
 /// Unicode quotation marks; we use ASCII quotes on stderr).
 pub fn usage_error(ctx: &Ctx, io: &mut Io, prog: &str, msg: &str) -> std::io::Result<()> {
+    usage_error_in(ctx, io, prog, msg, TryHelpFamily::Bare)
+}
+
+/// [`usage_error`] with an explicit program-family hint prefix. This is the
+/// single place the family rule lives; see [`TryHelpFamily`].
+pub fn usage_error_in(
+    ctx: &Ctx,
+    io: &mut Io,
+    prog: &str,
+    msg: &str,
+    family: TryHelpFamily,
+) -> std::io::Result<()> {
     writeln!(io.stderr, "{prog}: {msg}")?;
-    writeln!(io.stderr, "{}", try_help(ctx, prog))
+    let hint = try_help(ctx, prog);
+    match family {
+        TryHelpFamily::Bare => writeln!(io.stderr, "{hint}"),
+        TryHelpFamily::Prefixed => writeln!(io.stderr, "{prog}: {hint}"),
+    }
 }
 
 /// The `Try '<prog> --help' for more information.` line as the catalog
@@ -410,6 +459,40 @@ pub mod test_support {
         assert_eq!(
             io.err(),
             "sort: bad option\nTry 'sort --help' for more information.\n"
+        );
+    }
+
+    #[test]
+    fn usage_error_family_hint_prefix() {
+        // #2030/Item204: the Try line is family-specific. Bare = coreutils/
+        // findutils/grep/util-linux (the default), Prefixed = diffutils
+        // (cmp, later diff/diff3/sdiff). Probed against the Ubuntu 24.04
+        // oracles on 2026-12-06.
+        let env = MapEnv::new();
+        let ctx = Ctx::new(PathBuf::from("wd"), &env);
+
+        // The default helper is Bare: every existing coreutils caller keeps
+        // its bytes.
+        let mut io = MemIo::new("");
+        usage_error(&ctx, &mut io.split(), "ls", "bad option").unwrap();
+        assert_eq!(
+            io.err(),
+            "ls: bad option\nTry 'ls --help' for more information.\n"
+        );
+
+        // Prefixed repeats the program name on the hint line (diffutils).
+        let mut io = MemIo::new("");
+        usage_error_in(
+            &ctx,
+            &mut io.split(),
+            "cmp",
+            "missing operand",
+            TryHelpFamily::Prefixed,
+        )
+        .unwrap();
+        assert_eq!(
+            io.err(),
+            "cmp: missing operand\ncmp: Try 'cmp --help' for more information.\n"
         );
     }
 
