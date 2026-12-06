@@ -157,6 +157,9 @@ fn run_v2(name: &str, feeder: Option<&mut Feeder>) -> (i32, CBuf, CBuf) {
             ud,
             &mut out,
             &mut err,
+            None,
+            None,
+            std::ptr::null_mut(),
         )
     };
     (status, out, err)

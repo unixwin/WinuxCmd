@@ -217,6 +217,13 @@ pub fn try_help(ctx: &Ctx, prog: &str) -> String {
     )
 }
 
+/// Quote a word for GNU-style verbose stdout messages (straight quotes,
+/// e.g. `mkdir: created directory 'x'`). These go to *stdout* in GNU and are
+/// gate-strict, so the quoting must match byte-for-byte.
+pub fn q(s: &str) -> String {
+    format!("'{s}'")
+}
+
 /// Resolve `path` against the explicit `ctx.cwd` (not the process cwd).
 pub fn abs_path(ctx: &Ctx, path: &std::path::Path) -> PathBuf {
     if path.is_absolute() {

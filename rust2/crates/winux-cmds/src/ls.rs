@@ -6011,6 +6011,8 @@ mod tests {
             assert_eq!(err, "", "{prog}: stderr");
             assert_eq!(out, out_ls, "{prog}: listing must match ls");
         }
+    }
+
     /// #1973: a drive-dialect wildcard operand expands under
     /// WINUX_SHELL_GLOB=native (the ls port globs only under that opt-in).
     #[cfg(windows)]
