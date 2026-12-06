@@ -147,6 +147,7 @@ pub mod users;
 pub mod wc;
 pub mod w;
 pub mod watch;
+pub mod which;
 pub mod who;
 pub mod whoami;
 pub mod wincon;
@@ -257,6 +258,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("wc", wc::wc_cmd),
         ("w", w::w_cmd),
         ("watch", watch::watch_cmd),
+        ("which", which::which_cmd),
         ("timeout", timeout::timeout_cmd),
         ("expand", expand::expand_cmd),
         ("expr", expr::expr_cmd),

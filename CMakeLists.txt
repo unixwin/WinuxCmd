@@ -77,7 +77,7 @@ endif()
 # source, three REGISTER_COMMANDs): the split-engine wire keeps grep.cpp
 # in the build for the -P/PCRE2 face even with rust2 ON, and the OFF
 # filter below drops all three applets together (no dual track).
-set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;basenc;cat;chcon;cksum;col;comm;cp;cpio;csplit;cut;cygpath;d2u;date;dd;df;diff;diff3;dir;dirname;dos2unix;du;echo;env;expand;expr;factor;false;find;fmt;fold;getconf;getopt;grep;groups;head;hostid;hostname;id;join;killall;less;ln;locale;locate;logger;logname;look;ls;man;md5sum;mkdir;mkfifo;mkgroup;mknod;mkpasswd;mktemp;more;mpicalc;mv;nice;nl;nohup;nproc;numfmt;od;paste;pathchk;pgrep;pinky;pkill;pldd;pr;printenv;printf;ptx;pwd;readlink;realpath;regtool;rev;rm;rmdir;runcon;sdiff;sed;-separated list ;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shuf;sleep;sort;stat;stdbuf;strings;stty;sum;sync;tac;tail;tee;test;test_bracket;time;timeout;top;touch;tr;tree;true;truncate;tsort;tty;tzset;u2d;uname;unexpand;uniq;unix2dos;unlink;updatedb;users;vdir;w;watch;wc;who;whoami;WINUXCMD_RUST2_COMMANDS contains a duplicate command name ;WINUXCMD_RUST2_COMMANDS is assigned ${_wrc_assign_count} times in ;WINUXCMD_RUST2_COMMANDS is not sorted. Sorted order is what keeps ;WINUXCMD_RUST2_COMMANDS must be a single quoted ;xxd;yes")
+set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;basenc;cat;chcon;cksum;col;comm;cp;cpio;csplit;cut;cygpath;d2u;date;dd;df;diff;diff3;dir;dirname;dos2unix;du;echo;env;expand;expr;factor;false;find;fmt;fold;getconf;getopt;grep;groups;head;hostid;hostname;id;join;killall;less;ln;locale;locate;logger;logname;look;ls;man;md5sum;mkdir;mkfifo;mkgroup;mknod;mkpasswd;mktemp;more;mpicalc;mv;nice;nl;nohup;nproc;numfmt;od;paste;pathchk;pgrep;pinky;pkill;pldd;pr;printenv;printf;ptx;pwd;readlink;realpath;regtool;rev;rm;rmdir;runcon;sdiff;sed;-separated list ;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shuf;sleep;sort;stat;stdbuf;strings;stty;sum;sync;tac;tail;tee;test;test_bracket;time;timeout;top;touch;tr;tree;true;truncate;tsort;tty;tzset;u2d;uname;unexpand;uniq;unix2dos;unlink;updatedb;users;vdir;w;watch;wc;which;who;whoami;WINUXCMD_RUST2_COMMANDS contains a duplicate command name ;WINUXCMD_RUST2_COMMANDS is assigned ${_wrc_assign_count} times in ;WINUXCMD_RUST2_COMMANDS is not sorted. Sorted order is what keeps ;WINUXCMD_RUST2_COMMANDS must be a single quoted ;xxd;yes")
 
 # Command-set edition shipped by this build (#1438, ruling of 2026-10-30):
 #   default - every registered command stays runnable through the multicall
@@ -736,7 +736,7 @@ endif()
 # TOP-LEVEL tree 闂?NOT tests/ 闂?because tests/CMakeLists.txt re-enables
 # TOP-LEVEL tree 闂?NOT tests/ 闂?because tests/CMakeLists.txt re-enables
 # TOP-LEVEL tree 闂?NOT tests/ 闂?because tests/CMakeLists.txt re-enables
-# TOP-LEVEL tree 閳?NOT tests/ 閳?because tests/CMakeLists.txt re-enables
+# TOP-LEVEL tree 闁?NOT tests/ 闁?because tests/CMakeLists.txt re-enables
 # TOP-LEVEL tree - NOT tests/ - because tests/CMakeLists.txt re-enables
 # /EHsc while the bridge module world compiles without exceptions: a
 # consumer of the bridge/module BMIs must share the producing target's ABI
