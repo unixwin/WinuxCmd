@@ -21,6 +21,7 @@ pub mod chown;
 pub mod cksum;
 pub mod col;
 pub mod col_unicode;
+pub mod comm;
 pub mod cp;
 pub mod cpio;
 pub mod csplit;
@@ -280,6 +281,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("runcon", runcon::runcon_cmd),
         ("cksum", cksum::cksum_cmd),
         ("col", col::col_cmd),
+        ("comm", comm::comm_cmd),
         ("date", date::date_cmd),
         ("dd", dd::dd_cmd),
         ("du", du::du_cmd),
