@@ -138,7 +138,11 @@ def command_name_drift(batch, source: Path, base: dict) -> list[str]:
             args = batch.split_args(body)
             if len(args) < 4:
                 continue
-            name = registered_name(args, path)
+            try:
+                name = registered_name(args, path)
+            except ValueError as error:
+                failures.append(str(error))
+                continue
             symbol = batch.strip_comments(args[0]).strip()
             registered[name] = path.name
             description = batch.string_value(args[3])
@@ -156,7 +160,11 @@ def command_name_drift(batch, source: Path, base: dict) -> list[str]:
                 if symbol != name and stale in base["messages"]:
                     failures.append(f"{path.name}: {stale} is keyed by the macro "
                                     f"symbol; the runtime looks up {key}")
-        emitted = batch.registration_messages(text, path)
+        try:
+            emitted = batch.registration_messages(text, path)
+        except ValueError as error:
+            failures.append(str(error))
+            continue
         for key in sorted(set(emitted) - set(base["messages"])):
             failures.append(f"{path.name}: {key} is not in the catalog")
         for key in sorted({key for key in emitted
@@ -194,7 +202,10 @@ def main() -> int:
                         help="record the currently measured drift as the baseline")
     args = parser.parse_args()
     batch = _load_batch()
-    base = batch.extract(args.source)
+    try:
+        base = batch.extract(args.source)
+    except ValueError as error:
+        return report_naming([str(error)])
     current = measure(batch, base, args.i18n_repo)
     naming = command_name_drift(batch, args.source, base)
     if args.update_baseline:
