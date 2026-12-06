@@ -98,6 +98,7 @@ TABLE_NOTES = {
         "# unless the row names the format; this port's default is newc, a",
         "# recorded decision (DOCS/cpio-default-format.md).",
         "# cp07-cp10 measure the fatal-error status (GNU 2), now matched.",
+    ],
     "expr": [
         "# expr gate cases (rust2 port, #1946) — TAB-separated",
         "# Probed against WSL GNU coreutils 9.4 under LC_ALL=C.UTF-8; every",
@@ -6542,6 +6543,7 @@ cpio_rows = [
     # fd001/fd003.
     ("cp18-version", "strict", "", "", "", ["--version"]),
     ("cp19-help", "strict", "", "", "", ["--help"]),
+]
 # expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
 # Row map:
 #   xp01-xp17  arithmetic: + - * / %, trunc-toward-zero, bignum, precedence,
