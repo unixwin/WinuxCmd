@@ -138,6 +138,7 @@ pub mod unlink;
 pub mod updatedb;
 pub mod users;
 pub mod wc;
+pub mod w;
 pub mod who;
 pub mod whoami;
 pub mod wincon;
@@ -243,6 +244,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("hostid", hostid::hostid_cmd),
         ("users", users::users_cmd),
         ("wc", wc::wc_cmd),
+        ("w", w::w_cmd),
         ("timeout", timeout::timeout_cmd),
         ("expand", expand::expand_cmd),
         ("expr", expr::expr_cmd),

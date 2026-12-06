@@ -623,8 +623,8 @@ jobs:
             commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum cpio basenc"
           - runner: windows-latest
             shard: process
-            commands: "xargs timeout nice nohup sleep tee top pldd time"
-          - runner: windows-latest
+          - runner: windows-2025
+            commands: "xargs timeout nice nohup sleep tee top pldd time w"
             shard: system-id
           - runner: windows-2025
             commands: "uname hostname whoami nproc arch hostid tty tzset more logger"
