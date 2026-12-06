@@ -18,7 +18,7 @@
 
 use std::ffi::OsString;
 
-use winux_core::{tr, usage_error, Ctx, Io};
+use winux_core::{tr, Ctx, Io, TryHelpFamily};
 
 // Shared getopt diagnostics. Every command that parses options - through
 // this module or its own getopt-shaped loop - spells these six messages;
@@ -114,6 +114,11 @@ pub const H_REJECT_SPEC: OptSpec = OptSpec {
 
 /// GNU diagnostic for the marker: `<prog>: invalid option -- 'h'` plus the
 /// try-help line, with the command's usage status.
+///
+/// This is the [`TryHelpFamily::Bare`] entry (coreutils/findutils/grep/
+/// util-linux). A diffutils command calls [`rejected_short_h_in`] with
+/// [`TryHelpFamily::Prefixed`] so this diagnostic carries its family's hint
+/// prefix, exactly like every other diffutils message.
 pub fn rejected_short_h(
     ctx: &Ctx,
     io: &mut Io,
@@ -121,8 +126,20 @@ pub fn rejected_short_h(
     p: &Parsed,
     usage_status: u32,
 ) -> Option<u32> {
+    rejected_short_h_in(ctx, io, prog, p, usage_status, TryHelpFamily::Bare)
+}
+
+/// [`rejected_short_h`] with an explicit program-family hint prefix.
+pub fn rejected_short_h_in(
+    ctx: &Ctx,
+    io: &mut Io,
+    prog: &str,
+    p: &Parsed,
+    usage_status: u32,
+    family: TryHelpFamily,
+) -> Option<u32> {
     if p.flags.iter().any(|f| f == H_REJECT_MARKER) {
-        let _ = usage_error(ctx, io, prog, &invalid_option(ctx, "h"));
+        let _ = winux_core::usage_error_in(ctx, io, prog, &invalid_option(ctx, "h"), family);
         return Some(usage_status);
     }
     None
@@ -258,11 +275,25 @@ pub enum LongMatch<'a> {
 /// made every abbreviation of it look ambiguous (`rev --hel` reported
 /// "'--help' '--help'"); deduplicating by name is what getopt_long does.
 /// An empty result means getopt_long would report "unrecognized option".
+///
+/// The internal [`H_REJECT_MARKER`] spelling and any *registered*
+/// `help`/`version` spec are excluded from the table scan and the virtual
+/// pair is appended once at the end instead: GNU registers each of
+/// help/version exactly once and prints them last, so a table that spells
+/// them out itself (util-linux does) must not push them into table position
+/// or list the name twice. Probed on diffutils `cmp --=v` (2026-12-06):
+/// the list ends `'--silent' '--help' '--version'`.
 pub fn long_candidates<'a>(opts: &'a [OptSpec], name: &str) -> Vec<&'a str> {
     let mut candidates: Vec<&'a str> = Vec::new();
     for spec in opts {
-        if !spec.long.is_empty() && spec.long.starts_with(name) && !candidates.contains(&spec.long)
+        if spec.long.is_empty()
+            || spec.long == H_REJECT_MARKER
+            || spec.long == HELP
+            || spec.long == VERSION
         {
+            continue;
+        }
+        if spec.long.starts_with(name) && !candidates.contains(&spec.long) {
             candidates.push(spec.long);
         }
     }
@@ -412,6 +443,11 @@ pub fn parse_ex(
 
 /// [`parse_ex`] plus [`OptHook`], consulted once per resolved option (long or
 /// short, flag or value) before scanning continues.
+///
+/// This is the [`TryHelpFamily::Bare`] entry. A diffutils command calls
+/// [`parse_family`] or [`parse_with_family`] with
+/// [`TryHelpFamily::Prefixed`] so the parser's own option diagnostics carry
+/// its family's `Try …` prefix.
 pub fn parse_with(
     prog: &str,
     args: &[OsString],
@@ -422,6 +458,63 @@ pub fn parse_with(
     on_option: Option<OptHook>,
     on_unknown_short: Option<UnknownShort>,
     on_value: Option<ValueHook>,
+) -> Result<Parsed, u32> {
+    parse_with_family(
+        prog,
+        args,
+        opts,
+        io,
+        ctx,
+        usage_status,
+        on_option,
+        on_unknown_short,
+        on_value,
+        TryHelpFamily::Bare,
+    )
+}
+
+/// [`parse`] with an explicit program-family hint prefix, for commands whose
+/// family (diffutils) prefixes the `Try '<prog> --help'` line. The family
+/// must also be handed to [`rejected_short_h_in`] for the `-h` marker, so a
+/// command typically defines one `const TRY_HELP: TryHelpFamily` and passes
+/// it to both.
+pub fn parse_family(
+    prog: &str,
+    args: &[OsString],
+    opts: &[OptSpec],
+    io: &mut Io,
+    ctx: &Ctx,
+    usage_status: u32,
+    family: TryHelpFamily,
+) -> Result<Parsed, u32> {
+    parse_with_family(
+        prog,
+        args,
+        opts,
+        io,
+        ctx,
+        usage_status,
+        None,
+        None,
+        None,
+        family,
+    )
+}
+
+/// [`parse_with`] plus an explicit program-family hint prefix
+/// ([`TryHelpFamily`]): the one implementation the two entry points above and
+/// every command share, so the family rule lives in `winux_core` only.
+pub fn parse_with_family(
+    prog: &str,
+    args: &[OsString],
+    opts: &[OptSpec],
+    io: &mut Io,
+    ctx: &Ctx,
+    usage_status: u32,
+    on_option: Option<OptHook>,
+    on_unknown_short: Option<UnknownShort>,
+    on_value: Option<ValueHook>,
+    family: TryHelpFamily,
 ) -> Result<Parsed, u32> {
     let mut out = Parsed::default();
     let mut i = 0usize;
@@ -451,7 +544,7 @@ pub fn parse_with(
                 LongMatch::Version => (VERSION.to_string(), false),
                 LongMatch::Unknown => {
                     let msg = long_match_error(ctx, opts, &name, rest);
-                    let _ = usage_error(ctx, io, prog, &msg);
+                    let _ = winux_core::usage_error_in(ctx, io, prog, &msg, family);
                     return Err(usage_status);
                 }
             };
@@ -464,7 +557,7 @@ pub fn parse_with(
                             Some(v) => to_str_lossy(v),
                             None => {
                                 let msg = option_requires_argument(ctx, &format!("--{record_key}"));
-                                let _ = usage_error(ctx, io, prog, &msg);
+                                let _ = winux_core::usage_error_in(ctx, io, prog, &msg, family);
                                 return Err(usage_status);
                             }
                         }
@@ -491,7 +584,7 @@ pub fn parse_with(
                 // getopt_long rejects an inline argument on a flag
                 if inline_val.is_some() {
                     let msg = option_no_argument(ctx, &format!("--{record_key}"));
-                    let _ = usage_error(ctx, io, prog, &msg);
+                    let _ = winux_core::usage_error_in(ctx, io, prog, &msg, family);
                     return Err(usage_status);
                 }
                 out.events.push(OptEvent {
@@ -554,7 +647,7 @@ pub fn parse_with(
                                 Some(v) => to_str_lossy(v),
                                 None => {
                                     let msg = short_option_requires_argument(ctx, &c.to_string());
-                                    let _ = usage_error(ctx, io, prog, &msg);
+                                    let _ = winux_core::usage_error_in(ctx, io, prog, &msg, family);
                                     return Err(usage_status);
                                 }
                             }
@@ -617,7 +710,7 @@ pub fn parse_with(
                             }
                         }
                         let msg = invalid_option(ctx, &c.to_string());
-                        let _ = usage_error(ctx, io, prog, &msg);
+                        let _ = winux_core::usage_error_in(ctx, io, prog, &msg, family);
                         return Err(usage_status);
                     }
                 }
