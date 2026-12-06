@@ -230,17 +230,11 @@ fn env_str(env: &dyn EnvSource, key: &str) -> Option<String> {
     env.get(key).map(|v| v.to_string_lossy().into_owned())
 }
 
-/// Character model from the environment (see the module doc).
+/// Character model from the environment (see the module doc). The rule
+/// itself is [`winux_core::locale::locale_is_utf8`] — one resolver for the
+/// whole tree, unset default UTF-8.
 fn locale_is_utf8(env: &dyn EnvSource) -> bool {
-    for k in ["LC_ALL", "LC_CTYPE", "LANG"] {
-        if let Some(v) = env_str(env, k) {
-            if !v.is_empty() {
-                let l = v.to_ascii_lowercase();
-                return l.contains("utf-8") || l.contains("utf8");
-            }
-        }
-    }
-    true
+    winux_core::locale::locale_is_utf8(env)
 }
 
 /// Split a key buffer into pattern lines (a trailing newline ends the last

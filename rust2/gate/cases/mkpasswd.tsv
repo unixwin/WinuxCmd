@@ -1,0 +1,12 @@
+# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+# mp03-mp05 are win, not exit: there is no Cygwin mkpasswd in the gate distro,
+# so exit mode would compare the port's rc against a live GNU rc of 127
+# (command-not-found), which measures nothing. Win mode compares against the
+# preserved C++ body, which is the oracle these rows actually had. A Cygwin
+# oracle in the gate image would let all three return to exit.
+mp01-current	win				--current
+mp02-prefix-shell	win				--current	--path-prefix	/u	--shell	/bin/false
+mp03-pwfd-unsupported	win				-P	3
+mp04-method-unsupported	win				-S	sha-512
+mp05-extra	win				extra
+mp06-help	win				--help
