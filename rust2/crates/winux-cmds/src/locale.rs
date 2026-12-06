@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Write;
 
-use winux_core::{CmdResult, Ctx, Io};
+use winux_core::{tr, CmdResult, Ctx, Io};
 
 use crate::argopt::{self, OptSpec};
 use crate::gnuhelp;
@@ -839,7 +839,16 @@ pub fn locale_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
                 continue;
             }
-            let _ = writeln!(io.stderr, "locale: unknown name \"{name}\"");
+            let _ = writeln!(
+                io.stderr,
+                "locale: {}",
+                tr!(
+                    ctx,
+                    "command.locale.error.unknown_name",
+                    "unknown name \"{name}\"",
+                    name = name
+                )
+            );
             return Ok(1);
         }
         return Ok(0);
