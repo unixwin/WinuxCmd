@@ -39,7 +39,9 @@ REGISTER_COMMAND(updatedb, "updatedb", "updatedb [OPTION]...",
                  "Update the filename database used by locate.\n"
                  "Walks the filesystem and writes a sorted path list.\n"
                  "The database is written to a temporary file and renamed\n"
-                 "into place, replacing any previous database atomically.",
+                 "into place, replacing any previous database atomically.\n"
+                 "Database entries are plain path lines (a Windows platform\n"
+                 "deviation from GNU LOCATE02).",
                  "  updatedb\n"
                  "  updatedb -d /path\n"
                  "  updatedb --localpaths='C:/Users;D:/data' "
