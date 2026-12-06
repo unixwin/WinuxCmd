@@ -2486,15 +2486,17 @@ fn ls_error(prog: &str, io: &mut Io, msg: &str) {
 /// locale variables still select the GNU table (`C` escapes non-ASCII).
 /// `utf8` selects the multibyte printability table — gnulib quotearg's
 /// iswprint holds for é/CJK/emoji only under a UTF-8 codeset.
+///
+/// The precedence and the value test live in
+/// [`winux_core::locale::effective_locale_ci`] / [`locale_value_is_utf8`];
+/// `ls` keeps its own unset default (`cfg!(windows)`) because the
+/// filename boundary, unlike diagnostics, is a platform capability rather
+/// than a codeset claim.
+///
+/// [`locale_value_is_utf8`]: winux_core::locale::locale_value_is_utf8
 fn utf8_locale(ctx: &Ctx) -> bool {
-    let pick = ["LC_ALL", "LC_CTYPE", "LANG"]
-        .iter()
-        .find_map(|k| env(ctx, k).filter(|v| !v.is_empty()));
-    match pick {
-        Some(v) => {
-            let v = v.to_ascii_lowercase();
-            v.contains("utf-8") || v.contains("utf8")
-        }
+    match winux_core::locale::effective_locale_ci(ctx.env) {
+        Some(v) => winux_core::locale::locale_value_is_utf8(Some(&v)),
         None => cfg!(windows),
     }
 }

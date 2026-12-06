@@ -33,20 +33,21 @@ pub fn split_slashes(p: &str) -> Vec<&str> {
 /// GNU quotef-style quoting for stderr diagnostics: quote with `'...'`
 /// when the name is empty or contains characters outside the safe set
 /// (`missing.txt` stays bare, `*.txt` and the empty name print as
-/// `'*.txt'` / `''` — probed GNU 9.4, WSL + MSYS). gnulib quotearg
-/// (quotearg.c, shell_escape_quoting_style) treats `~` as shell-special
-/// only at index 0 (tilde expansion), so `~` at any later index — the
-/// RUNNER~1 8.3-short-name shape — stays bare.
+/// `'*.txt'` / `''` — probed GNU 9.4, WSL + MSYS).
+///
+/// The rule lives in [`winux_core::quotef`] (one implementation for the
+/// whole tree); this name stays because it is the path every fs command
+/// already imports.
 pub fn quotef(name: &str) -> String {
-    let safe = !name.is_empty()
-        && name.bytes().enumerate().all(|(i, b)| {
-            b.is_ascii_alphanumeric() || b"_.-/:@%^+,".contains(&b) || (b == b'~' && i != 0)
-        });
-    if safe {
-        name.to_string()
-    } else {
-        format!("'{name}'")
-    }
+    winux_core::quotef(name)
+}
+
+/// GNU `quoteaf` (always-quoted operand name) for the diagnostics that
+/// quote a plain name too — the `tail: invalid number of lines: 'x'` /
+/// `cannot stat 'x'` class. The rule lives in
+/// [`winux_core::quoteaf`]; this re-export keeps the fs-command spelling.
+pub fn quoteaf(name: &str) -> String {
+    winux_core::quoteaf(name)
 }
 
 /// Open a read operand through the #1038 `!<fifo>` marker bridge when the
