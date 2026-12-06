@@ -253,11 +253,29 @@ fn gnu_bre_to_bre(text: &str) -> String {
     out
 }
 
+/// GNU `quote()` (gnulib quotearg, shell_escape_quoting_style) for a
+/// pattern argument: always single-quoted, with each embedded backslash
+/// doubled (`/ab\/cd/` -> `'/ab\\/cd/'`) and no other escaping. csplit
+/// uses it for the argument itself in `%s: invalid pattern`,
+/// `%s: invalid regular expression: %s` and `%s: match not found`; the
+/// `line number out of range` / repeat-count diagnostics keep the plain
+/// `quote()` form. Probed coreutils 9.4: an empty argument renders as
+/// `''`.
+fn quote_pattern(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\"))
+}
+
 fn compile_pattern_regex(text: &str) -> Result<bre::Regex, String> {
     bre::Regex::compile(&gnu_bre_to_bre(text))
         .map_err(|e| format!("invalid regular expression: {e}"))
 }
 
+/// Parse one PATTERN argument. The error carries the message only (no
+/// argument prefix): the caller prepends `quote_pattern(text)`, exactly
+/// like GNU's `error (..., "%s: invalid pattern", quote (argv[i]))`
+/// / `"%s: invalid regular expression: %s", quote (str), err`. Keeping
+/// the quote at the call site means the two message templates
+/// (`command.csplit.error.*` for the runtime failures) stay untouched.
 fn parse_pattern(text: &str) -> Result<ParsedPattern, String> {
     if text.is_empty() {
         return Err("invalid pattern".to_string());
@@ -855,7 +873,19 @@ pub fn csplit_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             let parsed = match parse_pattern(text) {
                 Ok(v) => v,
                 Err(message) => {
-                    let _ = writeln!(io.stderr, "csplit: {message}");
+                    // GNU quotes the pattern argument on the two templates
+                    // this parse owns: `%s: invalid pattern` and
+                    // `%s: invalid regular expression: %s`. Other parse
+                    // failures ("missing pattern delimiter", the `0:` line
+                    // number message) use GNU's own unprefixed spellings and
+                    // are left byte-identical here.
+                    if message == "invalid pattern"
+                        || message.starts_with("invalid regular expression:")
+                    {
+                        let _ = writeln!(io.stderr, "csplit: {}: {message}", quote_pattern(text));
+                    } else {
+                        let _ = writeln!(io.stderr, "csplit: {message}");
+                    }
                     return Ok(1);
                 }
             };
@@ -993,7 +1023,7 @@ pub fn csplit_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         finish_error!("cannot create output file");
                     }
                 }
-                let mut message = format!("'{}': match not found", bound.text);
+                let mut message = format!("{}: match not found", quote_pattern(&bound.text));
                 if application > 0 {
                     message += &format!(" on repetition {application}");
                 }
@@ -1387,10 +1417,55 @@ mod tests {
     #[test]
     fn last_delimiter_regex_rule() {
         // /a\/b/: the LAST '/' closes, so the regexp is "a\/b" ("a/b");
-        // GNU probed: match not found, rc 1.
+        // GNU probed: match not found, rc 1. GNU quotes the whole argument
+        // with quote() (gnulib shell-escape style), which doubles each
+        // backslash inside it: '/a\\/b/'.
         let r = run(&[("f.txt", F_TXT)], &["f.txt", "/a\\/b/"]);
         assert_eq!(r.rc, 1);
-        assert!(r.err.contains("'/a\\/b/': match not found"));
+        assert!(
+            r.err.contains("'/a\\\\/b/': match not found"),
+            "err={}",
+            r.err
+        );
+    }
+
+    #[test]
+    fn pattern_diagnostics_quote_the_argument() {
+        // The three content deltas the shadow-stderr pass found (#1488):
+        // every GNU csplit pattern diagnostic is `%s: ...` with
+        // quote(argv[i]) -- single-quoted, backslashes doubled, and the
+        // empty argument rendered as ''. This port keeps the ASCII quote
+        // glyph (LC_ALL=C convention, like tail.rs); the glyph itself is
+        // the separate quote-locale item, so the assertions below compare
+        // the ASCII spelling and the *content* (the whole argument plus
+        // the doubled backslashes) is what must match GNU:
+        //   GNU C.UTF-8: csplit: <Q>/[a/<q>: invalid regular expression: Unmatched [, [^, [:, [., or [=
+        //   GNU C.UTF-8: csplit: <Q><q>: invalid pattern
+        //   GNU C.UTF-8: csplit: <Q>/ab\\/cd/<q>: match not found
+        let cases: [(&[&str], &str); 3] = [
+            (
+                &["f.txt", "/[a/"],
+                "csplit: '/[a/': invalid regular expression: Unmatched [, [^, [:, [., or [=",
+            ),
+            (&["f.txt", ""], "csplit: '': invalid pattern"),
+            (
+                &["f.txt", "/ab\\/cd/"],
+                "csplit: '/ab\\\\/cd/': match not found",
+            ),
+        ];
+        for (args, expected) in cases {
+            let r = run(&[("f.txt", F_TXT)], args);
+            assert_eq!(r.rc, 1, "args={args:?}");
+            assert_eq!(r.err.trim_end(), expected, "args={args:?}");
+        }
+        // The integer-pattern diagnostics keep GNU's bare operand: no
+        // quote() around the `0:` line-number message.
+        let r = run(&[("f.txt", F_TXT)], &["f.txt", "0"]);
+        assert_eq!(r.rc, 1);
+        assert_eq!(
+            r.err.trim_end(),
+            "csplit: 0: line number must be greater than zero"
+        );
     }
 
     #[test]

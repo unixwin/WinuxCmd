@@ -243,10 +243,9 @@ TEST(locate, locate_missing_database_reports_and_exits_zero) {
 
   auto r = p.run();
 
-  // [GNU] locate.c search_one_database: an unopenable user-selected
-  // database is reported as "locate: 'NAME': <error>" (the name is
-  // quotearg-quoted) and the run ends with status 0.
-  EXPECT_EQ(r.exit_code, 0);
+  // mlocate 0.26 / plocate: an unopenable user-selected database is
+  // reported as "locate: 'NAME': <error>" and exits 1 (status 0 only with -S).
+  EXPECT_EQ(r.exit_code, 1);
   EXPECT_TRUE(r.stderr_text.find("locate: 'no-such-db.txt': No such "
                                  "file or directory") != std::string::npos);
 }
