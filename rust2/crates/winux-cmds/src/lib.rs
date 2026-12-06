@@ -103,6 +103,7 @@ pub mod time;
 pub mod timeout;
 pub mod touch;
 pub mod tr;
+pub mod tree;
 
 pub mod truefalse;
 pub mod truncate;
@@ -215,6 +216,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("cut", cut::cut_cmd),
         ("cygpath", cygpath::cygpath_cmd),
         ("tr", tr::tr_cmd),
+        ("tree", tree::tree_cmd),
         ("od", od::od_cmd),
         ("sum", sum::sum_cmd),
         ("mktemp", mktemp::mktemp_cmd),
