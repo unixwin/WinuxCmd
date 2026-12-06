@@ -106,7 +106,8 @@ def registered_name(args: list[str], path: Path) -> str:
     the extractor regresses to the macro symbol, the check must still read the
     runtime's name and fail instead of agreeing with the regression.
     """
-    parts = [m.group(0) for m in re.finditer(r'"(?:\\.|[^"\\])*"', args[1])]
+    parts = re.findall(r'"(?:\\.|[^"\\])*"',
+                       re.sub(r"/\*.*?\*/|//[^\n]*", " ", args[1], flags=re.S))
     if not parts:
         raise ValueError(f"{path.name}: no string literal command name")
     name = "".join(ast.literal_eval(part) for part in parts)
