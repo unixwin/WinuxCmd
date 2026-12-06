@@ -67,7 +67,7 @@ impl EscapeFatal {
         match *self {
             Self::MissingHex => tr!(
                 ctx,
-                "command.printf_cmd.error.missing_hex_in_escape",
+                "command.printf.error.missing_hex_in_escape",
                 "missing hexadecimal number in escape"
             ),
             Self::InvalidUniversal { esc, value } => {
@@ -75,7 +75,7 @@ impl EscapeFatal {
                 let name = format!("\\{esc}{value:0digits$x}");
                 tr!(
                     ctx,
-                    "command.printf_cmd.error.invalid_universal",
+                    "command.printf.error.invalid_universal",
                     "invalid universal character name {name}",
                     name = name
                 )
@@ -635,19 +635,19 @@ fn numeric_issue_message(ctx: &Ctx, issue: NumericIssue, arg: &str) -> String {
     match issue {
         NumericIssue::Expected => tr!(
             ctx,
-            "command.printf_cmd.error.expected_numeric",
+            "command.printf.error.expected_numeric",
             "{arg}: expected a numeric value",
             arg = arg
         ),
         NumericIssue::NotFullyConverted => tr!(
             ctx,
-            "command.printf_cmd.error.not_fully_converted",
+            "command.printf.error.not_fully_converted",
             "{arg}: value not completely converted",
             arg = arg
         ),
         NumericIssue::OutOfRange => tr!(
             ctx,
-            "command.printf_cmd.error.out_of_range",
+            "command.printf.error.out_of_range",
             "{arg}: Numerical result out of range",
             arg = arg
         ),
@@ -673,7 +673,7 @@ fn consume_char_constant(arg: &str, had_error: &mut bool, ctx: &Ctx, io: &mut Io
     if bytes.len() > 2 && !posixly_correct_enabled(ctx) {
         let msg = tr!(
             ctx,
-            "command.printf_cmd.warn.chars_after_constant",
+            "command.printf.warn.chars_after_constant",
             "warning: {rest}: character(s) following character constant have been ignored",
             rest = &arg[2..]
         );
@@ -2083,7 +2083,7 @@ fn render_once(
             res.stop_output = true;
             let msg = tr!(
                 ctx,
-                "command.printf_cmd.error.invalid_conversion",
+                "command.printf.error.invalid_conversion",
                 "{directive}: invalid conversion specification",
                 directive = directive.as_ref()
             );
@@ -2098,7 +2098,7 @@ fn render_once(
                 let raw = args.get(arg_index.wrapping_sub(1)).map(String::as_str);
                 let msg = tr!(
                     ctx,
-                    "command.printf_cmd.error.invalid_field_width",
+                    "command.printf.error.invalid_field_width",
                     "invalid field width: '{value}'",
                     value = raw.unwrap_or("")
                 );
@@ -2120,7 +2120,7 @@ fn render_once(
                 let raw = args.get(arg_index.wrapping_sub(1)).map(String::as_str);
                 let msg = tr!(
                     ctx,
-                    "command.printf_cmd.error.invalid_precision",
+                    "command.printf.error.invalid_precision",
                     "invalid precision: '{value}'",
                     value = raw.unwrap_or("")
                 );
@@ -2238,7 +2238,7 @@ pub fn printf_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
         let msg = tr!(
             ctx,
-            "command.printf_cmd.error.write_error",
+            "command.printf.error.write_error",
             "write error: {reason}",
             reason = fsutil::reason(&e)
         );
@@ -2249,7 +2249,7 @@ pub fn printf_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if !format_stopped && arg_index < pos.len() {
         let msg = tr!(
             ctx,
-            "command.printf_cmd.warn.excess_arguments",
+            "command.printf.warn.excess_arguments",
             "warning: ignoring excess arguments, starting with '{arg}'",
             arg = pos[arg_index]
         );
