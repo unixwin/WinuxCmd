@@ -575,21 +575,23 @@ TEST(winuxcmd, i18n_legacy_length_gate_bulk_output_stays_verbatim) {
   // 300 bytes: over the 256-byte key gate, far under cat's 64 KiB chunk
   // size, so cat reaches safePrint as a single oversized call.
   const std::string bulk(300, 'A');
+  const std::string short_output = "ncurses 6.6.20251230";
   const std::string catalog =
-      "{\"messages\": {\"" + legacy_probe_key("1") +
+      "{\"messages\": {\"" + legacy_probe_key(short_output) +
       "\": \"ONE-TRANSLATED\", \"" + legacy_probe_key(bulk) +
       "\": \"BULK-TRANSLATED\"}}";
   root.write(".wpm/i18n/zh-CN/catalog.json", catalog);
   root.write("bulk.txt", bulk);
 
-  // Short output under the gate still translates: wc prints its stdin
-  // count line "1" through safePrintLn -> translate_legacy.
+  // Short output under the gate still translates: clear -V prints its fixed
+  // curses-version line through safePrintLn -> translate_legacy. Both wc and
+  // rev are on rust2, whose bridge drains raw bytes and never consults the
+  // legacy catalog.
   {
     Pipeline p;
     p.set_env(L"WINUX_LANG", L"zh-CN");
-    p.set_stdin("x\n");
     p.add((root.path / "usr" / "bin" / "winuxcmd.exe").wstring(),
-          {L"wc", L"-l"});
+          {L"clear", L"-V"});
     auto r = p.run();
     EXPECT_EQ(r.exit_code, 0);
     EXPECT_EQ_TEXT(r.stdout_text, "ONE-TRANSLATED\n");
