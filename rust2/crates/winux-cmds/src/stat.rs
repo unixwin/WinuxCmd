@@ -1701,4 +1701,27 @@ mod tests {
         let (_, out, _) = run_sc(&sc, &["-c", "%y", "reg"]);
         assert_eq!(out, "2020-01-01 22:04:05.000000000 -0500\n");
     }
+
+    #[test]
+    fn posix_absolute_glob_operand_expands() {
+        // #1973: a drive-dialect wildcard expands over the named
+        // directory instead of being stat'ed literally.
+        let mut sc = setup("stat-posix-glob");
+        std::fs::write(sc.path("m1.txt"), "x").unwrap();
+        std::fs::write(sc.path("m2.txt"), "x").unwrap();
+        let pattern = format!("{}/m*.txt", sc.posix());
+        let (r, out, _) = run_sc(&sc, &["-c", "%F", pattern.as_str()]);
+        assert_eq!(r, 0);
+        assert_eq!(out, "regular file\nregular file\n");
+    }
+
+    #[test]
+    fn unmatched_posix_glob_stays_literal() {
+        let sc = setup("stat-posix-nomatch");
+        let pattern = format!("{}/zz*.txt", sc.posix());
+        let (r, out, err) = run_sc(&sc, &["-c", "%F", pattern.as_str()]);
+        assert_eq!(r, 1);
+        assert!(out.is_empty());
+        assert!(err.contains(&pattern), "{err}");
+    }
 }
