@@ -125,4 +125,29 @@ mod tests {
         assert!(err.contains("users: extra operand 'b'"));
         assert!(err.contains("Try 'users --help' for more information."));
     }
+
+    #[test]
+    fn version_abbreviations_resolve() {
+        // [#2030] coreutils 9.4: `users --ver`/`--vers` print the version and
+        // exit 0 (an unambiguous prefix of the single `--version`). The rust2
+        // body returns Ok(0) without text — the branded version block is the
+        // dispatcher's surface (the banner gate rows are `win`), so the unit
+        // pin is the getopt contract: rc 0 and NO usage error. Before the
+        // argopt dedup these wrongly returned "ambiguous" rc 1 because users
+        // registers TWO `long="version"` specs, tripling the virtual
+        // candidate. Probed 2026-12-06.
+        let env = MapEnv::new();
+        for tok in ["--ver", "--vers"] {
+            let (r, _, err) = run_with(&env, &[tok]);
+            assert_eq!(r, 0, "users {tok} should be the version, not an error");
+            assert!(
+                err.is_empty(),
+                "users {tok} must not print a usage error: {err:?}"
+            );
+        }
+        // unknown reminders still error (the dedup did not over-match).
+        let (r, _, err) = run_with(&env, &["--verx"]);
+        assert_eq!(r, 1);
+        assert!(err.contains("unrecognized option '--verx'"), "{err:?}");
+    }
 }

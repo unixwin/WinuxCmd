@@ -359,6 +359,19 @@ mod tests {
         let (r, out, _) = run(&["-V", "extra"], b"");
         assert_eq!(out, REV_VERSION.as_bytes());
         let _ = r;
+        // [#2030] util-linux accepts an unambiguous abbreviation of the single
+        // registered `--version`: `rev --ver` and `rev --vers` print the
+        // version, rc 0 (probed util-linux 2.39.3, 2026-12-06). Before the
+        // argopt dedup these wrongly hit "ambiguous" rc 1 because rev's
+        // `long="version"` spec duplicated the virtual candidate.
+        let (r, out, err) = run(&["--ver"], b"");
+        assert_eq!(r, 0);
+        assert!(err.is_empty(), "--ver must not be a usage error: {err:?}");
+        assert_eq!(out, REV_VERSION.as_bytes());
+        let (r, out, err) = run(&["--vers"], b"");
+        assert_eq!(r, 0);
+        assert!(err.is_empty());
+        assert_eq!(out, REV_VERSION.as_bytes());
         // unknown options
         let (r, _, err) = run(&["-q"], b"");
         assert_eq!(r, 1);

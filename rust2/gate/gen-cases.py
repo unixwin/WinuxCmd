@@ -8765,6 +8765,179 @@ locale_rows += [
 #   xp73-xp79  the invalid-expression surface, all rc 2
 #   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
 
+CMP_FX = (
+    "printf 'hello\\nworld\\n' > a; printf 'hello\\nworld\\n' > a2; "
+    "printf 'hello\\nworxd\\n' > b; printf 'hello\\n' > c; : > e; "
+    "printf 'abc' > nonl; printf 'abcdef\\n' > six; "
+    "printf 'Xbc\\n' > x1; printf 'Ybc\\n' > x2; "
+    "printf 'helloworld' > sw"
+)
+# The multibyte pair is ASCII-vs-multibyte identical in both locales: the
+# difference lands at BYTE 5 either way (two U+00E9 = 4 bytes, then a/b),
+# which is what proves the locale changes only the noun, not the offset.
+
+CMP_MB = (
+    "printf '\\303\\251\\303\\251a\\n' > mb1; "
+    "printf '\\303\\251\\303\\251b\\n' > mb2"
+)
+# Directories for the same-object shortcut and the -s diagnostic: two
+# distinct dirs plus one spelled two ways.
+
+CMP_DIR = "mkdir d1 d2; printf 'abc\\n' > df"
+
+CMP_G = "printf '0123456789\\n' > g1; printf '9876543210\\n' > g2"
+
+CMP_P = "printf 'abcdef\\n' > p1; printf 'abcdeX\\n' > p2"
+
+CMP_S = "printf 'abcdefghij\\n' > s1; printf 'abcdXfghij\\n' > s2"
+
+CMP_L = "printf 'aaa\\nbbb\\nccc\\n' > l1; printf 'aaa\\nbXb\\ncYc\\n' > l2"
+# 99 leading bytes put the first difference at 1-based byte 100, which is
+# where GNU's -l report switches to a 3-column offset field.
+
+CMP_W = (
+    "printf 'a%.0s' {1..99} > o1; printf 'X' >> o1; "
+    "printf 'a%.0s' {1..99} > o2; printf 'Y' >> o2"
+)
+
+CMP_B = "printf 'A\\001Z\\n' > c1; printf 'A\\002Z\\n' > c2; printf '\\200\\n' > h1; printf '\\377\\n' > h2"
+
+cmp_rows = [
+    # ---- equal inputs: rc 0 and no output at all ----
+    ("cm01-identical", "strict", CMP_FX, "LC_ALL=C", "", ["a", "a2"]),
+    ("cm02-same-file", "strict", CMP_FX, "LC_ALL=C", "", ["a", "a"]),
+    ("cm03-empty-equal", "strict", CMP_FX, "LC_ALL=C", "", ["e", "e"]),
+    # ---- plain report: first differing byte, and the line it sits on ----
+    ("cm04-differ-first-byte", "strict", CMP_FX, "LC_ALL=C", "",
+     ["x1", "x2"]),
+    ("cm05-differ-line2", "strict", CMP_FX, "LC_ALL=C", "", ["a", "b"]),
+    ("cm06-differ-line3", "strict", CMP_L, "LC_ALL=C", "", ["l1", "l2"]),
+    # cm79/cm80 pin the plain report's noun: diffutils picks "byte" over
+    # "char" on hard_locale (LC_CTYPE), independent of the data. The ASCII
+    # row at line 2 says "byte N" under C.UTF-8; cm80 is the same pair under
+    # C, which says "char N" at the SAME byte offset.
+    ("cm79-utf8-report-wording", "strict", CMP_FX, "LC_ALL=C.UTF-8", "",
+     ["a", "b"]),
+    ("cm80-c-report-wording", "strict", CMP_FX, "LC_ALL=C", "", ["a", "b"]),
+    # The multibyte fixtures prove the offset is bytes in both locales and
+    # that the noun still follows the locale (not the encoding).
+    ("cm81-utf8-multibyte-byte", "strict", CMP_MB, "LC_ALL=C.UTF-8", "",
+     ["mb1", "mb2"]),
+    ("cm82-c-multibyte-char", "strict", CMP_MB, "LC_ALL=C", "", ["mb1", "mb2"]),
+    ("cm83-c-multibyte-b-stays-byte", "strict", CMP_MB, "LC_ALL=C", "",
+     ["-b", "mb1", "mb2"]),
+    # ---- -b / -c: first difference plus both octal values and glyphs ----
+    ("cm10-b-first", "strict", CMP_FX, "", "", ["-b", "x1", "x2"]),
+    ("cm11-b-line2", "strict", CMP_FX, "", "", ["-b", "a", "b"]),
+    ("cm12-b-control", "strict", CMP_B, "", "", ["-b", "c1", "c2"]),
+    ("cm13-b-high", "strict", CMP_B, "", "", ["-b", "h1", "h2"]),
+    ("cm14-c-alias", "strict", CMP_FX, "", "", ["-c", "a", "b"]),
+    ("cm15-cb-bundled", "strict", CMP_FX, "", "", ["-cb", "a", "b"]),
+    ("cm16-c-and-b", "strict", CMP_FX, "", "", ["-c", "-b", "a", "b"]),
+    # diffutils registers `print-chars` as a HIDDEN long alias of -c, so the
+    # hidden name works while `--help` never lists it - and the consequence,
+    # `--print` being genuinely ambiguous between --print-bytes and
+    # --print-chars (both spellings probed on 3.10, 2026-12-06). The port used
+    # to register -c with an empty long name: `--print-chars` was
+    # "unrecognized" and `--print` silently resolved to print-bytes.
+    ("cm17-print-chars-long", "strict", CMP_FX, "", "",
+     ["--print-chars", "a", "b"]),
+    ("cm18-print-ambiguous", "strict", CMP_FX, "", "", ["--print", "a", "b"]),
+    # ---- -l: every differing byte, 1-based offset then octal values ----
+    ("cm20-l-all", "strict", CMP_G, "", "", ["-l", "g1", "g2"]),
+    ("cm21-l-bundled-glyphs", "strict", CMP_G, "", "", ["-lb", "g1", "g2"]),
+    ("cm22-l-multiline", "strict", CMP_L, "", "", ["-l", "l1", "l2"]),
+    ("cm23-l-offset-width3", "strict", CMP_W, "", "", ["-l", "o1", "o2"]),
+    ("cm24-l-equal", "strict", CMP_G, "", "", ["-l", "g1", "g1"]),
+    ("cm25-l-eof", "strict", CMP_FX, "", "", ["-l", "a", "c"]),
+    ("cm26-l-n-limit", "strict", CMP_G, "", "", ["-l", "-n", "5", "g1", "g2"]),
+    # ---- -s: status only, no normal output ----
+    ("cm30-s-differ", "strict", CMP_FX, "", "", ["-s", "a", "b"]),
+    ("cm31-s-equal", "strict", CMP_FX, "", "", ["-s", "a", "a2"]),
+    ("cm32-s-eof", "strict", CMP_FX, "", "", ["-s", "a", "c"]),
+    ("cm33-s-missing-quiet", "strict", CMP_FX, "", "", ["-s", "nosuch", "a"]),
+    # The directory diagnostic survives -s (diffutils silences only the
+    # open() failure text), and two spells of one directory are GNU's rc-0
+    # same-object shortcut. cm34 keeps the plain -s case; cm35-cm40 pin the
+    # -s directory shapes and the shortcut in every mode.
+    ("cm34-s-directory", "strict", CMP_FX, "", "", ["-s", ".", "a"]),
+    ("cm35-s-directory-first", "strict", CMP_DIR, "", "", ["-s", "d1", "df"]),
+    ("cm36-s-directory-second", "strict", CMP_DIR, "", "", ["-s", "df", "d1"]),
+    ("cm37-s-two-directories", "strict", CMP_DIR, "", "", ["-s", "d1", "d2"]),
+    ("cm38-same-dir", "strict", CMP_DIR, "", "", ["d1", "d1"]),
+    ("cm39-same-dir-s", "strict", CMP_DIR, "", "", ["-s", "d1", "d1"]),
+    ("cm40-same-dir-l", "strict", CMP_DIR, "", "", ["-l", "d1", "d1"]),
+    # ---- -n: compare at most LIMIT bytes ----
+    ("cm41-n-prefix-equal", "strict", CMP_P, "", "", ["-n", "5", "p1", "p2"]),
+    ("cm42-n-at-difference", "strict", CMP_P, "LC_ALL=C", "",
+     ["-n", "6", "p1", "p2"]),
+    ("cm43-n-zero", "strict", CMP_P, "", "", ["-n", "0", "p1", "p2"]),
+    ("cm44-n-zero-silent", "strict", CMP_G, "", "", ["-s", "-n", "0", "g1", "g2"]),
+    ("cm45-n-suffix-K", "strict", CMP_FX, "LC_ALL=C", "", ["-n", "1K", "a", "b"]),
+    ("cm46-n-long-eq", "strict", CMP_G, "LC_ALL=C", "",
+     ["--bytes=5", "g1", "g2"]),
+    ("cm47-n-long-space", "strict", CMP_P, "", "", ["--bytes", "5", "p1", "p2"]),
+    # ---- -i / SKIP: skip the head of one or both inputs ----
+    ("cm50-i-both", "strict", CMP_S, "LC_ALL=C", "", ["-i", "2", "s1", "s2"]),
+    ("cm51-i-pair", "strict", CMP_S, "LC_ALL=C", "",
+     ["-i", "2:4", "s1", "s2"]),
+    ("cm52-i-past-both", "strict", CMP_S, "", "", ["-i", "10", "s1", "s2"]),
+    ("cm53-i-past-one", "strict", CMP_S, "", "", ["-i", "0:100", "s1", "s2"]),
+    ("cm54-i-suffix", "strict", CMP_FX, "", "", ["-i", "1K", "a", "b"]),
+    ("cm55-i-long-eq", "strict", CMP_P, "LC_ALL=C", "",
+     ["--ignore-initial=2:3", "p1", "p2"]),
+    ("cm56-i-past-eof", "strict", CMP_FX, "", "", ["-i", "100", "a", "b"]),
+    # ---- SKIP1/SKIP2 positional form ----
+    ("cm60-pos-skip1", "strict", CMP_P, "LC_ALL=C", "", ["p1", "p2", "2"]),
+    ("cm61-pos-both", "strict", CMP_P, "LC_ALL=C", "", ["p1", "p2", "2", "3"]),
+    ("cm62-pos-equal", "strict", CMP_G, "", "", ["g1", "g2", "10", "10"]),
+    ("cm63-pos-past-eof", "strict", CMP_G, "", "", ["g1", "g2", "100"]),
+    # ---- stdin: a missing second operand and the "-" spelling ----
+    ("cm70-one-operand-equal", "strict", CMP_FX, "", "helloworld", ["sw"]),
+    ("cm71-one-operand-differ", "strict", CMP_FX, "LC_ALL=C", "helloworlX",
+     ["sw"]),
+    ("cm72-dash-file-equal", "strict", CMP_FX, "", "helloworld", ["-", "sw"]),
+    ("cm73-dash-file-differ", "strict", CMP_FX, "LC_ALL=C", "Xelloworld",
+     ["-", "sw"]),
+    ("cm74-both-dash", "strict", CMP_FX, "", "", ["-", "-"]),
+    ("cm75-dash-empty-file", "strict", CMP_FX, "", "", ["-", "e"]),
+    # ---- EOF diagnostics (the rc and empty stdout are gated here; the
+    # exact wording is byte-checked by gate/stderr-check.sh cmp) ----
+    ("cm76-eof-empty", "strict", CMP_FX, "", "", ["e", "six"]),
+    ("cm77-eof-newline", "strict", CMP_FX, "", "", ["c", "a"]),
+    ("cm78-eof-in-line", "strict", CMP_FX, "", "", ["nonl", "six"]),
+    # ---- missing / directory / empty operands ----
+    ("cm85-missing-file", "strict", CMP_FX, "", "", ["nosuch", "a"]),
+    ("cm86-missing-first", "strict", CMP_FX, "", "", ["nosuch1", "nosuch2"]),
+    ("cm87-directory-operand", "strict", CMP_FX, "", "", [".", "a"]),
+    ("cm88-empty-operand", "strict", CMP_FX, "", "", ["@EMPTY@", "a"]),
+    # ---- operand grammar and option errors ----
+    ("cm90-no-operand", "strict", CMP_FX, "", "", []),
+    ("cm91-extra-operand", "strict", CMP_FX, "", "", ["a", "b", "1", "2", "3"]),
+    ("cm92-bad-bytes", "strict", CMP_FX, "", "", ["-n", "xyz", "a", "b"]),
+    ("cm93-bad-ignore", "strict", CMP_FX, "", "", ["-i", "xyz", "a", "b"]),
+    ("cm94-bad-skip-positional", "strict", CMP_FX, "", "", ["a", "b", "xyz"]),
+    ("cm95-l-and-s", "strict", CMP_FX, "", "", ["-l", "-s", "a", "b"]),
+    ("cm96-s-and-l", "strict", CMP_FX, "", "", ["-s", "-l", "a", "b"]),
+    ("cm97-dashdash-only", "strict", CMP_FX, "", "", ["--"]),
+    ("cm98-dashdash-two", "strict", CMP_FX, "LC_ALL=C", "", ["--", "a", "b"]),
+    ("cm99-bad-long-option", "strict", CMP_FX, "", "", ["--bogus", "a", "b"]),
+    ("cm100-long-abbrev-verbose", "strict", CMP_FX, "", "", ["--verb", "a", "b"]),
+    ("cm101-long-abbrev-ambiguous", "strict", CMP_FX, "", "", ["--ver", "a", "b"]),
+    # diffutils' optstring is "bci:ln:sv": `-v` IS --version and a bare `-h`
+    # is "invalid option -- 'h'". Both were swapped in the port and are fixed
+    # now, so these are gated strictly (the win rows below stay win because
+    # the DISPATCHER still intercepts the long spellings with brand text).
+    ("cm102-short-h", "strict", CMP_FX, "", "", ["-h", "a", "b"]),
+    ("cm103-short-v", "strict", CMP_FX, "", "", ["-v", "a", "b"]),
+    # The long help/version spellings used to be `win` because the port
+    # printed a coreutils banner; cmp is a diffutils program, so the port now
+    # carries the diffutils block and these gate strictly too.
+    ("cm110-help", "strict", CMP_FX, "", "", ["--help"]),
+    ("cm111-version", "strict", CMP_FX, "", "", ["--version"]),
+]
+
+
 if __name__ == "__main__":
 
     if "--coverage" in sys.argv:

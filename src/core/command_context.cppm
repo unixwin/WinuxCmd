@@ -168,6 +168,20 @@ export auto option_policy_for_command(std::string_view command)
   if (command == "sed") {
     policy.all_args_are_positionals = true;
   }
+  // [GNU] cmp.c owns its whole argument language the same way: its getopt_long
+  // run (the diffutils optstring "bci:ln:sv", the HIDDEN `print-chars` alias
+  // of -c, SKIP1/SKIP2 as positionals) lives in the wired rust2 body
+  // (rust2/crates/winux-cmds/src/cmp.rs, #2030), which emits GNU's own
+  // diagnostics and the diffutils --help/--version block. The generic C++
+  // parser must not consume or reject any token ahead of it, and the
+  // dispatcher's abbreviation/help/version pre-passes must stand down with the
+  // same flag -- otherwise `cmp --print-chars` dies at the registration table
+  // ("unrecognized option") and `cmp --version` prints the product banner
+  // before the Rust body can answer with diffutils' text (probed on the built
+  // product binary 2026-12-06).
+  if (command == "cmp") {
+    policy.all_args_are_positionals = true;
+  }
   // [GNU] echo.c also never calls getopt (its hand-rolled scan consumes
   // only leading [-neE]-only tokens and treats everything else — "-0",
   // "-x", "--upper", "--repeat", a non-sole "--help" — as data). The

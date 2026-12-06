@@ -109,9 +109,13 @@ TEST(cmp, cmp_verbose_and_quiet_are_incompatible) {
 
   EXPECT_EQ(r.exit_code, 2);
   EXPECT_TRUE(r.stdout_text.empty());
+  // [GNU] cmp is a diffutils program: its try-help line carries the program
+  // name like every other diagnostic (probed 3.10: `./cmp: Try './cmp
+  // --help' ...`). The predecessor printed it bare; the rust2 port prefixes
+  // it, and this expectation follows the oracle.
   EXPECT_EQ_TEXT(r.stderr_text,
                  "cmp: options -l and -s are incompatible\n"
-                 "Try 'cmp --help' for more information.\n");
+                 "cmp: Try 'cmp --help' for more information.\n");
 
   Pipeline p2;
   p2.set_cwd(tmp.wpath());
@@ -123,7 +127,7 @@ TEST(cmp, cmp_verbose_and_quiet_are_incompatible) {
   EXPECT_TRUE(r2.stdout_text.empty());
   EXPECT_EQ_TEXT(r2.stderr_text,
                  "cmp: options -l and -s are incompatible\n"
-                 "Try 'cmp --help' for more information.\n");
+                 "cmp: Try 'cmp --help' for more information.\n");
 }
 
 // [GNU] Positional SKIP1 applies to file 1 only (cmp.c: the operand
@@ -250,8 +254,8 @@ TEST(cmp, cmp_missing_operands_report_help_hint) {
   EXPECT_EQ(r.exit_code, 2);
   EXPECT_TRUE(r.stdout_text.empty());
   EXPECT_EQ_TEXT(r.stderr_text,
-                 "cmp: missing operand after 'cmp'\nTry 'cmp --help' for "
-                 "more information.\n");
+                 "cmp: missing operand after 'cmp'\n"
+                 "cmp: Try 'cmp --help' for more information.\n");
 }
 
 // [GNU] FILE2 defaults to "-" (standard input), cmp.c:269-270.
@@ -279,9 +283,9 @@ TEST(cmp, cmp_extra_operand_reports_help_hint) {
 
   EXPECT_EQ(r.exit_code, 2);
   EXPECT_TRUE(r.stdout_text.empty());
-  EXPECT_EQ_TEXT(
-      r.stderr_text,
-      "cmp: extra operand 'extra'\nTry 'cmp --help' for more information.\n");
+  EXPECT_EQ_TEXT(r.stderr_text,
+                 "cmp: extra operand 'extra'\n"
+                 "cmp: Try 'cmp --help' for more information.\n");
 }
 
 // [#1212] `cmp - FILE` compared an empty text-mode stdin and reported EOF.

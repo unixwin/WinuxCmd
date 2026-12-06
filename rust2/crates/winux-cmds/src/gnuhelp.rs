@@ -41,6 +41,32 @@ pub fn footer(prog: &str, info_node: &str) -> String {
     )
 }
 
+/// The GNU **diffutils** `--version` block: `cmp` is a diffutils program,
+/// not a coreutils one, so its banner reads `(GNU diffutils) 3.10` and its
+/// footer points at the diffutils pages. Captured from `cmp --version` under
+/// WSL diffutils 3.10 (2026-12-06); the author line carries the real
+/// `Torbjörn` (U+00F6, one code point) that diffutils prints.
+pub fn diffutils_version(prog: &str, authors: &str) -> String {
+    format!(
+        "{prog} (GNU diffutils) 3.10\n\
+         Copyright (C) 2023 Free Software Foundation, Inc.\n\
+         License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n\
+         This is free software: you are free to change and redistribute it.\n\
+         There is NO WARRANTY, to the extent permitted by law.\n\
+         \n\
+         Written by {authors}.\n"
+    )
+}
+
+/// The GNU **diffutils** `--help` tail block (the `Report bugs to:
+/// bug-diffutils@…` stanza), captured from `cmp --help` under diffutils 3.10.
+pub fn diffutils_footer() -> String {
+    "Report bugs to: bug-diffutils@gnu.org\n\
+     GNU diffutils home page: <https://www.gnu.org/software/diffutils/>\n\
+     General help using GNU software: <https://www.gnu.org/gethelp/>\n"
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,5 +85,27 @@ mod tests {
         assert!(f.starts_with("GNU coreutils online help:"));
         assert!(f.contains("Full documentation <https://www.gnu.org/software/coreutils/tac>\n"));
         assert!(f.ends_with("info '(coreutils) tac invocation'\n"));
+    }
+
+    #[test]
+    fn diffutils_blocks_are_cmp_shaped() {
+        // #2030: cmp is a diffutils program; the banner and footer come from
+        // `cmp --version` / `cmp --help` under WSL diffutils 3.10, not the
+        // coreutils block the port used to print.
+        let v = diffutils_version("cmp", "Torbj\u{f6}rn Granlund and David MacKenzie");
+        assert!(v.starts_with("cmp (GNU diffutils) 3.10\n"));
+        assert!(v.contains("Copyright (C) 2023 Free Software Foundation, Inc.\n"));
+        assert!(v.ends_with("Written by Torbj\u{f6}rn Granlund and David MacKenzie.\n"));
+        // The author name is one code point (U+00F6), matching diffutils.
+        assert!(v.contains('\u{f6}'));
+        assert!(!v.contains("coreutils"));
+
+        let f = diffutils_footer();
+        assert_eq!(
+            f,
+            "Report bugs to: bug-diffutils@gnu.org\n\
+             GNU diffutils home page: <https://www.gnu.org/software/diffutils/>\n\
+             General help using GNU software: <https://www.gnu.org/gethelp/>\n"
+        );
     }
 }
