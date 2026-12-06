@@ -246,7 +246,7 @@ fn limit_value(p: &argopt::Parsed) -> Option<&str> {
     p.events
         .iter()
         .rev()
-        .find(|e| e.value.is_some() && (e.key == "limit" || e.key.is_empty()))
+        .find(|e| e.value.is_some() && (e.key == "limit" || e.key == "n" || e.key.is_empty()))
         .and_then(|e| e.value.as_deref())
 }
 
