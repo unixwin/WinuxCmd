@@ -573,12 +573,12 @@ jobs:
         include:
           - runner: windows-2025
             shard: shell-builtins
-            # printf and expr join the shard as the shell's other builtins:
-            # printf is the formatting builtin POSIX groups next to test/'['
-            # and shares their 0/1 status convention with no fixtures, and
-            # expr is test/'['s sibling with its 0/1/2 convention. Both tables
-            # were authored against the same GNU 9.4 oracle (#1990, #1946).
-            commands: "true false test bracket echo printenv pwd expr printf"
+            # expr joins the shard as test/'[''s sibling: same shell-builtin
+            # family and the same 0/1/2 status convention, with the #1946
+            # table (81 rows) claimed here. env rides here too: it is the
+            # environment sibling of printenv and pwd, and its table is small
+            # (64 rows), so the shard stays inside the budget measured for it.
+            commands: "true false test bracket echo printenv pwd expr printf env"
           - runner: windows-2025
             shard: fs-dirs
             # tree rides fs-dirs: it is the directory-walk family beside
