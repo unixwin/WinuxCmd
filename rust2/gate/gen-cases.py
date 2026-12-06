@@ -147,6 +147,15 @@ TABLE_NOTES = {
         "#   Reproducing the real bytes needs `timeout --foreground` (or a pty)",
         "#   on the GNU leg — a run-gate.sh change, reported not made here.",
     ],
+    "dos2unix": [
+        "# dos2unix gate cases (#1972 on the #1969 rust2 port) — TAB-separated",
+        "# ORACLE: upstream dos2unix 7.5.4 on the WSL PATH (not coreutils; see",
+        "# the gen-cases.py comment). Inputs are printf-built files read with -O.",
+    ],
+    "unix2dos": [
+        "# unix2dos gate cases (#1972 on the #1969 rust2 port) — TAB-separated",
+        "# ORACLE: upstream unix2dos 7.5.4 on the WSL PATH (not coreutils).",
+    ],
 }
 
 
@@ -6545,6 +6554,84 @@ reset_rows = [
     ("rs17-q-s-bash", "note", "", "TERM=xterm,SHELL=/bin/bash", "", ["-q", "-s"]),
 ]
 
+# dos2unix / unix2dos (#1972, stacked on the #1969 rust2 port). The oracle is
+# NOT coreutils: the GNU side must resolve `dos2unix`/`unix2dos` to the
+# upstream 7.5.4 release built from its tarball (Linux defaults), e.g.
+# oracle/build-dos2unix.sh in the lane report; distro packages carry older
+# --version/--help text. The harness writes the stdin column literally, so
+# CR/LF/BOM inputs are built with printf in setup and converted with -O to
+# put the bytes on stdout.
+# ---------------------------------------------------------------------------
+D2U_DOS = "printf 'a\\r\\nb\\r\\n' > f"
+d2u_rows = [
+    ("d201-O-basic", "strict", D2U_DOS, "", "", ["-O", "f"]),
+    ("d202-O-verbose", "strict", D2U_DOS, "", "", ["-v", "-O", "f"]),
+    ("d203-O-mac", "strict", "printf 'a\\rb\\r\\nc\\n' > f", "", "", ["-c", "mac", "-O", "f"]),
+    ("d204-O-newline", "strict", D2U_DOS, "", "", ["-l", "-O", "f"]),
+    ("d205-O-add-eol", "strict", "printf 'a\\r\\nb' > f", "", "", ["-e", "-O", "f"]),
+    ("d206-O-binary", "strict", "printf 'a\\001b\\r\\n' > f", "", "", ["-O", "f"]),
+    ("d207-O-force", "strict", "printf 'a\\001b\\r\\n' > f", "", "", ["-f", "-O", "f"]),
+    ("d208-O-bom-removed", "strict", "printf '\\357\\273\\277a\\r\\n' > f", "", "", ["-O", "f"]),
+    ("d209-O-bom-kept", "strict", "printf '\\357\\273\\277a\\r\\n' > f", "", "", ["-b", "-O", "f"]),
+    ("d210-O-add-bom", "strict", "printf 'a\\r\\n' > f", "", "", ["-m", "-O", "f"]),
+    ("d211-O-utf16le", "strict", "printf '\\377\\376a\\000\\r\\000\\n\\000' > f", "", "", ["-O", "f"]),
+    ("d212-O-utf16-keep", "strict", "printf '\\377\\376a\\000\\r\\000\\n\\000' > f", "", "", ["-u", "-O", "f"]),
+    ("d213-O-assume-ul", "strict", "printf 'a\\000\\r\\000\\n\\000' > f", "", "", ["-ul", "-O", "f"]),
+    ("d214-O-437", "strict", "printf 'a\\351b\\r\\n' > f", "", "", ["-437", "-O", "f"]),
+    ("d215-O-7bit", "strict", "printf 'a\\351b\\r\\n' > f", "", "", ["-7", "-O", "f"]),
+    ("d216-O-1252", "strict", "printf 'a\\351b\\r\\n' > f", "", "", ["-1252", "-O", "f"]),
+    ("d217-info", "strict", "printf 'a\\r\\nb\\r\\nc\\nd\\re' > f", "", "", ["-i", "f"]),
+    ("d218-info-header", "strict", "printf 'a\\r\\nb\\r\\nc\\nd\\re' > f", "", "", ["-ih", "f"]),
+    ("d219-info-flags", "strict", "printf 'a\\r\\nb\\r\\nc\\nd\\re' > f", "", "", ["-idumbte", "f"]),
+    ("d220-info-convert", "strict", "printf 'a\\r\\n' > f; printf 'b\\n' > g", "", "", ["-ic", "f", "g"]),
+    ("d221-info-print0", "strict", "printf 'a\\r\\n' > f", "", "", ["-i0", "f"]),
+    ("d222-info-wrong-flag", "strict", "printf 'a\\r\\n' > f", "", "", ["-ix", "f"]),
+    ("d223-help", "strict", "", "", "", ["--help"]),
+    ("d224-short-h", "strict", "", "", "", ["-h"]),
+    ("d225-version", "strict", "", "", "", ["--version"]),
+    ("d226-license", "strict", "", "", "", ["--license"]),
+    ("d227-bogus", "strict", "", "", "", ["--bogus"]),
+    ("d228-no-abbrev", "strict", "", "", "", ["--verb"]),
+    ("d229-dash", "strict", "", "", "", ["-"]),
+    ("d230-convmode-missing", "strict", "", "", "", ["-c"]),
+    ("d231-convmode-bogus", "strict", "", "", "", ["-c", "bogus"]),
+    ("d232-missing-file", "strict", "", "", "", ["nofile"]),
+    ("d233-quiet-missing", "strict", "", "", "", ["-q", "nofile"]),
+    ("d234-directory", "strict", "mkdir d", "", "", ["d"]),
+    ("d235-newfile", "strict", D2U_DOS, "", "", ["-n", "f", "g"]),
+    ("d236-newfile-unpaired", "strict", D2U_DOS, "", "", ["-n", "f"]),
+    ("d237-newfile-unpaired-o", "strict", D2U_DOS, "", "", ["-n", "f", "-o"]),
+    ("d238-inplace", "strict", D2U_DOS, "", "", ["f"]),
+    ("d239-dashdash", "strict", D2U_DOS, "", "", ["--", "-f", "f"]),
+    ("d240-O-empty-file", "strict", ": > e", "", "", ["-O", "e"]),
+    ("d241-O-multi", "strict", "printf 'a\\r\\n' > f; printf 'b\\r\\n' > g", "", "", ["-O", "f", "g"]),
+    ("d242-O-surrogate-pair", "strict", "printf '\\377\\376=\\330\\000\\336\\r\\000\\n\\000' > f", "", "", ["-O", "f"]),
+    ("d243-O-surrogate-error", "strict", "printf '\\377\\376=\\330a\\000\\r\\000\\n\\000' > f", "", "", ["-O", "f"]),
+    ("d244-O-binary-partial", "strict", "printf 'abc\\001' > f", "", "", ["-O", "f"]),
+    # 7.5.4 reads EOF as binary symbol 0xFFFFFFFF on an empty input: rc 1.
+    ("d245-empty-stdin", "strict", "", "", "", []),
+    ("d246-stdin-text", "strict", "", "", "abc", []),
+]
+
+u2d_rows = [
+    ("u201-O-basic", "strict", "printf 'a\\nb\\r\\nc\\n' > f", "", "", ["-O", "f"]),
+    ("u202-O-verbose", "strict", "printf 'a\\nb\\r\\nc\\n' > f", "", "", ["-v", "-O", "f"]),
+    ("u203-O-mac", "strict", "printf 'a\\nb\\r\\nc\\rd\\n' > f", "", "", ["-c", "mac", "-O", "f"]),
+    ("u204-O-newline", "strict", "printf 'a\\nb\\r\\nc\\n' > f", "", "", ["-l", "-O", "f"]),
+    ("u205-O-add-eol", "strict", "printf 'a\\nb' > f", "", "", ["-e", "-O", "f"]),
+    ("u206-O-bom-kept", "strict", "printf '\\357\\273\\277a\\n' > f", "", "", ["-O", "f"]),
+    ("u207-O-bom-removed", "strict", "printf '\\357\\273\\277a\\n' > f", "", "", ["-r", "-O", "f"]),
+    ("u208-O-utf16-keep", "strict", "printf 'a\\000\\n\\000' > f", "", "", ["-ul", "-u", "-O", "f"]),
+    ("u209-O-1252", "strict", "printf 'a\\351b\\n' > f", "", "", ["-1252", "-O", "f"]),
+    ("u210-help", "strict", "", "", "", ["--help"]),
+    ("u211-version", "strict", "", "", "", ["--version"]),
+    ("u212-license", "strict", "", "", "", ["--license"]),
+    ("u213-bogus", "strict", "", "", "", ["--bogus"]),
+    ("u214-empty-stdin", "strict", "", "", "", []),
+    ("u215-info-convert", "strict", "printf 'a\\nb\\n' > f", "", "", ["-ic", "f"]),
+    ("u216-O-lone-cr", "strict", "printf 'a\\r' > f", "", "", ["-O", "f"]),
+]
+
 # expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
 # Row map:
 #   xp01-xp17  arithmetic: + - * / %, trunc-toward-zero, bignum, precedence,
@@ -6739,6 +6826,9 @@ def collect():
         ("mv", mv_rows),
         # #2021: clear/reset port (terminal-control commands)
         ("clear", clear_rows), ("reset", reset_rows),
+        # dos2unix family (#1972 on the #1969 port; dos2unix 7.5.4 oracle)
+        ("dos2unix", d2u_rows),
+        ("unix2dos", u2d_rows),
         # #1946: expr (rust2 port; shell-builtin sibling of test/[)
         ("expr", expr_rows),
     ]
