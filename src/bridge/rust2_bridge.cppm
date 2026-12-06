@@ -90,15 +90,8 @@ constexpr int kAbiFailureStatus = 125;
 // (rust2/REPLACEMENT-RECIPE.md 搂5). Wave3b (#1488): numfmt reads stdin
 // only in its no-operand form; the slurp happens before that is known,
 // which is the accepted whole-buffer cost.
-constexpr std::array<std::string_view, 6> kRust2StdinCommands{
-    "expand", "join", "numfmt", "tsort", "unexpand", "pr"};
-//
-// #1488 strings lane: binutils strings reads stdin exactly when it has no
-// file operand (a "-" operand does NOT read stdin; probed), so that
-// condition lives in strings.cpp; the name is listed here only so the
-// bridge may hand the command its fd 0 bytes when it does ask for them.
-constexpr std::array<std::string_view, 6> kRust2StdinCommands{
-    "expand", "join", "numfmt", "strings", "tsort", "unexpand"};
+constexpr std::array<std::string_view, 7> kRust2StdinCommands{
+    "expand", "join", "numfmt", "pr", "strings", "tsort", "unexpand"};
 
 auto rust2_reads_stdin(const char* name) -> bool {
   const std::string_view view(name);
