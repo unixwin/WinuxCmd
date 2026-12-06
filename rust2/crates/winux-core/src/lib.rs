@@ -405,6 +405,24 @@ pub mod test_support {
         pub fn path(&self, rel: &str) -> PathBuf {
             self.dir.join(rel)
         }
+
+        /// The MSYS/Git-Bash drive spelling of this scratch directory
+        /// (`C:\Users\...` -> `/c/Users/...`). That is the dialect rubash
+        /// hands its applets, and the one the operand boundary folds
+        /// (`winux_core::path::normalize_operand`); tests that pin a
+        /// POSIX-style ABSOLUTE glob build their pattern from it. The bare
+        /// `/x/...` form is chosen over `/tmp/...` on purpose: the tmp
+        /// namespace maps through TMPDIR and would exercise that mapper
+        /// instead of the drive dialect.
+        pub fn posix(&self) -> String {
+            let native = self.dir.to_string_lossy().replace('\\', "/");
+            let b = native.as_bytes();
+            assert!(
+                b.len() >= 3 && b[1] == b':' && b[0].is_ascii_alphabetic(),
+                "scratch dir is not an absolute drive path: {native}"
+            );
+            format!("/{}{}", (b[0] as char).to_ascii_lowercase(), &native[2..])
+        }
     }
 
     impl Drop for ScratchCtx {

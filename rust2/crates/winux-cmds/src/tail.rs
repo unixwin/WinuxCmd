@@ -1840,4 +1840,32 @@ mod tests {
         assert_eq!(io.out(), "a\nb\nc\n");
         assert_eq!(io.err(), "");
     }
+
+    #[test]
+    fn posix_absolute_glob_operand_expands() {
+        // #1973: under the WINUX_SHELL_GLOB=native opt-in a "/c/..."
+        // pattern must expand over the named directory (it used to fold
+        // to "//c/...", miss, and fall back to the literal pattern).
+        let mut sc = ScratchCtx::new("tail-posix-glob");
+        std::fs::write(sc.path("t1.txt"), "one\n").unwrap();
+        std::fs::write(sc.path("t2.txt"), "two\n").unwrap();
+        sc.env.set("WINUX_SHELL_GLOB", "native");
+        let pattern = format!("{}/t*.txt", sc.posix());
+        let (r, out, err) = run_in(&sc, &[pattern.as_str()]);
+        assert_eq!(r, 0, "{err}");
+        assert_eq!(out.matches("txt <==").count(), 2, "{out}");
+        assert!(out.contains("one\n") && out.contains("two\n"), "{out}");
+    }
+
+    #[test]
+    fn literal_posix_operand_stays_literal() {
+        // No metacharacter: the operand is never globbed, and the native
+        // fold still resolves the file.
+        let mut sc = ScratchCtx::new("tail-posix-literal");
+        std::fs::write(sc.path("one.txt"), "payload\n").unwrap();
+        sc.env.set("WINUX_SHELL_GLOB", "native");
+        let operand = format!("{}/one.txt", sc.posix());
+        let (r, out, err) = run_in(&sc, &[operand.as_str()]);
+        assert_eq!((r, out.as_str(), err.as_str()), (0, "payload\n", ""));
+    }
 }

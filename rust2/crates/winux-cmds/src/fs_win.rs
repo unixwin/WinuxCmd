@@ -1468,10 +1468,14 @@ pub fn win32_reason(err: u32) -> &'static str {
         3 => "No such file or directory", // ERROR_PATH_NOT_FOUND
         5 => "Permission denied",         // ERROR_ACCESS_DENIED
         6 => "Bad file descriptor",       // ERROR_INVALID_HANDLE (stat - on closed stdin)
-        80 => "File exists",              // ERROR_FILE_EXISTS
-        183 => "File exists",             // ERROR_ALREADY_EXISTS
-        206 => "File name too long",      // ERROR_FILENAME_EXCED_RANGE
-        267 => "Not a directory",         // ERROR_DIRECTORY (ENOTDIR shape;
+        32 => "Device or resource busy",  // ERROR_SHARING_VIOLATION (the
+        // Cygwin/MSYS EBUSY mapping; #2050 — a probe intercepted by a
+        // filter driver or a share=0 holder must not read as EINVAL)
+        33 => "Device or resource busy", // ERROR_LOCK_VIOLATION
+        80 => "File exists",             // ERROR_FILE_EXISTS
+        183 => "File exists",            // ERROR_ALREADY_EXISTS
+        206 => "File name too long",     // ERROR_FILENAME_EXCED_RANGE
+        267 => "Not a directory",        // ERROR_DIRECTORY (ENOTDIR shape;
         // touch's trailing-separator operand reports GNU's exact wording
         // with it: probed `touch f.txt/` -> "setting times of 'f.txt/':
         // Not a directory")
