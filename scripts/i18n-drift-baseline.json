@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-05T21:30:58.671543+00:00",
+  "recorded_at": "2026-12-05T21:43:55.802404+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here.",
   "locales": {
     "zh-CN": {
@@ -9,7 +9,11 @@
         "command.env.error.chdir_failed",
         "command.env.error.exec_failed",
         "command.env.error.shebang_hint",
-        "command.fmt.error.invalid_width_overflow",
+        "command.expr.error.syntax_expecting_close_after",
+        "command.expr.error.syntax_expecting_close_instead",
+        "command.expr.error.syntax_missing_argument_after",
+        "command.expr.error.syntax_unexpected_argument",
+        "command.expr.error.syntax_unexpected_close_paren",
         "legacy.222df790951f4e9c",
         "legacy.24d1d5a52ccd8e7a",
         "legacy.2da57d42de900279",
@@ -45,7 +49,6 @@
         "command.rm.prompt.remove_directory",
         "command.rm.prompt.remove_typed",
         "command.rm.prompt.remove_write_protected",
-        "command.tac.error.invalid_regex",
         "legacy.019787e58ffdeabe",
         "legacy.02199664f8be17bb",
         "legacy.024353e70c17335f",
