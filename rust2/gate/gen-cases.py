@@ -8149,6 +8149,114 @@ more_rows = [
     ("mr28-help", "win", "", "", "", ["--help"]),
 ]
 
+LESS_TWO = "printf 'alpha\\nbeta\\n' > two.txt"
+
+LESS_FIVE = "printf 'a\\nb\\nc\\nd\\ne\\n' > five.txt"
+
+
+def _ls(cid, mode, args, setup="", stdin=""):
+    return (cid, mode, setup, "", stdin, list(args))
+
+
+less_rows = [
+    # ---- strict: non-tty passthrough (GNU less is `cat` with options) ----
+    # The stdin column is one line by corpus rule (no embedded newlines), so
+    # the stdin rows carry a single record and the file rows below cover the
+    # multi-line / raw-byte shapes.
+    _ls("ls01-file", "strict", ["two.txt"], LESS_TWO),
+    _ls("ls02-stdin-implicit", "strict", [], stdin="alpha"),
+    _ls("ls03-stdin-dash", "strict", ["-"], stdin="alpha"),
+    _ls("ls04-two-files", "strict", ["two.txt", "five.txt"], LESS_TWO + "; " + LESS_FIVE),
+    _ls("ls05-empty-file", "strict", ["empty.txt"], "printf '' > empty.txt"),
+    _ls("ls06-no-trailing-newline", "strict", ["nonl.txt"], "printf 'no-nl-at-end' > nonl.txt"),
+    _ls("ls07-crlf-bytes", "strict", ["crlf.txt"], "printf 'crlf\\r\\nline2\\r\\n' > crlf.txt"),
+    _ls("ls08-high-byte", "strict", ["hi.bin"], "printf 'a\\377b\\n' > hi.bin"),
+    _ls("ls09-nul-byte", "strict", ["nul.bin"], "printf '\\000\\001\\002\\n' > nul.bin"),
+    _ls("ls10-long-line", "strict", ["long.txt"],
+        "printf '%02000d\\n' 0 | tr 0 x > long.txt"),
+    _ls("ls11-tab", "strict", ["tab.txt"], "printf 'tab\\there\\n' > tab.txt"),
+    _ls("ls12-dashdash", "strict", ["--", "two.txt"], LESS_TWO),
+    _ls("ls13-dash-twice", "strict", ["-", "-"], stdin=""),
+    _ls("ls14-N-nontty", "strict", ["-N", "two.txt"], LESS_TWO),
+    _ls("ls15-S-nontty", "strict", ["-S", "two.txt"], LESS_TWO),
+    _ls("ls16-F-nontty", "strict", ["-F", "five.txt"], LESS_FIVE),
+    _ls("ls17-n-lowercase", "strict", ["-n", "two.txt"], LESS_TWO),
+    _ls("ls18-e-E-i-I", "strict", ["-e", "-E", "-i", "-I", "two.txt"], LESS_TWO),
+    _ls("ls19-K-q-r-R", "strict", ["-K", "-q", "-r", "-R", "two.txt"], LESS_TWO),
+    _ls("ls20-long-passthrough", "strict",
+        ["--file-size", "--follow-name", "--incsearch", "--mouse",
+         "--no-histdups", "--no-keypad", "--no-init", "two.txt"], LESS_TWO),
+    _ls("ls21-z-space", "strict", ["-z", "5", "two.txt"], LESS_TWO),
+    _ls("ls22-z-attached", "strict", ["-z5", "two.txt"], LESS_TWO),
+    _ls("ls23-z-eq", "strict", ["--window=5", "two.txt"], LESS_TWO),
+    _ls("ls24-z-zero", "strict", ["-z", "0", "two.txt"], LESS_TWO),
+    _ls("ls25-z-max", "strict", ["-z", "2147483647", "two.txt"], LESS_TWO),
+    _ls("ls26-num-window", "strict", ["-5", "five.txt"], LESS_FIVE),
+    _ls("ls27-z-negative", "strict", ["-z", "-5", "two.txt"], LESS_TWO),
+    _ls("ls28-z-trailing-junk", "strict", ["-z", "5x", "two.txt"], LESS_TWO),
+    _ls("ls29-z-bad-warns", "strict", ["-z", "abc", "two.txt"], LESS_TWO),
+    _ls("ls30-z-plus-warns", "strict", ["-z", "+5", "two.txt"], LESS_TWO),
+    _ls("ls31-lnw", "strict", ["--line-num-width=3", "-N", "two.txt"], LESS_TWO),
+    # GNU does NOT permute options past a file operand: `less two.txt -N`
+    # treats -N as a SECOND file and prints "-N: No such file or directory"
+    # on stdout, rc 0. The port (argopt, shared) permutes and shows only
+    # two.txt. rc matches (0), stdout does not -> `exit`.
+    _ls("ls32-option-after-file", "exit", ["two.txt", "-N"], LESS_TWO),
+    # ---- win: the 710 metadata surface (R3a/R3b) ----
+    _ls("ls33-version", "win", ["--version"]),
+    _ls("ls34-version-V", "win", ["-V"]),
+    _ls("ls35-version-abbrev", "win", ["--ver"]),
+    _ls("ls36-help", "win", ["--help"]),
+    _ls("ls37-help-abbrev", "win", ["--hel"]),
+    # GNU less does not permute a stray --help=1/--version=1 either: it reads
+    # `--help=1` as "no argument allowed" rc 0 (less 710: "The --help=1 option
+    # should not be followed by ="). The port's argopt reports it as a usage
+    # error rc 1. Both faces agree (win), GNU differs -> documented here.
+    _ls("ls38-help-inline-value", "win", ["--help=1", "two.txt"], LESS_TWO),
+    _ls("ls39-version-inline-value", "win", ["--version=1", "two.txt"], LESS_TWO),
+    # ---- win: predecessor-wording faces (both product faces agree) ----
+    _ls("ls40-missing-file", "win", ["nosuch.txt"]),
+    _ls("ls41-directory-operand", "win", ["adir"], "mkdir adir"),
+    _ls("ls42-multi-with-missing", "win", ["two.txt", "nosuch.txt"], LESS_TWO),
+    _ls("ls43-unknown-long", "win", ["--bogus", "two.txt"], LESS_TWO),
+    _ls("ls44-unknown-short", "win", ["-Y", "two.txt"], LESS_TWO),
+    _ls("ls45-lnw-negative", "win", ["--line-num-width=-1", "two.txt"], LESS_TWO),
+    _ls("ls46-lnw-bad", "win", ["--line-num-width=abc", "two.txt"], LESS_TWO),
+    _ls("ls47-lnw-plus", "win", ["--line-num-width=+3", "two.txt"], LESS_TWO),
+    # bare -h is argopt's framework -h -> --help hijack (#1970 R3e, shared
+    # across the suite; the review names it and asks not to fix it in
+    # less.rs). GNU 710 reads -h as --max-back-scroll and wants a value (rc 1
+    # bare), 590 warns and runs rc 0. The two product faces themselves
+    # disagree (Rust hijacks, C++ rejects as an unknown short), so the pair
+    # is recorded, and R3e owns the shared fix.
+    _ls("ls48-h-bare", "note", ["-h"]),
+    _ls("ls49-h-with-value", "note", ["-h", "5", "two.txt"], LESS_TWO),
+    # ---- note: no gate at all, registered in gate/note-registry.tsv ----
+    # `--rscroll` with no value: GNU 710 exits 1 with "Value is required
+    # after --rscroll", the distro's 590 warns and exits 0; the port follows
+    # 710's rc. The oracle the row would compare against (590) says 0, so
+    # the row is a note.
+    _ls("ls50-rscroll-bare", "note", ["--rscroll"]),
+    # `-z` at end of argv with no value: same 710-vs-590 split (710 rc 1,
+    # 590 rc 0); the port follows 710.
+    _ls("ls51-z-bare", "note", ["-z"]),
+]
+
+# expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
+# Row map:
+#   xp01-xp17  arithmetic: + - * / %, trunc-toward-zero, bignum, precedence,
+#              parentheses (BigInt == GMP, no 64-bit overflow)
+#   xp18-xp19  division by zero for / and %, rc 2 "division by zero"
+#   xp20-xp33  comparisons: numeric vs lexicographic, == and =, <=>=, rc 0/1
+#   xp34-xp40  logical | and &: value semantics and short-circuiting
+#   xp41-xp48  ':' BRE matching: anchored, capture, no-match, empty capture,
+#              'match' keyword form
+#   xp49-xp59  substr/index/length, POS/LENGTH saturation, UTF-8 char units
+#   xp60-xp68  '+ TOKEN' quoting, keyword prefixes, parenthesised keyword
+#   xp69-xp72  '--' handling
+#   xp73-xp79  the invalid-expression surface, all rc 2
+#   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
+
 if __name__ == "__main__":
 
     if "--coverage" in sys.argv:

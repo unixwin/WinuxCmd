@@ -234,6 +234,22 @@ export auto option_policy_for_command(std::string_view command)
     // reporting "invalid predicate -context: SELinux is not enabled.").
     policy.all_args_are_positionals = true;
   }
+  // less owns its whole argument language too (#1997 R3a/R3b): the rust2
+  // body parses every token with its own getopt_long-shaped argopt table and
+  // renders GNU less 710's help/version itself. The dispatcher already hands
+  // --help/--version to the handler (own-help policy, the find precedent),
+  // so the remaining job is to stop the C++ pre-parse from rejecting an
+  // option the body accepts (`--help` is not a LESS_OPTIONS row: declaring
+  // one would add a command.less.option.help catalog key with no distinct
+  // meaning) or int-validating `-z`/`--line-num-width` before the body can
+  // word its GNU diagnostic. Handing every token to the body as an operand
+  // makes the rust2 argopt the single source of truth for less, exactly as
+  // for find.
+  if (command == "less") {
+    policy.allow_long_options = false;
+    policy.allow_unknown_short_options_as_positionals = true;
+    policy.all_args_are_positionals = true;
+  }
   return policy;
 }
 

@@ -1,7 +1,7 @@
 //! winux-cmds: wave1 library-form commands for WinuxCmd 2.0 (#1488).
 //!
 //! Every command is `fn run(args: &[OsString], io: &mut Io, ctx: &Ctx)
-//! -> CmdResult` 閳?explicit IO handles, explicit env/cwd, no process
+//! -> CmdResult` 闁?explicit IO handles, explicit env/cwd, no process
 //! globals, status code returned instead of exit(). `dispatch` is the
 //! registry both the CLI driver and the cdylib ABI use.
 
@@ -55,6 +55,7 @@ pub mod hostname;
 pub mod id;
 pub mod join;
 pub mod line_endings;
+pub mod less;
 pub mod ln;
 pub mod locate;
 pub mod ls;
@@ -162,7 +163,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("whoami", whoami::whoami_cmd),
         ("nproc", nproc::nproc_cmd),
         // wave2 completion (#1488 help-surface wave): these four modules
-        // shipped unregistered on main 閳?their gate tables ran 22 FAIL
+        // shipped unregistered on main 闁?their gate tables ran 22 FAIL
         // (driver rc 127 vs cpp rc 0) because dispatch could not find them.
         ("getconf", getconf::getconf_cmd),
         ("hostname", hostname::hostname_cmd),
@@ -226,7 +227,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("sum", sum::sum_cmd),
         ("mktemp", mktemp::mktemp_cmd),
         ("nice", nice::nice_cmd),
-        // #1587: nohup lands with its spawn family 閳?it shares the
+        // #1587: nohup lands with its spawn family 闁?it shares the
         // childproc resolver with timeout (same non-PE child surface).
         // wave4b (#1488)
         ("factor", factor::factor_cmd),
@@ -276,11 +277,12 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("fgrep", grep::fgrep_cmd),
         ("printf", printf::printf_cmd),
         ("more", more::more_cmd),
+        ("less", less::less_cmd),
     ]
 }
 
 /// Look up and run a command. Returns `None` for unknown names (the caller
-/// decides the "command not found" behavior 閳?the library has no opinion).
+/// decides the "command not found" behavior 闁?the library has no opinion).
 pub fn dispatch(name: &str, args: &[OsString], io: &mut Io, ctx: &Ctx) -> Option<CmdResult> {
     registry()
         .into_iter()
