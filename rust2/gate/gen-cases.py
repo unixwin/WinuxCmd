@@ -7427,6 +7427,70 @@ locate_rows = [
 #   xp73-xp79  the invalid-expression surface, all rc 2
 #   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
 
+def _t(cid, mode, args, setup="", stdin=""):
+    return (cid, mode, setup, "", stdin, list(args))
+
+
+time_rows = [
+    # ---- --help / --version answered before any command runs ----
+    _t("tm01-help", "strict", ["--help"]),
+    _t("tm02-help-abbrev", "strict", ["--h"]),
+    _t("tm03-help-long-abbrev", "strict", ["--hel"]),
+    _t("tm04-short-h-invalid", "strict", ["-h"]),
+    _t("tm05-version", "strict", ["--version"]),
+    _t("tm06-version-short", "strict", ["-V"]),
+    _t("tm07-version-abbrev", "strict", ["--vers"]),
+    _t("tm08-help-extra", "strict", ["--help", "extra"]),
+    _t("tm09-version-extra", "strict", ["--version", "extra"]),
+    # ---- operand grammar: a program is mandatory ----
+    _t("tm10-no-program", "strict", []),
+    _t("tm11-dashdash-no-program", "strict", ["--"]),
+    _t("tm12-output-no-arg", "strict", ["-o"]),
+    _t("tm13-format-no-arg", "strict", ["-f"]),
+    # ---- invalid option diagnostics (rc 125) ----
+    _t("tm14-bogus-long", "strict", ["--bogus", "echo", "hi"]),
+    _t("tm15-bogus-short", "strict", ["-Z", "echo", "hi"]),
+    _t("tm16-posix-rejected", "strict", ["--posix", "echo", "hi"]),
+    # ---- unresolvable command: rc 127, empty stdout ----
+    _t("tm17-not-found", "strict", ["nosuchcmd123"]),
+    # ---- report-selector precedence (stderr only, child stdout gated) ----
+    _t("tm18-format", "strict", ["-f", "F%x", "echo", "hi"]),
+    _t("tm19-portability", "strict", ["-p", "echo", "hi"]),
+    _t("tm20-verbose", "strict", ["-v", "echo", "hi"]),
+    _t("tm21-format-then-portability", "strict", ["-f", "F%x", "-p", "echo", "hi"]),
+    _t("tm22-portability-then-format", "strict", ["-p", "-f", "F%x", "echo", "hi"]),
+    _t("tm23-verbose-beats-format", "strict", ["-v", "-f", "F%x", "echo", "hi"]),
+    # ---- -o FILE: the report leaves stderr, stdout is the child's ----
+    _t("tm24-output-file", "strict", ["-o", "out.txt", "-f", "F%x", "echo", "hi"]),
+    _t("tm25-append", "strict", ["-a", "-o", "out.txt", "-f", "F%x", "echo", "hi"]),
+    _t("tm26-quiet-clean", "strict", ["-q", "echo", "hi"]),
+    # ---- happy path: multi-arg command, child status propagation ----
+    _t("tm27-two-args", "strict", ["echo", "hi", "there"]),
+    _t("tm28-child-exit-one", "exit", ["sh", "-c", "exit 1"]),
+    _t("tm29-child-exit-three", "exit", ["sh", "-c", "exit 3"]),
+    _t("tm30-quiet-dirty", "exit", ["-q", "sh", "-c", "exit 1"]),
+    _t("tm31-format-child-dirty", "exit", ["-f", "F%x", "sh", "-c", "exit 7"]),
+    # ---- -- separates the options from the command ----
+    _t("tm32-dashdash-command", "strict", ["--", "echo", "hi"]),
+]
+
+
+
+# expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
+# Row map:
+#   xp01-xp17  arithmetic: + - * / %, trunc-toward-zero, bignum, precedence,
+#              parentheses (BigInt == GMP, no 64-bit overflow)
+#   xp18-xp19  division by zero for / and %, rc 2 "division by zero"
+#   xp20-xp33  comparisons: numeric vs lexicographic, == and =, <=>=, rc 0/1
+#   xp34-xp40  logical | and &: value semantics and short-circuiting
+#   xp41-xp48  ':' BRE matching: anchored, capture, no-match, empty capture,
+#              'match' keyword form
+#   xp49-xp59  substr/index/length, POS/LENGTH saturation, UTF-8 char units
+#   xp60-xp68  '+ TOKEN' quoting, keyword prefixes, parenthesised keyword
+#   xp69-xp72  '--' handling
+#   xp73-xp79  the invalid-expression surface, all rc 2
+#   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
+
 if __name__ == "__main__":
 
     if "--coverage" in sys.argv:
