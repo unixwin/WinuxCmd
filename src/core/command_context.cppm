@@ -196,6 +196,18 @@ export auto option_policy_for_command(std::string_view command)
     policy.allow_long_options = false;
     policy.allow_unknown_short_options_as_positionals = true;
   }
+  // [dos2unix 7.5.4] parse_options never calls getopt: it walks argv left
+  // to right, matching whole spellings only (no abbreviations: `--verb` is
+  // a wrong option that prints the usage), multi-letter single-dash
+  // options (-iso, -1252, -ul, -ib...), files interleaved with options, and
+  // its own -h/-V/-L texts (#1972). The wired rust2 body
+  // (rust2/crates/winux-cmds/src/line_endings.rs) owns all of it for the
+  // whole family, so the generic parser and the dispatcher's
+  // abbreviation/help/version pre-passes stand down, as for sed.
+  if (command == "dos2unix" || command == "unix2dos" || command == "d2u" ||
+      command == "u2d") {
+    policy.all_args_are_positionals = true;
+  }
   // [GNU] find owns its whole argument language: every token after the
   // starting points is a predicate judged by find's own parser, and an
   // unknown one must be answered with find's "unknown predicate"
