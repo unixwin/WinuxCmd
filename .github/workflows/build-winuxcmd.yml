@@ -431,7 +431,7 @@ jobs:
   # Rust unit tests (#1602): no workflow ever ran `cargo test`, so the
   # winux-cmds suite (529 tests, verified on X299) and the #1597
   # short_h_is_rejected_like_gnu nails once re-added had no CI guard 闂?  # ctest only ever ran the C++ gtest names. This job runs alongside the
-  # short_h_is_rejected_like_gnu nails once re-added had no CI guard 闁?  # ctest only ever ran the C++ gtest names. This job runs alongside the
+  # short_h_is_rejected_like_gnu nails once re-added had no CI guard 闂?  # ctest only ever ran the C++ gtest names. This job runs alongside the
   # ctest leg; its failure name-set is adjudicated separately from the
   # ctest baseline cluster.
   rust-tests:
@@ -482,11 +482,11 @@ jobs:
   # execution path at all. #1616 wired a 93-row slice on a single job; this
   # job runs the WHOLE corpus 闂?4110 rows in 90 tables plus 30 posix-mode
   # rows 闂?as a matrix sharded by command family, so one slow or hung family
-  # ran rust2/gate/run-gate.sh, so the gate TSV rows 闁?notably the
-  # csplit/pathchk/ptx corpus PR #1613 left out of the ctest port 闁?had no CI
+  # ran rust2/gate/run-gate.sh, so the gate TSV rows 闂?notably the
+  # csplit/pathchk/ptx corpus PR #1613 left out of the ctest port 闂?had no CI
   # execution path at all. #1616 wired a 93-row slice on a single job; this
-  # job runs the WHOLE corpus 闁?4110 rows in 90 tables plus 30 posix-mode
-  # rows 闁?as a matrix sharded by command family, so one slow or hung family
+  # job runs the WHOLE corpus 闂?4110 rows in 90 tables plus 30 posix-mode
+  # rows 闂?as a matrix sharded by command family, so one slow or hung family
   # cannot consume the workflow's budget:
   #   * every shard is sized from MEASURED wall clock, not guesswork:
   #     `bash rust2/gate/run-gate.sh` (full corpus, Xeon w5-3433 host,
@@ -505,8 +505,8 @@ jobs:
   #   * the engines-* shards also close a real coverage hole: cp, egrep,
   #     fgrep, find, grep, ls, mv and sed 闂?1269 rows, including the six
   #     largest tables in the corpus 闂?were claimed by no shard, so the
-  #     fgrep, find, grep, ls, mv and sed 闁?1269 rows, including the six
-  #     largest tables in the corpus 闁?were claimed by no shard, so the
+  #     fgrep, find, grep, ls, mv and sed 闂?1269 rows, including the six
+  #     largest tables in the corpus 闂?were claimed by no shard, so the
   #     aggregate below reported them as "not run by any shard" and none had
   #     ever executed in CI;
   #   * find's 119 `sorted` rows are compared for real: run-gate.sh sorts the
@@ -520,7 +520,7 @@ jobs:
   #     claimed by any shard, so the shard list cannot silently rot when a
   #     new table lands;
   #   * GNU leg: WSL Ubuntu installed here 闂?the windows-2025 image only
-  #   * GNU leg: WSL Ubuntu installed here 闁?the windows-2025 image only
+  #   * GNU leg: WSL Ubuntu installed here 闂?the windows-2025 image only
   #     ENABLES the WSL feature but ships no distro
   #     (actions/runner-images#11265). `rust2/gate/preflight-gnu.sh` then
   #     proves every shard's programs resolve and that the oracle really is
@@ -531,7 +531,7 @@ jobs:
   #     (RUST_BIN default rust2/target/debug/winuxcmd-driver.exe).
   #   * CPP leg: the Release dispatcher extracted from the build-windows
   #     x64 runtime package (job dependency below) 闂?the same value model
-  #     x64 runtime package (job dependency below) 闁?the same value model
+  #     x64 runtime package (job dependency below) 闂?the same value model
   #     the local build-vs/usr/bin Debug exe serves; the edition split only
   #     materializes entry links, not the dispatcher, so the non-full
   #     package is used.
@@ -539,14 +539,14 @@ jobs:
   #     cannot build a `ln -s` fixture, so run-gate.sh probes the capability
   #     once and marks those rows `skipped(no-symlink-privilege)` instead of
   #     scoring a host-dependent fail (or a vacuous pass) 闂?the prompt-19
-  #     scoring a host-dependent fail (or a vacuous pass) 闁?the prompt-19
+  #     scoring a host-dependent fail (or a vacuous pass) 闂?the prompt-19
   #     SKIP rule.
   # Sourcing: the corpus is VENDORED in this repo (rust2/gate/cases/*.tsv) and
   # the job fetches nothing from savannah, so a stale fetch can never shadow
   # a fresh run (the gate01 lesson). The three-source gnulib vendoring for
   # gnu-master-differential (prompt 6) is NOT in main yet; when it lands, this
   # job needs no change 闂?it has no network corpus path to swap.
-  # job needs no change 闁?it has no network corpus path to swap.
+  # job needs no change 闂?it has no network corpus path to swap.
   # Artifacts: each shard uploads ledger + summary + timing under
   # rust2-gate-<shard>; the `rust2-gate` job below merges them into the run
   # dashboard (step summary + gate-dashboard artifact). The dashboard name
@@ -582,9 +582,9 @@ jobs:
           - runner: windows-2025
             shard: fs-dirs
             # tree rides fs-dirs: it is the directory-walk family beside
-            # readlink/realpath/ln. Its table is exit/note only 闁?upstream tree
+            # readlink/realpath/ln. Its table is exit/note only 闂?upstream tree
             # cannot match byte-for-byte (root spelling, root counted as a
-            # directory) 闁?so the rows gate the exit status upstream shares.
+            # directory) 闂?so the rows gate the exit status upstream shares.
             # CI must apt-install the oracle: `tree` is universe/optional and
             # the bare Ubuntu-24.04 image does not ship it.
             commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath cygpath tree"
@@ -611,7 +611,12 @@ jobs:
             commands: "nice nohup pldd sleep tee timeout xargs time"
           - runner: windows-2025
             shard: system-id
-            commands: "uname hostname whoami nproc arch hostid tty tzset"
+            # more rides here: it is the util-linux applet alongside the
+            # procfs/util-linux id family this shard already carries (uname,
+            # hostid, tty), and its 28 rows are milliseconds each. Appended
+            # after tty; no existing token moved. (The review's R2 named this
+            # shard for the util-linux family convention.)
+            commands: "uname hostname whoami nproc arch hostid tty tzset more"
           - runner: windows-2025
             shard: system-accounts
             commands: "sync users groups id who pinky getconf date mkpasswd mkgroup"
@@ -629,7 +634,7 @@ jobs:
             # body instead of the dispatcher's REGISTER metadata, so its help
             # rows compare Rust-vs-C++ status (`win`) rather than GNU bytes.
             # It is the terminal-state program (the `tty` peer), its rows are
-            # fixture-free, and they add only seconds to this shard 鈥?well
+            # fixture-free, and they add only seconds to this shard 閳?well
             # under the matrix's long pole. The claim is what the aggregate's
             # "every case table is claimed by a shard" check requires
             # (#1981 review R2).
@@ -714,7 +719,7 @@ jobs:
           # attestation box is 24.04 / GNU coreutils 9.4 / C.UTF-8. The
           # rolling "Ubuntu" distro now ships uutils as the default
           # coreutils 闂?preflight caught `ls (uutils coreutils) 0.8.0` and
-          # coreutils 闁?preflight caught `ls (uutils coreutils) 0.8.0` and
+          # coreutils 闂?preflight caught `ls (uutils coreutils) 0.8.0` and
           # correctly refused to score rust2 against the wrong oracle.
           wsl --install -d Ubuntu-24.04 --no-launch
           if ($LASTEXITCODE -ne 0) { throw "wsl --install -d Ubuntu-24.04 failed ($LASTEXITCODE)" }
@@ -825,7 +830,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "plocate install failed ($LASTEXITCODE); the fs-meta shard scores locate as its oracle" }
           wsl -d Ubuntu-24.04 -- sh -c 'locate --version | head -1'
           if ($LASTEXITCODE -ne 0) { throw 'locate is not runnable after installing plocate' }
-          # path is deterministic; non-fatal 闁?a failed seed only loses
+          # path is deterministic; non-fatal 闂?a failed seed only loses
           # the hostid GNU leg, which win-mode rows do not score anyway.
           wsl -d Ubuntu-24.04 -u root -- sh -c "printf 'G2H!' > /etc/hostid && chmod 0644 /etc/hostid"
           if ($LASTEXITCODE -ne 0) { Write-Host 'hostid /etc/hostid seed failed (non-fatal); continuing' }
@@ -1237,7 +1242,7 @@ jobs:
             
             ### Full-only commands (edition split, #1438):
             The default edition does not create entry links for **`[`**, **`false`**, **`kill`**, **`test`**, **`time`**, **`true`** 闂?these commands' user-facing semantics are defined by your host shell's builtins (`winuxcmd <name> ...` still works). `env` is **not** a builtin and keeps its entry in the default edition. The full edition materializes every entry and ships under the `-full` asset names; it is **not** distributed through wpm:
-            The default edition does not create entry links for **`[`**, **`false`**, **`kill`**, **`test`**, **`time`**, **`true`** 闁?these commands' user-facing semantics are defined by your host shell's builtins (`winuxcmd <name> ...` still works). `env` is **not** a builtin and keeps its entry in the default edition. The full edition materializes every entry and ships under the `-full` asset names; it is **not** distributed through wpm:
+            The default edition does not create entry links for **`[`**, **`false`**, **`kill`**, **`test`**, **`time`**, **`true`** 闂?these commands' user-facing semantics are defined by your host shell's builtins (`winuxcmd <name> ...` still works). `env` is **not** a builtin and keeps its entry in the default edition. The full edition materializes every entry and ships under the `-full` asset names; it is **not** distributed through wpm:
             - WinuxCmd-${{ steps.final_version.outputs.version }}-win-x64-full.7z / .zip / .tar.gz
             - WinuxCmd-${{ steps.final_version.outputs.version }}-win-arm64-full.7z / .zip / .tar.gz
             
