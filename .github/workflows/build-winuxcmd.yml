@@ -565,7 +565,7 @@ jobs:
             # expr joins the shard as test/'[''s sibling: same shell-builtin
             # family and the same 0/1/2 status convention, with the #1946
             # table (81 rows) claimed here.
-            commands: "true false test bracket echo printenv pwd expr"
+            commands: "true false test bracket echo printenv pwd getopt expr"
           - runner: windows-2025
             shard: fs-dirs
             commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath"
