@@ -108,6 +108,29 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
+    "w": [
+        "# w gate cases (#1488) - TAB-separated",
+        "# Oracle: WSL procps-ng 4.0.4 (LC_ALL=C.UTF-8), probed 2026-12-05.",
+        "# w renders a live session table: the clock, the uptime, the load",
+        "# average and the per-session rows are platform- and time-inherent, so",
+        "# none of them is byte-comparable to the WSL oracle. Only the rows that",
+        "# answer BEFORE the table is printed are gated: --help, --version, the",
+        "# -V short form, the abbreviations, and the option diagnostics. Those",
+        "# print to stdout/stderr deterministically and strict mode compares",
+        "# stdout bytes + rc (diagnostics are stderr-only, so those rows gate rc",
+        "# with empty stdout on both sides).",
+        "#",
+        "# -h is NOT --help here: procps' optstring binds -h to --no-header, so",
+        "# `w -h` prints the table without a header (w01 gates its rc and empty",
+        "# stdout is not assumed - it still prints the session rows). The help",
+        "# body is reached only by --help/--hel/--h-el, and the version line is",
+        "# procps' `w from procps-ng 4.0.4`, not a WinuxCmd banner.",
+        "#",
+        "# The bare invocation and every display flag (-u/-s/-f/-o/-i/-p and",
+        "# their long forms) are win rows: they enumerate real Windows sessions",
+        "# (WTS) against WSL's utmp, so stdout differs by construction and only",
+        "# the Rust-vs-C++ status can be compared.",
+    ],
 }
 
 
@@ -6400,6 +6423,43 @@ mv_rows = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# w (#1488 gate-unclaimed lane)
+#
+# procps-ng 4.0.4. -h is --no-header, so the only byte-stable rows are the ones
+# that answer before the live table: --help/--version/-V and option
+# diagnostics. Display invocations are win: they enumerate real sessions.
+w_rows = [
+    # ---- help surface (--help only; -h is --no-header) ----
+    ("w01-help", "strict", "", "", "", ["--help"]),
+    ("w02-help-abbrev", "strict", "", "", "", ["--hel"]),
+    ("w03-help-eq-arg", "strict", "", "", "", ["--help=x"]),
+    # ---- version surface (-V and every --version abbreviation) ----
+    ("w04-version", "strict", "", "", "", ["--version"]),
+    ("w05-version-short", "strict", "", "", "", ["-V"]),
+    ("w06-version-abbrev", "strict", "", "", "", ["--vers"]),
+    ("w07-version-abbrev-min", "strict", "", "", "", ["--v"]),
+    # ---- diagnostics (rc moves, stdout empty) ----
+    ("w08-bogus-long", "strict", "", "", "", ["--bogus"]),
+    ("w09-bogus-short", "strict", "", "", "", ["-Z"]),
+    ("w10-ambiguous-no", "strict", "", "", "", ["--no"]),
+    # ---- display flags: platform-inherent session table (Rust vs C++ rc) ----
+    ("w11-default", "win", "", "", "", []),
+    ("w12-no-header", "win", "", "", "", ["-h"]),
+    ("w13-no-current", "win", "", "", "", ["-u"]),
+    ("w14-short", "win", "", "", "", ["-s"]),
+    ("w15-from", "win", "", "", "", ["-f"]),
+    ("w16-old-style", "win", "", "", "", ["-o"]),
+    ("w17-ip-addr", "win", "", "", "", ["-i"]),
+    ("w18-pids", "win", "", "", "", ["-p"]),
+    ("w19-long-no-header", "win", "", "", "", ["--no-header"]),
+    ("w20-long-short", "win", "", "", "", ["--short"]),
+    ("w21-user-filter", "win", "", "", "", ["zz_no_such_user_zz"]),
+    ("w22-dashdash-help-operand", "win", "", "", "", ["--", "--help"]),
+]
+
+
+
 # expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
 # Row map:
 #   xp01-xp17  arithmetic: + - * / %, trunc-toward-zero, bignum, precedence,
@@ -6592,6 +6652,8 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
+        # gate-unclaimed lanes (#1488): w rides the procps family
+        ("w", w_rows),
         # #1946: expr (rust2 port; shell-builtin sibling of test/[)
         ("expr", expr_rows),
     ]
