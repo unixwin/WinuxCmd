@@ -1537,6 +1537,12 @@ mod plat {
 
     /// FindFirstFileW probe — returns the WIN32_FIND_DATAW-shaped Fd.
     pub fn find_first(extended: &str) -> Option<Fd> {
+        find_first_result(extended).ok()
+    }
+
+    /// FindFirstFileW probe keeping the Win32 error on failure (#2050:
+    /// the operand report needs the real reason, not a discarded None).
+    pub fn find_first_result(extended: &str) -> Result<Fd, u32> {
         let w = wide(extended);
         let mut d = Wfd {
             name: [0; 260],
@@ -1545,10 +1551,10 @@ mod plat {
         };
         let h = unsafe { FindFirstFileW(w.as_ptr(), &mut d) };
         if h == INVALID_HANDLE || h.is_null() {
-            return None;
+            return Err(unsafe { GetLastError() });
         }
         unsafe { FindClose(h) };
-        Some(wfd_to_fd(&d))
+        Ok(wfd_to_fd(&d))
     }
 
     /// Enumerate `extended\*` -> (name, Fd) pairs, or the Win32 error.
@@ -1573,10 +1579,15 @@ mod plat {
 
     /// GetFileAttributesW probe (no handle).
     pub fn attributes(extended: &str) -> Option<u32> {
+        attributes_result(extended).ok()
+    }
+
+    /// GetFileAttributesW probe keeping the Win32 error on failure (#2050).
+    pub fn attributes_result(extended: &str) -> Result<u32, u32> {
         let w = wide(extended);
         match unsafe { GetFileAttributesW(w.as_ptr()) } {
-            0xFFFF_FFFF => None,
-            a => Some(a),
+            0xFFFF_FFFF => Err(unsafe { GetLastError() }),
+            a => Ok(a),
         }
     }
 
@@ -1920,9 +1931,27 @@ mod plat {
     }
 
     pub fn find_first(path: &str) -> Option<Fd> {
+        find_first_result(path).ok()
+    }
+
+    /// #2050: keep the failure reason, translated into the Win32 code
+    /// space fs_win::win32_reason maps (this path is never exercised by
+    /// the Windows gate; the translation only keeps reasons sane).
+    pub fn find_first_result(path: &str) -> Result<Fd, u32> {
         std::fs::symlink_metadata(path)
-            .ok()
             .map(|m| meta_to_fd(&m, std::path::Path::new(path)))
+            .map_err(errno_to_win32)
+    }
+
+    fn errno_to_win32(e: std::io::Error) -> u32 {
+        match e.raw_os_error() {
+            Some(2) => 2,    // ENOENT -> ERROR_FILE_NOT_FOUND
+            Some(13) => 5,   // EACCES -> ERROR_ACCESS_DENIED
+            Some(20) => 267, // ENOTDIR -> ERROR_DIRECTORY
+            Some(36) => 206, // ENAMETOOLONG -> ERROR_FILENAME_EXCED_RANGE
+            Some(n) => n as u32,
+            None => 5,
+        }
     }
 
     pub fn enumerate(path: &str) -> Result<Vec<(String, Fd)>, u32> {
@@ -1941,9 +1970,13 @@ mod plat {
     }
 
     pub fn attributes(path: &str) -> Option<u32> {
+        attributes_result(path).ok()
+    }
+
+    pub fn attributes_result(path: &str) -> Result<u32, u32> {
         std::fs::symlink_metadata(path)
-            .ok()
             .map(|m| meta_to_fd(&m, std::path::Path::new(path)).attrs)
+            .map_err(errno_to_win32)
     }
 
     pub fn attributes_ex(path: &str) -> Option<Fd> {
@@ -2192,6 +2225,11 @@ struct Probe {
     fd: Fd,
     found: bool,
     attrs_valid: bool,
+    /// Win32 error of the primary (FindFirstFileW) probe when both
+    /// probes failed; 0 when the probe answered. #2050: the operand
+    /// report surfaces this via fs_win::win32_reason instead of a
+    /// hardcoded ENOENT literal.
+    err: u32,
 }
 
 fn probe_path(ctx: &Ctx, path: &str) -> Probe {
@@ -2210,17 +2248,22 @@ fn probe_path(ctx: &Ctx, path: &str) -> Probe {
             },
             found: true,
             attrs_valid: true,
+            err: 0,
         };
     }
     let ext = api_path(ctx, &lookup);
-    if let Some(fd) = plat::find_first(&ext) {
-        return Probe {
-            fd,
-            found: true,
-            attrs_valid: true,
-        };
-    }
-    if let Some(a) = plat::attributes(&ext) {
+    let first_err = match plat::find_first_result(&ext) {
+        Ok(fd) => {
+            return Probe {
+                fd,
+                found: true,
+                attrs_valid: true,
+                err: 0,
+            };
+        }
+        Err(e) => e,
+    };
+    if let Ok(a) = plat::attributes_result(&ext) {
         return Probe {
             fd: Fd {
                 attrs: a,
@@ -2228,13 +2271,27 @@ fn probe_path(ctx: &Ctx, path: &str) -> Probe {
             },
             found: false,
             attrs_valid: true,
+            err: 0,
         };
     }
     Probe {
         fd: Fd::default(),
         found: false,
         attrs_valid: false,
+        err: first_err,
     }
+}
+
+/// Operand probe with one retry (#2050): a single transient failure of
+/// both Win32 probes (filter-driver/AV interception) must not become a
+/// user-visible error. A persistent failure reports the final attempt's
+/// probe, whose `err` carries the real Win32 reason.
+fn probe_operand(ctx: &Ctx, path: &str) -> Probe {
+    let probe = probe_path(ctx, path);
+    if probe.attrs_valid || probe.found {
+        return probe;
+    }
+    probe_path(ctx, path)
 }
 
 /// ls.cpp contains_unmatchable_wildcard: a leftover * or ? in an operand
@@ -2342,7 +2399,7 @@ fn expand_operands(ctx: &Ctx, operands: &[OsString], io: &mut Io) -> (Vec<String
         }
         // bracket-class-only operand: '[' is a legal Windows filename
         // char — fall through and probe it literally.
-        let probe = probe_path(ctx, &path);
+        let probe = probe_operand(ctx, &path);
         if probe.attrs_valid || probe.found {
             let resolved = resolve_bare_exe(ctx, &normalize_lookup_path(&path));
             if operand_requires_directory(&path) && !resolved_is_directory(ctx, &resolved) {
@@ -2368,7 +2425,7 @@ fn expand_operands(ctx: &Ctx, operands: &[OsString], io: &mut Io) -> (Vec<String
                     "command.ls.error.cannot_access",
                     "cannot access '{name}': {reason}",
                     name = path,
-                    reason = "No such file or directory"
+                    reason = fs_win::win32_reason(probe.err)
                 ),
             );
             success = false;
@@ -5116,9 +5173,9 @@ fn make_generic_display(path: &str) -> String {
 
 /// gobble one operand: probe (exe-retry + pseudo-device), apply the
 /// operand-level deref for classification (arg_dir), return the entry or
-/// report ENOENT.
+/// report the probe's real reason (#2050).
 fn gobble_operand(ctx: &Ctx, path: &str, c: &Cfg, cfg: &Resolved, io: &mut Io) -> Option<Entry> {
-    let probe = probe_path(ctx, path);
+    let probe = probe_operand(ctx, path);
     if !probe.attrs_valid && !probe.found {
         ls_error(
             io,
@@ -5127,7 +5184,7 @@ fn gobble_operand(ctx: &Ctx, path: &str, c: &Cfg, cfg: &Resolved, io: &mut Io) -
                 "command.ls.error.cannot_access",
                 "cannot access '{name}': {reason}",
                 name = path,
-                reason = "No such file or directory"
+                reason = fs_win::win32_reason(probe.err)
             ),
         );
         return None;
@@ -5616,5 +5673,114 @@ mod tests {
         assert_eq!(q_utf8("it's\tx"), "'it'\\''s'$'\\t''x'");
         assert_eq!(q_utf8("\x7f"), "''$'\\177'");
         assert_eq!(q_c("a中文b"), r"'a'$'\344\270\255\346\226\207''b'");
+    }
+
+    /// #1973: a drive-dialect wildcard operand expands under
+    /// WINUX_SHELL_GLOB=native (the ls port globs only under that opt-in).
+    #[cfg(windows)]
+    #[test]
+    fn posix_absolute_glob_operand_expands() {
+        let mut sc = ScratchCtx::new("ls-posix-glob");
+        std::fs::write(sc.path("l1.txt"), "x").unwrap();
+        std::fs::write(sc.path("l2.txt"), "x").unwrap();
+        sc.env.set("WINUX_SHELL_GLOB", "native");
+        let ctx = sc.ctx();
+        let pattern = format!("{}/l*.txt", sc.posix());
+        let owned: Vec<OsString> = ["-1", pattern.as_str()]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        let mut io = MemIo::new("");
+        let r = ls_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 0, "{}", io.err());
+        assert_eq!(io.err(), "");
+        let out = io.out();
+        assert_eq!(
+            out.lines().filter(|l| l.ends_with(".txt")).count(),
+            2,
+            "{out}"
+        );
+    }
+
+    /// Control: the same operand without the opt-in stays literal, so the
+    /// shell-owned-glob default is untouched.
+    #[cfg(windows)]
+    #[test]
+    fn posix_glob_without_the_native_optin_stays_literal() {
+        let sc = ScratchCtx::new("ls-posix-literal");
+        std::fs::write(sc.path("l1.txt"), "x").unwrap();
+        let ctx = sc.ctx();
+        let pattern = format!("{}/l*.txt", sc.posix());
+        let owned: Vec<OsString> = [pattern.as_str()].iter().map(OsString::from).collect();
+        let mut io = MemIo::new("");
+        let r = ls_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        assert_ne!(r, 0);
+        assert!(io.err().contains("cannot access"), "{}", io.err());
+    }
+
+    /// #2050: probe_path records the primary probe's real Win32 error
+    /// instead of discarding it — a path through a regular file fails
+    /// FindFirstFileW with ERROR_DIRECTORY (267) while a missing name
+    /// fails with a file/path-not-found code; both map through
+    /// fs_win::win32_reason to the text the operand report must print.
+    #[cfg(windows)]
+    #[test]
+    fn probe_records_the_real_win32_error() {
+        let sc = ScratchCtx::new("ls2050probe");
+        std::fs::write(sc.path("plain.txt"), "x").unwrap();
+        let ctx = sc.ctx();
+        let p = probe_path(&ctx, "plain.txt/child");
+        assert!(!p.found && !p.attrs_valid);
+        assert_eq!(p.err, 267);
+        assert_eq!(fs_win::win32_reason(p.err), "Not a directory");
+        let p = probe_path(&ctx, "definitely-missing-2050");
+        assert!(!p.found && !p.attrs_valid);
+        assert_eq!(fs_win::win32_reason(p.err), "No such file or directory");
+    }
+
+    /// #2050 end to end: a genuinely missing operand still reports
+    /// "No such file or directory" (now sourced from the real probe
+    /// error via win32_reason, not a hardcoded literal), rc 2.
+    #[cfg(windows)]
+    #[test]
+    fn missing_operand_reports_no_such_file() {
+        let sc = ScratchCtx::new("ls2050missing");
+        let ctx = sc.ctx();
+        let owned: Vec<OsString> = ["-1", "definitely-missing-2050"]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        let mut io = MemIo::new("");
+        let r = ls_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 2);
+        assert_eq!(
+            io.err(),
+            "ls: cannot access 'definitely-missing-2050': No such file or directory\n"
+        );
+    }
+
+    /// #2050 end to end: an operand whose probe fails for a non-ENOENT
+    /// reason reports that reason. The fixture is a path through a
+    /// regular file: both probes fail (ERROR_DIRECTORY /
+    /// ERROR_PATH_NOT_FOUND), and the report must carry the ENOTDIR
+    /// shape GNU prints for `ls file/child`, not the old hardcoded
+    /// "No such file or directory".
+    #[cfg(windows)]
+    #[test]
+    fn operand_through_a_file_reports_not_a_directory() {
+        let sc = ScratchCtx::new("ls2050notdir");
+        std::fs::write(sc.path("plain.txt"), "x").unwrap();
+        let ctx = sc.ctx();
+        let owned: Vec<OsString> = ["-1", "plain.txt/child"]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        let mut io = MemIo::new("");
+        let r = ls_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 2);
+        assert_eq!(
+            io.err(),
+            "ls: cannot access 'plain.txt/child': Not a directory\n"
+        );
     }
 }

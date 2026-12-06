@@ -4382,4 +4382,33 @@ mod tests {
         let (_, _, err) = run(&["--debug", "-k1,1n", "-r", "-s"], "b 2\na 1\n");
         assert!(err.contains("option '-r' is ignored"), "{err:?}");
     }
+
+    #[test]
+    fn posix_absolute_glob_operand_expands() {
+        // #1973: under WINUX_SHELL_GLOB=native a drive-dialect pattern
+        // expands; sort merges both matches into one sorted stream.
+        let mut sc = ScratchCtx::new("sort-posix-glob");
+        std::fs::write(sc.path("s1.txt"), "beta\n").unwrap();
+        std::fs::write(sc.path("s2.txt"), "alpha\n").unwrap();
+        sc.env.set("WINUX_SHELL_GLOB", "native");
+        let pattern = format!("{}/s*.txt", sc.posix());
+        let mut io = MemIo::new("");
+        let ctx = sc.ctx();
+        let owned: Vec<OsString> = [pattern.as_str()].iter().map(Into::into).collect();
+        let r = super::sort_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        assert_eq!((r, io.out().as_str()), (0, "alpha\nbeta\n"));
+    }
+
+    #[test]
+    fn unmatched_posix_glob_stays_literal() {
+        let mut sc = ScratchCtx::new("sort-posix-nomatch");
+        sc.env.set("WINUX_SHELL_GLOB", "native");
+        let pattern = format!("{}/zz*.txt", sc.posix());
+        let mut io = MemIo::new("");
+        let ctx = sc.ctx();
+        let owned: Vec<OsString> = [pattern.as_str()].iter().map(Into::into).collect();
+        let r = super::sort_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        assert_ne!(r, 0);
+        assert!(io.err().contains(&pattern), "{}", io.err());
+    }
 }
