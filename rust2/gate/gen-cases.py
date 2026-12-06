@@ -7037,6 +7037,118 @@ def do_dup_check():
     print("findings: %d (exit %d)" % (len(intra), 1 if intra else 0))
     return 1 if intra else 0
 
+def _cpio_fixture() -> str:
+    """Setup snippet that writes the fixed copy-in image with printf.
+
+    One regular member `a.txt` holding `hi\n`, uid/gid 12345/23456 (deliberately
+    non-root: GNU's long format prints archived numeric ids verbatim when it
+    cannot resolve them, which keeps the `-tv` row host-independent) and mtime
+    1700000000 (2023-11-14), then the newc trailer. Every byte is emitted as a
+    printf octal escape, and bash's printf and GNU printf agree on those, so the
+    identical file appears on both gate sides with no host fixture.
+    """
+
+    def hdr(ino, mode, uid, gid, nlink, mtime, filesize, namesize):
+        fields = (ino, mode, uid, gid, nlink, mtime, filesize, 0, 0, 0, 0,
+                  namesize, 0)
+        # newc numeric fields are 8 upper-case-free hex digits; the magic is
+        # the literal ASCII "070701" every newc member (trailer included)
+        # carries.
+        return b"070701" + b"".join(b"%08x" % f for f in fields)
+
+    def member(name, data):
+        out = hdr(1, 0o100644, 12345, 23456, 1, 1700000000, len(data),
+                  len(name) + 1) + name + b"\0"
+        out += b"\0" * (-len(out) % 4)
+        out += data + b"\0" * (-len(data) % 4)
+        return out
+
+    trailer = hdr(0, 0, 0, 0, 1, 0, 0, len(b"TRAILER!!!") + 1) + b"TRAILER!!!\0"
+    trailer += b"\0" * (-len(trailer) % 4)
+    archive = member(b"a.txt", b"hi\n") + trailer
+    # Whole 512-byte IO block, exactly as GNU's copy-out pads: --append reads
+    # the existing archive in blocks and rejects a short one as "premature
+    # end of file" even though -t/-tv read the unpadded tail fine.
+    archive += b"\0" * (-len(archive) % 512)
+    octets = "".join("\\%03o" % byte for byte in archive)
+    return "printf '" + octets + "' > arc.cpio"
+
+
+CPIO_FIXTURE = _cpio_fixture()
+
+cpio_rows = [
+    ("cp01-pass-quiet", "strict",
+     "printf 'hello\\n' > a.txt; mkdir pdst", "", "", ["-p", "--quiet", "pdst"]),
+    ("cp02-pass-d", "strict",
+     "printf 'hello\\n' > a.txt", "", "", ["-p", "--quiet", "-d", "pdst"]),
+    ("cp03-pass-into-dot", "strict",
+     "printf 'hello\\n' > a.txt", "", "", ["-p", "--quiet", "."]),
+    # -i (copy-in): the fixed image above, read through -F because the stdin
+    # column cannot carry NUL bytes. The harness compares stdout and status
+    # only, and copy-in is silent, so this row measures the status; the
+    # extracted CONTENT is pinned by the cpio unit tests instead
+    # (cpio_empty_file_and_directory_roundtrip_issue1462 and friends).
+    ("cp04-extract", "exit", CPIO_FIXTURE, "", "", ["-i", "--quiet", "-F", "arc.cpio"]),
+    # -tv (long listing): GNU long_format columns, compared byte-for-byte.
+    # TZ is pinned in the env column so the date column is reproducible; the
+    # fixture's uid/gid (12345/23456) resolve to no account, so GNU prints
+    # them numerically the way this port always does.
+    ("cp05-tv", "strict", CPIO_FIXTURE, "TZ=UTC", "",
+     ["-t", "-v", "--quiet", "-F", "arc.cpio"]),
+    ("cp06-create-newc", "exit",
+     "printf 'hello\\n' > a.txt", "", "a.txt", ["-o", "--quiet"]),
+    ("cp07-create-crc", "exit",
+     "printf 'hello\\n' > a.txt", "", "a.txt", ["-o", "-H", "crc", "--quiet"]),
+    ("cp08-create-newc-explicit", "exit",
+     "printf 'hello\\n' > a.txt", "", "a.txt", ["-o", "-H", "newc", "--quiet"]),
+    # --append: splice a member onto an existing archive. The archive is the
+    # fixed image, so the setup never invokes cpio (it would resolve to the
+    # product on the Windows sides and to GNU on the oracle side).
+    ("cp09-append", "exit",
+     CPIO_FIXTURE + "; printf 'b\\n' > b.txt", "", "b.txt",
+     ["-o", "-H", "newc", "-A", "-F", "arc.cpio", "--quiet"]),
+    # --append onto a stream with no trailer is the documented refusal.
+    ("cp10-append-no-trailer", "exit",
+     "printf 'not-an-archive' > bad.bin", "", "b.txt",
+     ["-o", "-A", "-F", "bad.bin", "--quiet"]),
+    # -B and --block-size: the block size only shows in the padded length, so
+    # the status is what is comparable here; the length itself is pinned by
+    # block_size_pads_archive_and_validates in the unit suite.
+    ("cp11-block-B", "exit",
+     "printf 'hello\\n' > a.txt", "", "a.txt", ["-o", "-B", "--quiet"]),
+    ("cp12-block-size-units", "exit",
+     "printf 'hello\\n' > a.txt", "", "a.txt",
+     ["-o", "--block-size", "10", "--quiet"]),
+    # fatal-error status, GNU 2 (the port now matches; see the header note)
+    ("cp13-list-garbage", "exit",
+     "printf 'garbage-not-cpio' > bad.bin", "", "", ["-t", "-F", "bad.bin"]),
+    ("cp14-list-missing", "exit", "", "", "", ["-t", "-F", "nosuch.bin"]),
+    ("cp15-no-mode", "exit", "", "", "", []),
+    ("cp16-bad-format", "exit", "", "", "", ["-o", "-H", "nosuch"]),
+    ("cp17-bin-refused", "win", "", "", "", ["-o", "-H", "bin", "--quiet"]),
+    # --version/--help: strict against the oracle now that the body embeds
+    # cpio 2.15's own blocks (it used to print the coreutils 9.4 block). The
+    # product dispatcher still answers BRANDED text for the exe, so what is
+    # gated here is the rust2 body's own surface, exactly like find's
+    # fd001/fd003.
+    ("cp18-version", "strict", "", "", "", ["--version"]),
+    ("cp19-help", "strict", "", "", "", ["--help"]),
+]
+# expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
+# Row map:
+#   xp01-xp17  arithmetic: + - * / %, trunc-toward-zero, bignum, precedence,
+#              parentheses (BigInt == GMP, no 64-bit overflow)
+#   xp18-xp19  division by zero for / and %, rc 2 "division by zero"
+#   xp20-xp33  comparisons: numeric vs lexicographic, == and =, <=>=, rc 0/1
+#   xp34-xp40  logical | and &: value semantics and short-circuiting
+#   xp41-xp48  ':' BRE matching: anchored, capture, no-match, empty capture,
+#              'match' keyword form
+#   xp49-xp59  substr/index/length, POS/LENGTH saturation, UTF-8 char units
+#   xp60-xp68  '+ TOKEN' quoting, keyword prefixes, parenthesised keyword
+#   xp69-xp72  '--' handling
+#   xp73-xp79  the invalid-expression surface, all rc 2
+#   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
+
 if __name__ == "__main__":
 
     if "--coverage" in sys.argv:

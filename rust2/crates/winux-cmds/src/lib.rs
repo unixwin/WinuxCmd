@@ -20,6 +20,7 @@ pub mod chmod;
 pub mod chown;
 pub mod cksum;
 pub mod cp;
+pub mod cpio;
 pub mod csplit;
 pub mod cut;
 
@@ -137,6 +138,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("chmod", chmod::chmod_cmd),
         ("chown", chown::chown_cmd),
         ("cp", cp::cp_cmd),
+        ("cpio", cpio::cpio_cmd),
         ("mv", mv::mv_cmd),
         ("df", df::df_cmd),
         ("base64", basenc::base64_cmd),
