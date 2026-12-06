@@ -2,7 +2,7 @@
 //!
 //! Every command is `fn run(args: &[OsString], io: &mut Io, ctx: &Ctx)
 //! -> CmdResult` 闂?explicit IO handles, explicit env/cwd, no process
-//! -> CmdResult` 闁?explicit IO handles, explicit env/cwd, no process
+//! -> CmdResult` 闂?explicit IO handles, explicit env/cwd, no process
 //! globals, status code returned instead of exit(). `dispatch` is the
 //! registry both the CLI driver and the cdylib ABI use.
 
@@ -31,6 +31,9 @@ pub mod cygpath;
 
 pub mod date;
 pub mod df;
+pub mod diff;
+pub mod diff3;
+pub mod diff_engine;
 pub mod digest;
 pub mod digestsum;
 pub mod dirname;
@@ -94,6 +97,7 @@ pub mod realpath;
 pub mod rev;
 pub mod rm;
 pub mod rmdir;
+pub mod sdiff;
 pub mod runcon;
 pub mod sed;
 pub mod seq;
@@ -172,7 +176,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("nproc", nproc::nproc_cmd),
         // wave2 completion (#1488 help-surface wave): these four modules
         // shipped unregistered on main 闂?their gate tables ran 22 FAIL
-        // shipped unregistered on main 闁?their gate tables ran 22 FAIL
+        // shipped unregistered on main 闂?their gate tables ran 22 FAIL
         // (driver rc 127 vs cpp rc 0) because dispatch could not find them.
         ("getconf", getconf::getconf_cmd),
         ("hostname", hostname::hostname_cmd),
@@ -242,7 +246,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("nice", nice::nice_cmd),
         // #1587: nohup lands with its spawn family 闂?it shares the
         ("nl", nl::nl_cmd),
-        // #1587: nohup lands with its spawn family 闁?it shares the
+        // #1587: nohup lands with its spawn family 闂?it shares the
         // childproc resolver with timeout (same non-PE child surface).
         // wave4b (#1488)
         ("factor", factor::factor_cmd),
@@ -298,12 +302,15 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("more", more::more_cmd),
         ("less", less::less_cmd),
         ("locale", locale::locale_cmd),
+        ("sdiff", sdiff::sdiff_cmd),
+        ("diff", diff::diff_cmd),
+        ("diff3", diff3::diff3_cmd),
     ]
 }
 
 /// Look up and run a command. Returns `None` for unknown names (the caller
 /// decides the "command not found" behavior 闂?the library has no opinion).
-/// decides the "command not found" behavior 闁?the library has no opinion).
+/// decides the "command not found" behavior 闂?the library has no opinion).
 pub fn dispatch(name: &str, args: &[OsString], io: &mut Io, ctx: &Ctx) -> Option<CmdResult> {
     registry()
         .into_iter()

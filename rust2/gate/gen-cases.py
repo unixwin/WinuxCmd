@@ -9416,6 +9416,98 @@ pr_rows = [
      ["-D", "X", "-3", "-l", "20", "n11.txt"]),
 ]
 
+DIFF_FX = ("printf 'keep\\nab-1\\nend\\n' > a.txt; "
+           "printf 'keep\\nab-2\\nend\\n' > b.txt; "
+           "touch -d @1577836800 a.txt b.txt")
+
+diff_rows = [
+    # ---- the dialect pair: escaped plus suppresses, bare plus does not ----
+    # These two rows are the reason the shard exists. If the shared engine ever
+    # moves back to `crate::bre`, d02 flips to rc 0 (bare + becomes a
+    # quantifier and wrongly suppresses the hunk) and d01 flips to rc 1.
+    ("d01-ignore-escaped-plus-suppresses", "strict", DIFF_FX, "", "",
+     ["-I", r"^ab\+", "a.txt", "b.txt"]),
+    ("d02-ignore-bare-plus-is-literal", "strict", DIFF_FX, "", "",
+     ["-I", "^ab+", "a.txt", "b.txt"]),
+    # A bare + must match the LITERAL character in the text: '^x+$' only
+    # matches a line that really is "x+", so a change to "END" is reported.
+    ("d03-ignore-bare-plus-matches-literal-line", "strict",
+     "printf 'x+\\nend\\n' > c.txt; printf 'x+\\nEND\\n' > d.txt", "", "",
+     ["-I", "^x+$", "c.txt", "d.txt"]),
+    # ---- core diff surface (unified/context/normal + status) ----
+    ("d04-normal", "strict", DIFF_FX, "", "", ["a.txt", "b.txt"]),
+    ("d05-unified", "strict", DIFF_FX, "", "", ["-u", "a.txt", "b.txt"]),
+    ("d06-context", "strict", DIFF_FX, "", "", ["-c", "a.txt", "b.txt"]),
+    ("d07-identical", "strict",
+     "printf 'same\\n' > a.txt; printf 'same\\n' > b.txt", "", "",
+     ["a.txt", "b.txt"]),
+    ("d08-brief", "strict", DIFF_FX, "", "", ["-q", "a.txt", "b.txt"]),
+    ("d09-missing-operand", "strict", "", "", "", ["nosuch-a", "nosuch-b"]),
+    ("d10-conflicting-styles", "strict", DIFF_FX, "", "",
+     ["-u", "-c", "a.txt", "b.txt"]),
+    ("d11-ignore-blank-lines", "strict",
+     "printf 'a\\n\\nb\\n' > a.txt; printf 'a\\nb\\n' > b.txt", "", "",
+     ["-B", "a.txt", "b.txt"]),
+    ("d12-ignore-all-space", "strict",
+     "printf 'a  b\\n' > a.txt; printf 'a b\\n' > b.txt", "", "",
+     ["-w", "a.txt", "b.txt"]),
+    ("d13-ignore-case", "strict",
+     "printf 'Hello\\n' > a.txt; printf 'HELLO\\n' > b.txt", "", "",
+     ["-i", "a.txt", "b.txt"]),
+    # -U/-C are short-only VALUE options (no long form), which is the
+    # exact shape #2032 fixed in argopt: with the empty-key bug the value
+    # is dropped and the run silently falls back to normal-diff output.
+    ("d14-unified-context-1", "strict",
+     "seq 1 9 > a.txt; seq 1 9 | sed '5s/.*/X/' > b.txt; "
+     "touch -d @1577836800 a.txt b.txt", "", "",
+     ["-U", "1", "a.txt", "b.txt"]),
+    ("d15-context-context-1", "strict",
+     "seq 1 9 > a.txt; seq 1 9 | sed '5s/.*/X/' > b.txt; "
+     "touch -d @1577836800 a.txt b.txt", "", "",
+     ["-C", "1", "a.txt", "b.txt"]),
+]
+
+sdiff_rows = [
+    # Same dialect, same pair, side-by-side rendering instead of hunks.
+    ("sd01-ignore-escaped-plus", "strict", DIFF_FX, "", "",
+     ["-I", r"^ab\+", "a.txt", "b.txt"]),
+    ("sd02-ignore-bare-plus", "strict", DIFF_FX, "", "",
+     ["-I", "^ab+", "a.txt", "b.txt"]),
+    ("sd03-default", "strict", DIFF_FX, "", "", ["a.txt", "b.txt"]),
+    ("sd04-identical", "strict",
+     "printf 'same\\n' > a.txt; printf 'same\\n' > b.txt", "", "",
+     ["a.txt", "b.txt"]),
+]
+
+diff3_rows = [
+    # diff3 shares the engine but accepts no -I, so its rows cover the merge
+    # surface the shared code actually serves here.
+    ("d301-clean-merge", "strict",
+     "printf 'a\\nb\\n' > mine.txt; printf 'a\\nb\\n' > older.txt; "
+     "printf 'a\\nb\\n' > yours.txt", "", "",
+     ["mine.txt", "older.txt", "yours.txt"]),
+    ("d302-conflict-report", "strict",
+     "printf 'a\\nMINE\\n' > mine.txt; printf 'a\\nbase\\n' > older.txt; "
+     "printf 'a\\nYOURS\\n' > yours.txt", "", "",
+     ["mine.txt", "older.txt", "yours.txt"]),
+]
+
+
+# expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
+# Row map:
+#   xp01-xp17  arithmetic: + - * / %, trunc-toward-zero, bignum, precedence,
+#              parentheses (BigInt == GMP, no 64-bit overflow)
+#   xp18-xp19  division by zero for / and %, rc 2 "division by zero"
+#   xp20-xp33  comparisons: numeric vs lexicographic, == and =, <=>=, rc 0/1
+#   xp34-xp40  logical | and &: value semantics and short-circuiting
+#   xp41-xp48  ':' BRE matching: anchored, capture, no-match, empty capture,
+#              'match' keyword form
+#   xp49-xp59  substr/index/length, POS/LENGTH saturation, UTF-8 char units
+#   xp60-xp68  '+ TOKEN' quoting, keyword prefixes, parenthesised keyword
+#   xp69-xp72  '--' handling
+#   xp73-xp79  the invalid-expression surface, all rc 2
+#   xp80-xp81  sole --help/--version (win: branded dispatcher, see note)
+
 if __name__ == "__main__":
 
     if "--coverage" in sys.argv:
