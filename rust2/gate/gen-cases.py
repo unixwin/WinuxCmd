@@ -10,6 +10,12 @@ mode: strict | exit | win   (see run-gate.sh header)
 env : comma-separated K=V assignments
 args: "@EMPTY@" encodes a literal empty-string argument (handled by harness)
 
+Per-row provenance comments live in ROW_NOTES: case id -> comment lines
+emitted immediately before that row, so the notes that the committed
+tables carry survive regeneration. A comment attached to a row id that is
+not in the table is an error (emit() raises), which keeps notes from
+rotting silently.
+
 Run from anywhere: python gate/gen-cases.py
 """
 
@@ -75,6 +81,39 @@ TABLE_NOTES = {
         "# --help/--version with the WinuxCmd-branded dispatcher surface",
         "# (suite-wide help convention, wave6 precedent), not GNU text.",
     ],
+    "top": [
+        "# top gate cases (#1488 top lane) - TAB-separated",
+        "# Oracle: procps-ng 4.0.4 in WSL (LC_ALL=C.UTF-8). top reads /proc,",
+        "# Windows has none, so this port's data source is its own and the live",
+        "# NUMBERS are not comparable. Every remaining win row therefore names",
+        "# what it pins (a header layout, a sort ordering, a documented",
+        "# divergence) rather than saying 'not comparable'. Rows that could only",
+        "# assert 'it printed something' are deliberately absent.",
+        "# STATUS: every argument-parse rule is `exit`, i.e. the Rust driver is",
+        "# scored against GNU directly. An earlier revision classified them `win`",
+        "# on the belief that GNU exits 0 after a usage diagnostic; that was",
+        "# measured wrongly (through a shell pipeline / $(), which report the",
+        "# wrong process). Reading the child's own status shows GNU exits 1 for",
+        "# all of them, and so does the port. Method note:",
+        "#   wsl -- bash -c 'c; echo $?'",
+        "# pre-expands the inner $?, so the status it prints is not the child's;",
+        "# only a real child-process status is trustworthy.",
+        "# tp16 is the one REAL divergence left, and it is `win` so the row",
+        "# records both sides rather than scoring it: with -E e GNU accepts the",
+        "# scale and then dies in tty setup on a non-tty (rc 1, empty stdout,",
+        "# 'top: failed tty get'), while the port renders frames and exits 0.",
+        "# That is the interactive/no-tty boundary, not an argument-parse rule;",
+        "# a gate cannot score it without pinning one side's tty model.",
+        "# tp25/tp26 pin -n 0, which GNU rejects and the port now rejects too.",
+        "# The batch-frame and -O/help rows stay win: their stdout is a live",
+        "# sample or the product's own branded text, so Rust-vs-C++ status is the",
+        "# meaningful comparison.",
+    ],
+    "pr": [
+        "# pr gate cases (#1488 pr lane) - TAB-separated",
+        "# Oracle: WSL coreutils 9.4 (LC_ALL=C.UTF-8); every header row pins",
+        "# -D to a literal because the default format is the file mtime.",
+    ],
     "mknod": [
         "# mknod gate cases (wave-W4 wiring, #1488) — TAB-separated",
         "# Probed against WSL coreutils 9.4 (rust2/target/probe/w4-mkfifo-mknod.sh).",
@@ -98,6 +137,15 @@ TABLE_NOTES = {
         "# with the WinuxCmd-branded dispatcher surface (suite-wide convention",
         "# on cat/cut/tr/uniq), not GNU text; Rust-vs-C++ status only.",
     ],
+    "man": [
+        "# man gate cases (rust2 port, #1488 man lane) - TAB-separated",
+        "# Probed against man-db 2.12.0 (rust2/target/probe/man-strict.sh).",
+        "# Strict rows are the faces man-db also words and are name-source-",
+        "# independent: unknown page/keyword (rc 16, unprefixed), option grammar",
+        "# (man's own Try line), [DIFFERS] options, and no-operand. Win rows are",
+        "# the page body, -w's synthetic path, -l (product-only [EXT]), -k over",
+        "# 178 names vs man-db's 7313-page index, and --version/-V (branded).",
+    ],
     "mv": [
         "# mv gate cases (rust2 mv lane, WP-J) — TAB-separated",
         "# Probed against WSL coreutils 9.4 via rust2/target/probe/mv-probe*.sh.",
@@ -108,15 +156,137 @@ TABLE_NOTES = {
         "# --interactive takes no argument, literal wildcard, empty operands.",
         "# --exchange stays [DIFFERS]: GNU 9.4 rejects it (mv59), 9.5 added it.",
     ],
-    "dos2unix": [
-        "# dos2unix gate cases (#1972 on the #1969 rust2 port) — TAB-separated",
-        "# ORACLE: upstream dos2unix 7.5.4 on the WSL PATH (not coreutils; see",
-        "# the gen-cases.py comment). Inputs are printf-built files read with -O.",
+    "dd": [
+        "# dd gate cases (rust2 port, #1488) — GNU coreutils 9.4, LC_ALL=C.UTF-8",
+        "# dd writes DATA to stdout and its SUMMARY to stderr; the harness gates",
+        "# stdout bytes + status, so a data row (if=FILE, of omitted) is strict.",
+        "# Rows whose only observable is stderr (operand diagnostics, the",
+        "# summary line, the transfer rate) are `exit`: status only.",
+        "# dd24-of-file is `win`: with of=FILE the bytes land in the file, so",
+        "# only the Rust-vs-C++ status is compared.",
     ],
-    "unix2dos": [
-        "# unix2dos gate cases (#1972 on the #1969 rust2 port) — TAB-separated",
-        "# ORACLE: upstream unix2dos 7.5.4 on the WSL PATH (not coreutils).",
-    ],
+}
+
+
+# The two dispatcher-surface notes repeat across every brand-intercepted
+# --help/--version row; keep them as named constants so ROW_NOTES stays
+# readable and the wording cannot drift between tables.
+WIN_HELP_BARE = (
+    "# [win] bare --help/--version: the dispatcher intercepts the whole token "
+    "and prints the WinuxCmd brand text (echo.tsv ec29/ec30 precedent; product "
+    "design, not a GNU comparison).")
+WIN_HELP_PREFIX = (
+    "# [win] help/version token reached the dispatcher (prefix/extra-arg "
+    "form): it prints the WinuxCmd brand text, and old C++ == new was "
+    "measured, so this row is a product-design comparison, not GNU "
+    "(echo.tsv ec29/ec30 precedent).")
+
+ROW_NOTES = {
+    'arch': {
+        'ar02-help': [
+            WIN_HELP_BARE,
+        ],
+        'ar03-version': [
+            WIN_HELP_BARE,
+        ],
+        'ar04-abbrev': [
+            WIN_HELP_PREFIX,
+        ],
+        'ar05-abbrev-hel': [
+            WIN_HELP_PREFIX,
+        ],
+        'ar08-operand-then-help': [
+            WIN_HELP_PREFIX,
+        ],
+        'ar19-version-extra': [
+            WIN_HELP_PREFIX,
+        ],
+        'ar20-help-extra': [
+            WIN_HELP_PREFIX,
+        ],
+        'ar21-help-version': [
+            WIN_HELP_PREFIX,
+        ],
+        'ar22-version-help': [
+            WIN_HELP_PREFIX,
+        ],
+    },
+    'chown': {
+        'cw50-from-nomatch-verbose': [
+            '# [note] owner/group names are SID-qualified on Windows (§6 ownership), so',
+            '# the GNU "retained as root" text is platform-bound; the ctest pins it.',
+        ],
+        'cw51-group-only-verbose': [
+            '# [note] group-only -v keeps the ownership noun; the account name differs.',
+        ],
+    },
+    'df': {
+        'df07-c-drive': [
+            '# [win] native drive-letter operands: GNU on WSL cannot stat a native Windows spelling (it sees a relative name), so this is a platform-surface row; the ctest pins the product behavior (native `C:\\` resolves to its volume).',
+        ],
+    },
+    'groups': {
+        'gr08-help': [
+            WIN_HELP_BARE,
+        ],
+        'gr09-version': [
+            WIN_HELP_BARE,
+        ],
+        'gr10-version-help': [
+            WIN_HELP_PREFIX,
+        ],
+        'gr20-help-extra': [
+            WIN_HELP_PREFIX,
+        ],
+        'gr21-version-extra': [
+            WIN_HELP_PREFIX,
+        ],
+    },
+    'nohup': {
+        'nh09-help': [
+            WIN_HELP_BARE,
+        ],
+        'nh10-version': [
+            WIN_HELP_BARE,
+        ],
+        'nh18-lead-version-extra': [
+            WIN_HELP_PREFIX,
+        ],
+        'nh24-version-then-help': [
+            WIN_HELP_PREFIX,
+        ],
+    },
+    'pinky': {
+        'pk01-help': [
+            WIN_HELP_BARE,
+        ],
+        'pk02-version': [
+            WIN_HELP_BARE,
+        ],
+        'pk03-help-abbrev': [
+            WIN_HELP_PREFIX,
+        ],
+        'pk04-version-abbrev': [
+            WIN_HELP_PREFIX,
+        ],
+        'pk05-help-then-bogus': [
+            WIN_HELP_PREFIX,
+        ],
+        'pk07-version-then-bogus': [
+            WIN_HELP_PREFIX,
+        ],
+        'pk08-help-with-user': [
+            WIN_HELP_PREFIX,
+        ],
+    },
+    'who': {
+        'wh20-help': [
+            WIN_HELP_BARE,
+        ],
+        'wh21-version': [
+            WIN_HELP_BARE,
+        ],
+    },
 }
 
 
@@ -126,11 +296,21 @@ def emit(name, rows):
         "# generated by gate/gen-cases.py — do not hand-edit tab columns",
         "# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)",
     ] + TABLE_NOTES.get(name, [])
+    notes = ROW_NOTES.get(name, {})
+    seen_notes = set()
     for r in rows:
         cid, mode, setup, env, stdin = r[:5]
+        if cid in notes:
+            lines.extend(notes[cid])
+            seen_notes.add(cid)
         args = r[5]
         fields = [cid, mode, setup, env, stdin] + list(args)
         lines.append("\t".join(fields))
+    stale = set(notes) - seen_notes
+    if stale:
+        raise SystemExit(
+            "ROW_NOTES[%s] names unknown case ids: %s"
+            % (name, ", ".join(sorted(stale))))
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(lines) + "\n")
     print(f"wrote {path} ({len(rows)} cases)")
@@ -680,7 +860,13 @@ chmod_rows = [
     ("cm61-recursive-multi-clause", "exit", "mkdir -p d/s", "", "",
      ["-R", "u=rwx,go=rx", "d"]),
     ("cm62-symbolic-restrictive", "exit", "touch f", "", "", ["a-rwx", "f"]),
-
+    # chmod symbolic copy grammar: `u+ug` copies mode bits (not the u/g
+    # letters), `u+g` with no op character is "copy of g" while `+g` alone
+    # is an add-op. cm66 rejects the mode before it ever stats the operand.
+    ("cm63-copy-mixed-copy", "strict", "touch f", "", "", ["u+ug", "f"]),
+    ("cm64-copy-mixed-rwx", "strict", "touch f", "", "", ["g+ur", "f"]),
+    ("cm65-copy-alone", "strict", "touch f", "", "", ["u+g", "f"]),
+    ("cm66-invalid-before-file", "strict", "", "", "", ["u+gr", "missingfile"]),
 ]
 
 chown_rows = [
@@ -750,6 +936,11 @@ chown_rows = [
     ("cw47-ref-makes-spec-operand", "strict", "touch f; touch rf", "", "",
      ["--reference=rf", "0", "f"]),
     ("cw48-dot-named-spec", "win", "touch f", "", "", ["root.root", "f"]),
+    # BSD dot-spec alias with a trailing separator and no group part
+    ("cw49-dot-trailing-numeric", "strict", "touch f", "", "", ["1001.", "f"]),
+    ("cw50-from-nomatch-verbose", "exit", "touch f", "", "",
+     ["--from=1", "-v", "0", "f"]),
+    ("cw51-group-only-verbose", "note", "touch f", "", "", ["-v", ":5678", "f"]),
 ]
 
 # ---------------------------------------------------------------------------
@@ -768,15 +959,15 @@ df_rows = [
     ('df04-listing', 'win', '', '', '', []),
     ('df05-human', 'win', '', '', '', ['-h']),
     ('df06-posix', 'win', '', '', '', ['-P']),
-    ('df07-c-drive', 'strict', '', '', '', ['C:\\']),
+    ('df07-c-drive', 'win', '', '', '', ['C:\\']),
     ('df08-dot', 'exit', '', '', '', ['.']),
-    ('df09-h-drive', 'strict', '', '', '', ['-h', 'C:\\']),
+    ('df09-h-drive', 'win', '', '', '', ['-h', 'C:\\']),
     ('df10-si', 'win', '', '', '', ['-H']),
     ('df11-all-flag', 'win', '', '', '', ['-a']),
     ('df12-output-all-columns', 'win', '', '', '', ['--output']),
-    ('df13-drive-path', 'strict', '', '', '', ['C:\\Windows']),
+    ('df13-drive-path', 'win', '', '', '', ['C:\\Windows']),
     ('df14-relative-deep', 'exit', 'mkdir -p sub/deep', '', '', ['sub/deep']),
-    ('df15-block-size-k', 'strict', '', '', '', ['-k', 'C:\\']),
+    ('df15-block-size-k', 'win', '', '', '', ['-k', 'C:\\']),
     ('df16-output-unknown-field', 'strict', '', '', '', ['--output=bogus']),
     ('df17-output-dup-field', 'strict', '', '', '', ['--output=source,source']),
     ('df18-output-empty-list', 'strict', '', '', '', ['--output=']),
@@ -802,7 +993,7 @@ df_rows = [
     ('df33-symlink-operand', 'note', 'ln -s . l', '', '', ['l']),
     ('df34-kP-combined', 'exit', '', '', '', ['-kP', '.']),
     ('df35-output-total', 'exit', '', '', '', ['--output=size,used,avail,pcent', '--total', '.']),
-    ("df36-output-source-drive", "strict", "", "", "", ["--output=source", 'C:\\']),
+    ("df36-output-source-drive", "win", "", "", "", ["--output=source", 'C:\\']),
     # ---- wave: option-depth + #1657 byte-shape rows (probed on WSL
     # GNU coreutils 9.4, 2026-11; df-9.4.c + probes 6-9) ----
     # #1657 byte shape: --output=file is the ONLY df output byte-stable
@@ -2247,6 +2438,11 @@ numfmt_rows = [
 
 HEAD_TAIL_FILE = "printf '1\\n2\\n3\\n4\\n5\\n' > f"
 
+# Same five lines, different bytes: hd30+ pin the -c/-n interaction, which is
+# LAST-WINS in GNU head. On the `1..5` fixture both orders emit the same bytes,
+# so those rows would gate nothing; here the byte and line splits differ.
+HEAD_ORDER_FILE = "printf 'h1\\nh2\\nh3\\nh4\\nh5\\n' > f"
+
 head_rows = [
     ("hd01-default", "strict", "", "", "abc", []),
     ("hd02-n2", "strict", HEAD_TAIL_FILE, "", "", ["-n", "2", "f"]),
@@ -2280,6 +2476,67 @@ head_rows = [
      ["-q", "f1", "-"]),
     ("hd28-help", "strict", "", "", "", ["--help"]),
     ("hd29-version", "strict", "", "", "", ["--version"]),
+    # --help/--version stop option processing where GNU does (head.c):
+    # an invalid count before the help token still errors, an earlier
+    # --help wins over a later bad count.
+    ("hd30-cn-lines-win", "strict", HEAD_ORDER_FILE, "", "",
+     ["-c", "5", "-n", "2", "f"]),
+    # -c/-n are LAST-WINS (not bytes-dominates): reverse order flips the
+    # mode. HEAD_ORDER_FILE is required here because on the old `1..5`
+    # fixture both orders happen to emit the same bytes.
+    ("hd31-nc-bytes-win", "strict", HEAD_ORDER_FILE, "", "",
+     ["-n", "2", "-c", "5", "f"]),
+    ("hd32-elide-sign-last", "strict", HEAD_ORDER_FILE, "", "",
+     ["-n", "-2", "-c", "3", "f"]),
+    ("hd33-elide-sign-last2", "strict", HEAD_ORDER_FILE, "", "",
+     ["-c", "3", "-n", "-2", "f"]),
+    ("hd34-invalid-before-digit", "strict", HEAD_ORDER_FILE, "", "",
+     ["-n", "x", "-2", "f"]),
+    ("hd35-invalid-before-bogus", "strict", HEAD_ORDER_FILE, "", "",
+     ["-n", "x", "--bogus", "f"]),
+    ("hd36-invalid-before-help", "strict", HEAD_ORDER_FILE, "", "",
+     ["-n", "x", "--help"]),
+    ("hd37-help-before-invalid", "strict", HEAD_ORDER_FILE, "", "",
+     ["--help", "-n", "x"]),
+    # obsolete -<count><letter[s]> spelling (head accepts the historic
+    # -2c / -2bl / -2bc forms; -2x is a getopt diagnostic)
+    ("hd38-obsolete-c", "strict", HEAD_ORDER_FILE, "", "", ["-2c", "f"]),
+    ("hd39-obsolete-bl", "strict", HEAD_ORDER_FILE, "", "", ["-2bl", "f"]),
+    ("hd40-obsolete-bc", "strict", HEAD_ORDER_FILE, "", "", ["-2bc", "f"]),
+    ("hd41-obsolete-then-c", "strict", HEAD_ORDER_FILE, "", "",
+     ["-2", "-c", "3", "f"]),
+    ("hd42-obsolete-bad-letter", "strict", HEAD_ORDER_FILE, "", "",
+     ["-2x", "f"]),
+    ("hd43-obsolete-overflow", "strict", HEAD_ORDER_FILE, "", "",
+     ["-99999999999999999999", "f"]),
+    ("hd44-digit-not-argv1", "strict", HEAD_ORDER_FILE, "", "",
+     ["f", "-2"]),
+    ("hd45-qv-last-wins", "strict", HEAD_ORDER_FILE, "", "",
+     ["-q", "-v", "f", "f"]),
+    ("hd46-vq-last-wins", "strict", HEAD_ORDER_FILE, "", "",
+     ["-v", "-q", "f", "f"]),
+    ("hd47-count-overflow", "strict", HEAD_ORDER_FILE, "", "",
+     ["-n", "18446744073709551616", "f"]),
+    ("hd48-suffix-K", "strict", HEAD_ORDER_FILE, "", "", ["-n", "K", "f"]),
+    # a trailing blank inside the count operand is rejected by xstrtol
+    ("hd49-trailing-space", "strict", HEAD_ORDER_FILE, "", "",
+     ["-n", "3 ", "f"]),
+    ("hd50-elide-incomplete-line", "strict", "printf 'a\\nb' > f", "", "",
+     ["-n", "-1", "f"]),
+    ("hd51-elide-incomplete-lines", "strict", "printf 'l1\\nl2\\nl3\\nl4' > f",
+     "", "", ["-n", "-2", "f"]),
+    ("hd52-c-elide-short", "strict", "", "", "abc", ["-c", "-4"]),
+    ("hd53-c-dev-zero", "strict", "", "", "", ["-c", "8", "/dev/zero"]),
+    ("hd54-wildcard", "win",
+     "printf 'line1\\nline2\\nline3\\n' > file1.txt; "
+     "printf 'line4\\nline5\\nline6\\n' > file2.txt; "
+     "printf 'log1\\nlog2\\n' > other.log", "", "", ["-n", "1", "*.txt"]),
+    ("hd55-c-elide-off-max", "strict", "", "", "",
+     ["-c", "-18446744073709551615"]),
+    ("hd56-z-elide-incomplete", "strict", "printf 'a\\0b' > f", "", "",
+     ["-z", "-n", "-1", "f"]),
+    ("hd57-n-elide-only-fragment", "strict", "printf 'a' > f", "", "",
+     ["-n", "-1", "f"]),
 ]
 
 tail_rows = [
@@ -2447,7 +2704,7 @@ tail_rows = [
     # GNU tail never globs: '*.txt' stays a literal operand and fails
     # with cannot-open (probed WSL 9.4, p-tail-glob.sh).
     ("tl106-wildcard-literal", "strict",
-     "printf 'l1\nl2\nl3\n' > file1.txt; printf 'l4\nl5\nl6\n' > file2.txt",
+     "printf 'l1\\nl2\\nl3\\n' > file1.txt; printf 'l4\\nl5\\nl6\\n' > file2.txt",
      "LC_ALL=C", "", ["-n", "1", "*.txt"]),
 ]
 
@@ -3347,16 +3604,18 @@ factor_rows = [
 ]
 
 # `arch` — value rows are win (the machine name is platform-inherent);
-# rc-only grammar rows are exit; help/version are strict GNU text.
+# rc-only grammar rows are exit. help/version rows are win too: the
+# dispatcher intercepts the brand token before arch sees it (ruling B,
+# echo.tsv ec29/ec30 precedent), so there is no GNU text to compare.
 arch_rows = [
     ("ar01-plain", "win", "", "", "", []),
-    ("ar02-help", "strict", "", "", "", ["--help"]),
-    ("ar03-version", "strict", "", "", "", ["--version"]),
-    ("ar04-abbrev", "strict", "", "", "", ["--ver"]),
-    ("ar05-abbrev-hel", "strict", "", "", "", ["--hel"]),
+    ("ar02-help", "win", "", "", "", ["--help"]),
+    ("ar03-version", "win", "", "", "", ["--version"]),
+    ("ar04-abbrev", "win", "", "", "", ["--ver"]),
+    ("ar05-abbrev-hel", "win", "", "", "", ["--hel"]),
     ("ar06-extra-operand", "exit", "", "", "", ["foo"]),
     ("ar07-two-operands", "exit", "", "", "", ["a", "b"]),
-    ("ar08-operand-then-help", "strict", "", "", "", ["foo", "--help"]),
+    ("ar08-operand-then-help", "win", "", "", "", ["foo", "--help"]),
     ("ar09-bogus-short", "exit", "", "", "", ["-x"]),
     ("ar10-h-invalid", "note", "", "", "", ["-h"]),
     ("ar11-V-invalid", "note", "", "", "", ["-V"]),
@@ -3367,15 +3626,17 @@ arch_rows = [
     ("ar16-dash-operand", "exit", "", "", "", ["-"]),
     ("ar17-empty-operand", "exit", "", "", "", ["@EMPTY@"]),
     ("ar18-bogus-eq", "exit", "", "", "", ["--bogus=1"]),
-    ("ar19-version-extra", "strict", "", "", "", ["--version", "extra"]),
-    ("ar20-help-extra", "strict", "", "", "", ["--help", "extra"]),
-    ("ar21-help-version", "strict", "", "", "", ["--help", "--version"]),
-    ("ar22-version-help", "strict", "", "", "", ["--version", "--help"]),
+    ("ar19-version-extra", "win", "", "", "", ["--version", "extra"]),
+    ("ar20-help-extra", "win", "", "", "", ["--help", "extra"]),
+    ("ar21-help-version", "win", "", "", "", ["--help", "--version"]),
+    ("ar22-version-help", "win", "", "", "", ["--version", "--help"]),
 ]
 
 # `groups` — membership content is platform-inherent (NetUserGetGroups on
 # both Windows sides), so value rows are win; unknown-user rows are exit
-# (GNU rc 1 with matching wording on stderr); help/version are strict.
+# (GNU rc 1 with matching wording on stderr). help/version rows are win as
+# well: the dispatcher intercepts the brand token (ruling B, echo.tsv
+# ec29/ec30 precedent).
 
 NICE_CHILD_OK_SETUP = (
     "printf '#!/bin/sh\\nexit 0\\n' > cmd; chmod +x cmd; "
@@ -3573,7 +3834,24 @@ sort_rows = [
      ["--temporary-directory=missing", "b.txt"]),
     # --debug annotation is still a tracked gap (no GNU shape yet); keep the
     # record-only row until the annotation port lands.
-    ("so76-debug-annotation", "note", "printf 'b\\na\\n' > sdg", "LC_ALL=C", "", ["--debug", "sdg"]),
+    ("so76-debug-annotation", "strict", "printf 'b\\na\\n' > sdg", "LC_ALL=C", "", ["--debug", "sdg"]),
+    # --debug over the key shapes: a numeric key narrows the underline to the
+    # numeric span (so104), the obsolescent +POS -POS key form (so105) and -u
+    # suppressing the last-resort whole-line underline (so106).
+    ("so104-debug-key-numeric", "strict",
+     "printf 'b 2\\na 10\\na 1\\n' > dn.txt", "LC_ALL=C", "",
+     ["--debug", "-k1,1n", "dn.txt"]),
+    ("so105-debug-obsolescent", "strict",
+     "printf 'b 2\\na 10\\na 1\\n' > do.txt", "LC_ALL=C", "",
+     ["--debug", "+1", "-2", "do.txt"]),
+    ("so106-debug-unique", "strict",
+     "printf 'b 2\\na 2\\na 1\\n' > du.txt", "LC_ALL=C", "",
+     ["--debug", "-u", "-k1,1", "du.txt"]),
+    # GNU sort opens operands verbatim: '*.txt' is not expanded by the
+    # program (probed WSL 9.4), it reaches open() as a literal name.
+    ("so107-wildcard-literal", "strict",
+     "printf 'cherry\\napple\\n' > file1.txt; "
+     "printf 'banana\\ndate\\n' > file2.txt", "LC_ALL=C", "", ["*.txt"]),
 ]
 
 CSPLIT_F = "printf 'a\\nb\\n--\\nc\\nd\\n--\\ne\\n' > f.txt"
@@ -3589,46 +3867,6 @@ SHUF_SETUP = ("printf 'a\\nb\\nc\\nd\\ne\\n' > f5.txt; "
     "printf '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' > seed.bin")
 
 
-csplit_rows = [
-    ("cs01-regex-split", "strict", CSPLIT_F, "", "", ["f.txt", "/--/"]),
-    ("cs02-line-splits", "strict", CSPLIT_F, "", "", ["f.txt", "2", "4"]),
-    ("cs03-regex-empty-first", "strict", CSPLIT_G, "", "", ["g.txt", "/Header/"]),
-    ("cs04-percent-skip", "strict", CSPLIT_G, "", "", ["g.txt", "%Header%"]),
-    ("cs05-repeat-star", "strict", CSPLIT_G, "", "", ["g.txt", "/Header/", "{*}"]),
-    ("cs06-repeat-one", "strict", CSPLIT_F, "", "", ["f.txt", "/--/", "{1}"]),
-    ("cs07-suppress-matched", "strict", CSPLIT_G, "", "",
-     ["--suppress-matched", "g.txt", "/Header/"]),
-    ("cs08-elide-nomatch", "strict", CSPLIT_G, "", "", ["-z", "g.txt", "/nomatch/", "/Header/"]),
-    ("cs09-prefix-digits-quiet", "strict", CSPLIT_F, "", "", ["-f", "ch", "-n", "3", "-s", "f.txt", "/--/"]),
-    ("cs10-suffix-d02d", "strict", CSPLIT_F, "", "", ["-b", "%02d", "f.txt", "/--/"]),
-    ("cs11-suffix-octal", "strict", CSPLIT_F, "", "", ["-b", "%03o", "-s", "f.txt", "/--/"]),
-    ("cs12-offset-plus", "strict", CSPLIT_G, "", "", ["g.txt", "/l1/", "/Header/+1"]),
-    ("cs13-offset-minus", "strict", CSPLIT_G, "", "", ["g.txt", "/l1/", "/Header/-1"]),
-    ("cs14-match-not-found", "strict", CSPLIT_F, "", "", ["f.txt", "/zzz/"]),
-    ("cs15-out-of-range", "strict", CSPLIT_F, "", "", ["f.txt", "99"]),
-    ("cs16-line-zero", "strict", CSPLIT_F, "", "", ["f.txt", "0"]),
-    ("cs17-decreasing-lines", "strict", CSPLIT_F, "", "", ["f.txt", "4", "2"]),
-    ("cs18-equal-lines", "strict", CSPLIT_F, "", "", ["f.txt", "2", "2"]),
-    ("cs19-repeat-bad-brace", "strict", CSPLIT_F, "", "", ["f.txt", "/--/", "{1"]),
-    ("cs20-invalid-regex", "strict", CSPLIT_F, "", "", ["f.txt", "/[a/"]),
-    ("cs21-no-operands", "strict", "", "", "", []),
-    ("cs22-no-pattern", "strict", CSPLIT_F, "", "", ["f.txt"]),
-    ("cs23-missing-file", "strict", "", "", "", ["nosuch.txt", "1"]),
-    ("cs24-empty-pattern", "strict", CSPLIT_F, "", "", ["f.txt", ""]),
-    ("cs25-escaped-slash-regex", "strict", CSPLIT_F, "", "", ["f.txt", "/ab\\/cd/"]),
-    ("cs26-suppress-offset", "strict", CSPLIT_G, "", "",
-     ["--suppress-matched", "g.txt", "/l1/", "/Header/+1"]),
-    ("cs27-keep-files", "strict", CSPLIT_F, "", "", ["-k", "f.txt", "/zzz/"]),
-    ("cs28-quiet", "strict", CSPLIT_F, "", "", ["-q", "f.txt", "/--/"]),
-    ("cs29-stdin-input", "strict", CSPLIT_F, "", "a\\nb\\n--\\nc\\nd\\n--\\ne\\n", ["-", "/--/"]),
-    ("cs30-digits-3", "strict", CSPLIT_F, "", "", ["-n", "3", "f.txt", "/--/"]),
-    ("cs31-empty-prefix", "strict", CSPLIT_F, "", "", ["-f", "", "f.txt", "/--/"]),
-    ("cs32-crlf-bytes", "strict", "printf 'x\\r\\n--\\r\\ny\\r\\n' > w.txt", "", "",
-     ["w.txt", "/--/"]),
-    ("cs33-short-h-rejected", "strict", "", "", "", ["-h"]),
-]
-
-
 groups_rows = [
     ("gr01-self", "win", "", "", "", []),
     ("gr02-dashdash-self", "win", "", "", "", ["--"]),
@@ -3637,9 +3875,9 @@ groups_rows = [
     ("gr05-two-missing", "exit", "", "", "", ["nosuch1", "nosuch2"]),
     ("gr06-named-win-parity", "win", "", "", "", ["Administrator"]),
     ("gr07-named-win-two", "win", "", "", "", ["Administrator", "cmx"]),
-    ("gr08-help", "strict", "", "", "", ["--help"]),
-    ("gr09-version", "strict", "", "", "", ["--version"]),
-    ("gr10-version-help", "strict", "", "", "", ["--version", "--help"]),
+    ("gr08-help", "win", "", "", "", ["--help"]),
+    ("gr09-version", "win", "", "", "", ["--version"]),
+    ("gr10-version-help", "win", "", "", "", ["--version", "--help"]),
     ("gr11-bogus-short", "exit", "", "", "", ["-x"]),
     ("gr12-h-note", "note", "", "", "", ["-h"]),
     ("gr13-bogus-long", "exit", "", "", "", ["--bogus"]),
@@ -3649,8 +3887,8 @@ groups_rows = [
     ("gr17-mixed-first-ok", "win", "", "", "", ["cmx", "nosuch123"]),
     ("gr18-upper-operand", "exit", "", "", "", ["NOSUCH123"]),
     ("gr19-self-extra-env", "win", "", "", "", []),
-    ("gr20-help-extra", "strict", "", "", "", ["--help", "x"]),
-    ("gr21-version-extra", "strict", "", "", "", ["--version", "x"]),
+    ("gr20-help-extra", "win", "", "", "", ["--help", "x"]),
+    ("gr21-version-extra", "win", "", "", "", ["--version", "x"]),
     ("gr22-numeric-operand", "exit", "", "", "", ["12345"]),
 ]
 
@@ -3668,8 +3906,8 @@ nohup_rows = [
     ("nh06-posixly-correct", "strict", "", "POSIXLY_CORRECT=1", "", []),
     ("nh07-empty-command", "strict", "", "", "", [""]),
     ("nh08-child-rc-seven", "strict", "", "", "", ["sh", "-c", "exit 7"]),
-    ("nh09-help", "strict", "", "", "", ["--help"]),
-    ("nh10-version", "strict", "", "", "", ["--version"]),
+    ("nh09-help", "win", "", "", "", ["--help"]),
+    ("nh10-version", "win", "", "", "", ["--version"]),
     ("nh11-short-h", "strict", "", "", "", ["-h"]),
     # GNU nohup parses LEADING options only (optstring "+"): --bogus after
     # the command is the child's argument. The C++ dispatcher's option
@@ -3680,13 +3918,13 @@ nohup_rows = [
     ("nh15-dashdash-consumed", "win", "", "", "", ["--", "true"]),
     ("nh16-dashdash-only", "strict", "", "", "", ["--"]),
     ("nh17-invalid-short", "strict", "", "", "", ["-5", "true"]),
-    ("nh18-lead-version-extra", "strict", "", "", "", ["--version", "extra"]),
+    ("nh18-lead-version-extra", "win", "", "", "", ["--version", "extra"]),
     ("nh19-child-exit-zero", "strict", "", "", "", ["sh", "-c", "exit 0"]),
     ("nh20-child-echo-abc", "strict", "", "", "", ["sh", "-c", "echo abc"]),
     ("nh21-child-dashdash-arg", "win", "", "", "", ["true", "--", "x"]),
     ("nh22-posixly-empty", "strict", "", "POSIXLY_CORRECT=", "", []),
     ("nh23-short-h-with-cmd", "strict", "", "", "", ["-h", "true"]),
-    ("nh24-version-then-help", "strict", "", "", "", ["--version", "--help"]),
+    ("nh24-version-then-help", "win", "", "", "", ["--version", "--help"]),
     # ---- #1587: non-PE child resolution (same spawn family as timeout) ----
     # a shebang script child launches through its interpreter (strict:
     # empty stdout both sides, the status gates)
@@ -3921,6 +4159,41 @@ csplit_rows = [
     ("cs34-wildcard-literal", "strict",
      "printf 'line1\\nseparator\\n' > a.txt; printf 'line2\\nseparator\\n' > b.txt",
      "", "", ["*.txt", "/separator/"]),
+    # ---- BRE dialect: `+`/`?` are LITERALS, `\+`/`\?` are the operators ----
+    # (issue #187). csplit passes POSIX BRE; the shared bre engine speaks the
+    # gnulib/tac dialect (bare `+`/`?` are operators), so csplit translates
+    # before compiling. Every row below is GNU-probed 9.4 with NO offset on
+    # the input a\nxxx\nb\n (8 bytes) and would have caught the inverted
+    # operator:
+    #   bare +/? literal   -> no literal "x+"/"x?" on any line -> not found
+    #   escaped \+/\? op    -> quantifier -> sizes 2 6 (\+) / 0 8 (\?)
+    #   class then bare +, anchored \+, star
+    #
+    # Transport (run-gate.sh MSYS channel, PROBE-METHODOLOGY.md): a
+    # `/…/`-delimited operand carrying a LONE backslash (`/x\+/`) is rewritten
+    # to a Windows path (X:\+\) before the native driver sees it, so the
+    # escaped-operator rows use the `%…%` skip delimiter — GNU treats the
+    # delimiter interchangeably and the BRE dialect is identical (probed:
+    # `%x\+%` still matches a run of x) while `%` survives MSYS intact. An
+    # anchored `/^x\+/` is safe because a leading `/^` is not a drive spelling.
+    ("cs35-bre-plus-literal", "strict", "printf 'a\\nxxx\\nb\\n' > b1.txt", "", "",
+     ["b1.txt", "/x+/"]),
+    ("cs36-bre-escaped-plus", "strict", "printf 'a\\nxxx\\nb\\n' > b1.txt", "", "",
+     ["b1.txt", "%x\\+%"]),
+    ("cs37-bre-question-literal", "strict", "printf 'a\\nxxx\\nb\\n' > b1.txt", "", "",
+     ["b1.txt", "/x?/"]),
+    ("cs38-bre-escaped-question", "strict", "printf 'a\\nxxx\\nb\\n' > b1.txt", "", "",
+     ["b1.txt", "%x\\?%"]),
+    ("cs39-bre-class-then-literal-plus", "strict", "printf 'a\\nxxx\\nb\\n' > b1.txt",
+     "", "", ["b1.txt", "/[x]+/"]),
+    ("cs40-bre-anchored-escaped-plus", "strict", "printf 'a\\nxxx\\nb\\n' > b1.txt",
+     "", "", ["b1.txt", "/^x\\+/"]),
+    ("cs41-bre-bare-plus-then-x", "strict",
+     "printf 'a\\nxxx\\nx+x\\nb\\n' > b2.txt", "", "", ["b2.txt", "/x+x/"]),
+    # `*` is the quantifier in BOTH dialects (an empty match on line 1 here);
+    # guards against a normalizer that over-reaches onto `*`.
+    ("cs42-bre-star-operand", "strict", "printf 'a\\nxxx\\nb\\n' > b1.txt", "", "",
+     ["b1.txt", "/x*/"]),
 ]
 
 
@@ -3998,6 +4271,264 @@ ptx_rows = [
     ("px29-short-h-rejected", "strict", "", "", "", ["-h"]),
 ]
 
+
+
+# top gate cases (#1488 top lane). Oracle: procps-ng 4.0.4 in WSL.
+#
+# `top` is the one command in this corpus whose data cannot match the oracle:
+# GNU reads /proc, Windows has none, so the port samples Toolhelp32 /
+# GlobalMemoryStatusEx itself. A `strict` row would therefore be meaningless,
+# and a `win` row that only asserts "it printed something" would be worse
+# than no row. Every row below names the deterministic thing it pins.
+#
+# `exit` rows compare the Rust driver's status against GNU's. Where the two
+# legitimately differ, the row says so and is `win` instead (Rust vs C++
+# status), because that is the comparison the product actually has to win.
+TOP_TXT = "printf 'a\\nb\\nc\\n' > t.txt"
+
+top_rows = [
+    # --- -O: the field list -o validates against, one per line, in order ---
+    # This is the only fully deterministic stdout top produces; the field set
+    # is the Windows data source's, which is why it is narrower than procps'
+    # ~70 names and why the row is `win` (the C++ product is the reference).
+    ("tp01-list-fields", "win", "", "", "", ["-O"]),
+    ("tp02-list-fields-long", "win", "", "", "", ["--list-fields"]),
+
+    # --- version/help surface: the product brands its own, so `win` ---
+    ("tp03-version-short", "win", "", "", "", ["-V"]),
+    ("tp04-version-long", "win", "", "", "", ["--version"]),
+    ("tp05-version-legacy-v", "win", "", "", "", ["-v"]),
+    ("tp06-help", "win", "", "", "", ["--help"]),
+
+    # --- unknown options: both sides reject, so `exit` pins the status ---
+    ("tp07-bogus-long", "exit", "", "", "", ["--bogus"]),
+    ("tp08-bogus-short", "exit", "", "", "", ["-Z"]),
+
+    # --- argument validation: `exit` rows, so the Rust driver is scored
+    # against GNU's own status. Each was probed with the child's status
+    # (subprocess), never through a pipeline or $(). ---
+    ("tp09-bad-delay", "exit", "", "", "", ["-d", "abc"]),
+    ("tp10-bad-delay-fraction", "exit", "", "", "", ["-d", "1.2.3"]),
+    ("tp11-bad-pid", "exit", "", "", "", ["-p", "abc"]),
+    ("tp12-bad-pid-signed", "exit", "", "", "", ["-p", "+4"]),
+    ("tp13-unknown-field", "exit", "", "", "", ["-o", "BOGUS"]),
+    ("tp14-bad-summary-scale", "exit", "", "", "", ["-E", "x"]),
+    ("tp15-bad-task-scale", "exit", "", "", "", ["-e", "q"]),
+    # -E e: GNU accepts the scale, then fails tty setup non-tty (rc 1, empty
+    # stdout); the port renders and exits 0. `win` compares Rust-vs-C++ status,
+    # which is all a no-tty frame can be scored on.
+    ("tp16-summary-scale-e-allowed", "win", "", "", "", ["-E", "e"]),
+    ("tp17-task-scale-e-rejected", "exit", "", "", "", ["-e", "e"]),
+    ("tp18-bad-iterations", "exit", "", "", "", ["-n", "abc"]),
+    ("tp19-bad-rows", "exit", "", "", "", ["--rows", "abc"]),
+    ("tp20-p-with-u-conflict", "exit", "", "", "", ["-p", "4", "-u", "x"]),
+    ("tp21-p-with-U-conflict", "exit", "", "", "", ["-p", "4", "-U", "x"]),
+    # -w is an ATTACHED-only optional value: a separate word is an operand,
+    # so `-w 40` must NOT set the width (the row pins that grammar rule).
+    ("tp22-width-detached-is-operand", "exit", "", "", "", ["-w", "40", "-b", "-n", "0"]),
+    ("tp23-width-attached", "exit", "", "", "", ["-w40", "-b", "-n", "0"]),
+    ("tp24-width-bad", "exit", "", "", "", ["-wxyz", "-b", "-n", "0"]),
+
+    # --- -n 0: GNU REJECTS it (top.c:4331 gates on mkfloat(...,1) and
+    # `1.0 > tmp`, so rc 1 with "bad iterations argument '0'"). The port used
+    # to accept it silently; it now rejects it too, so these are `exit` rows
+    # that would catch a regression back to the silent form. ---
+    ("tp25-batch-zero-iterations", "exit", "", "", "", ["-b", "-n", "0"]),
+    ("tp26-batch-zero-long", "exit", "", "", "", ["--batch-mode", "--iterations", "0"]),
+
+    # --- one batch frame: pins the 5-line summary block, the two blank
+    # separator lines and the task header, because the row asserts "exactly
+    # one Tasks: line and exactly one top - line". ---
+    ("tp27-batch-one-frame", "win", "", "", "", ["-b", "-n", "1", "--rows", "1"]),
+    ("tp28-batch-threads-header", "win", "", "", "", ["-b", "-n", "1", "-H", "--rows", "1"]),
+    ("tp29-batch-cmdline", "win", "", "", "", ["-b", "-n", "1", "-c", "--rows", "1"]),
+    ("tp30-batch-idle-off", "win", "", "", "", ["-b", "-n", "1", "-i", "--rows", "1"]),
+    ("tp31-batch-single-cpu", "win", "", "", "", ["-b", "-n", "1", "-1", "--rows", "1"]),
+    ("tp32-batch-secure", "win", "", "", "", ["-b", "-n", "1", "-s", "--rows", "1"]),
+    ("tp33-batch-accum-time", "win", "", "", "", ["-b", "-n", "1", "-S", "--rows", "1"]),
+
+    # --- sort keys: the row pins the ORDERING (natural direction per field),
+    # which is deterministic even though the percentages are not. ---
+    ("tp34-sort-pid", "win", "", "", "", ["-b", "-n", "1", "-o", "PID", "--rows", "5"]),
+    ("tp35-sort-pid-reversed", "win", "", "", "", ["-b", "-n", "1", "-o", "-PID", "--rows", "5"]),
+    ("tp36-sort-pid-natural", "win", "", "", "", ["-b", "-n", "1", "-o", "+PID", "--rows", "5"]),
+    ("tp37-sort-command", "win", "", "", "", ["-b", "-n", "1", "-o", "COMMAND", "--rows", "5"]),
+    ("tp38-sort-cpu", "win", "", "", "", ["-b", "-n", "1", "-o", "%CPU", "--rows", "5"]),
+    ("tp39-sort-mem", "win", "", "", "", ["-b", "-n", "1", "-o", "%MEM", "--rows", "5"]),
+    ("tp40-sort-res", "win", "", "", "", ["-b", "-n", "1", "-o", "RES", "--rows", "5"]),
+    ("tp41-sort-virt", "win", "", "", "", ["-b", "-n", "1", "-o", "VIRT", "--rows", "5"]),
+    ("tp42-sort-time", "win", "", "", "", ["-b", "-n", "1", "-o", "TIME+", "--rows", "5"]),
+    ("tp43-sort-last-wins", "win", "", "", "", ["-b", "-n", "1", "-o", "PID", "-o", "COMMAND", "--rows", "5"]),
+    ("tp44-sort-long-form", "win", "", "", "", ["-b", "-n", "1", "--sort-override", "PID", "--rows", "5"]),
+
+    # --- -p selection: pins that the filter is applied (self-pid form 0) ---
+    ("tp45-pid-self", "win", "", "", "", ["-b", "-n", "1", "-p", "0"]),
+    ("tp46-pid-list", "win", "", "", "", ["-b", "-n", "1", "-p", "0,4", "--rows", "5"]),
+
+    # --- -E/-e scale: pins the unit LABEL in the summary / task columns ---
+    ("tp47-summary-scale-k", "win", "", "", "", ["-b", "-n", "1", "-E", "k", "--rows", "1"]),
+    ("tp48-task-scale-k", "win", "", "", "", ["-b", "-n", "1", "-e", "k", "--rows", "1"]),
+    ("tp49-scale-both", "win", "", "", "", ["-b", "-n", "1", "-E", "g", "-e", "k", "--rows", "1"]),
+
+    # --- operands and `--` are ignored by procps top ---
+    ("tp50-stray-operand", "exit", "", "", "", ["-b", "-n", "0", "t.txt"]),
+    ("tp51-dashdash", "exit", "", "", "", ["-b", "-n", "0", "--"]),
+
+    # --- the frame is emitted to STDOUT, quoted here so a regression that
+    # sends it to stderr would break the row's stdout floor ---
+    ("tp52-frame-stdout", "win", "", "", "", ["-b", "-n", "1", "--rows", "1"]),
+]
+# pr gate cases (#1488 pr lane). Oracle: WSL coreutils 9.4, LC_ALL=C.UTF-8.
+#
+# Every header row pins `-D` to a literal: GNU's default format is the file
+# mtime, which is not reproducible across sides, and the wired product
+# formats it from the same clock. `-D ""` is the empty-format row that proves
+# the Option-vs-unset distinction (an unset -D takes the default).
+#
+# Fixtures stay fixed-width ASCII (no locale case folding, no wide chars) and
+# tiny: a failing row must be a layout bug, not an environment difference.
+PR_TXT = "printf 'a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\\n' > f8.txt"
+PR_THREE = "printf 'alpha\\nbeta\\ngamma\\n' > f3.txt"
+PR_LONG = "printf 'aaaaaaaaaa\\nbbbbbbbbbb\\n' > fl.txt"
+PR_TAB = "printf 'x\\ty\\nz\\n' > ft.txt"
+PR_FF = "printf 'p1\\np2\\n\\fp3\\np4\\n' > ff.txt"
+PR_NOEOL = "printf 'no-newline' > fn.txt"
+PR_EMPTY = "printf '' > fe.txt"
+PR_MERGE = "printf 'one\\ntwo\\n' > m1.txt; printf 'r\\ns\\n' > m2.txt"
+PR_BLANKLINES = "printf 'a\\n\\nb\\n' > fb.txt"
+
+pr_rows = [
+    # --- page shape: 5 header lines, 5 trailer lines, the centred header ---
+    ("pr01-default", "strict", PR_THREE, "", "", ["-D", "X", "f3.txt"]),
+    ("pr02-header", "strict", PR_THREE, "", "", ["-D", "FIXED", "-h", "HDR", "f3.txt"]),
+    ("pr03-empty-header", "strict", PR_THREE, "", "", ["-D", "X", "-h", "", "f3.txt"]),
+    ("pr04-empty-date", "strict", PR_THREE, "", "", ["-D", "", "f3.txt"]),
+    ("pr05-date-literal", "strict", PR_THREE, "", "", ["-D", "2020-01-02 03:04", "f3.txt"]),
+    ("pr06-margin", "strict", PR_THREE, "", "", ["-D", "FIXED", "-o", "4", "f3.txt"]),
+    ("pr07-margin-8", "strict", PR_THREE, "", "", ["-D", "X", "-o", "8", "f3.txt"]),
+    # --- -t / -T: extents off; -t keeps an input form feed, -T drops it ---
+    ("pr08-omit-header", "strict", PR_THREE, "", "", ["-D", "X", "-t", "f3.txt"]),
+    ("pr09-omit-pagination", "strict", PR_THREE, "", "", ["-D", "X", "-T", "f3.txt"]),
+    ("pr10-input-ff-keep", "strict", PR_FF, "", "", ["-D", "X", "-t", "ff.txt"]),
+    ("pr11-input-ff-drop", "strict", PR_FF, "", "", ["-D", "X", "-T", "ff.txt"]),
+    ("pr12-input-ff-page", "strict", PR_FF, "", "", ["-D", "X", "ff.txt"]),
+    # --- -l: body = length - 10, <=10 implies -t, 0/abc/negative are fatal ---
+    ("pr13-length-12", "strict", PR_TXT, "", "", ["-D", "X", "-l", "12", "f8.txt"]),
+    ("pr14-length-11", "strict", PR_TXT, "", "", ["-D", "X", "-l", "11", "f8.txt"]),
+    ("pr15-length-10", "strict", PR_TXT, "", "", ["-D", "X", "-l", "10", "f8.txt"]),
+    ("pr16-length-5", "strict", PR_TXT, "", "", ["-D", "X", "-l", "5", "f8.txt"]),
+    ("pr17-length-zero", "strict", PR_TXT, "", "", ["-D", "X", "-l", "0", "f8.txt"]),
+    ("pr18-length-word", "strict", PR_TXT, "", "", ["-D", "X", "-l", "abc", "f8.txt"]),
+    ("pr19-length-neg", "strict", PR_TXT, "", "", ["-D", "X", "-l", "-3", "f8.txt"]),
+    ("pr20-length-overflow", "strict", PR_TXT, "", "", ["-D", "X", "-l", "3000000000", "f8.txt"]),
+    # --- -w / -W: the column layout and truncation ---
+    ("pr21-w20-2col", "strict", PR_TXT, "", "", ["-D", "X", "-w", "20", "-2", "f8.txt"]),
+    ("pr22-w20-3col", "strict", PR_TXT, "", "", ["-D", "X", "-w", "20", "-3", "f8.txt"]),
+    ("pr23-w20-3across", "strict", PR_TXT, "", "", ["-D", "X", "-w", "20", "-3", "-a", "f8.txt"]),
+    ("pr24-W20-1col", "strict", PR_TXT, "", "", ["-D", "X", "-W", "20", "f8.txt"]),
+    ("pr25-w10-2col", "strict", PR_TXT, "", "", ["-D", "X", "-w", "10", "-2", "f8.txt"]),
+    ("pr26-truncate-2col", "strict", PR_LONG, "", "", ["-D", "X", "-t", "-2", "-w", "10", "fl.txt"]),
+    ("pr27-narrow", "strict", PR_TXT, "", "", ["-D", "X", "-w", "2", "-2", "f8.txt"]),
+    ("pr28-W-zero", "strict", PR_TXT, "", "", ["-D", "X", "-W", "0", "f8.txt"]),
+    ("pr29-w-zero", "strict", PR_TXT, "", "", ["-D", "X", "-w", "0", "f8.txt"]),
+    # --- -COLUMN grammar: -3, -3 -2 accumulates, -a3, -30, --columns ---
+    ("pr30-3col-down", "strict", PR_TXT, "", "", ["-D", "X", "-t", "-3", "f8.txt"]),
+    ("pr31-3col-across", "strict", PR_TXT, "", "", ["-D", "X", "-t", "-3", "-a", "f8.txt"]),
+    ("pr32-digits-accumulate", "strict", PR_TXT, "", "", ["-D", "X", "-t", "-3", "-2", "f8.txt"]),
+    ("pr33-across-attached", "strict", PR_TXT, "", "", ["-D", "X", "-t", "-a3", "f8.txt"]),
+    ("pr34-columns-30", "strict", PR_TXT, "", "", ["-D", "X", "-t", "-30", "f8.txt"]),
+    ("pr35-columns-12", "strict", PR_TXT, "", "", ["-D", "X", "-t", "-12", "f8.txt"]),
+    ("pr36-columns-long", "strict", PR_TXT, "", "", ["-D", "X", "-t", "--columns=2", "f8.txt"]),
+    ("pr37-columns-zero", "strict", PR_TXT, "", "", ["-D", "X", "-0", "f8.txt"]),
+    ("pr38-columns-word", "strict", PR_TXT, "", "", ["-D", "X", "--columns=x", "f8.txt"]),
+    # --- -s / -S: the separator grammar ---
+    ("pr39-sep-comma", "strict", PR_TXT, "", "", ["-D", "X", "-s,", "-2", "f8.txt"]),
+    ("pr40-sep-bare", "strict", PR_TXT, "", "", ["-D", "X", "-s", "-2", "f8.txt"]),
+    ("pr41-sep-string", "strict", PR_TXT, "", "", ["-D", "X", "-S|", "-2", "f8.txt"]),
+    ("pr42-sep-string-two", "strict", PR_TXT, "", "", ["-D", "X", "-t", "-S", "::", "-3", "f8.txt"]),
+    ("pr43-sep-string-empty", "strict", PR_TXT, "", "", ["-D", "X", "-t", "-S", "", "-2", "f8.txt"]),
+    ("pr44-sep-with-w", "strict", PR_TXT, "", "", ["-D", "X", "-t", "-w", "20", "-s,", "-2", "f8.txt"]),
+    # --- -n / -N: numbering and the starting line ---
+    ("pr45-number", "strict", PR_THREE, "", "", ["-D", "X", "-t", "-n", "f3.txt"]),
+    ("pr46-number-sep", "strict", PR_THREE, "", "", ["-D", "X", "-t", "-n:3", "f3.txt"]),
+    ("pr47-number-long", "strict", PR_THREE, "", "", ["-D", "X", "-t", "--number-lines=:3", "f3.txt"]),
+    ("pr48-first-line-number", "strict", PR_THREE, "", "", ["-D", "X", "-t", "-n", "-N", "10", "f3.txt"]),
+    ("pr49-number-2col", "strict", PR_TXT, "", "", ["-D", "X", "-t", "-n", "-2", "f8.txt"]),
+    ("pr50-number-3across", "strict", PR_TXT, "", "", ["-D", "X", "-t", "-n", "-3", "-a", "f8.txt"]),
+    ("pr51-first-line-bad", "strict", PR_THREE, "", "", ["-D", "X", "-N", "abc", "f3.txt"]),
+    # --- -d, -F/-f, -o, -i ---
+    ("pr52-double-space", "strict", PR_THREE, "", "", ["-D", "X", "-t", "-d", "f3.txt"]),
+    ("pr53-double-space-page", "strict", PR_TXT, "", "", ["-D", "X", "-l", "14", "-d", "f8.txt"]),
+    ("pr54-form-feed", "strict", PR_THREE, "", "", ["-D", "X", "-F", "f3.txt"]),
+    ("pr55-form-feed-lower", "strict", PR_THREE, "", "", ["-D", "X", "-f", "f3.txt"]),
+    ("pr56-form-feed-2col", "strict", PR_TXT, "", "", ["-D", "X", "-t", "-2", "f8.txt"]),
+    ("pr57-indent-columns", "strict", PR_THREE, "", "", ["-D", "X", "-o", "8", "-2", "f3.txt"]),
+    ("pr58-output-tabs", "strict", PR_TXT, "", "", ["-D", "X", "-t", "-i4", "-2", "f8.txt"]),
+    ("pr59-indent-neg", "strict", PR_THREE, "", "", ["-D", "X", "-o", "-1", "f3.txt"]),
+    # --- tab input: -e expansion, unexpanded single column ---
+    ("pr60-tab-single", "strict", PR_TAB, "", "", ["-D", "X", "-t", "ft.txt"]),
+    ("pr61-tab-2col", "strict", PR_TAB, "", "", ["-D", "X", "-t", "-2", "ft.txt"]),
+    ("pr62-expand-tabs", "strict", PR_TAB, "", "", ["-D", "X", "-t", "-e4", "ft.txt"]),
+    # --- -m merge mode ---
+    ("pr63-merge", "strict", PR_MERGE, "", "", ["-D", "X", "-m", "m1.txt", "m2.txt"]),
+    ("pr64-merge-omit", "strict", PR_MERGE, "", "", ["-D", "X", "-t", "-m", "m1.txt", "m2.txt"]),
+    ("pr65-merge-number", "strict", PR_MERGE, "", "", ["-D", "X", "-t", "-m", "-n", "m1.txt", "m2.txt"]),
+    ("pr66-merge-missing", "strict", PR_MERGE, "", "", ["-D", "X", "-m", "m1.txt", "nosuch", "m2.txt"]),
+    ("pr67-merge-missing-r", "strict", PR_MERGE, "", "", ["-D", "X", "-m", "-r", "m1.txt", "nosuch"]),
+    ("pr68-merge-columns-conflict", "strict", PR_MERGE, "", "", ["-D", "X", "-m", "-2", "m1.txt"]),
+    ("pr69-merge-across-conflict", "strict", PR_MERGE, "", "", ["-D", "X", "-m", "-a", "m1.txt"]),
+    # --- +FIRST[:LAST] / --pages ---
+    ("pr70-plus-page", "strict", PR_TXT, "", "", ["-D", "X", "-l", "12", "+2", "f8.txt"]),
+    ("pr71-plus-range", "strict", PR_TXT, "", "", ["-D", "X", "-l", "12", "+2:3", "f8.txt"]),
+    ("pr72-plus-beyond", "strict", PR_THREE, "", "", ["-D", "X", "+5", "f3.txt"]),
+    ("pr73-plus-bad", "strict", PR_THREE, "", "", ["-D", "X", "+x", "f3.txt"]),
+    ("pr74-plus-empty", "strict", PR_THREE, "", "", ["-D", "X", "+", "f3.txt"]),
+    ("pr75-plus-zero", "strict", PR_THREE, "", "", ["-D", "X", "+0", "f3.txt"]),
+    ("pr76-pages", "strict", PR_TXT, "", "", ["-D", "X", "-l", "12", "--pages=2", "f8.txt"]),
+    ("pr77-pages-range", "strict", PR_TXT, "", "", ["-D", "X", "-l", "12", "--pages=2:2", "f8.txt"]),
+    ("pr78-pages-bad", "strict", PR_THREE, "", "", ["-D", "X", "--pages=x", "f3.txt"]),
+    ("pr79-pages-zero", "strict", PR_THREE, "", "", ["-D", "X", "--pages=0", "f3.txt"]),
+    ("pr80-pages-backwards", "strict", PR_THREE, "", "", ["-D", "X", "--pages=2:1", "f3.txt"]),
+    # --- operands: stdin, "-", missing, directory, empty, no final newline ---
+    ("pr81-stdin", "strict", "", "", "q\\nr\\n", ["-D", "X", "-t"]),
+    ("pr82-dash-operand", "strict", "", "", "q\\nr\\n", ["-D", "X", "-t", "-"]),
+    ("pr83-missing-file", "strict", "", "", "", ["-D", "X", "nosuch"]),
+    ("pr84-missing-quiet", "strict", "", "", "", ["-D", "X", "-r", "nosuch"]),
+    ("pr85-dir-operand", "strict", "mkdir d1", "", "", ["-D", "X", "d1"]),
+    ("pr86-empty-file", "strict", PR_EMPTY, "", "", ["-D", "X", "fe.txt"]),
+    ("pr87-no-final-newline", "strict", PR_NOEOL, "", "", ["-D", "X", "fn.txt"]),
+    ("pr88-two-files", "strict", PR_THREE + "; printf 'one\\ntwo\\n' > f2.txt", "", "",
+     ["-D", "X", "f3.txt", "f2.txt"]),
+    ("pr89-blank-lines", "strict", PR_BLANKLINES, "", "", ["-D", "X", "-t", "-2", "fb.txt"]),
+    ("pr90-dashdash", "strict", PR_THREE, "", "", ["-D", "X", "-t", "--", "f3.txt"]),
+    # --- option grammar ---
+    ("pr91-option-after-operand", "strict", PR_TXT, "", "", ["-D", "X", "-t", "f8.txt", "-2"]),
+    ("pr92-abbrev-columns", "strict", PR_THREE, "", "", ["-D", "X", "-t", "--col", "2", "f3.txt"]),
+    ("pr93-abbrev-ambiguous", "strict", PR_THREE, "", "", ["--o", "x", "f3.txt"]),
+    ("pr94-bogus-long", "strict", "", "", "", ["--bogus"]),
+    ("pr95-missing-value", "strict", "", "", "", ["-l"]),
+    ("pr96-pages-no-value", "strict", "", "", "", ["--pages"]),
+    ("pr97-expand-empty", "strict", PR_TAB, "", "", ["--expand-tabs=", "ft.txt"]),
+    ("pr98-out-tabs-zero", "strict", PR_TAB, "", "", ["-i0", "ft.txt"]),
+    ("pr99-number-zero", "strict", PR_THREE, "", "", ["-n0", "f3.txt"]),
+    ("pr100-unknown-short", "strict", "", "", "", ["-Z"]),
+    # --- help/version: the probed GNU 9.4 text, byte for byte ---
+    ("pr101-help", "strict", "", "", "", ["--help"]),
+    ("pr102-version", "strict", "", "", "", ["--version"]),
+    ("pr103-help-before-bogus", "strict", "", "", "", ["--help", "--bogus"]),
+    ("pr104-bogus-before-help", "strict", "", "", "", ["--bogus", "--help"]),
+    # --- a deeper page walk: the balance / store path over several pages ---
+    ("pr105-2col-pages", "strict",
+     "printf '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n11\\n12\\n13\\n14\\n15\\n16\\n17\\n18\\n' > n18.txt",
+     "", "", ["-D", "X", "-2", "-l", "20", "n18.txt"]),
+    ("pr106-2col-balance", "strict",
+     "printf '1\\n2\\n3\\n4\\n5\\n6\\n7\\n' > n7.txt", "", "",
+     ["-D", "X", "-2", "-l", "20", "n7.txt"]),
+    ("pr107-3col-balance", "strict",
+     "printf '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n11\\n' > n11.txt", "", "",
+     ["-D", "X", "-3", "-l", "20", "n11.txt"]),
+]
+
 shuf_rows = [
     ("su01-rs-file", "strict", SHUF_SETUP, "", "", ["--random-source=seed.bin", "f5.txt"]),
     ("su02-rs-head", "strict", SHUF_SETUP, "", "", ["--random-source=seed.bin", "-n", "5", "n20.txt"]),
@@ -4052,6 +4583,42 @@ shuf_rows = [
     ("su38-dir-operand", "strict", "mkdir d1", "", "", ["d1"]),
     ("su39-source-missing", "strict", "", "", "", ["--random-source=nosuch.bin", "-i", "1-3"]),
     ("su40-unknown-long", "strict", "", "", "", ["--bogus", "-i", "1-2"]),
+    # random-source exhaustion: a source shorter than the shuffle needs is
+    # refused (fresh entropy is never substituted), including the zero-count
+    # short-circuit and an EMPTY source file.
+    ("su41-rs-empty-source", "strict",
+     "printf '' > empty.bin; printf '1\\n2\\n3\\n' > f3.txt", "", "",
+     ["--random-source=empty.bin", "f3.txt"]),
+    ("su42-rs-one-byte-five", "strict",
+     "printf 'x' > one.bin; printf '1\\n2\\n3\\n4\\n5\\n' > f5.txt", "", "",
+     ["--random-source=one.bin", "f5.txt"]),
+    ("su43-rs-one-byte-six", "strict",
+     "printf 'x' > one.bin; printf '1\\n2\\n3\\n4\\n5\\n6\\n' > f6.txt", "", "",
+     ["--random-source=one.bin", "f6.txt"]),
+    ("su44-rs-empty-head0", "strict",
+     "printf '' > empty.bin; printf '1\\n2\\n3\\n' > f3.txt", "", "",
+     ["-n", "0", "--random-source=empty.bin", "f3.txt"]),
+    # quotef'd diagnostics: an operand with a space stays one operand
+    ("su45-missing-input-quoted", "strict", "", "", "", ["no such"]),
+    ("su46-output-is-dir", "strict", "mkdir odir", "", "",
+     ["-o", "odir", "-i", "1-2"]),
+    ("su47-random-source-is-dir", "strict", "mkdir sdir", "", "",
+     ["--random-source=sdir", "-i", "1-2"]),
+    ("su48-missing-source-quoted", "strict", "", "", "",
+     ["--random-source=no such", "-i", "1-2"]),
+    # reservoir sampling (-n reads the whole input): an exhausted short
+    # random source is detected at the end (su49); a source long enough for
+    # the draws is fine (su50).
+    ("su49-reservoir-eof", "strict",
+     "pad=$(printf 'x%.0s' $(seq 1000)); "
+     "for i in $(seq 1 9000); do printf 'L%04d-%s\\n' \"$i\" \"$pad\"; done > big.txt; "
+     "printf '0123456789abcdef0123456789abcdef' > short.bin", "", "",
+     ["--random-source=short.bin", "-n", "3", "big.txt"]),
+    ("su50-reservoir-sample", "strict",
+     "pad=$(printf 'x%.0s' $(seq 1000)); "
+     "for i in $(seq 1 9000); do printf 'L%04d-%s\\n' \"$i\" \"$pad\"; done > big.txt; "
+     "yes a | head -c 400000 > long.bin", "", "",
+     ["--random-source=long.bin", "-n", "3", "big.txt"]),
 ]
 
 who_rows = [
@@ -4075,8 +4642,8 @@ who_rows = [
     ("wh17-writable-view", "win", "", "", "", ["--writable"]),
     ("wh18-lookup-view", "win", "", "", "", ["--lookup"]),
     ("wh19-short-h", "strict", "", "", "", ["-h"]),
-    ("wh20-help", "strict", "", "", "", ["--help"]),
-    ("wh21-version", "strict", "", "", "", ["--version"]),
+    ("wh20-help", "win", "", "", "", ["--help"]),
+    ("wh21-version", "win", "", "", "", ["--version"]),
     ("wh22-existing-file-operand", "win", "printf 'garbage' > utmp.file", "", "", ["utmp.file"]),
     ("wh23-short-flag", "win", "", "", "", ["-s"]),
     ("wh24-message-alias", "win", "", "", "", ["--message"]),
@@ -4122,6 +4689,47 @@ tty_rows = [
     ("ty22-operand-after-dashdash", "strict", "", "", "", ["--", "-", "x"]),
 ]
 
+# `man` gate rows (rust2 port, #1488 man lane).
+#
+# Probed against man-db 2.12.0. The strict rows are the faces man-db also
+# words, and they are name-source-independent by construction: the driver
+# answers from the rust2 registry and the product from REGISTER, but an
+# unknown name is unknown to both.
+#
+# The `win` rows are the ones whose bytes cannot equal the oracle's:
+#   * `page-known` — the body is `format_man_text`'s output, not a groff
+#     render of /usr/share/man (different title, NAME, SYNOPSIS, width);
+#   * `where-known` — the product's synthetic path is deliberately not a
+#     real /usr/share/man path (it would be unopenable on Windows);
+#   * `list` — product-only [EXT], no GNU meaning (`man -l` is --local-file
+#     in man-db);
+#   * `apropos-known` — man-db searches an index of 7313 pages, the product
+#     its 178 registered names: different questions;
+#   * `version`/`version-V` — the product prints its branded block; printing
+#     `man 2.12.0` would be a false claim about which program this is.
+man_rows = [
+    # strict: man-db's own wording, unprefixed, rc 16
+    ("ma01-unknown-page", "strict", "", "", "", ["nosuchcommand"]),
+    ("ma02-unknown-page-w", "strict", "", "", "", ["-w", "nosuchcommand"]),
+    ("ma03-unknown-keyword", "strict", "", "", "", ["-k", "zzzznokeyword"]),
+    ("ma04-unknown-keyword-2", "strict", "", "", "", ["-k", "qqqq"]),
+    # strict: option grammar, incl. man's own Try line (not coreutils')
+    ("ma05-bogus-long", "strict", "", "", "", ["--bogus"]),
+    ("ma06-missing-arg-C", "strict", "", "", "", ["-C"]),
+    ("ma07-no-operand", "strict", "", "", "", []),
+    # win: a [DIFFERS] option. GNU man-db actually renders these (groff is
+    # present on the distro), so the product's refusal cannot equal it; the
+    # row records the product's owned behaviour, not a comparison.
+    ("ma08-differs-troff", "win", "", "", "", ["-t", "cat"]),
+    ("ma09-differs-ditroff", "win", "", "", "", ["--ditroff", "cat"]),
+    # win: page/index/brand faces, by construction
+    ("ma10-page-known", "win", "", "", "", ["cat"]),
+    ("ma11-where-known", "win", "", "", "", ["-w", "cat"]),
+    ("ma12-list", "win", "", "", "", ["-l"]),
+    ("ma13-apropos-known", "win", "", "", "", ["-k", "cat"]),
+    ("ma14-version", "win", "", "", "", ["--version"]),
+    ("ma15-version-V", "win", "", "", "", ["-V"]),
+]
 mkfifo_rows = [
     ("mf01-plain", "strict", "printf x > reg", "", "", ["p"]),
     ("mf02-mode-600", "strict", "", "", "", ["-m", "600", "p"]),
@@ -4705,19 +5313,53 @@ date_rows = [
      ["--debug", "-d", "2020-01-02 03:04:05 UTC", "+%F"]),
     ("dt43-permute-operand", "strict", "", "TZ=UTC", "",
      ["+%F_%T", "-d", "2020-01-02 03:04:05 UTC"]),
+    # Time-of-day operand forms (GNU parse_datetime): the military suffix
+    # letters, the bare HHMM, the colon form and the lowercase meridian all
+    # land in the same day. 102400 is six digits, which is NOT a valid
+    # HHMMSS (seconds field overflows) and is rejected.
+    ("dt44-time-hhmm-military-t", "strict", "", "TZ=UTC", "",
+     ["-u", "-d", "1024t", "+%H:%M:%S"]),
+    ("dt45-time-hhmm", "strict", "", "TZ=UTC", "",
+     ["-u", "-d", "1024", "+%H:%M:%S"]),
+    ("dt46-time-colon", "strict", "", "TZ=UTC", "",
+     ["-u", "-d", "17:24:00", "+%H:%M:%S"]),
+    ("dt47-time-meridian", "strict", "", "TZ=UTC", "",
+     ["-u", "-d", "3:04pm", "+%H:%M:%S"]),
+    ("dt48-time-military-z", "strict", "", "TZ=UTC", "",
+     ["-u", "-d", "1024z", "+%H:%M:%S"]),
+    ("dt49-time-military-n", "strict", "", "TZ=UTC", "",
+     ["-u", "-d", "1024n", "+%H:%M:%S"]),
+    ("dt50-iso-t-separator", "strict", "", "TZ=UTC", "",
+     ["-u", "-d", "2020-01-02T03:04:05", "+%F_%T"]),
+    ("dt51-time-six-digits-invalid", "strict", "", "TZ=UTC", "",
+     ["-u", "-d", "102400", "+%F"]),
+    # Relative-date wording: the committed row ties only the exit status to
+    # GNU (the rendered time is platform-bound), hence exit not strict.
+    ("dt52-relative-plus-day-rc", "exit", "", "TZ=UTC", "",
+     ["-u", "-d", "+1 day", "+%s"]),
+    ("dt53-relative-tomorrow-rc", "exit", "", "TZ=UTC", "",
+     ["-u", "-d", "tomorrow", "+%F"]),
+    ("dt54-relative-next-week-rc", "exit", "", "TZ=UTC", "",
+     ["-u", "-d", "next week", "+%F"]),
+    ("dt55-relative-chain-rc", "exit", "", "TZ=UTC", "",
+     ["-u", "-d", "+1 day +2 hours", "+%s"]),
+    ("dt56-relative-month-rc", "exit", "", "TZ=UTC", "",
+     ["-u", "-d", "+1 month", "+%s"]),
 ]
 
 pinky_rows = [
-    # Help/version surface: byte-identical to the GNU oracle on every side
-    # (probed probe-pinky*.sh, 2026-11-13).
-    ("pk01-help", "strict", "", "", "", ["--help"]),
-    ("pk02-version", "strict", "", "", "", ["--version"]),
-    ("pk03-help-abbrev", "strict", "", "", "", ["--hel"]),
-    ("pk04-version-abbrev", "strict", "", "", "", ["--vers"]),
-    ("pk05-help-then-bogus", "strict", "", "", "", ["--help", "--bogus"]),
+    # Help/version surface: the dispatcher intercepts these tokens and prints
+    # the WinuxCmd brand text, so the rows are win (ruling B, echo.tsv
+    # ec29/ec30 precedent). pk06-bogus-then-help stays strict: --bogus is
+    # seen first and is a real GNU-comparable diagnostic.
+    ("pk01-help", "win", "", "", "", ["--help"]),
+    ("pk02-version", "win", "", "", "", ["--version"]),
+    ("pk03-help-abbrev", "win", "", "", "", ["--hel"]),
+    ("pk04-version-abbrev", "win", "", "", "", ["--vers"]),
+    ("pk05-help-then-bogus", "win", "", "", "", ["--help", "--bogus"]),
     ("pk06-bogus-then-help", "strict", "", "", "", ["--bogus", "--help"]),
-    ("pk07-version-then-bogus", "strict", "", "", "", ["--version", "-Z"]),
-    ("pk08-help-with-user", "strict", "", "", "", ["--help", "nosuchuser99"]),
+    ("pk07-version-then-bogus", "win", "", "", "", ["--version", "-Z"]),
+    ("pk08-help-with-user", "win", "", "", "", ["--help", "nosuchuser99"]),
     # Usage failures: empty stdout + rc 1 on every side (getopt diagnostics,
     # pinky.c usage(EXIT_FAILURE) without a -l user).
     ("pk09-invalid-short", "strict", "", "", "", ["-Z"]),
@@ -5438,14 +6080,14 @@ CP_ROWS = [
     ('cp29-i-fresh', 'strict', 'printf A > a', '', '', ['-i', 'a', 'b']),
     ('cp30-i-then-f', 'strict', 'printf A > a; printf B > b', '', 'n', ['-i', '-f', 'a', 'b']),
     ('cp31-f-then-i', 'strict', 'printf A > a; printf B > b', '', 'n', ['-f', '-i', 'a', 'b']),
-    ('cp32-i-then-n', 'strict', 'printf A > a; printf B > b', '', 'y', ['-v', '-i', '-n', 'a', 'b']),
+    ('cp32-i-then-n', 'note', 'printf A > a; printf B > b', '', 'y', ['-v', '-i', '-n', 'a', 'b']),
     ('cp33-n-then-i', 'strict', 'printf A > a; printf B > b', '', 'y', ['-v', '-n', '-i', 'a', 'b']),
-    ('cp34-n-skip-v', 'strict', 'printf A > a; printf B > b', '', '', ['-nv', 'a', 'b']),
+    ('cp34-n-skip-v', 'note', 'printf A > a; printf B > b', '', '', ['-nv', 'a', 'b']),
     ('cp35-n-new', 'strict', 'printf A > a', '', '', ['-n', 'a', 'c']),
     ('cp36-u-skip', 'strict', 'printf A > a; printf B > b; touch -t 202001010000 a; touch -t 202101010000 b', '', '', ['-uv', 'a', 'b']),
     ('cp37-u-copy', 'strict', 'printf A > a; printf B > b; touch -t 202201010000 a; touch -t 202101010000 b', '', '', ['-uv', 'a', 'b']),
     ('cp38-update-none', 'strict', 'printf A > a; printf B > b', '', '', ['--update=none', 'a', 'b']),
-    ('cp39-update-all-after-n', 'strict', 'printf A > a; printf B > b', '', '', ['-nv', '--update=all', 'a', 'b']),
+    ('cp39-update-all-after-n', 'note', 'printf A > a; printf B > b', '', '', ['-nv', '--update=all', 'a', 'b']),
     ('cp40-update-bad', 'strict', 'printf A > a', '', '', ['--update=bogus', 'a', 'b']),
     ('cp41-backup', 'strict', 'printf A > a; printf B > b', '', '', ['-b', 'a', 'b']),
     ('cp42-backup-v', 'strict', 'printf A > a; printf B > b', '', '', ['-vb', 'a', 'b']),
@@ -6410,82 +7052,73 @@ mv_rows = [
 
 
 # ---------------------------------------------------------------------------
-# dos2unix / unix2dos (#1972, stacked on the #1969 rust2 port). The oracle is
-# NOT coreutils: the GNU side must resolve `dos2unix`/`unix2dos` to the
-# upstream 7.5.4 release built from its tarball (Linux defaults), e.g.
-# oracle/build-dos2unix.sh in the lane report; distro packages carry older
-# --version/--help text. The harness writes the stdin column literally, so
-# CR/LF/BOM inputs are built with printf in setup and converted with -O to
-# put the bytes on stdout.
+# dd (rust2 port, #1488). GNU coreutils 9.4 oracle. dd writes its DATA to
+# stdout and its SUMMARY to stderr; run-gate.sh compares stdout bytes + status
+# (stderr is sampled, never gated), so a data row is byte-comparable. The
+# operand diagnostics and the summary are stderr, so their rows are `exit`
+# (status only). `strict` rows below pin the exact copied bytes.
 # ---------------------------------------------------------------------------
-D2U_DOS = "printf 'a\\r\\nb\\r\\n' > f"
-d2u_rows = [
-    ("d201-O-basic", "strict", D2U_DOS, "", "", ["-O", "f"]),
-    ("d202-O-verbose", "strict", D2U_DOS, "", "", ["-v", "-O", "f"]),
-    ("d203-O-mac", "strict", "printf 'a\\rb\\r\\nc\\n' > f", "", "", ["-c", "mac", "-O", "f"]),
-    ("d204-O-newline", "strict", D2U_DOS, "", "", ["-l", "-O", "f"]),
-    ("d205-O-add-eol", "strict", "printf 'a\\r\\nb' > f", "", "", ["-e", "-O", "f"]),
-    ("d206-O-binary", "strict", "printf 'a\\001b\\r\\n' > f", "", "", ["-O", "f"]),
-    ("d207-O-force", "strict", "printf 'a\\001b\\r\\n' > f", "", "", ["-f", "-O", "f"]),
-    ("d208-O-bom-removed", "strict", "printf '\\357\\273\\277a\\r\\n' > f", "", "", ["-O", "f"]),
-    ("d209-O-bom-kept", "strict", "printf '\\357\\273\\277a\\r\\n' > f", "", "", ["-b", "-O", "f"]),
-    ("d210-O-add-bom", "strict", "printf 'a\\r\\n' > f", "", "", ["-m", "-O", "f"]),
-    ("d211-O-utf16le", "strict", "printf '\\377\\376a\\000\\r\\000\\n\\000' > f", "", "", ["-O", "f"]),
-    ("d212-O-utf16-keep", "strict", "printf '\\377\\376a\\000\\r\\000\\n\\000' > f", "", "", ["-u", "-O", "f"]),
-    ("d213-O-assume-ul", "strict", "printf 'a\\000\\r\\000\\n\\000' > f", "", "", ["-ul", "-O", "f"]),
-    ("d214-O-437", "strict", "printf 'a\\351b\\r\\n' > f", "", "", ["-437", "-O", "f"]),
-    ("d215-O-7bit", "strict", "printf 'a\\351b\\r\\n' > f", "", "", ["-7", "-O", "f"]),
-    ("d216-O-1252", "strict", "printf 'a\\351b\\r\\n' > f", "", "", ["-1252", "-O", "f"]),
-    ("d217-info", "strict", "printf 'a\\r\\nb\\r\\nc\\nd\\re' > f", "", "", ["-i", "f"]),
-    ("d218-info-header", "strict", "printf 'a\\r\\nb\\r\\nc\\nd\\re' > f", "", "", ["-ih", "f"]),
-    ("d219-info-flags", "strict", "printf 'a\\r\\nb\\r\\nc\\nd\\re' > f", "", "", ["-idumbte", "f"]),
-    ("d220-info-convert", "strict", "printf 'a\\r\\n' > f; printf 'b\\n' > g", "", "", ["-ic", "f", "g"]),
-    ("d221-info-print0", "strict", "printf 'a\\r\\n' > f", "", "", ["-i0", "f"]),
-    ("d222-info-wrong-flag", "strict", "printf 'a\\r\\n' > f", "", "", ["-ix", "f"]),
-    ("d223-help", "strict", "", "", "", ["--help"]),
-    ("d224-short-h", "strict", "", "", "", ["-h"]),
-    ("d225-version", "strict", "", "", "", ["--version"]),
-    ("d226-license", "strict", "", "", "", ["--license"]),
-    ("d227-bogus", "strict", "", "", "", ["--bogus"]),
-    ("d228-no-abbrev", "strict", "", "", "", ["--verb"]),
-    ("d229-dash", "strict", "", "", "", ["-"]),
-    ("d230-convmode-missing", "strict", "", "", "", ["-c"]),
-    ("d231-convmode-bogus", "strict", "", "", "", ["-c", "bogus"]),
-    ("d232-missing-file", "strict", "", "", "", ["nofile"]),
-    ("d233-quiet-missing", "strict", "", "", "", ["-q", "nofile"]),
-    ("d234-directory", "strict", "mkdir d", "", "", ["d"]),
-    ("d235-newfile", "strict", D2U_DOS, "", "", ["-n", "f", "g"]),
-    ("d236-newfile-unpaired", "strict", D2U_DOS, "", "", ["-n", "f"]),
-    ("d237-newfile-unpaired-o", "strict", D2U_DOS, "", "", ["-n", "f", "-o"]),
-    ("d238-inplace", "strict", D2U_DOS, "", "", ["f"]),
-    ("d239-dashdash", "strict", D2U_DOS, "", "", ["--", "-f", "f"]),
-    ("d240-O-empty-file", "strict", ": > e", "", "", ["-O", "e"]),
-    ("d241-O-multi", "strict", "printf 'a\\r\\n' > f; printf 'b\\r\\n' > g", "", "", ["-O", "f", "g"]),
-    ("d242-O-surrogate-pair", "strict", "printf '\\377\\376=\\330\\000\\336\\r\\000\\n\\000' > f", "", "", ["-O", "f"]),
-    ("d243-O-surrogate-error", "strict", "printf '\\377\\376=\\330a\\000\\r\\000\\n\\000' > f", "", "", ["-O", "f"]),
-    ("d244-O-binary-partial", "strict", "printf 'abc\\001' > f", "", "", ["-O", "f"]),
-    # 7.5.4 reads EOF as binary symbol 0xFFFFFFFF on an empty input: rc 1.
-    ("d245-empty-stdin", "strict", "", "", "", []),
-    ("d246-stdin-text", "strict", "", "", "abc", []),
-]
 
-u2d_rows = [
-    ("u201-O-basic", "strict", "printf 'a\\nb\\r\\nc\\n' > f", "", "", ["-O", "f"]),
-    ("u202-O-verbose", "strict", "printf 'a\\nb\\r\\nc\\n' > f", "", "", ["-v", "-O", "f"]),
-    ("u203-O-mac", "strict", "printf 'a\\nb\\r\\nc\\rd\\n' > f", "", "", ["-c", "mac", "-O", "f"]),
-    ("u204-O-newline", "strict", "printf 'a\\nb\\r\\nc\\n' > f", "", "", ["-l", "-O", "f"]),
-    ("u205-O-add-eol", "strict", "printf 'a\\nb' > f", "", "", ["-e", "-O", "f"]),
-    ("u206-O-bom-kept", "strict", "printf '\\357\\273\\277a\\n' > f", "", "", ["-O", "f"]),
-    ("u207-O-bom-removed", "strict", "printf '\\357\\273\\277a\\n' > f", "", "", ["-r", "-O", "f"]),
-    ("u208-O-utf16-keep", "strict", "printf 'a\\000\\n\\000' > f", "", "", ["-ul", "-u", "-O", "f"]),
-    ("u209-O-1252", "strict", "printf 'a\\351b\\n' > f", "", "", ["-1252", "-O", "f"]),
-    ("u210-help", "strict", "", "", "", ["--help"]),
-    ("u211-version", "strict", "", "", "", ["--version"]),
-    ("u212-license", "strict", "", "", "", ["--license"]),
-    ("u213-bogus", "strict", "", "", "", ["--bogus"]),
-    ("u214-empty-stdin", "strict", "", "", "", []),
-    ("u215-info-convert", "strict", "printf 'a\\nb\\n' > f", "", "", ["-ic", "f"]),
-    ("u216-O-lone-cr", "strict", "printf 'a\\r' > f", "", "", ["-O", "f"]),
+dd_rows = [
+    # ---- identity copy and block accounting (data through stdout) ----
+    ("dd01-copy", "strict", "printf 'abcdefghij' > f", "", "", ["if=f"]),
+    ("dd02-bs4", "strict", "printf 'abcdefghij' > f", "", "", ["if=f", "bs=4"]),
+    ("dd03-bs4-count1", "strict", "printf 'abcdefghij' > f", "", "",
+     ["if=f", "bs=4", "count=1"]),
+    ("dd04-bs4-skip1", "strict", "printf 'abcdefghij' > f", "", "",
+     ["if=f", "bs=4", "skip=1"]),
+    ("dd05-bs4-seek1", "strict", "printf 'abcdefghij' > f", "", "",
+     ["if=f", "bs=4", "seek=1"]),
+    ("dd06-ibs-obs", "strict", "printf 'abcdefghij' > f", "", "",
+     ["if=f", "ibs=4", "obs=6"]),
+    ("dd07-count-bytes", "strict", "printf 'abcdefghij' > f", "", "",
+     ["if=f", "bs=4", "count=4B"]),
+    ("dd08-status-none", "strict", "printf 'DATA' > f", "", "",
+     ["if=f", "status=none"]),
+    ("dd09-empty-input", "strict", ": > f", "", "", ["if=f", "status=none"]),
+    # ---- stdin is the copy source when if= is absent ----
+    ("dd10-stdin", "strict", "", "", "hello", []),
+    ("dd11-stdin-bs", "strict", "", "", "abcdef", ["bs=2"]),
+    ("dd12-stdin-count", "strict", "", "", "abcdef", ["bs=2", "count=2"]),
+    # ---- conversions (data only, status=none keeps stderr empty) ----
+    ("dd13-lcase", "strict", "printf 'AbC DeF\\n' > f", "", "",
+     ["if=f", "conv=lcase", "status=none"]),
+    ("dd14-ucase", "strict", "printf 'AbC DeF\\n' > f", "", "",
+     ["if=f", "conv=ucase", "status=none"]),
+    ("dd15-swab-even", "strict", "printf 'abcdef' > f", "", "",
+     ["if=f", "conv=swab", "status=none"]),
+    ("dd16-swab-odd", "strict", "printf 'abcde' > f", "", "",
+     ["if=f", "conv=swab", "status=none"]),
+    ("dd17-block", "strict", "printf 'ab\\ncdef\\ngh' > f", "", "",
+     ["if=f", "conv=block", "cbs=4", "status=none"]),
+    ("dd18-unblock", "strict", "printf 'abcd  efgh  ' > f", "", "",
+     ["if=f", "conv=unblock", "cbs=4", "status=none"]),
+    ("dd19-ascii", "strict", "printf 'ABC\\n' > f", "", "",
+     ["if=f", "conv=ascii", "status=none"]),
+    ("dd20-sync", "strict", "printf 'abc' > f", "", "",
+     ["if=f", "ibs=2", "conv=sync", "status=none"]),
+    ("dd21-notrunc", "win", "printf '0123456789' > f; printf 'XXXX' > g", "", "",
+     ["if=g", "of=f", "conv=notrunc", "status=none"]),
+    # ---- /dev/zero and /dev/null operands ----
+    ("dd22-dev-zero", "strict", "", "", "", ["if=/dev/zero", "bs=4", "count=2"]),
+    ("dd23-dev-null", "strict", "", "", "", ["if=/dev/null", "status=none"]),
+    # ---- to a named file the DATA is not on stdout, so only rc is gated ----
+    ("dd24-of-file", "win", "printf 'hello' > f", "", "",
+     ["if=f", "of=out", "status=none"]),
+    # ---- error shapes: status only (the diagnostic is stderr) ----
+    ("dd25-bad-operand", "exit", "", "", "", ["foo=bar"]),
+    ("dd26-bs-invalid", "exit", "", "", "", ["bs=x"]),
+    ("dd27-count-negative", "exit", "", "", "", ["count=-1"]),
+    ("dd28-conv-bogus", "exit", "", "", "", ["conv=bogus"]),
+    ("dd29-status-bogus", "exit", "", "", "", ["status=bogus"]),
+    ("dd30-missing-input", "exit", "", "", "", ["if=nonexistent_xyz"]),
+    ("dd31-combine-charset", "exit", "", "", "", ["conv=ascii,ebcdic"]),
+    ("dd32-combine-case", "exit", "", "", "", ["conv=lcase,ucase"]),
+    ("dd33-excl-existing", "exit", "printf 'x' > e; printf 'z' > z", "", "",
+     ["if=z", "of=e", "conv=excl"]),
+    # ---- help / version: stdout bytes, strict ----
+    ("dd34-help", "strict", "", "", "", ["--help"]),
+    ("dd35-version", "strict", "", "", "", ["--version"]),
 ]
 
 # expr (#1946): GNU coreutils 9.4 expr, probed in WSL under LC_ALL=C.UTF-8.
@@ -6650,7 +7283,7 @@ def collect():
         ("sort", sort_rows),
         # wave4b (#1488)
         ("factor", factor_rows), ("pathchk", pathchk_rows), ("ptx", ptx_rows),
-        ("shuf", shuf_rows), ("csplit", csplit_rows), ("nohup", nohup_rows),
+        ("shuf", shuf_rows), ("csplit", csplit_rows),
         ("groups", groups_rows), ("who", who_rows),
         # wave6 (#1488) — factor/groups rows ride the wave4b entries above
         # (one table definition per name; duplicate emit entries would
@@ -6661,7 +7294,8 @@ def collect():
         ("rev", rev_rows),
         ("arch", arch_rows),
         # wave5 (#1488)
-        ("tty", tty_rows), ("mkfifo", mkfifo_rows), ("mknod", mknod_rows),
+        ("tty", tty_rows), ("man", man_rows), ("mkfifo", mkfifo_rows),
+        ("mknod", mknod_rows),
         ("chcon", chcon_rows), ("runcon", runcon_rows), ("cksum", cksum_rows),
         ("chgrp", chgrp_rows), ("du", du_rows), ("date", date_rows),
         ("pinky", pinky_rows),
@@ -6680,11 +7314,14 @@ def collect():
         ("ls", ls_rows),
         # mv lane (rust2 library lane, WP-J)
         ("mv", mv_rows),
-        # dos2unix family (#1972 on the #1969 port; dos2unix 7.5.4 oracle)
-        ("dos2unix", d2u_rows),
-        ("unix2dos", u2d_rows),
+        # dd lane (rust2 library lane, #1488)
+        ("dd", dd_rows),
         # #1946: expr (rust2 port; shell-builtin sibling of test/[)
         ("expr", expr_rows),
+        # #1488 top lane: process-table command, see TABLE_NOTES["top"]
+        ("top", top_rows),
+        # pr lane (#1488): the layout-heavy text command
+        ("pr", pr_rows),
     ]
 
 
@@ -6786,6 +7423,17 @@ def do_coverage():
         "  command-not-found (rc 127, empty stdout). A vacuous row tests",
         "  nothing; every one is a gate-mechanism bug (see the bracket",
         "  family, fixed 2026-11-10 in run-gate.sh).",
+        "",
+        "> **stderr is NOT gated.** Every percentage in this table covers",
+        "> stdout bytes + exit status only. Diagnostics on stderr are never",
+        "> compared, so a GREEN row is not evidence that the message wording",
+        "> matches GNU — do not read \"GNU direct 100%\" as \"the wording is",
+        "> verified\". `gate/STDERR-SHADOW.md` measures the gap: a shadow",
+        "> byte-compare of stderr (`gate/run-gate.sh` writes",
+        "> `target/gate/shadow-stderr.tsv`) found 66 of 1059 currently-green",
+        "> rows in the three text shards with differing stderr — 57 of them",
+        "> pure ASCII-vs-curly quote glyphs and 6 with real content deltas",
+        "> (`tac`, `csplit` x3, `fmt`, `ptx`).",
         "",
     ]
     if not ledger:

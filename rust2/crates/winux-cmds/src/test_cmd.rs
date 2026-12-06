@@ -250,7 +250,7 @@ fn posix_test(
 }
 
 fn q(s: &str) -> String {
-    format!("'{s}'")
+    winux_core::quoteaf(s)
 }
 
 fn two_arguments(
