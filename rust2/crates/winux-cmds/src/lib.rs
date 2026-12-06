@@ -32,6 +32,7 @@ pub mod dirname;
 pub mod du;
 pub mod echo;
 pub mod expand;
+pub mod expr;
 pub mod factor;
 pub mod find;
 
@@ -185,6 +186,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("users", users::users_cmd),
         ("timeout", timeout::timeout_cmd),
         ("expand", expand::expand_cmd),
+        ("expr", expr::expr_cmd),
         ("unexpand", unexpand::unexpand_cmd),
         ("uniq", uniq::uniq_cmd),
         ("numfmt", numfmt::numfmt_cmd),
