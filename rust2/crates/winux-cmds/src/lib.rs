@@ -1,7 +1,7 @@
 //! winux-cmds: wave1 library-form commands for WinuxCmd 2.0 (#1488).
 //!
 //! Every command is `fn run(args: &[OsString], io: &mut Io, ctx: &Ctx)
-//! -> CmdResult` — explicit IO handles, explicit env/cwd, no process
+//! -> CmdResult` 闂?explicit IO handles, explicit env/cwd, no process
 //! globals, status code returned instead of exit(). `dispatch` is the
 //! registry both the CLI driver and the cdylib ABI use.
 
@@ -19,17 +19,26 @@ pub mod childproc;
 pub mod chmod;
 pub mod chown;
 pub mod cksum;
+pub mod col;
+pub mod col_unicode;
 pub mod cp;
+pub mod cpio;
 pub mod csplit;
 pub mod cut;
+pub mod cygpath;
 
 pub mod date;
+pub mod dd;
 pub mod df;
+pub mod diff;
+pub mod diff3;
+pub mod diff_engine;
 pub mod digest;
 pub mod digestsum;
 pub mod dirname;
 pub mod du;
 pub mod echo;
+pub mod env;
 pub mod expand;
 pub mod expr;
 pub mod factor;
@@ -50,17 +59,24 @@ pub mod hostid;
 pub mod hostname;
 pub mod id;
 pub mod join;
+pub mod line_endings;
+pub mod less;
 pub mod ln;
+pub mod locate;
+pub mod locale;
 pub mod ls;
 pub mod man;
 pub mod messages;
 pub mod mkdir;
 pub mod mkfifo;
+pub mod mkpasswd;
 pub mod mknod;
 pub mod mktemp;
 pub mod modemap;
+pub mod more;
 pub mod mv;
 pub mod nice;
+pub mod nl;
 pub mod nohup;
 
 pub mod nproc;
@@ -70,7 +86,10 @@ pub mod od;
 pub mod paste;
 pub mod pathchk;
 pub mod pinky;
+pub mod pr;
+pub mod pldd;
 pub mod printenv;
+pub mod printf;
 pub mod ptx;
 pub mod pwd;
 pub mod readlink;
@@ -78,6 +97,7 @@ pub mod realpath;
 pub mod rev;
 pub mod rm;
 pub mod rmdir;
+pub mod sdiff;
 pub mod runcon;
 pub mod sed;
 pub mod seq;
@@ -85,29 +105,39 @@ pub mod shuf;
 pub mod sleep;
 pub mod sort;
 pub mod stat;
+pub mod strings;
+pub mod stty;
 pub mod sum;
 pub mod sync;
 pub mod tac;
 pub mod tail;
 pub mod tee;
 pub mod test_cmd;
+pub mod time;
 pub mod timeout;
+pub mod top;
 pub mod touch;
 pub mod tr;
+pub mod tree;
 
 pub mod truefalse;
 pub mod truncate;
 pub mod tsort;
 pub mod tty;
+pub mod tzset;
 pub mod uname;
 pub mod unexpand;
 pub mod uniq;
 pub mod unlink;
+pub mod updatedb;
 pub mod users;
+pub mod wc;
 pub mod who;
 pub mod whoami;
+pub mod wincon;
 pub mod winsys;
 pub mod xargs;
+pub mod xxd;
 
 use std::ffi::OsString;
 
@@ -122,6 +152,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("true", truefalse::true_cmd),
         ("false", truefalse::false_cmd),
         ("test", test_cmd::test_cmd),
+        ("time", time::time_cmd),
         ("[", test_cmd::bracket_cmd),
         ("basename", basename::basename_cmd),
         ("cat", cat::cat_cmd),
@@ -136,20 +167,23 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("chmod", chmod::chmod_cmd),
         ("chown", chown::chown_cmd),
         ("cp", cp::cp_cmd),
+        ("cpio", cpio::cpio_cmd),
         ("mv", mv::mv_cmd),
         ("df", df::df_cmd),
         ("base64", basenc::base64_cmd),
         ("base32", basenc::base32_cmd),
+        ("basenc", basenc::basenc_cmd),
         ("whoami", whoami::whoami_cmd),
         ("nproc", nproc::nproc_cmd),
         // wave2 completion (#1488 help-surface wave): these four modules
-        // shipped unregistered on main — their gate tables ran 22 FAIL
+        // shipped unregistered on main 闂?their gate tables ran 22 FAIL
         // (driver rc 127 vs cpp rc 0) because dispatch could not find them.
         ("getconf", getconf::getconf_cmd),
         ("hostname", hostname::hostname_cmd),
         ("id", id::id_cmd),
         ("uname", uname::uname_cmd),
         ("unlink", unlink::unlink_cmd),
+        ("updatedb", updatedb::updatedb_cmd),
         ("sleep", sleep::sleep_cmd),
         ("sort", sort::sort_cmd),
         ("tac", tac::tac_cmd),
@@ -166,6 +200,9 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("sha512sum", digestsum::sha512sum_cmd),
         // wave6 (#1488): simple text/applet family
         ("echo", echo::echo_cmd),
+        // env lane (#1488): the command itself is the gate's oracle wrapper,
+        // so this one is wired and gated with extra care.
+        ("env", env::env_cmd),
         ("rev", rev::rev_cmd),
         ("factor", factor::factor_cmd),
         ("arch", arch::arch_cmd),
@@ -178,12 +215,21 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("tee", tee::tee_cmd),
         ("stat", stat::stat_cmd),
         ("man", man::man_cmd),
+        ("stty", stty::stty_cmd),
         ("touch", touch::touch_cmd),
+        // #1488 top lane: procps-ng 4.0.4 compatible process viewer.
+        ("top", top::top_cmd),
         ("ln", ln::ln_cmd),
+        ("locate", locate::locate_cmd),
         ("join", join::join_cmd),
+        ("dos2unix", line_endings::dos2unix_cmd),
+        ("d2u", line_endings::d2u_cmd),
+        ("unix2dos", line_endings::unix2dos_cmd),
+        ("u2d", line_endings::u2d_cmd),
         ("tsort", tsort::tsort_cmd),
         ("hostid", hostid::hostid_cmd),
         ("users", users::users_cmd),
+        ("wc", wc::wc_cmd),
         ("timeout", timeout::timeout_cmd),
         ("expand", expand::expand_cmd),
         ("expr", expr::expr_cmd),
@@ -194,12 +240,16 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("head", head::head_cmd),
         ("tail", tail::tail_cmd),
         ("cut", cut::cut_cmd),
+        ("cygpath", cygpath::cygpath_cmd),
         ("tr", tr::tr_cmd),
+        ("tree", tree::tree_cmd),
         ("od", od::od_cmd),
         ("sum", sum::sum_cmd),
         ("mktemp", mktemp::mktemp_cmd),
         ("nice", nice::nice_cmd),
-        // #1587: nohup lands with its spawn family — it shares the
+        // #1587: nohup lands with its spawn family 闂?it shares the
+        ("nl", nl::nl_cmd),
+        // #1587: nohup lands with its spawn family 闂?it shares the
         // childproc resolver with timeout (same non-PE child surface).
         // wave4b (#1488)
         ("factor", factor::factor_cmd),
@@ -207,20 +257,29 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("csplit", csplit::csplit_cmd),
         ("shuf", shuf::shuf_cmd),
         ("ptx", ptx::ptx_cmd),
+        // #1488 pr lane: GNU coreutils 9.4 pr, the last layout-heavy
+        // text command without a rust2 registration.
+        ("pr", pr::pr_cmd),
         ("nohup", nohup::nohup_cmd),
         ("groups", groups::groups_cmd),
         ("who", who::who_cmd),
         // wave5 (#1488)
         ("tty", tty::tty_cmd),
+        ("tzset", tzset::tzset_cmd),
         ("mkfifo", mkfifo::mkfifo_cmd),
+        ("mkgroup", mkpasswd::mkgroup_cmd),
+        ("mkpasswd", mkpasswd::mkpasswd_cmd),
         ("mknod", mknod::mknod_cmd),
         ("chgrp", chgrp::chgrp_cmd),
         ("chcon", chcon::chcon_cmd),
         ("runcon", runcon::runcon_cmd),
         ("cksum", cksum::cksum_cmd),
+        ("col", col::col_cmd),
         ("date", date::date_cmd),
+        ("dd", dd::dd_cmd),
         ("du", du::du_cmd),
         ("pinky", pinky::pinky_cmd),
+        ("pldd", pldd::pldd_cmd),
         // #1488 find lane: GNU findutils 4.9 find
         ("find", find::find_cmd),
         // #1504 wave-J: GNU 9.4 ls on the 1.x Windows value model
@@ -230,8 +289,11 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("ls", ls::ls_cmd),
         // #1488: GNU findutils 4.9 xargs (shared childproc spawner family)
         ("xargs", xargs::xargs_cmd),
+        ("xxd", xxd::xxd_cmd),
         // sed lane (#1488): GNU sed 4.9 on winux-regex
         ("sed", sed::sed_cmd),
+        // #1488: GNU binutils 2.42 strings (the gate distro oracle).
+        ("strings", strings::strings_cmd),
         // #1488: GNU findutils 4.9 xargs (shared childproc spawner family)
         ("xargs", xargs::xargs_cmd),
         // #1488 grep wave: BRE/ERE via winux-regex; -P stays on the C++
@@ -239,11 +301,18 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("grep", grep::grep_cmd),
         ("egrep", grep::egrep_cmd),
         ("fgrep", grep::fgrep_cmd),
+        ("printf", printf::printf_cmd),
+        ("more", more::more_cmd),
+        ("less", less::less_cmd),
+        ("locale", locale::locale_cmd),
+        ("sdiff", sdiff::sdiff_cmd),
+        ("diff", diff::diff_cmd),
+        ("diff3", diff3::diff3_cmd),
     ]
 }
 
 /// Look up and run a command. Returns `None` for unknown names (the caller
-/// decides the "command not found" behavior — the library has no opinion).
+/// decides the "command not found" behavior 闂?the library has no opinion).
 pub fn dispatch(name: &str, args: &[OsString], io: &mut Io, ctx: &Ctx) -> Option<CmdResult> {
     registry()
         .into_iter()

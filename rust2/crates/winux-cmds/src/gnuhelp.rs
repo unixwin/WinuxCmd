@@ -18,8 +18,18 @@
 /// The GNU coreutils `--version` block: `<name> (GNU coreutils) 9.4`,
 /// the GPLv3 copyright stanza and the per-command authors line.
 pub fn coreutils_version(prog: &str, authors: &str) -> String {
+    version_banner(prog, "GNU coreutils", authors)
+}
+
+/// The same block for the one coreutils program whose banner omits "GNU":
+/// `dd (coreutils) 9.4` (probed `dd --version` under WSL coreutils 9.4).
+pub fn coreutils_version_no_gnu(prog: &str, authors: &str) -> String {
+    version_banner(prog, "coreutils", authors)
+}
+
+fn version_banner(prog: &str, package: &str, authors: &str) -> String {
     format!(
-        "{prog} (GNU coreutils) 9.4\n\
+        "{prog} ({package}) 9.4\n\
          Copyright (C) 2023 Free Software Foundation, Inc.\n\
          License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n\
          This is free software: you are free to change and redistribute it.\n\
