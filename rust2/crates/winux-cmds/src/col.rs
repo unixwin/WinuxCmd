@@ -2,22 +2,124 @@
 //!
 //! Filters reverse (and half-reverse) line feeds from stdin using the
 //! half-line `VecDeque<Row>` model, tab compression, and explicit `Io`/`Ctx`.
+//!
+//! Three parts of the C body are load-bearing for byte parity and are all
+//! stated here rather than inferred:
+//!
+//! * **The column counter is unsigned (`size_t`) and it wraps.** `col.c`
+//!   subtracts `c_width` from `lns->cur_col` on a backspace and stores the
+//!   result even when it goes "below zero"; the clamp to 0 happens only at
+//!   store time (`if (0 < lns->cur_col) c_column = cur_col; else 0`). Two
+//!   backspaces under `A你` therefore leave `cur_col == SIZE_MAX`, and the
+//!   overstrike still lands past the glyph. A signed counter that clamps at
+//!   0 rewrites `A你\x08\x08X` as `A\x08X你` (R9a).
+//! * **`flush_line` computes `nspace` in a *signed* local.** `this_col -
+//!   last_col` is `size_t`; once `cur_col` wrapped, the difference is a
+//!   huge unsigned value and GNU's `ssize_t nspace = this_col - last_col`
+//!   turns it back into a small negative number, so no padding is emitted.
+//!   Both halves must be the same width *and* the same signedness as the C
+//!   locals or the two disagree.
+//! * **An EILSEQ byte becomes four separate width-1 objects** (`\xNN`),
+//!   processed one `process_char` at a time. They stack like any other
+//!   characters, so `a\xff\x08\x08X` overstrikes the middle of the escape
+//!   text (R9b) - storing the escape as one object can never reproduce that.
+//!
+//! Character classification (what is stored, what advances a space, and how
+//! wide a glyph is) is a *locale* answer, so it comes from [`col_unicode`],
+//! the probed glibc C.UTF-8 tables, not from block arithmetic (R10).
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::Write;
 
-use crate::argopt;
-use winux_core::{usage_error, CmdResult, Ctx, Io};
+use crate::argopt::{self, OptSpec};
+use crate::col_unicode;
+use winux_core::{CmdResult, Ctx, Io};
+
+/// `--help` body verbatim from `env col --help` under util-linux 2.39.3
+/// (probed byte-for-byte; 500 bytes, no coreutils footer). `concat!` keeps
+/// each line's leading space - a `\`-newline continuation would strip it.
+const COL_HELP: &str = concat!(
+    "\n",
+    "Usage:\n",
+    " col [options]\n",
+    "\n",
+    "Filter out reverse line feeds from standard input.\n",
+    "\n",
+    "Options:\n",
+    " -b, --no-backspaces    do not output backspaces\n",
+    " -f, --fine             permit forward half line feeds\n",
+    " -p, --pass             pass unknown control sequences\n",
+    " -h, --tabs             convert spaces to tabs\n",
+    " -x, --spaces           convert tabs to spaces\n",
+    " -l, --lines NUM        buffer at least NUM lines\n",
+    " -H, --help             display this help\n",
+    " -V, --version          display version\n",
+    "\n",
+    "For more details see col(1).\n",
+);
+
+/// `col --version`, probed from the same binary.
+const COL_VERSION: &str = "col from util-linux 2.39.3\n";
+
+/// col.c's `longopts` table (col.c:530-541) with optstring "bfhl:pxVH".
+/// -h is --tabs here, not help; help is -H/--help.
+const OPTS: &[OptSpec] = &[
+    OptSpec {
+        short: Some('b'),
+        long: "no-backspaces",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('f'),
+        long: "fine",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('p'),
+        long: "pass",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('h'),
+        long: "tabs",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('x'),
+        long: "spaces",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('l'),
+        long: "lines",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('V'),
+        long: "version",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('H'),
+        long: "help",
+        takes_value: false,
+    },
+];
 
 #[derive(Clone, Copy)]
 struct ColChar {
+    /// `size_t c_column` — wraps exactly like the C field; see the module
+    /// docs. Stored values are 0 or a positive column, but the *current*
+    /// column between characters can be `usize::MAX - k`.
     column: usize,
     /// UTF-8 bytes of the character (1..=4). util-linux stores a `wchar_t`
     /// and emits it with putwchar; carrying the encoded bytes keeps the same
     /// output without a decoding step at flush time.
     ch: [u8; 4],
     len: u8,
+    /// `int c_width` — wcwidth; 0 for combining marks, -1 for controls
+    /// reached through -p.
     width: i32,
     alternate: bool,
 }
@@ -25,34 +127,6 @@ struct ColChar {
 impl ColChar {
     fn bytes(&self) -> &[u8] {
         &self.ch[..self.len as usize]
-    }
-}
-
-/// wcwidth(3) approximation, matching the one used elsewhere in winux-cmds
-/// (ls.rs `display_width`): combining marks 0, wide CJK/emoji 2, else 1.
-/// Control characters outside the ones col.c handles itself are 0, as in
-/// glibc for C0/C1.
-fn wcwidth(c: char) -> i32 {
-    let u = c as u32;
-    if u < 0x20 || (0x7f..0xa0).contains(&u) {
-        0
-    } else if (0x300..=0x36f).contains(&u) {
-        0
-    } else if u >= 0x1100
-        && (u <= 0x115f
-            || (0x2e80..=0xa4cf).contains(&u)
-            || (0xac00..=0xd7a3).contains(&u)
-            || (0xf900..=0xfaff).contains(&u)
-            || (0xfe30..=0xfe6f).contains(&u)
-            || (0xff00..=0xff60).contains(&u)
-            || (0xffe0..=0xffe6).contains(&u)
-            || (0x1f300..=0x1f64f).contains(&u)
-            || (0x20000..=0x2fffd).contains(&u)
-            || (0x30000..=0x3fffd).contains(&u))
-    {
-        2
-    } else {
-        1
     }
 }
 
@@ -115,28 +189,18 @@ fn parse_lines_value(raw: &str) -> Result<usize, LinesError> {
     Ok((val as usize).saturating_mul(2))
 }
 
-fn take_val(inline: Option<String>, args: &[OsString], idx: &mut usize) -> Option<String> {
-    if let Some(v) = inline {
-        return Some(v);
-    }
-    if *idx + 1 < args.len() {
-        *idx += 1;
-        return Some(args[*idx].to_string_lossy().into_owned());
-    }
-    None
-}
-
-/// iswgraph(3) for a single character: printable and not a space.
-fn iswgraph(c: char) -> bool {
-    !c.is_whitespace() && !c.is_control() && c != '\u{7f}'
-}
-
 const HEX: [u8; 16] = *b"0123456789abcdef";
 
 /// Strict UTF-8 decode of the next character, mirroring mbrtowc(3) under a
 /// UTF-8 locale: returns the scalar value and the byte count consumed, or
 /// None for an illegal sequence (the caller substitutes one byte, as col.c
 /// does on EILSEQ with its "\xNN" rendering).
+///
+/// A sequence that is *incomplete because the input ends here* is not
+/// EILSEQ: glibc's mbrtowc reports it as an incomplete character, which
+/// getwchar surfaces as plain end-of-input. The oracle therefore drops
+/// `a\xe4\xbd` (no newline) to `a` while `a\xe4\xbd\n` renders the escape,
+/// because the newline proves the sequence was malformed rather than cut.
 fn decode_utf8(bytes: &[u8]) -> Option<(char, usize)> {
     let b0 = *bytes.first()?;
     let need = match b0 {
@@ -154,6 +218,28 @@ fn decode_utf8(bytes: &[u8]) -> Option<(char, usize)> {
     Some((c, c.len_utf8()))
 }
 
+/// True when `bytes` is the (possibly empty) prefix of a well-formed UTF-8
+/// sequence — the shape glibc reports as an incomplete character at EOF
+/// rather than as EILSEQ.
+fn is_incomplete_utf8_prefix(bytes: &[u8]) -> bool {
+    let Some(&b0) = bytes.first() else {
+        return false;
+    };
+    let need = match b0 {
+        0xC2..=0xDF => 1,
+        0xE0..=0xEF => 2,
+        0xF0..=0xF4 => 3,
+        _ => return false,
+    };
+    if bytes.len() >= need + 1 {
+        return false;
+    }
+    // Every continuation byte present must be a continuation byte, and the
+    // resulting value must not be a surrogate/overlong (std's decoder is the
+    // authority once the sequence is whole).
+    bytes[1..].iter().all(|&b| (0x80..=0xBF).contains(&b))
+}
+
 struct Filter<'a> {
     cfg: &'a Config,
     rows: VecDeque<Row>,
@@ -163,7 +249,8 @@ struct Filter<'a> {
     nblank: i64,
     cur_line: i64,
     max_line: i64,
-    cur_col: i64,
+    /// `size_t cur_col` — unsigned and allowed to wrap (see module docs).
+    cur_col: usize,
     cur_alt: bool,
     last_alt: bool,
     have_last: bool,
@@ -225,54 +312,80 @@ impl<'a> Filter<'a> {
         self.out.extend_from_slice(c.bytes());
     }
 
+    /// col.c `flush_line`, mirrored statement for statement.
+    ///
+    /// The C body is pointer-based and two of its quirks are observable:
+    /// the `-b` skip test computes `this_col + c_width` in `size_t`, so a
+    /// negative width (a control stored by -p) makes the bound huge and the
+    /// character is dropped; and that skip `continue`s with `c` left on the
+    /// group's *last* character, so the group is re-entered from there with
+    /// `nchars` already consumed. Both are reproduced by index arithmetic.
     fn flush_line(&mut self, row: &mut Row) {
         row.chars.sort_by_key(|c| c.column);
+        let chars = &row.chars;
+        let mut nchars = chars.len();
         let mut last_col = 0usize;
-        let mut i = 0usize;
-        while i < row.chars.len() {
-            let mut j = i;
-            while j < row.chars.len() && row.chars[j].column == row.chars[i].column {
-                j += 1;
+        let mut idx = 0usize;
+        while nchars > 0 {
+            let this_col = chars[idx].column;
+            // do { ++endc } while (0 < --nchars && this_col == endc->column)
+            let mut endc = idx;
+            loop {
+                endc += 1;
+                nchars -= 1;
+                if !(nchars > 0 && this_col == chars[endc].column) {
+                    break;
+                }
             }
-            let this_col = row.chars[i].column;
+            if self.cfg.no_backspaces {
+                let c = endc - 1;
+                if nchars > 0 {
+                    let bound = this_col.wrapping_add(chars[c].width as isize as usize);
+                    if chars[endc].column < bound {
+                        idx = c;
+                        continue;
+                    }
+                }
+            }
             if last_col < this_col {
-                let mut nspace = this_col - last_col;
+                // GNU's local is `ssize_t nspace = this_col - last_col`: the
+                // subtraction wraps as size_t and the assignment reinterprets
+                // it, so a wrapped column yields a negative count and the
+                // padding loop emits nothing. Same width, same signedness.
+                let mut nspace = (this_col as isize).wrapping_sub(last_col as isize);
                 if self.cfg.compress_spaces && nspace > 1 {
-                    let ntabs = (this_col / 8).saturating_sub(last_col / 8);
+                    let ntabs = (this_col as isize / 8).wrapping_sub(last_col as isize / 8);
                     if ntabs > 0 {
-                        nspace = this_col & 7;
+                        nspace = (this_col & 7) as isize;
                         for _ in 0..ntabs {
                             self.out.push(b'\t');
                         }
                     }
                 }
-                for _ in 0..nspace {
+                for _ in 0..nspace.max(0) {
                     self.out.push(b' ');
                 }
                 last_col = this_col;
             }
-            if self.cfg.no_backspaces {
-                let c = row.chars[j - 1];
-                self.emit_char(c);
-                if c.width > 0 {
-                    last_col += c.width as usize;
-                }
+            let first = if self.cfg.no_backspaces {
+                endc - 1
             } else {
-                for k in i..j {
-                    let c = row.chars[k];
-                    self.emit_char(c);
-                    if k + 1 < j && c.width > 0 {
-                        for _ in 0..c.width {
-                            self.out.push(b'\x08');
-                        }
+                idx
+            };
+            for k in first..endc {
+                let c = chars[k];
+                self.emit_char(c);
+                if k + 1 < endc {
+                    for _ in 0..c.width.max(0) {
+                        self.out.push(b'\x08');
                     }
                 }
-                let last = row.chars[j - 1];
-                if last.width > 0 {
-                    last_col += last.width as usize;
-                }
             }
-            i = j;
+            // col.c adds the width unconditionally: `last_col +=
+            // (c-1)->c_width` runs on a size_t, so a -1 (a control stored by
+            // -p) *decrements* the column.
+            last_col = last_col.wrapping_add(chars[endc - 1].width as isize as usize);
+            idx = endc;
         }
     }
 
@@ -329,11 +442,10 @@ impl<'a> Filter<'a> {
     fn store(&mut self, bytes: &[u8], width: i32, stderr: &mut dyn Write) {
         self.ensure_store(stderr);
         let idx = (self.node_line - self.origin) as usize;
-        let col = if self.cur_col > 0 {
-            self.cur_col as usize
-        } else {
-            0
-        };
+        // `size_t c_column` clamp, col.c: `if (0 < cur_col) col = cur_col
+        // else 0`. Compared unsigned, the wrapped value is a huge positive
+        // number and therefore keeps its full value.
+        let col = self.cur_col;
         let mut slot = [0u8; 4];
         slot[..bytes.len()].copy_from_slice(bytes);
         self.rows[idx].chars.push(ColChar {
@@ -346,7 +458,7 @@ impl<'a> Filter<'a> {
         self.have_last = true;
         self.last_width = width;
         if width > 0 {
-            self.cur_col += width as i64;
+            self.cur_col = self.cur_col.wrapping_add(width as usize);
         }
     }
 
@@ -364,118 +476,50 @@ impl<'a> Filter<'a> {
             // Decode one character the way getwchar(3) does under a UTF-8
             // locale: a valid sequence becomes one wchar_t (one column
             // object, wcwidth columns wide); an illegal byte yields EILSEQ,
-            // and col.c substitutes the four printable bytes of "\xNN".
+            // and col.c substitutes the four printable bytes of "\xNN" -
+            // as four SEPARATE process_char calls, so they stack like any
+            // other characters (R9b).
             let decoded = decode_utf8(&input[i..]);
-            let (ch, seq_len, lit) = match decoded {
-                Some((c, n)) => (c, n, None),
+            let (ch, seq_len, escape) = match decoded {
+                Some((c, n)) => (c, n, false),
                 None => {
-                    let b = input[i];
-                    let lit = [b'\\', b'x', HEX[(b >> 4) as usize], HEX[(b & 0xF) as usize]];
-                    (lit[0] as char, 1, Some(lit))
-                }
-            };
-
-            // Non-graphic handling (col.c handle_not_graphic).
-            match ch {
-                '\u{8}' => {
-                    if self.cur_col != 0 {
-                        let step = if self.have_last {
-                            self.last_width as i64
-                        } else {
-                            1
-                        };
-                        self.cur_col -= step;
-                    }
-                    i += seq_len;
-                    continue;
-                }
-                '\r' => {
-                    self.cur_col = 0;
-                    i += seq_len;
-                    continue;
-                }
-                '\u{1b}' => {
-                    if i + 1 >= input.len() {
+                    // An incomplete final sequence is end-of-input to
+                    // getwchar, not EILSEQ (see decode_utf8).
+                    if is_incomplete_utf8_prefix(&input[i..]) {
                         break;
                     }
-                    // The byte after ESC is read raw: getwchar decodes it in
-                    // a UTF-8 locale too, but none of the sequences col.c
-                    // knows about (RLF/RHLF/FHLF) are multibyte.
-                    i += 1;
-                    match input[i] {
-                        0x07 => self.cur_line -= 2,
-                        0x08 => self.cur_line -= 1,
-                        b'\t' => self.forward(1),
+                    (input[i] as char, 1, true)
+                }
+            };
+            i += seq_len;
+
+            if escape {
+                let b = ch as u8;
+                let lit = [b'\\', b'x', HEX[(b >> 4) as usize], HEX[(b & 0xF) as usize]];
+                for byte in lit {
+                    self.process_char(byte as char, Some([byte]), stderr);
+                }
+                continue;
+            }
+            if ch == '\u{1b}' {
+                // col.c reads the byte after ESC with getwchar(), i.e. one
+                // whole character; only the three single-byte sequences it
+                // knows (RLF/RHLF/FHLF) do anything, anything else is
+                // swallowed. A following illegal byte stays in the stream -
+                // getwchar leaves it unconsumed on EILSEQ - so the outer
+                // loop turns it into "\xNN".
+                if let Some((next, n)) = decode_utf8(&input[i..]) {
+                    i += n;
+                    match next {
+                        '\u{7}' => self.cur_line -= 2,
+                        '\u{8}' => self.cur_line -= 1,
+                        '\t' => self.forward(1),
                         _ => {}
                     }
-                    i += 1;
-                    continue;
                 }
-                '\n' => {
-                    self.forward(2);
-                    self.cur_col = 0;
-                    i += seq_len;
-                    continue;
-                }
-                ' ' => {
-                    self.cur_col += 1;
-                    i += seq_len;
-                    continue;
-                }
-                '\u{e}' => {
-                    self.cur_alt = true;
-                    i += seq_len;
-                    continue;
-                }
-                '\u{f}' => {
-                    self.cur_alt = false;
-                    i += seq_len;
-                    continue;
-                }
-                '\t' => {
-                    self.cur_col |= 7;
-                    self.cur_col += 1;
-                    i += seq_len;
-                    continue;
-                }
-                '\u{b}' => {
-                    self.cur_line -= 2;
-                    i += seq_len;
-                    continue;
-                }
-                '\u{c}' => {
-                    i += seq_len;
-                    continue;
-                }
-                _ => {}
+                continue;
             }
-
-            // Remaining non-graphic characters (C0/C1 controls): col.c
-            // swallows them unless -p is set, in which case they are stored
-            // with width 0 (wcwidth of a control char).
-            let graphic = match lit {
-                Some(_) => true,
-                None => iswgraph(ch),
-            };
-            let width = match lit {
-                Some(_) => 1,
-                None => wcwidth(ch),
-            };
-            if graphic {
-                match lit {
-                    Some(bytes) => self.store(&bytes, width, stderr),
-                    None => {
-                        let mut buf = [0u8; 4];
-                        let s: &[u8] = ch.encode_utf8(&mut buf).as_bytes();
-                        self.store(s, width, stderr);
-                    }
-                }
-            } else if self.cfg.pass_unknown {
-                let mut buf = [0u8; 4];
-                let s: &[u8] = ch.encode_utf8(&mut buf).as_bytes();
-                self.store(s, wcwidth(ch), stderr);
-            }
-            i += seq_len;
+            self.process_char(ch, None, stderr);
         }
 
         if self.max_line == 0 && self.cur_col == 0 {
@@ -499,180 +543,178 @@ impl<'a> Filter<'a> {
         }
         self.flush_blanks();
     }
+
+    /// col.c `process_char` for one already-decoded character. `literal`
+    /// carries the byte spelling for a character that has no UTF-8 origin
+    /// (only the EILSEQ escape bytes, which are always ASCII).
+    fn process_char(&mut self, ch: char, literal: Option<[u8; 1]>, stderr: &mut dyn Write) {
+        if !col_unicode::iswgraph(ch) && self.handle_not_graphic(ch) {
+            return;
+        }
+        let width = col_unicode::wcwidth(ch);
+        match literal {
+            Some([byte]) => self.store(&[byte], width, stderr),
+            None => {
+                let mut buf = [0u8; 4];
+                let s: &[u8] = ch.encode_utf8(&mut buf).as_bytes();
+                self.store(s, width, stderr);
+            }
+        }
+    }
+
+    /// col.c `handle_not_graphic`. Returns true when the character was
+    /// consumed there (it never is stored), false to fall through to the
+    /// store path (only reachable with -p).
+    fn handle_not_graphic(&mut self, ch: char) -> bool {
+        match ch {
+            '\u{8}' => {
+                if self.cur_col == 0 {
+                    return true;
+                }
+                let step = if self.have_last { self.last_width } else { 1 };
+                // size_t subtraction, col.c `lns->cur_col -= c_width`:
+                // wrapping, NOT saturating. Clamping here is R9a.
+                self.cur_col = self.cur_col.wrapping_sub(step as usize);
+                true
+            }
+            '\r' => {
+                self.cur_col = 0;
+                true
+            }
+            '\u{1b}' => true,
+            '\n' => {
+                self.forward(2);
+                self.cur_col = 0;
+                true
+            }
+            ' ' => {
+                self.cur_col = self.cur_col.wrapping_add(1);
+                true
+            }
+            '\u{e}' => {
+                self.cur_alt = true;
+                true
+            }
+            '\u{f}' => {
+                self.cur_alt = false;
+                true
+            }
+            '\t' => {
+                self.cur_col |= 7;
+                self.cur_col = self.cur_col.wrapping_add(1);
+                true
+            }
+            '\u{b}' => {
+                self.cur_line -= 2;
+                true
+            }
+            '\u{c}' => true,
+            _ => {
+                // The iswspace branch of handle_not_graphic: a space that is
+                // not the ASCII one still advances its wcwidth columns and is
+                // not stored. That is why U+2003 advances 1 and U+3000
+                // advances 2 in the oracle's output but NBSP - not a space to
+                // glibc - stores at width 1 (R10).
+                if col_unicode::iswspace(ch) {
+                    let w = col_unicode::wcwidth(ch);
+                    if w > 0 {
+                        self.cur_col = self.cur_col.wrapping_add(w as usize);
+                    }
+                    return true;
+                }
+                if !self.cfg.pass_unknown {
+                    return true;
+                }
+                false
+            }
+        }
+    }
 }
 
-pub fn col_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+/// The getopt_long loop as col.c spells it: `err_exclusive_options` runs on
+/// every option, then the switch, and -H/-V exit where they appear.
+fn parse_options(args: &[OsString], io: &mut Io, ctx: &Ctx) -> Result<Config, u32> {
+    let p = match argopt::parse("col", args, OPTS, io, ctx, 1) {
+        Ok(p) => p,
+        Err(status) => return Err(status),
+    };
     let mut cfg = Config::default();
     let mut seen_tabs = false;
     let mut seen_spaces = false;
-    let mut positionals: Vec<String> = Vec::new();
-    let mut idx = 0usize;
 
-    while idx < args.len() {
-        let arg = args[idx].to_string_lossy().into_owned();
-        if arg == "--" {
-            idx += 1;
-            for a in &args[idx..] {
-                positionals.push(a.to_string_lossy().into_owned());
-            }
-            break;
-        }
-        if arg == "-" || !arg.starts_with('-') {
-            positionals.push(arg);
-            idx += 1;
-            continue;
-        }
-        if let Some(long) = arg.strip_prefix("--") {
-            let (name, inline) = match long.split_once('=') {
-                Some((n, v)) => (n, Some(v.to_string())),
-                None => (long, None),
-            };
-            match name {
-                "no-backspaces" => cfg.no_backspaces = true,
-                "fine" => cfg.fine = true,
-                "pass" => cfg.pass_unknown = true,
-                "tabs" => {
-                    if seen_spaces {
-                        let _ = writeln!(
-                            io.stderr,
-                            "col: mutually exclusive arguments: --tabs --spaces"
-                        );
-                        return Ok(1);
-                    }
-                    seen_tabs = true;
-                    cfg.compress_spaces = true;
+    for event in &p.events {
+        // UL_EXCL: the two column modes are mutually exclusive, and the
+        // diagnostic names both long options whichever spelling was used.
+        if event.key == "tabs" || event.key == "spaces" {
+            if event.key == "tabs" {
+                if seen_spaces {
+                    let _ = writeln!(
+                        io.stderr,
+                        "col: mutually exclusive arguments: --tabs --spaces"
+                    );
+                    return Err(1);
                 }
-                "spaces" => {
-                    if seen_tabs {
-                        let _ = writeln!(
-                            io.stderr,
-                            "col: mutually exclusive arguments: --tabs --spaces"
-                        );
-                        return Ok(1);
-                    }
-                    seen_spaces = true;
-                    cfg.compress_spaces = false;
+                seen_tabs = true;
+            } else {
+                if seen_tabs {
+                    let _ = writeln!(
+                        io.stderr,
+                        "col: mutually exclusive arguments: --tabs --spaces"
+                    );
+                    return Err(1);
                 }
-                "lines" => {
-                    let Some(v) = take_val(inline, args, &mut idx) else {
-                        let _ = usage_error(
-                            ctx,
-                            io,
-                            "col",
-                            &argopt::option_requires_argument(ctx, "--lines"),
-                        );
-                        return Ok(1);
-                    };
-                    match parse_lines_value(&v) {
-                        Ok(n) => cfg.max_bufd_lines = n,
-                        Err(e) => {
-                            let suffix = match e {
-                                LinesError::Bad => "",
-                                LinesError::OutOfRange => ": Numerical result out of range",
-                            };
-                            let _ = writeln!(io.stderr, "col: bad -l argument: '{v}'{suffix}");
-                            return Ok(1);
-                        }
-                    }
-                }
-                "help" | "version" => return Ok(0),
-                _ => {
-                    let _ = usage_error(ctx, io, "col", &argopt::unrecognized_option(ctx, &arg));
-                    return Ok(1);
-                }
-            }
-            idx += 1;
-            continue;
-        }
-
-        let chars: Vec<char> = arg.chars().skip(1).collect();
-        let mut ci = 0usize;
-        let mut consumed_next = false;
-        while ci < chars.len() {
-            let c = chars[ci];
-            match c {
-                'b' => {
-                    cfg.no_backspaces = true;
-                    ci += 1;
-                }
-                'f' => {
-                    cfg.fine = true;
-                    ci += 1;
-                }
-                'p' => {
-                    cfg.pass_unknown = true;
-                    ci += 1;
-                }
-                'h' => {
-                    if seen_spaces {
-                        let _ = writeln!(
-                            io.stderr,
-                            "col: mutually exclusive arguments: --tabs --spaces"
-                        );
-                        return Ok(1);
-                    }
-                    seen_tabs = true;
-                    cfg.compress_spaces = true;
-                    ci += 1;
-                }
-                'x' => {
-                    if seen_tabs {
-                        let _ = writeln!(
-                            io.stderr,
-                            "col: mutually exclusive arguments: --tabs --spaces"
-                        );
-                        return Ok(1);
-                    }
-                    seen_spaces = true;
-                    cfg.compress_spaces = false;
-                    ci += 1;
-                }
-                'H' | 'V' => return Ok(0),
-                'l' => {
-                    let rest: String = chars[ci + 1..].iter().collect();
-                    let val = if !rest.is_empty() {
-                        ci = chars.len();
-                        rest
-                    } else if let Some(next_arg) = args.get(idx + 1) {
-                        consumed_next = true;
-                        ci = chars.len();
-                        next_arg.to_string_lossy().into_owned()
-                    } else {
-                        let _ = usage_error(
-                            ctx,
-                            io,
-                            "col",
-                            &argopt::short_option_requires_argument(ctx, "l"),
-                        );
-                        return Ok(1);
-                    };
-                    match parse_lines_value(&val) {
-                        Ok(n) => cfg.max_bufd_lines = n,
-                        Err(e) => {
-                            let suffix = match e {
-                                LinesError::Bad => "",
-                                LinesError::OutOfRange => ": Numerical result out of range",
-                            };
-                            let _ = writeln!(io.stderr, "col: bad -l argument: '{val}'{suffix}");
-                            return Ok(1);
-                        }
-                    }
-                }
-                _ => {
-                    let _ =
-                        usage_error(ctx, io, "col", &argopt::invalid_option(ctx, &c.to_string()));
-                    return Ok(1);
-                }
+                seen_spaces = true;
             }
         }
-        idx += if consumed_next { 2 } else { 1 };
+        match event.key.as_str() {
+            argopt::HELP => {
+                write!(io.stdout, "{COL_HELP}").map_err(status_of)?;
+                return Err(0);
+            }
+            argopt::VERSION => {
+                write!(io.stdout, "{COL_VERSION}").map_err(status_of)?;
+                return Err(0);
+            }
+            "no-backspaces" => cfg.no_backspaces = true,
+            "fine" => cfg.fine = true,
+            "pass" => cfg.pass_unknown = true,
+            "tabs" => cfg.compress_spaces = true,
+            "spaces" => cfg.compress_spaces = false,
+            "lines" => {
+                let value = event.value.as_deref().unwrap_or_default();
+                match parse_lines_value(value) {
+                    Ok(n) => cfg.max_bufd_lines = n,
+                    Err(e) => {
+                        let suffix = match e {
+                            LinesError::Bad => "",
+                            LinesError::OutOfRange => ": Numerical result out of range",
+                        };
+                        let _ = writeln!(io.stderr, "col: bad -l argument: '{value}'{suffix}");
+                        return Err(1);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
-    if !positionals.is_empty() {
+    if !p.positionals.is_empty() {
         let _ = writeln!(io.stderr, "col: bad usage");
-        let _ = writeln!(io.stderr, "Try 'col --help' for more information.");
-        return Ok(1);
+        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "col"));
+        return Err(1);
     }
+    Ok(cfg)
+}
+
+fn status_of(_: std::io::Error) -> u32 {
+    1
+}
+
+pub fn col_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+    let cfg = match parse_options(args, io, ctx) {
+        Ok(cfg) => cfg,
+        Err(status) => return Ok(status),
+    };
 
     let mut input = Vec::new();
     if let Err(e) = io.stdin.read_to_end(&mut input) {
@@ -704,6 +746,18 @@ mod tests {
         let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
         let rc = col_cmd(&os_args, &mut io.split(), &ctx).unwrap();
         (rc, io.out(), io.err())
+    }
+
+    /// Byte-exact variant for the R9/R10 shapes, whose output is not text
+    /// (backspaces, wrapped columns) in the strict sense.
+    fn run_mem_bytes(args: &[&str], stdin_bytes: &[u8]) -> (u32, Vec<u8>, String) {
+        let sc = ScratchCtx::new("col");
+        let mut io = MemIo::new("");
+        io.input = std::io::Cursor::new(stdin_bytes.to_vec());
+        let ctx = sc.ctx();
+        let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let rc = col_cmd(&os_args, &mut io.split(), &ctx).unwrap();
+        (rc, io.output.clone(), io.err())
     }
 
     #[test]
@@ -800,20 +854,187 @@ mod tests {
 
     /// Invalid UTF-8 bytes hit the EILSEQ path in col.c and are rendered as
     /// the literal printable text "\xNN".
-    fn run_mem_bytes(args: &[&str], stdin_bytes: &[u8]) -> (u32, Vec<u8>, String) {
-        let sc = ScratchCtx::new("col");
-        let mut io = MemIo::new("");
-        io.input = std::io::Cursor::new(stdin_bytes.to_vec());
-        let ctx = sc.ctx();
-        let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
-        let rc = col_cmd(&os_args, &mut io.split(), &ctx).unwrap();
-        (rc, io.output.clone(), io.err())
-    }
-
     #[test]
     fn invalid_utf8_rendered_as_escape() {
         let (rc, out, _) = run_mem_bytes(&[], b"a\xffb\n");
         assert_eq!(rc, 0);
         assert_eq!(out, b"a\\xffb\n");
+    }
+
+    // ===== R9a / R9b / R10: oracle-probed shapes =====
+
+    /// R9a: the column counter is size_t and wraps. `A你` reaches column 3;
+    /// backspacing twice subtracts 2 (the glyph's width) and then 1, landing
+    /// on SIZE_MAX, and the clamp at store time keeps that value, so `X` is
+    /// stored past the glyph and prints after it.
+    #[test]
+    fn wide_char_over_backspace_keeps_the_glyph_r9a() {
+        let (rc, out, err) = run_mem_bytes(&[], "A你\x08\x08X\n".as_bytes());
+        assert_eq!(rc, 0, "stderr: {err}");
+        assert_eq!(out, "A你X\n".as_bytes());
+        assert!(err.is_empty(), "{err}");
+
+        // One backspace is the ordinary two-column rub-out.
+        let (rc, out, _) = run_mem_bytes(&[], "A你\x08X\n".as_bytes());
+        assert_eq!(rc, 0);
+        assert_eq!(out, "A你\x08\x08X\n".as_bytes());
+
+        // The short-prefix shape: at column 0 nothing is subtracted.
+        let (rc, out, _) = run_mem_bytes(&[], "你\x08\x08X\n".as_bytes());
+        assert_eq!(rc, 0);
+        assert_eq!(out, "你\x08\x08X\n".as_bytes());
+    }
+
+    /// R9b: an invalid byte becomes four independent width-1 objects, so a
+    /// backspace eats into the middle of the "\xff" text. Probed:
+    /// `a\xff\x08\x08X` -> `a\xff\x08Xf`.
+    #[test]
+    fn eilseq_bytes_stack_one_column_at_a_time_r9b() {
+        let (rc, out, err) = run_mem_bytes(&[], b"a\xff\x08\x08X\n");
+        assert_eq!(rc, 0, "stderr: {err}");
+        assert_eq!(out, b"a\\xf\x08Xf\n");
+        assert!(err.is_empty(), "{err}");
+
+        let (rc, out, _) = run_mem_bytes(&[], b"a\xff\x08X\n");
+        assert_eq!(rc, 0);
+        assert_eq!(out, b"a\\xff\x08X\n");
+
+        let (rc, out, _) = run_mem_bytes(&[], b"a\xff\x08\x08\x08X\n");
+        assert_eq!(rc, 0);
+        assert_eq!(out, b"a\\x\x08Xff\n");
+    }
+
+    /// R10: the oracle's glibc calls NBSP graphic and the other Unicode
+    /// spaces white space; U+2003 therefore advances one column,
+    /// U+3000 two, and NBSP stores at width 1. Probed with C.UTF-8.
+    #[test]
+    fn unicode_spaces_follow_glibc_r10() {
+        let (rc, out, _) = run_mem_bytes(&[], "A\u{a0}X\n".as_bytes());
+        assert_eq!(rc, 0);
+        assert_eq!(out, "A\u{a0}X\n".as_bytes());
+
+        let (rc, out, _) = run_mem_bytes(&[], "A\u{2003}X\n".as_bytes());
+        assert_eq!(rc, 0);
+        assert_eq!(out, b"A X\n");
+
+        let (rc, out, _) = run_mem_bytes(&[], "A\u{3000}X\n".as_bytes());
+        assert_eq!(rc, 0);
+        assert_eq!(out, b"A  X\n");
+
+        // Backspacing under them: NBSP steps back its own column and
+        // overstrikes, the wide spaces never store anything to overstrike.
+        let (rc, out, _) = run_mem_bytes(&[], "A\u{a0}\x08\x08X\n".as_bytes());
+        assert_eq!(rc, 0);
+        assert_eq!(out, b"A\x08X\xc2\xa0\n");
+
+        let (rc, out, _) = run_mem_bytes(&[], "A\u{2003}\x08X\n".as_bytes());
+        assert_eq!(rc, 0);
+        assert_eq!(out, b"AX\n");
+
+        let (rc, out, _) = run_mem_bytes(&[], "A\u{3000}\x08X\n".as_bytes());
+        assert_eq!(rc, 0);
+        assert_eq!(out, b"A X\n");
+    }
+
+    // ===== R3 / R4 / R5: the option surface =====
+
+    #[test]
+    fn help_and_version_print_the_oracle_blocks() {
+        for flag in ["--help", "-H"] {
+            let (rc, out, err) = run_mem(&[flag], "");
+            assert_eq!(rc, 0, "{flag}");
+            assert_eq!(out, COL_HELP, "{flag}");
+            assert!(err.is_empty(), "{flag}: {err}");
+        }
+        for flag in ["--version", "-V"] {
+            let (rc, out, err) = run_mem(&[flag], "");
+            assert_eq!(rc, 0, "{flag}");
+            assert_eq!(out, "col from util-linux 2.39.3\n", "{flag}");
+            assert!(err.is_empty(), "{flag}: {err}");
+        }
+    }
+
+    /// getopt_long validates each option as it arrives, and col.c exits
+    /// inside the switch: -H wins over anything after it, and an earlier
+    /// error (or an earlier -V) wins over -H.
+    #[test]
+    fn help_and_version_are_sequential() {
+        let (rc, out, _) = run_mem(&["-H", "-V"], "");
+        assert_eq!(rc, 0);
+        assert_eq!(out, COL_HELP);
+
+        let (rc, out, _) = run_mem(&["-V", "-H"], "");
+        assert_eq!(rc, 0);
+        assert_eq!(out, "col from util-linux 2.39.3\n");
+
+        let (rc, out, _) = run_mem(&["-H", "-q"], "");
+        assert_eq!(rc, 0);
+        assert_eq!(out, COL_HELP);
+
+        let (rc, _, err) = run_mem(&["-q", "-H"], "");
+        assert_eq!(rc, 1);
+        assert!(err.contains("invalid option -- 'q'"), "{err}");
+
+        // A conflicting pair before -H still errors.
+        let (rc, _, err) = run_mem(&["-h", "-x", "-H"], "");
+        assert_eq!(rc, 1);
+        assert!(err.contains("mutually exclusive"), "{err}");
+    }
+
+    /// R4: only value-taking long options accept `=value`; every other long
+    /// spelling is getopt_long's "doesn't allow an argument", rc 1.
+    #[test]
+    fn inline_values_only_where_the_option_takes_one_r4() {
+        for opt in [
+            "--help=x",
+            "--version=x",
+            "--tabs=x",
+            "--spaces=x",
+            "--fine=x",
+            "--pass=x",
+            "--no-backspaces=x",
+        ] {
+            let (rc, out, err) = run_mem(&[opt], "a\n");
+            assert_eq!(rc, 1, "{opt}");
+            assert!(out.is_empty(), "{opt}");
+            assert!(err.contains("doesn't allow an argument"), "{opt}: {err}");
+        }
+        // A value-taking option keeps its inline form.
+        let (rc, out, err) = run_mem(&["--lines=3"], "a\n");
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(out, "a\n");
+    }
+
+    /// R5: long options abbreviate like getopt_long's unique-prefix match.
+    /// `--no-b`, `--lin` and `--ver` are the shapes the review pinned.
+    #[test]
+    fn long_option_abbreviations_r5() {
+        let (rc, out, err) = run_mem(&["--no-b"], "abc\x08d\n");
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(out, "abd\n");
+
+        let (rc, _, err) = run_mem(&["--lin"], "a\n");
+        assert_eq!(rc, 1);
+        assert!(
+            err.contains("option '--lines' requires an argument"),
+            "{err}"
+        );
+
+        let (rc, out, _) = run_mem(&["--lin=3"], "a\n");
+        assert_eq!(rc, 0);
+        assert_eq!(out, "a\n");
+
+        let (rc, out, _) = run_mem(&["--ver"], "");
+        assert_eq!(rc, 0);
+        assert_eq!(out, "col from util-linux 2.39.3\n");
+
+        let (rc, out, _) = run_mem(&["--he"], "");
+        assert_eq!(rc, 0);
+        assert_eq!(out, COL_HELP);
+
+        // `--b` prefixes nothing: `--no-backspaces` does not start with "b".
+        let (rc, _, err) = run_mem(&["--b"], "a\n");
+        assert_eq!(rc, 1);
+        assert!(err.contains("unrecognized option '--b'"), "{err}");
     }
 }

@@ -20,6 +20,7 @@ pub mod chmod;
 pub mod chown;
 pub mod cksum;
 pub mod col;
+pub mod col_unicode;
 pub mod cp;
 pub mod csplit;
 pub mod cut;
