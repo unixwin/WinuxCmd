@@ -441,8 +441,10 @@ MANUAL_MESSAGES = {
     "command.nl.error.invalid_start": "invalid starting line number: '{}'",
     "command.nl.error.invalid_width": "invalid line number field width: '{}'",
     "common.error.result_out_of_range": ": Numerical result out of range",
-    "command.stdbuf.error.invalid_mode": "invalid mode '{}'",
-    "command.stdbuf.error.mode_required": "you must specify a buffering mode option",
+    # command.stdbuf.error.invalid_mode and .mode_required moved to the
+    # rust2 stdbuf.rs tr! calls (#1935 deleted the C++ body): extraction now
+    # owns both keys, and invalid_mode uses the named {mode} placeholder so
+    # no POSITIONAL_TO_NAMED annotation is needed (the nproc precedent).
     # command.nproc.error.invalid_number moved to the rust2 nproc.rs tr! call
     # (wave2a deleted the C++ body; extraction now owns the key with the
     # named placeholder {raw}).
