@@ -28,6 +28,7 @@ pub mod cut;
 pub mod cygpath;
 
 pub mod date;
+pub mod dd;
 pub mod df;
 pub mod diff;
 pub mod diff3;
@@ -270,6 +271,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("cksum", cksum::cksum_cmd),
         ("col", col::col_cmd),
         ("date", date::date_cmd),
+        ("dd", dd::dd_cmd),
         ("du", du::du_cmd),
         ("pinky", pinky::pinky_cmd),
         ("pldd", pldd::pldd_cmd),
