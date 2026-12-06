@@ -30,3 +30,11 @@ b64a27-decode-file	strict	printf Zm9vYmFy > b4			-d	b4
 b64a28-help	strict				--help
 b64a29-version	strict				--version
 b64a30-binary	strict			Zm9vYmFy	-d
+b64a31-pad-garbage	strict			Zg=*=	-d
+b64a32-pad-garbage-ignore	strict			Zg=*=	-d	-i
+b64a33-pad-space-ignore	strict			Zg=  =	-d	-i
+b64a34-pad-space	strict			Zg=  =	-d
+b64a35-pad-alphabet-ignore	strict			Zg=2=	-d	-i
+b64a36-newline-pad-run	strict	printf 'Zg=\n==' > b5			-d	b5
+b64a37-newline-pad-ignore	strict	printf 'Zg=\n==' > b6			-d	-i	b6
+b64a38-newline-before-pads	strict	printf 'Zg\n==' > b7			-d	b7
