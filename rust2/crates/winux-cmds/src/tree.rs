@@ -234,13 +234,6 @@ fn collect_directory(path: &Path, cfg: &Config, depth: usize) -> Vec<FileInfo> {
             continue;
         };
         let is_link = lst.file_type().is_symlink();
-        let link_target = if is_link {
-            fs::read_link(item.path())
-                .ok()
-                .map(|t| t.to_string_lossy().into_owned())
-        } else {
-            None
-        };
         // A link's directory-ness comes from its target (tree.c getinfo() reads
         // isdir from the stat() of the target), so -d keeps a symlinked
         // directory and the link is counted as one. The descend guard in
@@ -354,7 +347,7 @@ fn print_tree(
 /// `tree` entry point. The library face composes with
 /// `StdioMeta::pipe()`: a buffer harness never has a terminal on stdout, and
 /// the ABI bridge is the same class (an injected capture buffer is not a
-/// terminal, and the ABI carries no isatty channel yet �� README "the ABI
+/// terminal, and the ABI carries no isatty channel yet— README "the ABI
 /// metadata channel for other hosts is the wiring wave's input-metadata
 /// item"). The wired process path goes through [`tree_with_meta`], which
 /// receives the real fd 1 fact (the `mv_with_meta` / `tty_with_meta`
