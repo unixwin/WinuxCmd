@@ -32,6 +32,14 @@
 #                run with POSIX_STRICT=1 once the port is in to gate them.
 #   posix-exit : exit-mode comparison under the same pending semantics.
 #
+# Shadow stderr comparison (diagnostic, added for the stderr-coverage probe):
+# every non-win row's Rust stderr is ALSO byte-compared with GNU's stderr and
+# each mismatch is appended to target/gate/shadow-stderr.tsv — but the ledger
+# verdict stays stdout+rc only, exactly as before. This is the measurement
+# behind the "wording is verified" question: run-gate.sh never gates stderr,
+# so a red shadow row is data, not a failure. `GATE_SHADOW_STDERR=0` skips the
+# comparison (the ledger is identical either way).
+#
 # --posix-mode (shell-namespace harness mode, #1488 gate posix round):
 #   Runs case tables from gate/cases-posix/ instead of gate/cases/, into a
 #   separate ledger, with the shell-namespace fixture env applied to the
@@ -117,6 +125,10 @@ done
 POSIX_STRICT="${POSIX_STRICT:-0}"
 CASES_DIR="$GATE_DIR/cases"
 LEDGER="$ART/ledger.tsv"
+# Diagnostic side channel (never gated): one row per non-win case whose Rust
+# stderr bytes differ from GNU's. See the shadow-stderr note in the header.
+SHADOW_STDERR="$ART/shadow-stderr.tsv"
+SHADOW_STDERR_ON="${GATE_SHADOW_STDERR:-1}"
 # Per-command wall clock, consumed by the CI matrix planner (docs in the
 # workflow's rust2-gate header): command<TAB>rows<TAB>elapsed_ms.
 TIMING="$ART/timing.tsv"
@@ -127,6 +139,7 @@ POSIX_GNU_PREFIXES="/tmp/winuxcmd-gate-posix /var/tmp/winuxcmd-gate-posix /home/
 if [ "$POSIX_MODE" -eq 1 ]; then
     CASES_DIR="$GATE_DIR/cases-posix"
     LEDGER="$ART/ledger-posix.tsv"
+    SHADOW_STDERR="$ART/shadow-stderr-posix.tsv"
     POSIX_ART="$ART/posix"
     POSIX_ROOT="$POSIX_ART/root"    # WINUXSH_ROOT: /, /usr/... land here
     POSIX_TMP="$POSIX_ART/tmp"      # TMPDIR: /tmp and /var/tmp land here
@@ -233,8 +246,50 @@ if command -v timeout >/dev/null 2>&1; then WIN_TIMEOUT="timeout 10"; else WIN_T
 
 pass=0; fail=0; winpass=0; winfail=0
 posixpass=0; posixpending=0; skipped=0; missing_tables=0
+shadow_rows=0
 FAILED_CASES=()
 SKIPPED_CASES=()
+
+# ---- shadow stderr comparison (diagnostic; never changes a verdict) ----
+# Append one row per non-win case whose Rust stderr differs from GNU's to
+# $SHADOW_STDERR. Columns:
+#   command<TAB>id<TAB>mode<TAB>gate<TAB>r_bytes<TAB>g_bytes<TAB>first_diff
+#   <TAB>rust_80hex<TAB>gnu_80hex
+# `gate` is the row's real ledger verdict (green/red) as decided by
+# stdout+rc above — a shadow row whose gate says red is not new information;
+# the interesting count is "green gate, red stderr". first_diff is the
+# 1-based byte offset of the first mismatch (`EOF@<n>` when one side is a
+# strict prefix of the other). The samples are the first 80 bytes in hex so
+# cp1252/UTF-8/CRLF skew is visible instead of mangled by a text editor.
+shadow_hex80() {
+    head -c 80 "$1" 2>/dev/null | LC_ALL=C od -An -v -tx1 | tr -d ' \n'
+}
+
+shadow_stderr_row() {
+    local cmd="$1" id="$2" mode="$3" rfile="$4" gfile="$5" gate="$6"
+    [ "$SHADOW_STDERR_ON" = "1" ] || return 0
+    [ "$mode" = win ] && return 0
+    [ -f "$rfile" ] || return 0
+    [ -f "$gfile" ] || return 0
+    cmp -s "$rfile" "$gfile" && return 0
+    local rs gs off first
+    rs=$(wc -c < "$rfile" 2>/dev/null | tr -d ' \r')
+    gs=$(wc -c < "$gfile" 2>/dev/null | tr -d ' \r')
+    first=$(LC_ALL=C cmp -l "$rfile" "$gfile" 2>/dev/null | head -n 1)
+    if [ -n "$first" ]; then
+        # cmp -l prints "<offset> <octal-r> <octal-g>" on a differing octet
+        off=$(printf '%s' "$first" | awk '{print $1}')
+    else
+        # no octet pair printed: one side is a strict prefix of the other
+        if [ "$rs" -le "$gs" ]; then off="EOF@$((rs + 1))"; else off="EOF@$((gs + 1))"; fi
+    fi
+    [ -n "$off" ] || off="?"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$cmd" "$id" "$mode" "$gate" "$rs" "$gs" "$off" \
+        "$(shadow_hex80 "$rfile")" "$(shadow_hex80 "$gfile")" \
+        >> "$SHADOW_STDERR"
+    shadow_rows=$((shadow_rows + 1))
+}
 
 # quote a word for single-quoted shell embedding on both sides
 qsh() {
@@ -760,6 +815,20 @@ run_case() {
         fi
     fi
 
+    local shadow_gate="red"
+    [ "$mode" = note ] && shadow_gate="record"
+    [ $skip -eq 1 ] && shadow_gate="skipped"
+    if [ $skip -eq 0 ] && [ "$mode" != note ] && [ $ok -eq 1 ]; then
+        shadow_gate="green"
+    fi
+    if [ $skip -eq 0 ] && [ "$mode" != note ] && [ $ok -ne 1 ] \
+       && { [ "$mode" = posix ] || [ "$mode" = posix-exit ]; } \
+       && [ "$POSIX_STRICT" != "1" ]; then
+        shadow_gate="pending"
+    fi
+    shadow_stderr_row "$cmd" "$id" "$mode" "$scase.rust/.err" \
+        "$GNU_MIRROR/$id/.err" "$shadow_gate"
+
     printf '%s|%s|%s|rc(r/g/c)=%s/%s/%s|out(r=g:%s r=c:%s)|%s\n' \
         "$cmd" "$id" "$mode" "$r_rc" "$g_rc" "$c_rc" \
         "$gnu_out_match" "$cpp_match" "$note" >> "$LEDGER"
@@ -807,6 +876,13 @@ run_command() {
 : > "$TIMING"
 printf '# command\trows\telapsed_ms\n' >> "$TIMING"
 : > "$ART/gnu-stderr-samples.txt"
+# Shadow stderr ledger (diagnostic only, see header): one line per non-win
+# case whose stderr differs from GNU's. The column header is a `#` comment so
+# `awk -F'\t' '$1 !~ /^#/'` reads the file without a second pass.
+{
+    printf '# command\tid\tmode\tgate\tr_bytes\tg_bytes\tfirst_diff'
+    printf '\trust_80hex\tgnu_80hex\n'
+} > "$SHADOW_STDERR"
 
 if [ "${#COMMANDS[@]}" -gt 0 ]; then
     for c in "${COMMANDS[@]}"; do run_command "$c"; done
@@ -850,6 +926,23 @@ echo "timing:             $TIMING"
 }
 echo "ledger:             $LEDGER"
 echo "gnu stderr samples: $ART/gnu-stderr-samples.txt"
+# Shadow stderr (diagnostic): how many rows would turn red if stderr were
+# gated, split by the verdict the stdout+rc gate already gives them. This is
+# printed, never folded into the exit status.
+echo "shadow stderr:      $ART/shadow-stderr.tsv ($shadow_rows differing row(s), not gated)"
+if [ -f "$SHADOW_STDERR" ] && [ "$shadow_rows" -gt 0 ]; then
+    awk -F'\t' '
+        $1 ~ /^#/ || NF < 4 { next }
+        { n[$4]++; c[$1]++ }
+        END {
+            printf "  by gate verdict:"
+            for (k in n) printf " %s=%d", k, n[k]
+            printf "\n  by command:"
+            for (k in c) printf " %s=%d", k, c[k]
+            printf "\n"
+        }
+    ' "$SHADOW_STDERR"
+fi
 if [ "$missing_tables" -ne 0 ]; then
     echo "ERROR: $missing_tables requested command(s) had no case table" >&2
 fi
