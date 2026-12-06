@@ -11,7 +11,24 @@
 #   mode : strict | sorted | exit | win | posix | posix-exit   (see below)
 #   setup: POSIX sh snippet run inside the per-side scratch dir (may be empty)
 #   env  : comma-separated K=V assignments (may be empty)
-#   stdin: literal bytes for stdin (no newlines in cases; may be empty)
+#   stdin: literal bytes for stdin (no newlines in cases; may be empty).
+#          A column starting with the `@ESC@` marker is a printf(1) %b escape
+#          string instead, so a row can feed arbitrary bytes (\x08 backspaces,
+#          invalid UTF-8, multi-byte spaces) to both sides. Without the marker
+#          the text stays literal — every pre-existing row keeps its current
+#          meaning, backslash sequences included.
+#          The exact sentinel @CLOSED@ means "run the gated command with fd 0
+#          CLOSED" (`<&-`) instead of redirecting a .stdin file. The Windows
+#          launch chain substitutes a live-but-empty handle for the closed
+#          descriptor (see corpus/cat/03-closed-stdin.case and
+#          tests/differential/README.md), which is exactly the deviation the
+#          nl81/nl82 rows record; WSL delivers a genuinely closed fd 0.
+#   args : one column per argv word. Two tokens are expanded per side:
+#          @EMPTY@     a literal empty-string argument;
+#          @SELF_PID@  the PID of a helper process THIS side owns. The harness
+#                      starts a helper next to the case and kills it afterwards,
+#                      so every side names a live process in its own process
+#                      table instead of receiving the token as literal text.
 #
 # Modes:
 #   strict     : stdout bytes AND exit status must equal GNU; C++ equality recorded
@@ -26,6 +43,14 @@
 #                the shell-namespace mapper behind niubash#346) lands. Flip the
 #                run with POSIX_STRICT=1 once the port is in to gate them.
 #   posix-exit : exit-mode comparison under the same pending semantics.
+#
+# Shadow stderr comparison (diagnostic, added for the stderr-coverage probe):
+# every non-win row's Rust stderr is ALSO byte-compared with GNU's stderr and
+# each mismatch is appended to target/gate/shadow-stderr.tsv — but the ledger
+# verdict stays stdout+rc only, exactly as before. This is the measurement
+# behind the "wording is verified" question: run-gate.sh never gates stderr,
+# so a red shadow row is data, not a failure. `GATE_SHADOW_STDERR=0` skips the
+# comparison (the ledger is identical either way).
 #
 # --posix-mode (shell-namespace harness mode, #1488 gate posix round):
 #   Runs case tables from gate/cases-posix/ instead of gate/cases/, into a
@@ -112,6 +137,10 @@ done
 POSIX_STRICT="${POSIX_STRICT:-0}"
 CASES_DIR="$GATE_DIR/cases"
 LEDGER="$ART/ledger.tsv"
+# Diagnostic side channel (never gated): one row per non-win case whose Rust
+# stderr bytes differ from GNU's. See the shadow-stderr note in the header.
+SHADOW_STDERR="$ART/shadow-stderr.tsv"
+SHADOW_STDERR_ON="${GATE_SHADOW_STDERR:-1}"
 # Per-command wall clock, consumed by the CI matrix planner (docs in the
 # workflow's rust2-gate header): command<TAB>rows<TAB>elapsed_ms.
 TIMING="$ART/timing.tsv"
@@ -122,6 +151,7 @@ POSIX_GNU_PREFIXES="/tmp/winuxcmd-gate-posix /var/tmp/winuxcmd-gate-posix /home/
 if [ "$POSIX_MODE" -eq 1 ]; then
     CASES_DIR="$GATE_DIR/cases-posix"
     LEDGER="$ART/ledger-posix.tsv"
+    SHADOW_STDERR="$ART/shadow-stderr-posix.tsv"
     POSIX_ART="$ART/posix"
     POSIX_ROOT="$POSIX_ART/root"    # WINUXSH_ROOT: /, /usr/... land here
     POSIX_TMP="$POSIX_ART/tmp"      # TMPDIR: /tmp and /var/tmp land here
@@ -228,8 +258,50 @@ if command -v timeout >/dev/null 2>&1; then WIN_TIMEOUT="timeout 10"; else WIN_T
 
 pass=0; fail=0; winpass=0; winfail=0
 posixpass=0; posixpending=0; skipped=0; missing_tables=0
+shadow_rows=0
 FAILED_CASES=()
 SKIPPED_CASES=()
+
+# ---- shadow stderr comparison (diagnostic; never changes a verdict) ----
+# Append one row per non-win case whose Rust stderr differs from GNU's to
+# $SHADOW_STDERR. Columns:
+#   command<TAB>id<TAB>mode<TAB>gate<TAB>r_bytes<TAB>g_bytes<TAB>first_diff
+#   <TAB>rust_80hex<TAB>gnu_80hex
+# `gate` is the row's real ledger verdict (green/red) as decided by
+# stdout+rc above — a shadow row whose gate says red is not new information;
+# the interesting count is "green gate, red stderr". first_diff is the
+# 1-based byte offset of the first mismatch (`EOF@<n>` when one side is a
+# strict prefix of the other). The samples are the first 80 bytes in hex so
+# cp1252/UTF-8/CRLF skew is visible instead of mangled by a text editor.
+shadow_hex80() {
+    head -c 80 "$1" 2>/dev/null | LC_ALL=C od -An -v -tx1 | tr -d ' \n'
+}
+
+shadow_stderr_row() {
+    local cmd="$1" id="$2" mode="$3" rfile="$4" gfile="$5" gate="$6"
+    [ "$SHADOW_STDERR_ON" = "1" ] || return 0
+    [ "$mode" = win ] && return 0
+    [ -f "$rfile" ] || return 0
+    [ -f "$gfile" ] || return 0
+    cmp -s "$rfile" "$gfile" && return 0
+    local rs gs off first
+    rs=$(wc -c < "$rfile" 2>/dev/null | tr -d ' \r')
+    gs=$(wc -c < "$gfile" 2>/dev/null | tr -d ' \r')
+    first=$(LC_ALL=C cmp -l "$rfile" "$gfile" 2>/dev/null | head -n 1)
+    if [ -n "$first" ]; then
+        # cmp -l prints "<offset> <octal-r> <octal-g>" on a differing octet
+        off=$(printf '%s' "$first" | awk '{print $1}')
+    else
+        # no octet pair printed: one side is a strict prefix of the other
+        if [ "$rs" -le "$gs" ]; then off="EOF@$((rs + 1))"; else off="EOF@$((gs + 1))"; fi
+    fi
+    [ -n "$off" ] || off="?"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$cmd" "$id" "$mode" "$gate" "$rs" "$gs" "$off" \
+        "$(shadow_hex80 "$rfile")" "$(shadow_hex80 "$gfile")" \
+        >> "$SHADOW_STDERR"
+    shadow_rows=$((shadow_rows + 1))
+}
 
 # quote a word for single-quoted shell embedding on both sides
 qsh() {
@@ -243,6 +315,19 @@ psq() {
     local s="$1"
     s="${s//\'/\'\'}"
     printf "'%s'" "$s"
+}
+
+# Split the case table's stdin column into the printf form that materialises
+# it and its payload. A `@ESC@` prefix selects printf(1) %b so a row can feed
+# arbitrary bytes (\x08 backspaces, invalid UTF-8, multi-byte spaces);
+# everything else stays a literal %s payload, which is what every
+# pre-existing row means. Prints "<fmt><TAB><payload>".
+stdin_spec() {
+    local s="$1"
+    case "$s" in
+        @ESC@*) printf 'b\t%s' "${s#@ESC@}" ;;
+        *) printf 's\t%s' "$s" ;;
+    esac
 }
 
 # MSYS-form path -> Windows form for the PowerShell side (no-op fallback
@@ -358,6 +443,15 @@ run_posix_win_side() {
     if [ "$side" = rust ]; then exe="$RUST_BIN"; else exe="$CPP_BIN"; fi
     local ps1="$sdir/run.ps1"
 
+    if [ "$stdin" = "@CLOSED@" ]; then
+        # Start-Process always hands the child a real redirected or inherited
+        # handle, so the @CLOSED@ premise cannot be expressed on this path.
+        # Refuse loudly instead of feeding the literal sentinel as stdin.
+        printf 'posix-mode cannot express the @CLOSED@ stdin premise (case %s)\n' \
+            "$scase" >&2
+        return 9
+    fi
+
     if [ -n "$setup" ] && ! posix_setup_is_applet_list "$setup"; then
         printf 'posix-mode setup must be an applet list, got: %s (case %s)\n' \
             "$setup" "$scase" >&2
@@ -407,25 +501,51 @@ run_posix_win_side() {
         fi
 
         # ---- gated invocation ----
-        local argstr
-        argstr="$(cmdq "$prog")"
+        # Start-Process joins an array argument list without adding quotes, so
+        # keep the harness's manual cmdq quoting inside each element. Keeping
+        # @SELF_PID@ as an array element lets the generated PowerShell replace
+        # exactly that element with the helper's live Id; embedding a dollar
+        # token in one single-quoted raw string would pass it literally.
+        local -a psargs
+        psargs=("$(psq "$(cmdq "$prog")")")
         local a
         for a in "${args[@]}"; do
-            argstr="$argstr $(cmdq "$a")"
+            psargs+=("$(psq "$(cmdq "$a")")")
         done
+        local arglist="" sep="" q
+        for q in "${psargs[@]}"; do
+            arglist="$arglist$sep$q"
+            sep=","
+        done
+        printf '$GATE_ARGS = @(%s)\n' "$arglist"
+        if [ "$has_self_pid" -eq 1 ]; then
+            printf '$SELF_PID = (Start-Process -FilePath "ping.exe" -ArgumentList "-n 30 127.0.0.1" -PassThru -NoNewWindow -RedirectStandardOutput %s).Id\n' \
+                "$(psq "$sdir_win/.self-pid-helper.out")"
+            printf 'for ($i = 0; $i -lt $GATE_ARGS.Count; $i++) { if ($GATE_ARGS[$i] -eq "@SELF_PID@") { $GATE_ARGS[$i] = [string]$SELF_PID } }\n'
+        fi
         if [ -n "$stdin" ]; then
+            IFS=$'\t' read -r sin_fmt sin_payload <<< "$(stdin_spec "$stdin")"
+            if [ "$sin_fmt" = b ]; then
+                # PowerShell's Set-Content cannot materialise raw bytes from a
+                # printf escape string; no posix-mode row uses the marker.
+                echo "posix-mode row $scase needs @ESC@ stdin, which this path cannot write" >&2
+                return 9
+            fi
             printf 'Set-Content -LiteralPath %s -Value %s -NoNewline -Encoding Ascii\n' \
-                "$(psq "$sdir_win/.stdin")" "$(psq "$stdin")"
-            printf '$p = Start-Process -FilePath %s -ArgumentList %s -Wait -PassThru -NoNewWindow -RedirectStandardInput %s -RedirectStandardOutput %s -RedirectStandardError %s\n' \
-                "$(psq "$exe_win")" "$(psq "$argstr")" \
+                "$(psq "$sdir_win/.stdin")" "$(psq "$sin_payload")"
+            printf '$p = Start-Process -FilePath %s -ArgumentList $GATE_ARGS -Wait -PassThru -NoNewWindow -RedirectStandardInput %s -RedirectStandardOutput %s -RedirectStandardError %s\n' \
+                "$(psq "$exe_win")" \
                 "$(psq "$sdir_win/.stdin")" "$(psq "$sdir_win/.out")" "$(psq "$sdir_win/.err")"
         else
-            printf '$p = Start-Process -FilePath %s -ArgumentList %s -Wait -PassThru -NoNewWindow -RedirectStandardOutput %s -RedirectStandardError %s\n' \
-                "$(psq "$exe_win")" "$(psq "$argstr")" \
+            printf '$p = Start-Process -FilePath %s -ArgumentList $GATE_ARGS -Wait -PassThru -NoNewWindow -RedirectStandardOutput %s -RedirectStandardError %s\n' \
+                "$(psq "$exe_win")" \
                 "$(psq "$sdir_win/.out")" "$(psq "$sdir_win/.err")"
         fi
         printf 'Set-Content -LiteralPath %s -Value $p.ExitCode -Encoding Ascii\n' \
             "$(psq "$sdir_win/.rc")"
+        if [ "$has_self_pid" -eq 1 ]; then
+            printf 'Stop-Process -Id $SELF_PID -Force -ErrorAction SilentlyContinue\n'
+        fi
     } > "$ps1"
     powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$ps1" 2>/dev/null || printf '%s' "$ps1")" >/dev/null 2>&1
 }
@@ -449,6 +569,15 @@ run_case() {
     envpre=$(env_prefix "$envstr")
     local prog
     prog=$(invocation_name "$cmd")
+
+    # ---------- @SELF_PID@ ----------
+    # Rows needing a live pid expand the operand inside each side's own
+    # script: one side's pid number is meaningless in another side's process
+    # table, so each side starts and later kills its own helper.
+    local has_self_pid=0
+    case " ${args[*]} " in
+        *" @SELF_PID@ "*) has_self_pid=1 ;;
+    esac
 
     # ---------- windows sides (Rust driver, C++ dispatcher) ----------
     if [ "$POSIX_MODE" -eq 1 ]; then
@@ -475,16 +604,46 @@ run_case() {
                 printf 'export PATH="$PATH:%s"\n' "$(dirname "$CPP_BIN")"
                 printf 'export LC_ALL=%s\n' "$(qsh "${GATE_GNU_LOCALE:-C.UTF-8}")"
                 printf 'export WSLENV="${WSLENV:+$WSLENV:}LC_ALL:LC_CTYPE:LANG"\n'
+                if [ "$has_self_pid" -eq 1 ]; then
+                    printf 'sleep 30 >/dev/null 2>&1 &\n'
+                    printf 'SELF_PID=$!\n'
+                fi
                 [ -n "$setup" ] && printf '%s\n' "$setup"
-                printf 'printf %%s %s > .stdin\n' "$(qsh "$stdin")"
-                printf '%s %s %s' "$envpre" "$WIN_TIMEOUT" "$exe_q"
-                printf ' %s' "$(qsh "$prog")"
-                local a
-                for a in "${args[@]}"; do
-                    printf ' %s' "$(qsh "$a")"
-                done
-                printf ' < .stdin > .out 2> .err\n'
+                local sin_fmt sin_payload
+                if [ "$stdin" = "@CLOSED@" ]; then
+                    # The MSYS launch chain reopens fd 0 onto a live-but-empty
+                    # handle for a native child, but `<&-` is still the honest
+                    # closed-stdin premise rather than materializing the token.
+                    printf '%s %s %s' "$envpre" "$WIN_TIMEOUT" "$exe_q"
+                    printf ' %s' "$(qsh "$prog")"
+                    local a
+                    for a in "${args[@]}"; do
+                        if [ "$a" = "@SELF_PID@" ]; then
+                            printf ' "$SELF_PID"'
+                        else
+                            printf ' %s' "$(qsh "$a")"
+                        fi
+                    done
+                    printf ' <&- > .out 2> .err\n'
+                else
+                    IFS=$'\t' read -r sin_fmt sin_payload <<< "$(stdin_spec "$stdin")"
+                    printf 'printf %%%s %s > .stdin\n' "$sin_fmt" "$(qsh "$sin_payload")"
+                    printf '%s %s %s' "$envpre" "$WIN_TIMEOUT" "$exe_q"
+                    printf ' %s' "$(qsh "$prog")"
+                    local a
+                    for a in "${args[@]}"; do
+                        if [ "$a" = "@SELF_PID@" ]; then
+                            printf ' "$SELF_PID"'
+                        else
+                            printf ' %s' "$(qsh "$a")"
+                        fi
+                    done
+                    printf ' < .stdin > .out 2> .err\n'
+                fi
                 printf 'echo $? > .rc\n'
+                if [ "$has_self_pid" -eq 1 ]; then
+                    printf 'kill "$SELF_PID" >/dev/null 2>&1\n'
+                fi
             } > "$sdir/run.sh"
             ( cd "$sdir" && bash run.sh >/dev/null 2>&1 )
         done
@@ -566,11 +725,21 @@ run_case() {
             printf ' || exit 97\n'
         fi
         [ -n "$setup" ] && printf '%s\n' "$setup"
-        printf 'printf %%s %s > .stdin\n' "$(qsh "$stdin")"
+        if [ "$has_self_pid" -eq 1 ]; then
+            printf 'sleep 30 >/dev/null 2>&1 &\n'
+            printf 'SELF_PID=$!\n'
+        fi
+        local sin_fmt sin_payload
+        if [ "$stdin" != "@CLOSED@" ]; then
+            IFS=$'\t' read -r sin_fmt sin_payload <<< "$(stdin_spec "$stdin")"
+            printf 'printf %%%s %s > .stdin\n' "$sin_fmt" "$(qsh "$sin_payload")"
+        fi
         # `env <name>` invokes the real coreutils binary with argv[0] equal to
         # the bare command name, so GNU's program-name prefix in verbose and
         # usage messages matches what the Rust driver prints ("rmdir:", not
         # "/usr/bin/rmdir:"). timeout wraps env so a stuck command is killed.
+        # WSL's bash honours `<&-` for the exec'd child, so @CLOSED@ reaches
+        # GNU as a genuinely closed fd 0.
         printf 'timeout 10 env'
         if [ -n "$envstr" ]; then
             local kv
@@ -583,10 +752,21 @@ run_case() {
         printf ' %s' "$prog"
         local a
         for a in "${args[@]}"; do
-            printf ' %s' "$(qsh "$a")"
+            if [ "$a" = "@SELF_PID@" ]; then
+                printf ' "$SELF_PID"'
+            else
+                printf ' %s' "$(qsh "$a")"
+            fi
         done
-        printf ' < .stdin > .out 2> .err\n'
+        if [ "$stdin" = "@CLOSED@" ]; then
+            printf ' <&- > .out 2> .err\n'
+        else
+            printf ' < .stdin > .out 2> .err\n'
+        fi
         printf 'echo $? > .rc\n'
+        if [ "$has_self_pid" -eq 1 ]; then
+            printf 'kill "$SELF_PID" >/dev/null 2>&1\n'
+        fi
         if [ "$POSIX_MODE" -eq 1 ]; then
             # sandbox the prefixes the corpus writes to (see header); each
             # prefix its own argument — one quoted blob would rm a single
@@ -731,6 +911,20 @@ run_case() {
         fi
     fi
 
+    local shadow_gate="red"
+    [ "$mode" = note ] && shadow_gate="record"
+    [ $skip -eq 1 ] && shadow_gate="skipped"
+    if [ $skip -eq 0 ] && [ "$mode" != note ] && [ $ok -eq 1 ]; then
+        shadow_gate="green"
+    fi
+    if [ $skip -eq 0 ] && [ "$mode" != note ] && [ $ok -ne 1 ] \
+       && { [ "$mode" = posix ] || [ "$mode" = posix-exit ]; } \
+       && [ "$POSIX_STRICT" != "1" ]; then
+        shadow_gate="pending"
+    fi
+    shadow_stderr_row "$cmd" "$id" "$mode" "$scase.rust/.err" \
+        "$GNU_MIRROR/$id/.err" "$shadow_gate"
+
     printf '%s|%s|%s|rc(r/g/c)=%s/%s/%s|out(r=g:%s r=c:%s)|%s\n' \
         "$cmd" "$id" "$mode" "$r_rc" "$g_rc" "$c_rc" \
         "$gnu_out_match" "$cpp_match" "$note" >> "$LEDGER"
@@ -778,6 +972,13 @@ run_command() {
 : > "$TIMING"
 printf '# command\trows\telapsed_ms\n' >> "$TIMING"
 : > "$ART/gnu-stderr-samples.txt"
+# Shadow stderr ledger (diagnostic only, see header): one line per non-win
+# case whose stderr differs from GNU's. The column header is a `#` comment so
+# `awk -F'\t' '$1 !~ /^#/'` reads the file without a second pass.
+{
+    printf '# command\tid\tmode\tgate\tr_bytes\tg_bytes\tfirst_diff'
+    printf '\trust_80hex\tgnu_80hex\n'
+} > "$SHADOW_STDERR"
 
 if [ "${#COMMANDS[@]}" -gt 0 ]; then
     for c in "${COMMANDS[@]}"; do run_command "$c"; done
@@ -821,6 +1022,23 @@ echo "timing:             $TIMING"
 }
 echo "ledger:             $LEDGER"
 echo "gnu stderr samples: $ART/gnu-stderr-samples.txt"
+# Shadow stderr (diagnostic): how many rows would turn red if stderr were
+# gated, split by the verdict the stdout+rc gate already gives them. This is
+# printed, never folded into the exit status.
+echo "shadow stderr:      $ART/shadow-stderr.tsv ($shadow_rows differing row(s), not gated)"
+if [ -f "$SHADOW_STDERR" ] && [ "$shadow_rows" -gt 0 ]; then
+    awk -F'\t' '
+        $1 ~ /^#/ || NF < 4 { next }
+        { n[$4]++; c[$1]++ }
+        END {
+            printf "  by gate verdict:"
+            for (k in n) printf " %s=%d", k, n[k]
+            printf "\n  by command:"
+            for (k in c) printf " %s=%d", k, c[k]
+            printf "\n"
+        }
+    ' "$SHADOW_STDERR"
+fi
 if [ "$missing_tables" -ne 0 ]; then
     echo "ERROR: $missing_tables requested command(s) had no case table" >&2
 fi

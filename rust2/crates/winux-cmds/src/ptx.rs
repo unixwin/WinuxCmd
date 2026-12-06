@@ -350,8 +350,13 @@ fn read_input_bytes(
         let full = fsutil::resolve(ctx, file);
         match std::fs::read(&full) {
             Ok(d) => Ok(d),
-            Err(_) => Err(Ok(format!(
-                "cannot open '{file}' for reading: No such file or directory"
+            // GNU ptx swallow_file_in_memory: `error (EXIT_FAILURE, errno,
+            // "%s", quotef (file_name))` — the bare, quotef-quoted name and
+            // strerror, with no "cannot open ... for reading" template.
+            Err(e) => Err(Ok(format!(
+                "{}: {}",
+                fsutil::quotef(file),
+                crate::fsutil::reason(&e)
             ))),
         }
     }
@@ -516,10 +521,11 @@ pub fn ptx_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let data = match read_input_bytes(file, io, ctx) {
             Ok(d) => d,
             Err(Ok(message)) => {
-                // A directory is reported GNU-style before the open error.
+                // A directory is reported GNU-style before the open error;
+                // ptx uses quotef for the name on both paths.
                 let full = fsutil::resolve(ctx, file);
                 if full.is_dir() {
-                    let _ = writeln!(io.stderr, "ptx: {file}: Is a directory");
+                    let _ = writeln!(io.stderr, "ptx: {}: Is a directory", fsutil::quotef(file));
                     return Ok(1);
                 }
                 let _ = writeln!(io.stderr, "ptx: {message}");
@@ -941,12 +947,19 @@ mod tests {
 
     #[test]
     fn errors_and_options() {
-        // missing file (GNU probed wording, rc 1)
+        // missing file: GNU ptx swallow_file_in_memory prints the bare,
+        // quotef-quoted name and strerror (`error (..., "%s", quotef
+        // (file_name))`), NOT a "cannot open ... for reading" template.
+        // Probed coreutils 9.4, WSL: "ptx: nofile.txt: No such file or
+        // directory" rc 1.
         let r = run(&[], "", &["nofile.txt"]);
         assert_eq!(r.rc, 1);
-        assert!(r
-            .err
-            .contains("cannot open 'nofile.txt' for reading: No such file or directory"));
+        assert_eq!(r.err, "ptx: nofile.txt: No such file or directory\n");
+        // a name with shell-special bytes is quotef-quoted (probed:
+        // "ptx: 'a b.txt': No such file or directory")
+        let r = run(&[], "", &["a b.txt"]);
+        assert_eq!(r.rc, 1);
+        assert_eq!(r.err, "ptx: 'a b.txt': No such file or directory\n");
         // directory (GNU probed: "ptx: .: Is a directory")
         let r = run(&[], "", &["."]);
         assert_eq!(r.rc, 1);
