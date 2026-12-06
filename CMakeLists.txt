@@ -77,7 +77,7 @@ endif()
 # source, three REGISTER_COMMANDs): the split-engine wire keeps grep.cpp
 # in the build for the -P/PCRE2 face even with rust2 ON, and the OFF
 # filter below drops all three applets together (no dual track).
-set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;cat;cksum;cpio;csplit;cut;d2u;date;df;dirname;dos2unix;du;echo;expand;expr;factor;false;find;fmt;fold;getconf;grep;groups;head;hostid;hostname;id;join;ln;ls;md5sum;mkdir;mkfifo;mknod;mktemp;mv;nice;nohup;nproc;numfmt;od;paste;pinky;printenv;ptx;pwd;readlink;realpath;rev;rm;rmdir;sed;-separated list ;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shuf;sleep;sort;stat;strings;sum;sync;tac;tail;tee;test;test_bracket;timeout;touch;tr;true;truncate;tsort;tty;u2d;uname;unexpand;uniq;unix2dos;unlink;users;who;whoami;WINUXCMD_RUST2_COMMANDS contains a duplicate command name ;WINUXCMD_RUST2_COMMANDS is assigned ${_wrc_assign_count} times in ;WINUXCMD_RUST2_COMMANDS is not sorted. Sorted order is what keeps ;WINUXCMD_RUST2_COMMANDS must be a single quoted ")
+set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;cat;cksum;col;cpio;csplit;cut;d2u;date;df;dirname;dos2unix;du;echo;expand;expr;factor;false;find;fmt;fold;getconf;grep;groups;head;hostid;hostname;id;join;ln;ls;md5sum;mkdir;mkfifo;mknod;mktemp;mv;nice;nohup;nproc;numfmt;od;paste;pinky;printenv;ptx;pwd;readlink;realpath;rev;rm;rmdir;sed;-separated list ;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shuf;sleep;sort;stat;strings;sum;sync;tac;tail;tee;test;test_bracket;timeout;touch;tr;true;truncate;tsort;tty;u2d;uname;unexpand;uniq;unix2dos;unlink;users;who;whoami;WINUXCMD_RUST2_COMMANDS contains a duplicate command name ;WINUXCMD_RUST2_COMMANDS is assigned ${_wrc_assign_count} times in ;WINUXCMD_RUST2_COMMANDS is not sorted. Sorted order is what keeps ;WINUXCMD_RUST2_COMMANDS must be a single quoted ")
 
 # Command-set edition shipped by this build (#1438, ruling of 2026-10-30):
 #   default - every registered command stays runnable through the multicall
@@ -731,7 +731,7 @@ endif()
 # (run_command_with_stdin_streaming): segmentation matrix vs the v1
 # whole-buffer entry, the 124 / -2 status paths, real-stdin byte equality
 # (pipe + redirected file), and the 64 MiB memory ledger. Defined in the
-# TOP-LEVEL tree 閳?NOT tests/ 閳?because tests/CMakeLists.txt re-enables
+# TOP-LEVEL tree 闁?NOT tests/ 闁?because tests/CMakeLists.txt re-enables
 # /EHsc while the bridge module world compiles without exceptions: a
 # consumer of the bridge/module BMIs must share the producing target's ABI
 # flags (no exceptions, static CRT, RTTI off).

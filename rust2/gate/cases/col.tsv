@@ -1,0 +1,62 @@
+# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+cl01-basic	strict			hello\nworld\n
+cl02-tabs	strict			a       b\n
+cl03-spaces	strict			a       b\n	-x
+cl04-no-bs	strict			abc\x08d\n	-b
+cl05-fine	strict			a\x1b\x09b\n	-f
+cl06-pass	strict			hello\x01world\n	-p
+cl07-bad-lines	exit			hello\n	-l	bogus
+cl08-conflict	exit			hello\n	-h	-x
+# -H/--help and -V/--version print the util-linux blocks (R3). They were
+# `win` rows - measured against nothing - while both arms were silent Ok(0).
+cl09-help	strict				-H
+cl10-version	strict				-V
+# -l is parsed like strtoul (leading whitespace and a sign are accepted; a
+# negative value wraps to a huge unsigned one). Regression for the port,
+# which originally rejected a leading space and omitted the range diagnostic.
+cl11-lines-leading-space	strict			hello\n	-l	 32
+cl12-lines-plus	strict			hello\n	-l	+32
+cl13-lines-negative-zero	strict			hello\n	-l	-0
+cl14-lines-trailing-junk	exit			hello\n	-l	32x
+cl15-lines-negative	exit			hello\n	-l	-1
+# R3 long spellings and the getopt_long order contract: -H before -q wins,
+# -q before -H is the invalid-option failure.
+cl16-help-long	strict				--help
+cl17-version-long	strict				--version
+cl18-help-before-unrecognized	strict				-H	-q
+cl19-unrecognized-before-help	exit				-q	-H
+cl20-help-before-version	strict				-H	-V
+# R4: only --lines takes a value; every other long option with =value is
+# getopt_long's "doesn't allow an argument", rc 1.
+cl21-help-with-value	exit				--help=x
+cl22-tabs-with-value	exit				--tabs=x
+cl23-version-with-value	exit				--version=x
+cl24-fine-with-value	exit				--fine=1
+cl25-lines-with-value	strict			hello\n	--lines=3
+# R5: long-option abbreviations through the shared argopt::match_long.
+cl26-abbrev-no-backspaces	strict			abc\x08d\n	--no-b
+cl27-abbrev-lines-needs-value	exit				--lin
+cl28-abbrev-lines-value	strict			hello\n	--lin=3
+cl29-abbrev-version	strict				--ver
+cl30-abbrev-help	strict				--he
+cl31-abbrev-empty-prefix	exit				--b
+# R9a: a wide glyph then two backspaces wraps the size_t column counter and
+# the overstrike lands past the glyph (`A你` + BS BS + `X` -> `A你X`). The
+# @ESC@ marker selects printf %b so the raw bytes reach both sides.
+cl32-wide-over-backspace	strict			@ESC@A\xe4\xbd\xa0\x08\x08X\n
+cl33-wide-single-backspace	strict			@ESC@A\xe4\xbd\xa0\x08X\n
+cl34-wide-backspace-column0	strict			@ESC@\xe4\xbd\xa0\x08\x08X\n
+# R9b: an illegal byte becomes four width-1 objects, so backspaces eat into
+# the middle of the "\xNN" text (`a\xff` + BS BS + X -> `a\xff\bXf`).
+cl35-eilseq-two-backspaces	strict			@ESC@a\xff\x08\x08X\n
+cl36-eilseq-one-backspace	strict			@ESC@a\xff\x08X\n
+cl37-eilseq-three-backspaces	strict			@ESC@a\xff\x08\x08\x08X\n
+cl38-eilseq-truncated-sequence	strict			@ESC@a\xe4\xbd\x08\x08X\n
+# R10: glibc calls NBSP graphic (stores, width 1) and U+2003/U+3000 spaces
+# (advance 1 and 2 columns, never stored).
+cl39-unicode-nbsp	strict			@ESC@A\xc2\xa0X\n
+cl40-unicode-em-space	strict			@ESC@A\xe2\x80\x83X\n
+cl41-unicode-ideographic-space	strict			@ESC@A\xe3\x80\x80X\n
+cl42-unicode-nbsp-backspace	strict			@ESC@A\xc2\xa0\x08\x08X\n
+cl43-unicode-em-space-backspace	strict			@ESC@A\xe2\x80\x83\x08X\n
+cl44-unicode-ideographic-backspace	strict			@ESC@A\xe3\x80\x80\x08X\n
