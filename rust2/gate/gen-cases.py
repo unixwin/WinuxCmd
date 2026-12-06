@@ -3869,46 +3869,6 @@ SHUF_SETUP = ("printf 'a\\nb\\nc\\nd\\ne\\n' > f5.txt; "
     "printf '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' > seed.bin")
 
 
-csplit_rows = [
-    ("cs01-regex-split", "strict", CSPLIT_F, "", "", ["f.txt", "/--/"]),
-    ("cs02-line-splits", "strict", CSPLIT_F, "", "", ["f.txt", "2", "4"]),
-    ("cs03-regex-empty-first", "strict", CSPLIT_G, "", "", ["g.txt", "/Header/"]),
-    ("cs04-percent-skip", "strict", CSPLIT_G, "", "", ["g.txt", "%Header%"]),
-    ("cs05-repeat-star", "strict", CSPLIT_G, "", "", ["g.txt", "/Header/", "{*}"]),
-    ("cs06-repeat-one", "strict", CSPLIT_F, "", "", ["f.txt", "/--/", "{1}"]),
-    ("cs07-suppress-matched", "strict", CSPLIT_G, "", "",
-     ["--suppress-matched", "g.txt", "/Header/"]),
-    ("cs08-elide-nomatch", "strict", CSPLIT_G, "", "", ["-z", "g.txt", "/nomatch/", "/Header/"]),
-    ("cs09-prefix-digits-quiet", "strict", CSPLIT_F, "", "", ["-f", "ch", "-n", "3", "-s", "f.txt", "/--/"]),
-    ("cs10-suffix-d02d", "strict", CSPLIT_F, "", "", ["-b", "%02d", "f.txt", "/--/"]),
-    ("cs11-suffix-octal", "strict", CSPLIT_F, "", "", ["-b", "%03o", "-s", "f.txt", "/--/"]),
-    ("cs12-offset-plus", "strict", CSPLIT_G, "", "", ["g.txt", "/l1/", "/Header/+1"]),
-    ("cs13-offset-minus", "strict", CSPLIT_G, "", "", ["g.txt", "/l1/", "/Header/-1"]),
-    ("cs14-match-not-found", "strict", CSPLIT_F, "", "", ["f.txt", "/zzz/"]),
-    ("cs15-out-of-range", "strict", CSPLIT_F, "", "", ["f.txt", "99"]),
-    ("cs16-line-zero", "strict", CSPLIT_F, "", "", ["f.txt", "0"]),
-    ("cs17-decreasing-lines", "strict", CSPLIT_F, "", "", ["f.txt", "4", "2"]),
-    ("cs18-equal-lines", "strict", CSPLIT_F, "", "", ["f.txt", "2", "2"]),
-    ("cs19-repeat-bad-brace", "strict", CSPLIT_F, "", "", ["f.txt", "/--/", "{1"]),
-    ("cs20-invalid-regex", "strict", CSPLIT_F, "", "", ["f.txt", "/[a/"]),
-    ("cs21-no-operands", "strict", "", "", "", []),
-    ("cs22-no-pattern", "strict", CSPLIT_F, "", "", ["f.txt"]),
-    ("cs23-missing-file", "strict", "", "", "", ["nosuch.txt", "1"]),
-    ("cs24-empty-pattern", "strict", CSPLIT_F, "", "", ["f.txt", ""]),
-    ("cs25-escaped-slash-regex", "strict", CSPLIT_F, "", "", ["f.txt", "/ab\\/cd/"]),
-    ("cs26-suppress-offset", "strict", CSPLIT_G, "", "",
-     ["--suppress-matched", "g.txt", "/l1/", "/Header/+1"]),
-    ("cs27-keep-files", "strict", CSPLIT_F, "", "", ["-k", "f.txt", "/zzz/"]),
-    ("cs28-quiet", "strict", CSPLIT_F, "", "", ["-q", "f.txt", "/--/"]),
-    ("cs29-stdin-input", "strict", CSPLIT_F, "", "a\\nb\\n--\\nc\\nd\\n--\\ne\\n", ["-", "/--/"]),
-    ("cs30-digits-3", "strict", CSPLIT_F, "", "", ["-n", "3", "f.txt", "/--/"]),
-    ("cs31-empty-prefix", "strict", CSPLIT_F, "", "", ["-f", "", "f.txt", "/--/"]),
-    ("cs32-crlf-bytes", "strict", "printf 'x\\r\\n--\\r\\ny\\r\\n' > w.txt", "", "",
-     ["w.txt", "/--/"]),
-    ("cs33-short-h-rejected", "strict", "", "", "", ["-h"]),
-]
-
-
 groups_rows = [
     ("gr01-self", "win", "", "", "", []),
     ("gr02-dashdash-self", "win", "", "", "", ["--"]),
@@ -4201,6 +4161,41 @@ csplit_rows = [
     ("cs34-wildcard-literal", "strict",
      "printf 'line1\\nseparator\\n' > a.txt; printf 'line2\\nseparator\\n' > b.txt",
      "", "", ["*.txt", "/separator/"]),
+    # ---- BRE dialect: `+`/`?` are LITERALS, `\+`/`\?` are the operators ----
+    # (issue #187). csplit passes POSIX BRE; the shared bre engine speaks the
+    # gnulib/tac dialect (bare `+`/`?` are operators), so csplit translates
+    # before compiling. Every row below is GNU-probed 9.4 with NO offset on
+    # the input a\nxxx\nb\n (8 bytes) and would have caught the inverted
+    # operator:
+    #   bare +/? literal   -> no literal "x+"/"x?" on any line -> not found
+    #   escaped \+/\? op    -> quantifier -> sizes 2 6 (\+) / 0 8 (\?)
+    #   class then bare +, anchored \+, star
+    #
+    # Transport (run-gate.sh MSYS channel, PROBE-METHODOLOGY.md): a
+    # `/…/`-delimited operand carrying a LONE backslash (`/x\+/`) is rewritten
+    # to a Windows path (X:\+\) before the native driver sees it, so the
+    # escaped-operator rows use the `%…%` skip delimiter — GNU treats the
+    # delimiter interchangeably and the BRE dialect is identical (probed:
+    # `%x\+%` still matches a run of x) while `%` survives MSYS intact. An
+    # anchored `/^x\+/` is safe because a leading `/^` is not a drive spelling.
+    ("cs35-bre-plus-literal", "strict", "printf 'a\\nxxx\\nb\\n' > b1.txt", "", "",
+     ["b1.txt", "/x+/"]),
+    ("cs36-bre-escaped-plus", "strict", "printf 'a\\nxxx\\nb\\n' > b1.txt", "", "",
+     ["b1.txt", "%x\\+%"]),
+    ("cs37-bre-question-literal", "strict", "printf 'a\\nxxx\\nb\\n' > b1.txt", "", "",
+     ["b1.txt", "/x?/"]),
+    ("cs38-bre-escaped-question", "strict", "printf 'a\\nxxx\\nb\\n' > b1.txt", "", "",
+     ["b1.txt", "%x\\?%"]),
+    ("cs39-bre-class-then-literal-plus", "strict", "printf 'a\\nxxx\\nb\\n' > b1.txt",
+     "", "", ["b1.txt", "/[x]+/"]),
+    ("cs40-bre-anchored-escaped-plus", "strict", "printf 'a\\nxxx\\nb\\n' > b1.txt",
+     "", "", ["b1.txt", "/^x\\+/"]),
+    ("cs41-bre-bare-plus-then-x", "strict",
+     "printf 'a\\nxxx\\nx+x\\nb\\n' > b2.txt", "", "", ["b2.txt", "/x+x/"]),
+    # `*` is the quantifier in BOTH dialects (an empty match on line 1 here);
+    # guards against a normalizer that over-reaches onto `*`.
+    ("cs42-bre-star-operand", "strict", "printf 'a\\nxxx\\nb\\n' > b1.txt", "", "",
+     ["b1.txt", "/x*/"]),
 ]
 
 
