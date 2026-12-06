@@ -591,7 +591,7 @@ jobs:
             # text filters, so the shard stays well under the 15-minute cap.
             # Its oracle is vim-common's xxd, not coreutils: preflight
             # resolves it by name like every other GNU leg.
-            commands: "cat head tail cut tr od paste uniq xxd"
+            commands: "cat head tail cut tr od paste uniq xxd wc"
           - runner: windows-2025
             shard: text-fields
             commands: "dos2unix expand unexpand fold fmt tac rev seq csplit ptx unix2dos strings col nl"
