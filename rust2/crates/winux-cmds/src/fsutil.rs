@@ -19,6 +19,7 @@ pub fn reason(e: &io::Error) -> &'static str {
         io::ErrorKind::DirectoryNotEmpty => "Directory not empty",
         io::ErrorKind::IsADirectory => "Is a directory",
         io::ErrorKind::InvalidInput => "File name too long",
+        io::ErrorKind::StorageFull => "No space left on device",
         _ => "Invalid argument",
     }
 }

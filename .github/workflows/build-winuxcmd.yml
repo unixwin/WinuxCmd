@@ -581,13 +581,10 @@ jobs:
             commands: "true false test bracket echo printenv pwd expr printf env"
           - runner: windows-2025
             shard: fs-dirs
-            # tree rides fs-dirs: it is the directory-walk family beside
-            # readlink/realpath/ln. Its table is exit/note only 闂?upstream tree
-            # cannot match byte-for-byte (root spelling, root counted as a
-            # directory) 闂?so the rows gate the exit status upstream shares.
-            # CI must apt-install the oracle: `tree` is universe/optional and
-            # the bare Ubuntu-24.04 image does not ship it.
-            commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath cygpath tree"
+            # dd rides here: it is the byte-level file copy primitive and
+            # shares this shard's create/read/remove fixture style (if=/of=,
+            # block sizes, conv=). Appended, no existing token moved.
+            commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath cygpath tree dd"
           - runner: windows-2025
             shard: fs-meta
             commands: "stat df du pathchk basename dirname updatedb locate"
