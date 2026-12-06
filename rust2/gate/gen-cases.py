@@ -84,6 +84,16 @@ TABLE_NOTES = {
         "# Rust-vs-C++ can be compared. mn20/mn21 are win for the sole",
         "# --help/--version branded product surface (mkfifo precedent).",
     ],
+    "stty": [
+        "# stty gate cases (rust2 port, #1981) — TAB-separated",
+        "# Probed against WSL coreutils 9.4 (rust2/target/probe/stty-gate-candidates.sh).",
+        "# The harness redirects every stream, so no row has a terminal: each strict",
+        "# row is the non-tty contract (option/setting grammar + the diagnostics that",
+        "# precede the device read) and stdout is empty on all of them. The console",
+        "# faces (-a/-g/bare listings, rows/cols, mode writes) are unit-tested in",
+        "# winux-cmds and probed under ConPTY (rust2/target/probe/conpty_*.py).",
+        "# st38/st52/st53 are win: the sole --help/--version reach the product's own handler.",
+    ],
     "expr": [
         "# expr gate cases (rust2 port, #1946) — TAB-separated",
         "# Probed against WSL GNU coreutils 9.4 under LC_ALL=C.UTF-8; every",
@@ -4122,6 +4132,118 @@ tty_rows = [
     ("ty22-operand-after-dashdash", "strict", "", "", "", ["--", "-", "x"]),
 ]
 
+# `stty` gate rows (rust2 port, #1981).
+#
+# The harness redirects all three streams, so no case has a terminal: every
+# `strict` row here is the non-tty contract -- the argument/option grammar,
+# the diagnostics that precede the device read, and the ioctl refusal. Both
+# Windows sides see the same redirected stdin, so a strict row compares
+# stdout + rc against the WSL oracle meaningfully (stdout is empty on all of
+# them: stty writes nothing before it fails the console query).
+#
+# The interactive faces (-a/-g/bare listings, rows/cols resizing, console-mode
+# writes) cannot be gate rows for that reason; they are covered by the
+# `winux-cmds` unit tests' Termios model and by the ConPTY probes recorded in
+# the PR (rust2/target/probe/conpty_*.py), including the round-trip of the -g
+# string through the real GNU parser.
+#
+# st38 / st52-st55 are `win`: --help/--version reach the product's own handler
+# (stty is on the dispatcher's own-help list), so only the exit status is
+# comparable to C++.
+stty_rows = [
+    ("st01-bare", "strict", "", "", "", []),
+    ("st02-neg-nonrev", "strict", "", "", "", ["-cs8"]),
+    ("st03-neg-value", "strict", "", "", "", ["-intr"]),
+    ("st04-value-no-arg", "strict", "", "", "", ["intr"]),
+    ("st05-unknown-setting", "strict", "", "", "", ["frobnicate"]),
+    ("st06-dash-h", "strict", "", "", "", ["-h"]),
+    # R3(d): short-option clusters
+    ("st07-ag-cluster", "strict", "", "", "", ["-ag"]),
+    ("st08-ga-cluster", "strict", "", "", "", ["-ga"]),
+    ("st09-az-cluster", "strict", "", "", "", ["-az"]),
+    ("st10-aF-cluster", "strict", "printf data > reg", "", "", ["-aF", "reg"]),
+    ("st11-F-missing", "strict", "", "", "", ["-F", "nope"]),
+    # R3(m): a directory opens and then fails the console query, like GNU.
+    ("st12-F-dir", "strict", "mkdir adir", "", "", ["-F", "adir"]),
+    # R3(g): an empty --file= is a device name (ENOENT), not stdin.
+    ("st13-file-eq-empty", "strict", "", "", "", ["--file="]),
+    ("st14-mode-with-style", "strict", "", "", "", ["echo", "-a"]),
+    ("st15-size-with-mode", "strict", "", "", "", ["size", "sane"]),
+    ("st16-speed-with-mode", "strict", "", "", "", ["speed", "sane"]),
+    # R3(c): cmspar is a real control setting in both directions.
+    ("st17-cmspar", "strict", "", "", "", ["cmspar"]),
+    ("st18-neg-cmspar", "strict", "", "", "", ["-cmspar"]),
+    ("st19-dashdash-help", "strict", "", "", "", ["--", "--help"]),
+    ("st20-all-long", "strict", "", "", "", ["--all"]),
+    ("st21-save-long", "strict", "", "", "", ["--save"]),
+    ("st22-device-twice", "strict", "printf data > reg", "", "", ["-F", "reg", "-F", "reg"]),
+    ("st23-bare-F", "strict", "", "", "", ["-F"]),
+    ("st24-rows-no-arg", "strict", "", "", "", ["rows"]),
+    ("st25-rows-value", "strict", "", "", "", ["rows", "24"]),
+    ("st26-drain-accepted", "strict", "", "", "", ["drain"]),
+    ("st27-drain-bad-arg", "strict", "", "", "", ["-drain", "x"]),
+    ("st28-cluster-then-bad", "strict", "", "", "", ["echo", "-cs8"]),
+    ("st29-cluster-unknown", "strict", "", "", "", ["-ec"]),
+    ("st30-dashdash-setting", "strict", "", "", "", ["--", "-cs8"]),
+    ("st31-triple-dash", "strict", "", "", "", ["---"]),
+    ("st32-debug-hidden", "strict", "", "", "", ["---debug"]),
+    ("st33-debug-not-hidden", "strict", "", "", "", ["--debug"]),
+    # A 10-field fixture is NOT a recover form (GNU: 4 flags + NCCS cc).
+    ("st34-recover-10", "strict", "", "", "", ["0:0:0:0:0:0:0:0:0:0"]),
+    # The probed GNU -g shape, accepted through to the device read.
+    ("st35-recover-36", "strict", "", "", "", [
+        "500:5:bf:8a3b:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0",
+    ]),
+    ("st36-F-eq-garbage", "strict", "", "", "", ["-F=reg"]),
+    ("st37-file-abbrev", "strict", "printf data > reg", "", "", ["--fi", "reg"]),
+    ("st38-help-extra", "win", "", "", "", ["--help", "extra"]),
+    ("st39-long-size", "strict", "", "", "", ["--size"]),
+    ("st40-long-speed", "strict", "", "", "", ["--speed"]),
+    ("st41-rows-negative", "strict", "", "", "", ["rows", "-1"]),
+    ("st42-rows-alpha", "strict", "", "", "", ["rows", "abc"]),
+    ("st43-value-out-of-range", "strict", "", "", "", ["intr", "262"]),
+    ("st44-baud-operand", "strict", "", "", "", ["0"]),
+    ("st45-baud-38400", "strict", "", "", "", ["38400"]),
+    ("st46-file-eq-with-style", "strict", "", "", "", ["--file=", "-a"]),
+    ("st47-neg-value-setting", "strict", "", "", "", ["-min"]),
+    ("st48-switch-value", "strict", "", "", "", ["swtch", "x"]),
+    ("st49-min-value", "strict", "", "", "", ["min", "3"]),
+    ("st50-style-twice", "strict", "", "", "", ["-g", "-g"]),
+    ("st51-all-twice", "strict", "", "", "", ["-a", "-a"]),
+    # sole --help/--version: the product's own handler (see the note above).
+    ("st52-help", "win", "", "", "", ["--help"]),
+    ("st53-version", "win", "", "", "", ["--version"]),
+    # Abbreviated long options: GNU's getopt_long resolves --hel/--ver/--he/
+    # --ve to help/version (probed: rc 0, the same blocks), so the gate can
+    # compare them. The driver prints them byte-for-byte; the product's
+    # dispatcher answers the same way through its own pre-pass, so these are
+    # `strict` (stdout + rc) rather than `win`.
+    ("st58-help-abbrev", "strict", "", "", "", ["--hel"]),
+    ("st59-version-abbrev", "strict", "", "", "", ["--ver"]),
+    ("st60-help-abbrev-2", "strict", "", "", "", ["--he"]),
+    ("st61-version-abbrev-2", "strict", "", "", "", ["--ve"]),
+    ("st62-help-abbrev-1", "strict", "", "", "", ["--h"]),
+    ("st63-version-abbrev-1", "strict", "", "", "", ["--v"]),
+    # Unknown long tokens are settings in GNU (`invalid argument '--debug'`),
+    # not option errors, which is where the old argopt fall-through differed.
+    ("st64-long-debug", "strict", "", "", "", ["--debug"]),
+    ("st65-long-unknown", "strict", "", "", "", ["--bogus"]),
+    ("st66-long-value-on-flag", "strict", "", "", "", ["--all=x"]),
+    ("st67-long-save-eq", "strict", "", "", "", ["--save=x"]),
+    ("st68-help-eq", "strict", "", "", "", ["--help=1"]),
+    ("st69-version-eq", "strict", "", "", "", ["--version=1"]),
+    # The bare (non-sole) help/version tokens: GNU's getopt_long resolves
+    # them here and prints the block, so the driver's bytes are comparable
+    # only when the token is NOT the sole argument either. `--hel`/`--ver`
+    # are getopt_long abbreviations of --help/--version (probed 9.4: rc 0,
+    # same 160/7-line blocks), so they are `win` in the product (the
+    # dispatcher answers the sole form) but the driver's own body is strict
+    # against the oracle.
+    # host-neutral: the piped-stdin ioctl refusal is the same bytes both sides
+    ("st56-piped-size", "strict", "", "", "x", ["size"]),
+    ("st57-piped-speed", "strict", "", "", "x", ["speed"]),
+]
+
 mkfifo_rows = [
     ("mf01-plain", "strict", "printf x > reg", "", "", ["p"]),
     ("mf02-mode-600", "strict", "", "", "", ["-m", "600", "p"]),
@@ -6778,7 +6900,8 @@ def collect():
         ("rev", rev_rows),
         ("arch", arch_rows),
         # wave5 (#1488)
-        ("tty", tty_rows), ("mkfifo", mkfifo_rows), ("mknod", mknod_rows),
+        ("tty", tty_rows), ("stty", stty_rows), ("mkfifo", mkfifo_rows),
+        ("mknod", mknod_rows),
         ("chcon", chcon_rows), ("runcon", runcon_rows), ("cksum", cksum_rows),
         ("chgrp", chgrp_rows), ("du", du_rows), ("date", date_rows),
         ("pinky", pinky_rows),

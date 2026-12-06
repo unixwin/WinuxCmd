@@ -627,7 +627,16 @@ jobs:
             commands: "sed"
           - runner: windows-2025
             shard: engines-find
-            commands: "find"
+            # `stty` rides here because it is the second command (after
+            # `find`) that owns its `--help`/`--version` handler in the Rust
+            # body instead of the dispatcher's REGISTER metadata, so its help
+            # rows compare Rust-vs-C++ status (`win`) rather than GNU bytes.
+            # It is the terminal-state program (the `tty` peer), its rows are
+            # fixture-free, and they add only seconds to this shard — well
+            # under the matrix's long pole. The claim is what the aggregate's
+            # "every case table is claimed by a shard" check requires
+            # (#1981 review R2).
+            commands: "find stty"
           - runner: windows-2025
             shard: engines-search
             commands: "grep egrep fgrep"
