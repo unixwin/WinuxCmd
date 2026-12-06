@@ -79,6 +79,7 @@ pub mod mkfifo;
 pub mod mkpasswd;
 pub mod mknod;
 pub mod mktemp;
+pub mod mpicalc;
 pub mod modemap;
 pub mod more;
 pub mod mv;
@@ -268,6 +269,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("od", od::od_cmd),
         ("sum", sum::sum_cmd),
         ("mktemp", mktemp::mktemp_cmd),
+        ("mpicalc", mpicalc::mpicalc_cmd),
         ("nice", nice::nice_cmd),
         // #1587: nohup lands with its spawn family 闂?it shares the
         ("nl", nl::nl_cmd),
