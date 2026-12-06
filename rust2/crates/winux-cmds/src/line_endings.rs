@@ -2562,6 +2562,27 @@ mod tests {
             .readonly());
     }
 
+    // #1969: the wildcard operand pin. Windows shells hand `*.txt` through
+    // unexpanded, so the family globs its own file operands (expand_operands
+    // -> crate::glob::glob_expand_in, this Rust body, not the C++
+    // dispatcher). One wildcard operand over two DOS files must convert both
+    // and leave the non-matching name alone.
+    #[test]
+    fn wildcard_operand_expands_over_the_directory() {
+        let sc = ScratchCtx::new("d2u-glob");
+        std::fs::write(sc.path("one.txt"), b"a\r\nb\r\n").unwrap();
+        std::fs::write(sc.path("two.txt"), b"c\r\n").unwrap();
+        std::fs::write(sc.path("skip.log"), b"d\r\n").unwrap();
+        let o = run_bytes(&sc, dos2unix_cmd, &["*.txt"], b"");
+        assert_eq!(o.rc, 0, "{}", o.err);
+        assert_eq!(std::fs::read(sc.path("one.txt")).unwrap(), b"a\nb\n");
+        assert_eq!(std::fs::read(sc.path("two.txt")).unwrap(), b"c\n");
+        // The wildcard never matches the operand it did not name.
+        assert_eq!(std::fs::read(sc.path("skip.log")).unwrap(), b"d\r\n");
+        // Both matches were reported, in either directory order.
+        assert_eq!(o.err.matches("converting file ").count(), 2, "{}", o.err);
+    }
+
     #[test]
     fn aliases_use_their_own_name() {
         let sc = ScratchCtx::new("d2u-alias");

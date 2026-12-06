@@ -19,9 +19,55 @@ import rust2_bridge;
 using cmd::meta::OptionMeta;
 using cmd::meta::OptionType;
 
+// [dos2unix 7.5.4] The family parser in
+// rust2/crates/winux-cmds/src/line_endings.rs owns argv: core:command_context
+// keeps the generic parser and the dispatcher's --help/--version pre-passes
+// down for all four faces, so this table is registration metadata for
+// completion and `winuxcmd help` only - the product's own --help text is
+// upstream's and is printed by the rust2 body under this face's name. It
+// lists every file-affecting spelling the parser accepts (its parse_options
+// matches whole spellings, no abbreviations); -h/--help and -V/--version are
+// not declared here because format_help_text synthesizes those two rows.
+// Descriptions stay empty on the undeclared rows, which is the parser-sentinel
+// convention of format_help_text (cmd_meta.cppm): each described row would
+// also mint a command.d2u.option.* catalog key for text upstream already
+// ships in its usage block.
 auto constexpr D2U_OPTIONS = std::array{
     // [EXT]
-    OPTION("-v", "--verbose", "print a message for each file", BOOL_TYPE)};
+    OPTION("-v", "--verbose", "print a message for each file", BOOL_TYPE),
+    OPTION("", "--allow-chown", ""),
+    OPTION("-ascii", "", ""),
+    OPTION("-iso", "", ""),
+    OPTION("-1252", "", ""),
+    OPTION("-437", "", ""),
+    OPTION("-850", "", ""),
+    OPTION("-860", "", ""),
+    OPTION("-863", "", ""),
+    OPTION("-865", "", ""),
+    OPTION("-7", "", ""),
+    OPTION("-b", "--keep-bom", ""),
+    OPTION("-c", "--convmode", "", STRING_TYPE),
+    OPTION("-e", "--add-eol", ""),
+    OPTION("", "--no-add-eol", ""),
+    OPTION("-f", "--force", ""),
+    OPTION("-i", "--info", "", OPTIONAL_STRING_TYPE),
+    OPTION("-k", "--keepdate", ""),
+    OPTION("-L", "--license", ""),
+    OPTION("-l", "--newline", ""),
+    OPTION("-m", "--add-bom", ""),
+    OPTION("-n", "--newfile", ""),
+    OPTION("", "--no-allow-chown", ""),
+    OPTION("-O", "--to-stdout", ""),
+    OPTION("-o", "--oldfile", ""),
+    OPTION("-q", "--quiet", ""),
+    OPTION("-r", "--remove-bom", ""),
+    OPTION("-s", "--safe", ""),
+    OPTION("-u", "--keep-utf16", ""),
+    OPTION("-ul", "--assume-utf16le", ""),
+    OPTION("-ub", "--assume-utf16be", ""),
+    OPTION("-F", "--follow-symlink", ""),
+    OPTION("-R", "--replace-symlink", ""),
+    OPTION("-S", "--skip-symlink", "")};
 
 REGISTER_COMMAND(d2u,
                  /* name */
@@ -31,12 +77,25 @@ REGISTER_COMMAND(d2u,
                  "d2u [OPTION]... [FILE]...",
                  "Convert DOS line endings to Unix line endings.\n"
                  "\n"
-                 "Replace CRLF (\\r\\n) with LF (\\n) in each specified file.\n"
-                 "If no FILE is specified, read from standard input and write "
-                 "to standard output.\n"
-                 "\n"
-                 "Options:\n"
-                 "  -v, --verbose  print a message for each file",
+                 "Replace CRLF (\\r\\n) with LF (\\n) in each named file, or\n"
+                 "convert standard input when no FILE is named. d2u is the\n"
+                 "short name of dos2unix, so the full dos2unix 7.5.4 grammar\n"
+                 "is accepted: -n/--newfile writes a separate output file,\n"
+                 "-o/--oldfile rewrites in place, -O/--to-stdout writes the\n"
+                 "conversion to standard output, -k/--keepdate keeps the file\n"
+                 "date, -f/--force converts binary files and -s/--safe skips\n"
+                 "them, -q/--quiet and -v/--verbose set the message level,\n"
+                 "-e/--add-eol adds a final line break and --no-add-eol\n"
+                 "leaves it out, -l/--newline adds an extra newline,\n"
+                 "-b/--keep-bom, -r/--remove-bom and -m/--add-bom set the\n"
+                 "Byte Order Mark, -c/--convmode ascii|7bit|iso|mac selects\n"
+                 "the conversion mode, the -437/-850/-860/-863/-865/-1252\n"
+                 "switches select a code page, -u/-ul/-ub handle UTF-16\n"
+                 "input, -i/--info reports file information, -F/-R/-S set\n"
+                 "the symbolic-link policy, --allow-chown and\n"
+                 "--no-allow-chown are accepted for compatibility (ownership\n"
+                 "is not modelled on Windows), and -L/--license prints the\n"
+                 "software license.",
                  "  d2u file.txt\n"
                  "  d2u -v *.txt\n"
                  "  cat dos_file.txt | d2u > unix_file.txt",
