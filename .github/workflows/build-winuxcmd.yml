@@ -41,14 +41,14 @@ concurrency:
 
 env:
   # Pinned Rust toolchain for the rust2 command library (#1488). Matches the
-  # windows-2025 runner image today, so the pin costs no extra download; when
+  # windows-latest runner image today, so the pin costs no extra download; when
   # the image moves past it, rustup installs exactly this version once and
   # all four legs stay reproducible instead of drifting with image updates.
   RUST2_TOOLCHAIN: "1.99.1"
 
 jobs:
   build-windows:
-    runs-on: windows-2025
+    runs-on: windows-latest
     # A green x64/default leg is ~30 min; a leg whose parallel ctest run trips
     # the FIFO timeout cluster used to run 58-73 min because the serial flake
     # retry repeated every 120 s timeout. scripts/ctest-gate.ps1 now caps the
@@ -435,7 +435,7 @@ jobs:
   # ctest leg; its failure name-set is adjudicated separately from the
   # ctest baseline cluster.
   rust-tests:
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - name: Checkout Repository
@@ -521,8 +521,8 @@ jobs:
   #     missing, a shard job did not succeed, or a case table on disk is not
   #     claimed by any shard, so the shard list cannot silently rot when a
   #     new table lands;
-  #   * GNU leg: WSL Ubuntu installed here 闂?the windows-2025 image only
-  #   * GNU leg: WSL Ubuntu installed here 闂?the windows-2025 image only
+  #   * GNU leg: WSL Ubuntu installed here 闂?the windows-latest image only
+  #   * GNU leg: WSL Ubuntu installed here 闂?the windows-latest image only
   #     ENABLES the WSL feature but ships no distro
   #     (actions/runner-images#11265). `rust2/gate/preflight-gnu.sh` then
   #     proves every shard's programs resolve and that the oracle really is
@@ -573,7 +573,7 @@ jobs:
       # be added without restructuring the job.
       matrix:
         include:
-          - runner: windows-2025
+          - runner: windows-latest
             shard: shell-builtins
             # expr joins the shard as test/'[''s sibling: same shell-builtin
             # family and the same 0/1/2 status convention, with the #1946
@@ -581,26 +581,26 @@ jobs:
             # environment sibling of printenv and pwd, and its table is small
             # (64 rows), so the shard stays inside the budget measured for it.
             commands: "true false test bracket echo printenv pwd expr printf env"
-          - runner: windows-2025
+          - runner: windows-latest
             shard: fs-dirs
             # dd rides here: it is the byte-level file copy primitive and
             # shares this shard's create/read/remove fixture style (if=/of=,
             # block sizes, conv=). Appended, no existing token moved.
             commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath cygpath tree dd"
-          - runner: windows-2025
+          - runner: windows-latest
             shard: fs-meta
             commands: "stat df du pathchk basename dirname updatedb locate"
-          - runner: windows-2025
+          - runner: windows-latest
             shard: fs-owner
             commands: "mknod mkfifo chmod chgrp chown chcon runcon"
-          - runner: windows-2025
+          - runner: windows-latest
             shard: text-lines
             # wc rides here: it is the counting member of the same
             # line-oriented text family and it shares the text-lines
             # fixtures' shape (stdin, `-`, multiple operands). Appended to
             # keep the token order stable; no existing token moved.
             commands: "cat head tail cut tr od paste uniq xxd wc"
-          - runner: windows-2025
+          - runner: windows-latest
             shard: text-fields
             # nl joins this shard because it is a line-oriented text filter
             # whose output is the input's fields with a numbering prefix: it
@@ -610,10 +610,10 @@ jobs:
             # corpus's cheap end. It is not a member of text-lines (no
             # column/record selection) nor sort-num (no ordering).
             commands: "expand unexpand fold fmt pr tac rev seq csplit ptx strings dos2unix unix2dos col nl"
-          - runner: windows-2025
+          - runner: windows-latest
             shard: sort-num
             commands: "sort join tsort shuf factor numfmt"
-          - runner: windows-2025
+          - runner: windows-latest
             shard: digest
             # basenc rides here: it is the encoder family shard (base32 and
             # base64 already run in it) and the port reuses b64core.rs, so a
@@ -621,10 +621,10 @@ jobs:
             # base64 and sum to keep the token order alphabetical; no existing
             # token moved.
             commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum cpio basenc"
-          - runner: windows-2025
+          - runner: windows-latest
             shard: process
             commands: "xargs timeout nice nohup sleep tee top pldd time"
-          - runner: windows-2025
+          - runner: windows-latest
             shard: system-id
             # more rides here: it is the util-linux applet alongside the
             # procfs/util-linux id family this shard already carries (uname,
@@ -632,7 +632,7 @@ jobs:
             # after tty; no existing token moved. (The review's R2 named this
             # shard for the util-linux family convention.)
             commands: "uname hostname whoami nproc arch hostid tty tzset more"
-          - runner: windows-2025
+          - runner: windows-latest
             shard: system-accounts
             commands: "sync users groups id who pinky getconf date mkpasswd mkgroup"
           # `locale` is a glibc program, not coreutils, and none of the family
@@ -642,14 +642,14 @@ jobs:
           # would be churn, and a one-command shard keeps the claim honest
           # while the glibc family has exactly one member. When a second glibc
           # applet lands here, both belong in this shard.
-          - runner: windows-2025
+          - runner: windows-latest
             shard: glibc-tools
             commands: "locale"
           # The content engines had no shard until 2026-11-16, so cp, egrep,
           # fgrep, find, grep, ls, mv and sed never ran in CI. Sizes are the
           # same full-corpus run as the job header: each of these four stays
           # below the matrix's old 211 s long pole.
-          - runner: windows-2025
+          - runner: windows-latest
             shard: engines-text
             commands: "sed"
           # diff/diff3/sdiff are one family on one shared engine
@@ -657,10 +657,10 @@ jobs:
           # reason it exists: they gate the RE_SYNTAX_GREP dialect (`\+`
           # repeats, bare `+` is literal) that a unit test alone cannot
           # protect, because the shadow channel only compares stderr.
-          - runner: windows-2025
+          - runner: windows-latest
             shard: diff-tools
             commands: "diff diff3 sdiff"
-          - runner: windows-2025
+          - runner: windows-latest
             shard: engines-find
             # `stty` rides here because it is the second command (after
             # `find`) that owns its `--help`/`--version` handler in the Rust
@@ -672,10 +672,10 @@ jobs:
             # "every case table is claimed by a shard" check requires
             # (#1981 review R2).
             commands: "find stty man"
-          - runner: windows-2025
+          - runner: windows-latest
             shard: engines-search
             commands: "grep egrep fgrep"
-          - runner: windows-2025
+          - runner: windows-latest
             shard: engines-fs
             # dir and vdir are ls built under another name (GNU builds all
             # three from one ls program; the Rust port forwards through
@@ -683,7 +683,7 @@ jobs:
             # already exercises ls. Appended alphabetically after the
             # existing tokens, which are left in place (#1922).
             commands: "ls mv cp dir vdir"
-          - runner: windows-2025
+          - runner: windows-latest
             shard: posix
             commands: "--posix-mode"
           # less is standalone upstream (Mark Nudelman), not coreutils/
@@ -692,7 +692,7 @@ jobs:
           # rust2/port-more lands) 闂?a one-row list is honest, not a stub.
           # The shard's strict rows run non-tty (GNU less == cat), so they are
           # a real oracle comparison; ~2 s of gate work.
-          - runner: windows-2025
+          - runner: windows-latest
             shard: pager
             commands: "less"
     steps:
@@ -1105,7 +1105,7 @@ jobs:
   # arm64 behavioral probe would need a windows-11-arm runner and can
   # replace layer 3's arch asymmetry later without changing the contract.
   rust2-surface-check:
-    runs-on: windows-2025
+    runs-on: windows-latest
     # Measured over the last 30 runs: median 7 s, P95 9 s, max 11 s. The
     # ceiling only exists so a hung artifact download cannot hold the runner;
     # this job has never timed out, and it is skipped (not timed out) when the
@@ -1651,7 +1651,7 @@ jobs:
           esac
 
   cache-and-notify:
-    runs-on: windows-2025
+    runs-on: windows-latest
     needs:
       - release
       - update-wpm-source-index
