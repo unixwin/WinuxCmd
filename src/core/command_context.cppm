@@ -181,6 +181,21 @@ export auto option_policy_for_command(std::string_view command)
   if (command == "pr") {
     policy.all_args_are_positionals = true;
   }
+  // [GNU] users owns its argv the same way #2030 argued for cmp: the wired
+  // rust2 body (rust2/crates/winux-cmds/src/users.rs) is a getopt_long run
+  // that reports an empty or ambiguous long name itself. The registration
+  // table declares no real long option (only the virtual help/version), so
+  // the generic pre-parse found no candidate for `--=v`, ended the parse
+  // early, and answered the whole token with "unrecognized option '--=v'"
+  // where GNU says "option '--=v' is ambiguous; possibilities: '--help'
+  // '--version'". That is reachable on main, where users is already wired
+  // (probed on the built 63329ffe product binary 2026-12-06), so this is an
+  // Item200 product-path fix rather than a col-side one: with the flag the
+  // token reaches the Rust body and the declared and undeclared table shapes
+  // (col, users) agree.
+  if (command == "users") {
+    policy.all_args_are_positionals = true;
+  }
   // [GNU] echo.c also never calls getopt (its hand-rolled scan consumes
   // only leading [-neE]-only tokens and treats everything else — "-0",
   // "-x", "--upper", "--repeat", a non-sole "--help" — as data). The
@@ -209,6 +224,18 @@ export auto option_policy_for_command(std::string_view command)
     policy.allow_long_options = false;
     policy.allow_unknown_short_options_as_positionals = true;
   }
+  // [dos2unix 7.5.4] parse_options never calls getopt: it walks argv left
+  // to right, matching whole spellings only (no abbreviations: `--verb` is
+  // a wrong option that prints the usage), multi-letter single-dash
+  // options (-iso, -1252, -ul, -ib...), files interleaved with options, and
+  // its own -h/-V/-L texts (#1972). The wired rust2 body
+  // (rust2/crates/winux-cmds/src/line_endings.rs) owns all of it for the
+  // whole family, so the generic parser and the dispatcher's
+  // abbreviation/help/version pre-passes stand down, as for sed.
+  if (command == "dos2unix" || command == "unix2dos" || command == "d2u" ||
+      command == "u2d") {
+    policy.all_args_are_positionals = true;
+  }
   // [GNU] find owns its whole argument language: every token after the
   // starting points is a predicate judged by find's own parser, and an
   // unknown one must be answered with find's "unknown predicate"
@@ -233,6 +260,22 @@ export auto option_policy_for_command(std::string_view command)
     // the wired 4.9-compatible expression parser in
     // rust2/crates/winux-cmds/src/find/ (parse.rs handles -context by
     // reporting "invalid predicate -context: SELinux is not enabled.").
+    policy.all_args_are_positionals = true;
+  }
+  // less owns its whole argument language too (#1997 R3a/R3b): the rust2
+  // body parses every token with its own getopt_long-shaped argopt table and
+  // renders GNU less 710's help/version itself. The dispatcher already hands
+  // --help/--version to the handler (own-help policy, the find precedent),
+  // so the remaining job is to stop the C++ pre-parse from rejecting an
+  // option the body accepts (`--help` is not a LESS_OPTIONS row: declaring
+  // one would add a command.less.option.help catalog key with no distinct
+  // meaning) or int-validating `-z`/`--line-num-width` before the body can
+  // word its GNU diagnostic. Handing every token to the body as an operand
+  // makes the rust2 argopt the single source of truth for less, exactly as
+  // for find.
+  if (command == "less") {
+    policy.allow_long_options = false;
+    policy.allow_unknown_short_options_as_positionals = true;
     policy.all_args_are_positionals = true;
   }
   return policy;
