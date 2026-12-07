@@ -5,7 +5,6 @@
 //! and 1..31 Linux signal table.
 
 use std::ffi::OsString;
-use std::io::Write;
 
 use winux_core::{CmdResult, Ctx, Io};
 
@@ -46,21 +45,23 @@ const SIGNALS: &[(i32, &str)] = &[
 const MAX_SIGNAL: i32 = 31;
 const INVALID_SIGNAL: i32 = -1;
 
-const USAGE_BLOCK: &str = "\nUsage:\n\
- kill [options] <pid> [...]\n\
-\n\
-Options:\n\
- <pid> [...]            send signal to every <pid> listed\n\
- -<signal>, -s, --signal <signal>\n\
-                        specify the <signal> to be sent\n\
- -q, --queue <value>    integer value to be sent with the signal\n\
- -l, --list=[<signal>]  list all signal names, or convert one to a name\n\
- -L, --table            list all signal names in a nice table\n\
-\n\
- -h, --help     display this help and exit\n\
- -V, --version  output version information and exit\n\
-\n\
-For more details see kill(1).\n";
+const USAGE_BLOCK: &str = concat!(
+    "\nUsage:\n",
+    " kill [options] <pid> [...]\n",
+    "\n",
+    "Options:\n",
+    " <pid> [...]            send signal to every <pid> listed\n",
+    " -<signal>, -s, --signal <signal>\n",
+    "                        specify the <signal> to be sent\n",
+    " -q, --queue <value>    integer value to be sent with the signal\n",
+    " -l, --list=[<signal>]  list all signal names, or convert one to a name\n",
+    " -L, --table            list all signal names in a nice table\n",
+    "\n",
+    " -h, --help     display this help and exit\n",
+    " -V, --version  output version information and exit\n",
+    "\n",
+    "For more details see kill(1).\n",
+);
 
 fn signal_by_name(name: &str) -> Option<i32> {
     let upper = name.to_ascii_uppercase();
@@ -422,44 +423,47 @@ mod tests {
     use super::*;
     use winux_core::test_support::{MemIo, ScratchCtx};
 
-    fn os(items: &[&str]) -> Vec<OsString> {
-        items.iter().map(OsString::from).collect()
+    fn run(sc: &ScratchCtx, args: &[&str]) -> (u32, String, String) {
+        let owned: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let mut io = MemIo::new("");
+        let rc = kill_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
+        (rc, io.out(), io.err())
     }
 
     #[test]
     fn list_and_convert_signals() {
         let sc = ScratchCtx::new("kill-list");
-        let mut io1 = MemIo::new("");
-        assert_eq!(kill_cmd(&os(&["-l"]), &mut io1.split(), &sc.ctx()).unwrap(), 0);
-        assert!(io1.stdout_str().contains("HUP INT QUIT"));
-        assert!(io1.stdout_str().contains("TERM"));
+        let (rc1, out1, _) = run(&sc, &["-l"]);
+        assert_eq!(rc1, 0);
+        assert!(out1.contains("HUP INT QUIT"));
+        assert!(out1.contains("TERM"));
 
-        let mut io2 = MemIo::new("");
-        assert_eq!(kill_cmd(&os(&["-l", "KILL"]), &mut io2.split(), &sc.ctx()).unwrap(), 0);
-        assert_eq!(io2.stdout_str(), "9\n");
+        let (rc2, out2, _) = run(&sc, &["-l", "KILL"]);
+        assert_eq!(rc2, 0);
+        assert_eq!(out2, "9\n");
 
-        let mut io3 = MemIo::new("");
-        assert_eq!(kill_cmd(&os(&["-l", "9"]), &mut io3.split(), &sc.ctx()).unwrap(), 0);
-        assert_eq!(io3.stdout_str(), "KILL\n");
+        let (rc3, out3, _) = run(&sc, &["-l", "9"]);
+        assert_eq!(rc3, 0);
+        assert_eq!(out3, "KILL\n");
 
-        let mut io4 = MemIo::new("");
-        assert_eq!(kill_cmd(&os(&["-l", "BOGUS"]), &mut io4.split(), &sc.ctx()).unwrap(), 0);
-        assert!(io4.stderr_str().contains("kill: unknown signal name BOGUS"));
+        let (rc4, _, err4) = run(&sc, &["-l", "BOGUS"]);
+        assert_eq!(rc4, 0);
+        assert!(err4.contains("kill: unknown signal name BOGUS"));
     }
 
     #[test]
     fn errors_match_procps() {
         let sc = ScratchCtx::new("kill-err");
-        let mut io1 = MemIo::new("");
-        assert_eq!(kill_cmd(&os(&[]), &mut io1.split(), &sc.ctx()).unwrap(), 1);
-        assert!(io1.stderr_str().contains("Usage:"));
+        let (rc1, _, err1) = run(&sc, &[]);
+        assert_eq!(rc1, 1);
+        assert!(err1.contains("\nUsage:\n kill [options] <pid> [...]\n"));
 
-        let mut io2 = MemIo::new("");
-        assert_eq!(kill_cmd(&os(&["not-a-pid"]), &mut io2.split(), &sc.ctx()).unwrap(), 1);
-        assert_eq!(io2.stderr_str(), "kill: failed to parse argument: 'not-a-pid'\n");
+        let (rc2, _, err2) = run(&sc, &["not-a-pid"]);
+        assert_eq!(rc2, 1);
+        assert_eq!(err2, "kill: failed to parse argument: 'not-a-pid'\n");
 
-        let mut io3 = MemIo::new("");
-        assert_eq!(kill_cmd(&os(&["-p"]), &mut io3.split(), &sc.ctx()).unwrap(), 1);
-        assert!(io3.stderr_str().starts_with("kill: invalid argument p\n"));
+        let (rc3, _, err3) = run(&sc, &["-p"]);
+        assert_eq!(rc3, 1);
+        assert!(err3.starts_with("kill: invalid argument p\n"));
     }
 }
