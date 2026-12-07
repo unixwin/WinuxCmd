@@ -116,6 +116,7 @@ pub mod xargs;
 pub mod cal;
 pub mod chattr;
 pub mod col;
+pub mod column;
 pub mod col_unicode;
 pub mod comm;
 pub mod cpio;
@@ -394,6 +395,7 @@ static REGISTRY: &[(&str, CmdFn)] = &[
     ("chroot", chroot::chroot_cmd),
     ("split", split::split_cmd),
     ("kill", kill::kill_cmd),
+    ("column", column::column_cmd),
 ];
 
 /// Every library command by name: one row per name, registration order.
