@@ -257,7 +257,7 @@ fn print_difference(
     } else {
         writeln!(
             io.stdout,
-            "{file1} {file2} differ: char {display_pos}, line {line_number}"
+            "{file1} {file2} differ: byte {display_pos}, line {line_number}"
         )
     }
 }
@@ -589,62 +589,70 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use winux_core::test_support::{MemIo, ScratchCtx};
 
-    fn os(items: &[&str]) -> Vec<OsString> {
-        items.iter().map(OsString::from).collect()
+    fn run(sc: &ScratchCtx, args: &[&str]) -> (u32, String, String) {
+        let owned: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let mut io = MemIo::new("");
+        let rc = cmp_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
+        (rc, io.out(), io.err())
     }
 
     #[test]
     fn equal_and_differing_files() {
         let sc = ScratchCtx::new("cmp-basic");
-        let a = sc.write("a.bin", b"hello\nworld\n");
-        let b = sc.write("b.bin", b"hello\nWorld\n");
+        let a = sc.path("a.bin");
+        let b = sc.path("b.bin");
+        fs::write(&a, b"hello\nworld\n").unwrap();
+        fs::write(&b, b"hello\nWorld\n").unwrap();
 
-        let mut io1 = MemIo::new("");
-        let rc1 = cmp_cmd(&os(&[a.to_str().unwrap(), a.to_str().unwrap()]), &mut io1.split(), &sc.ctx()).unwrap();
+        let (rc1, out1, _) = run(&sc, &[a.to_str().unwrap(), a.to_str().unwrap()]);
         assert_eq!(rc1, 0);
-        assert!(io1.stdout_str().is_empty());
+        assert!(out1.is_empty());
 
-        let mut io2 = MemIo::new("");
-        let rc2 = cmp_cmd(&os(&[a.to_str().unwrap(), b.to_str().unwrap()]), &mut io2.split(), &sc.ctx()).unwrap();
+        let (rc2, out2, _) = run(&sc, &[a.to_str().unwrap(), b.to_str().unwrap()]);
         assert_eq!(rc2, 1);
-        assert!(io2.stdout_str().contains("differ: char 7, line 2"));
+        assert!(out2.contains("differ: byte 7, line 2"), "out2={out2}");
     }
 
     #[test]
     fn verbose_and_print_bytes_and_skip() {
         let sc = ScratchCtx::new("cmp-opts");
-        let a = sc.write("a.txt", b"XXab\x00");
-        let b = sc.write("b.txt", b"YYac\x7f");
+        let a = sc.path("a.txt");
+        let b = sc.path("b.txt");
+        fs::write(&a, b"XXab\x00").unwrap();
+        fs::write(&b, b"YYac\x7f").unwrap();
 
-        let mut io = MemIo::new("");
-        let rc = cmp_cmd(
-            &os(&["-l", "-b", "-i", "2", a.to_str().unwrap(), b.to_str().unwrap()]),
-            &mut io.split(),
-            &sc.ctx(),
-        )
-        .unwrap();
+        let (rc, out, _) = run(
+            &sc,
+            &["-l", "-b", "-i", "2", a.to_str().unwrap(), b.to_str().unwrap()],
+        );
         assert_eq!(rc, 1);
-        let out = io.stdout_str();
-        assert!(out.contains("2 142 b    143 c"));
-        assert!(out.contains("3   0 ^@   177 ^?"));
+        assert!(out.contains("2 142 b    143 c"), "out={out}");
+        assert!(out.contains("3   0 ^@   177 ^?"), "out={out}");
     }
 
     #[test]
     fn eof_and_incompatible_flags() {
         let sc = ScratchCtx::new("cmp-eof");
-        let a = sc.write("a.txt", b"abc\n");
-        let b = sc.write("b.txt", b"abc\ndef");
+        let a = sc.path("a.txt");
+        let b = sc.path("b.txt");
+        fs::write(&a, b"abc\n").unwrap();
+        fs::write(&b, b"abc\ndef").unwrap();
 
-        let mut io = MemIo::new("");
-        let rc = cmp_cmd(&os(&[a.to_str().unwrap(), b.to_str().unwrap()]), &mut io.split(), &sc.ctx()).unwrap();
+        let (rc, _, err) = run(&sc, &[a.to_str().unwrap(), b.to_str().unwrap()]);
         assert_eq!(rc, 1);
-        assert!(io.stderr_str().contains("EOF on") && io.stderr_str().contains("after byte 4, line 1"));
+        assert!(
+            err.contains("EOF on") && err.contains("after byte 4, line 1"),
+            "err={err}"
+        );
 
-        let mut io_bad = MemIo::new("");
-        let rc_bad = cmp_cmd(&os(&["-l", "-s", "a", "b"]), &mut io_bad.split(), &sc.ctx()).unwrap();
+        let (rc_bad, _, err_bad) = run(&sc, &["-l", "-s", "a", "b"]);
         assert_eq!(rc_bad, 2);
-        assert!(io_bad.stderr_str().contains("options -l and -s are incompatible"));
+        assert!(
+            err_bad.contains("options -l and -s are incompatible"),
+            "err_bad={err_bad}"
+        );
     }
 }
