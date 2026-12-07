@@ -579,7 +579,7 @@ fn link_one(
     if opts.junction && is_unc_operand(ctx, src) {
         let _ = writeln!(
             io.stderr,
-            "ln: failed to create junction '{dst}': UNC paths are not supported"
+            "ln: failed to create junction '{dst}': local path required (UNC paths are not supported)"
         );
         *ok = false;
         return false;
@@ -587,8 +587,8 @@ fn link_one(
     let src_resolved = resolve(ctx, src);
     let src_meta = std::fs::symlink_metadata(&src_resolved);
     if src_meta.is_err() {
-        if opts.symbolic {
-            // dangling symlink: fall through to creation
+        if opts.symbolic || opts.junction {
+            // dangling symlink or junction: fall through to creation (mklink /j parity)
         } else {
             let _ = writeln!(
                 io.stderr,
@@ -599,14 +599,6 @@ fn link_one(
         }
     }
     let src_is_dir = src_meta.map(|m| m.is_dir()).unwrap_or(false);
-    if opts.junction && !src_is_dir {
-        let _ = writeln!(
-            io.stderr,
-            "ln: '{src}': junction target must be a directory"
-        );
-        *ok = false;
-        return false;
-    }
     if opts.symbolic && src_is_dir {
         // -s to a directory operand: the symlink points at the directory
     }
@@ -1257,7 +1249,7 @@ mod tests {
     }
 
     #[test]
-    fn junction_rejects_symbolic_relative_file_and_unc() {
+    fn junction_rejects_symbolic_relative_and_unc_and_allows_unvalidated_targets() {
         let sc = setup("ln-junction-guards");
         let (r, _, e) = run_sc(&sc, &["-j", "-s", "sub", "j1"], "");
         assert_eq!(r, 1);
@@ -1267,13 +1259,33 @@ mod tests {
         assert_eq!(r, 1);
         assert!(e.contains("cannot do --relative with --junction"));
 
-        let (r, _, e) = run_sc(&sc, &["-j", "a", "j3"], "");
-        assert_eq!(r, 1);
-        assert!(e.contains("junction target must be a directory"));
-
         let (r, _, e) = run_sc(&sc, &["-j", r"\\server\share\dir", "j4"], "");
         assert_eq!(r, 1);
-        assert!(e.contains("UNC paths are not supported"));
+        assert!(e.contains("local path required"));
+
+        #[cfg(windows)]
+        {
+            // Dangling target: succeeds with rc 0 and -v prints original operand
+            let (r, out, e) = run_sc(&sc, &["-jv", "nowhere", "j_dangling"], "");
+            assert_eq!(r, 0, "err={e}");
+            assert!(out.contains("'j_dangling' -> 'nowhere'"), "out={out}");
+
+            // Regular file target: succeeds with rc 0 (mklink /j parity)
+            let (r, out, e) = run_sc(&sc, &["-jv", "a", "j_file"], "");
+            assert_eq!(r, 0, "err={e}");
+            assert!(out.contains("'j_file' -> 'a'"), "out={out}");
+
+            // Cleanup junctions safely without touching target files
+            let mut rm_io = MemIo::new("");
+            let rm_args: Vec<OsString> = vec![
+                OsString::from("-r"),
+                OsString::from("j_dangling"),
+                OsString::from("j_file"),
+            ];
+            let rm_rc = crate::rm::rm_cmd(&rm_args, &mut rm_io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rm_rc, 0, "rm -r stderr={}", rm_io.err());
+            assert!(sc.path("a").exists());
+        }
     }
 
     #[test]
