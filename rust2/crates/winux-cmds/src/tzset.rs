@@ -1,11 +1,11 @@
 //! `tzset` — Cygwin/MSYS2 tzset semantics, ported for WinuxCmd 2.0 (#1488).
 //!
-//! Prints `TZ=<posix-id>` from the current Windows timezone via
+//! Prints `<posix-id>` from the current Windows timezone via
 //! `GetDynamicTimeZoneInformation` (with `ctx.env.get("TZ")` fallback on
-//! non-Windows hosts) or validates a requested POSIX timezone ID.
+//! non-Windows hosts). Positional operands are rejected with full usage,
+//! matching Cygwin's `usage(stderr)` path.
 
 use std::ffi::OsString;
-use std::io::Write;
 
 use crate::argopt;
 use winux_core::{usage_error, CmdResult, Ctx, Io};
@@ -27,6 +27,7 @@ dash, mksh, or zsh:
 In csh-compatible shells like tcsh:
 
       setenv TZ `tzset`
+
 ";
 
 // `tzset` is a Cygwin utility, not a GNU coreutils program, so it must not
@@ -39,24 +40,10 @@ Copyright (C) 2012 - 2026 Cygwin Authors\n\
 This is free software; see the source for copying conditions.  There is NO\n\
 warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n";
 
-const KNOWN_POSIX_ZONES: [&str; 11] = [
-    "Asia/Shanghai",
-    "UTC",
-    "Europe/London",
-    "Europe/Berlin",
-    "Europe/Budapest",
-    "America/New_York",
-    "America/Chicago",
-    "America/Denver",
-    "America/Los_Angeles",
-    "Asia/Tokyo",
-    "Asia/Seoul",
-];
-
 fn key_to_posix(key: &str) -> Option<&'static str> {
     const MAP: [(&str, &str); 11] = [
         ("China Standard Time", "Asia/Shanghai"),
-        ("UTC", "UTC"),
+        ("UTC", "Etc/UTC"),
         ("GMT Standard Time", "Europe/London"),
         ("W. Europe Standard Time", "Europe/Berlin"),
         ("Central Europe Standard Time", "Europe/Budapest"),
@@ -152,7 +139,7 @@ fn current_posix_timezone(ctx: &Ctx) -> Option<String> {
             .get("TZ")
             .map(|v| v.to_string_lossy().into_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "UTC".to_owned()),
+            .unwrap_or_else(|| "Etc/UTC".to_owned()),
     )
 }
 
@@ -189,23 +176,14 @@ pub fn tzset_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         positionals.push(s.into_owned());
     }
 
-    if let Some(requested) = positionals.first() {
-        if !KNOWN_POSIX_ZONES.contains(&requested.as_str()) {
-            writeln!(io.stderr, "Usage: tzset [OPTION]")?;
-            writeln!(io.stderr)?;
-            writeln!(
-                io.stderr,
-                "Print POSIX-compatible timezone ID from current Windows timezone setting"
-            )?;
-            return Ok(1);
-        }
-        writeln!(io.stdout, "TZ={requested}")?;
-        return Ok(0);
+    if !positionals.is_empty() {
+        io.stderr.write_all(TZSET_HELP.as_bytes())?;
+        return Ok(1);
     }
 
     match current_posix_timezone(ctx) {
         Some(tz) => {
-            writeln!(io.stdout, "TZ={tz}")?;
+            writeln!(io.stdout, "{tz}")?;
             Ok(0)
         }
         None => Ok(1),
@@ -227,33 +205,42 @@ mod tests {
     }
 
     #[test]
-    fn current_and_known_zones() {
+    fn bare_output_is_the_posix_id_alone() {
         let (rc, out, err) = run_tzset(&[]);
         assert_eq!(rc, 0);
         assert!(err.is_empty());
-        assert!(out.starts_with("TZ="));
-
-        let (rc, out, _) = run_tzset(&["UTC"]);
-        assert_eq!(rc, 0);
-        assert_eq!(out, "TZ=UTC\n");
-
-        let (rc, out, _) = run_tzset(&["Asia/Shanghai"]);
-        assert_eq!(rc, 0);
-        assert_eq!(out, "TZ=Asia/Shanghai\n");
+        let zone = out.strip_suffix('\n').expect("bare output must end in LF");
+        assert!(!zone.is_empty(), "got: {out:?}");
+        assert!(!zone.contains("TZ="), "got: {out:?}");
+        assert!(!zone.chars().any(|c| c.is_whitespace()), "got: {out:?}");
     }
 
     #[test]
-    fn unknown_zone_and_help() {
-        let (rc, _, err) = run_tzset(&["Mars/Olympus"]);
-        assert_eq!(rc, 1);
-        assert!(err.contains("Usage: tzset [OPTION]"));
+    fn positional_operands_are_rejected_with_full_usage() {
+        for args in [
+            &["UTC"][..],
+            &["Asia/Shanghai"][..],
+            &["Mars/Olympus"][..],
+            &["--", "UTC"][..],
+        ] {
+            let (rc, out, err) = run_tzset(args);
+            assert_eq!(rc, 1, "args: {args:?}");
+            assert!(out.is_empty(), "args: {args:?}");
+            assert_eq!(err, TZSET_HELP, "args: {args:?}");
+        }
+    }
 
-        let (rc, out, _) = run_tzset(&["--help"]);
+    #[test]
+    fn help_and_mapping_match_cygwin() {
+        let (rc, out, err) = run_tzset(&["--help"]);
         assert_eq!(rc, 0);
+        assert!(err.is_empty());
         assert!(out.contains("export TZ=$(tzset)"));
         assert!(out.contains("-h, --help"), "help must list -h like Cygwin");
+        assert!(out.ends_with("\n\n"), "got: {out:?}");
 
         assert_eq!(key_to_posix("china standard time"), Some("Asia/Shanghai"));
+        assert_eq!(key_to_posix("UTC"), Some("Etc/UTC"));
     }
 
     // tzset is a Cygwin utility: `--version` must not impersonate a GNU
