@@ -267,36 +267,36 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Ok(p) => p,
         Err(rc) => return Ok(rc),
     };
-    if parsed.help {
+    if parsed.has("help") {
         io.stdout.write_all(HELP.as_bytes())?;
         return Ok(0);
     }
-    if parsed.version {
+    if parsed.has("version") {
         writeln!(io.stdout, "cmp (GNU diffutils) 3.10")?;
         return Ok(0);
     }
 
     let mut cfg = Config::default();
     let mut comparison_type = 0u8; // 1 = -l, 2 = -s
-    for (opt, val) in &parsed.flags {
-        match opt.as_str() {
-            "l" => {
+    for ev in &parsed.events {
+        match ev.key.as_str() {
+            "l" | "verbose" => {
                 if comparison_type == 2 {
                     return err_try(io, "options -l and -s are incompatible");
                 }
                 comparison_type = 1;
                 cfg.verbose = true;
             }
-            "s" | "silent" => {
+            "s" | "quiet" | "silent" => {
                 if comparison_type == 1 {
                     return err_try(io, "options -l and -s are incompatible");
                 }
                 comparison_type = 2;
                 cfg.quiet = true;
             }
-            "b" | "c" => cfg.print_bytes = true,
-            "i" => {
-                let text = val.as_deref().unwrap_or("");
+            "b" | "c" | "print-bytes" => cfg.print_bytes = true,
+            "i" | "ignore-initial" => {
+                let text = ev.value.as_deref().unwrap_or("");
                 if let Some((first, rest)) = text.split_once(':') {
                     let Some(s1) = parse_byte_count(first) else {
                         return err_try(io, &format!("invalid --ignore-initial value '{text}'"));
@@ -316,8 +316,8 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     }
                 }
             }
-            "n" => {
-                let text = val.as_deref().unwrap_or("");
+            "n" | "bytes" => {
+                let text = ev.value.as_deref().unwrap_or("");
                 let Some(limit) = parse_byte_count(text) else {
                     return err_try(io, &format!("invalid --bytes value '{text}'"));
                 };
@@ -334,7 +334,13 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
-    if parsed.positionals.is_empty() {
+    let positionals: Vec<String> = parsed
+        .positionals
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+
+    if positionals.is_empty() {
         let last = args
             .last()
             .map(|a| a.to_string_lossy().into_owned())
@@ -342,28 +348,28 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return err_try(io, &format!("missing operand after '{last}'"));
     }
 
-    if parsed.positionals.len() >= 3 {
-        let s1_str = &parsed.positionals[2];
+    if positionals.len() >= 3 {
+        let s1_str = &positionals[2];
         let Some(s1) = parse_byte_count(s1_str) else {
             return err_try(io, &format!("invalid --ignore-initial value '{s1_str}'"));
         };
         cfg.skip1 = cfg.skip1.max(s1);
     }
-    if parsed.positionals.len() >= 4 {
-        let s2_str = &parsed.positionals[3];
+    if positionals.len() >= 4 {
+        let s2_str = &positionals[3];
         let Some(s2) = parse_byte_count(s2_str) else {
             return err_try(io, &format!("invalid --ignore-initial value '{s2_str}'"));
         };
         cfg.skip2 = cfg.skip2.max(s2);
     }
-    if parsed.positionals.len() > 4 {
+    if positionals.len() > 4 {
         return err_try(
             io,
-            &format!("extra operand '{}'", parsed.positionals[4]),
+            &format!("extra operand '{}'", positionals[4]),
         );
     }
 
-    for arg in parsed.positionals.iter().take(2) {
+    for arg in positionals.iter().take(2) {
         if glob::contains_wildcard(arg) {
             if let Some(expanded) = glob::glob_expand_in(ctx, arg) {
                 cfg.files.extend(expanded);
