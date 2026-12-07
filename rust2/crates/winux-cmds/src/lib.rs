@@ -19,6 +19,7 @@ pub mod childproc;
 pub mod chmod;
 pub mod chown;
 pub mod cksum;
+pub mod cmp;
 pub mod cp;
 pub mod csplit;
 pub mod cut;
@@ -382,6 +383,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("install", install::install_cmd),
         ("chroot", chroot::chroot_cmd),
         ("split", split::split_cmd),
+        ("cmp", cmp::cmp_cmd),
     ]
 }
 

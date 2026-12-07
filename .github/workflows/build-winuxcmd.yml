@@ -659,7 +659,7 @@ jobs:
           # protect, because the shadow channel only compares stderr.
           - runner: windows-latest
             shard: diff-tools
-            commands: "diff diff3 sdiff"
+            commands: "cmp diff diff3 sdiff"
           - runner: windows-latest
             shard: engines-find
             # `stty` rides here because it is the second command (after
