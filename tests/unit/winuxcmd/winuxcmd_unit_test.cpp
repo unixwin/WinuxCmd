@@ -591,7 +591,7 @@ TEST(winuxcmd, i18n_legacy_length_gate_bulk_output_stays_verbatim) {
     short_output.pop_back();
   }
   ASSERT_FALSE(short_output.empty());
-  ASSERT_LT(short_output.size(), 256u);
+  ASSERT_TRUE(short_output.size() < 256u);
   const std::string catalog =
       "{\"messages\": {\"" + legacy_probe_key(short_output) +
       "\": \"ONE-TRANSLATED\", \"" + legacy_probe_key(bulk) +
