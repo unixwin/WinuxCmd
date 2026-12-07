@@ -110,6 +110,7 @@ pub mod xargs;
 pub mod cal;
 pub mod chattr;
 pub mod col;
+pub mod column;
 pub mod col_unicode;
 pub mod comm;
 pub mod cpio;
@@ -382,6 +383,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("install", install::install_cmd),
         ("chroot", chroot::chroot_cmd),
         ("split", split::split_cmd),
+        ("column", column::column_cmd),
     ]
 }
 

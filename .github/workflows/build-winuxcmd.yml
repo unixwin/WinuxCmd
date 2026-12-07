@@ -609,7 +609,7 @@ jobs:
             # so its 80 rows add seconds to a shard that is already the
             # corpus's cheap end. It is not a member of text-lines (no
             # column/record selection) nor sort-num (no ordering).
-            commands: "cal col csplit dos2unix expand fmt fold infocmp nl pr ptx rev seq strings tac tic toe tput unexpand unix2dos"
+            commands: "cal col column csplit dos2unix expand fmt fold infocmp nl pr ptx rev seq strings tac tic toe tput unexpand unix2dos"
           - runner: windows-latest
             shard: sort-num
             commands: "comm factor join numfmt shuf sort tsort"
