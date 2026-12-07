@@ -377,6 +377,17 @@ fn utf8_index_any(text: &str, chars: &str) -> i64 {
     0
 }
 
+/// GNU expr quotes the offending token in its syntax diagnostics
+/// with gnulib `quote()`: ‘token’ in a UTF-8 locale, 'token'
+/// otherwise (#1955; same rule as grep's argmatch_quote).
+fn quote_token(ctx: &Ctx, tok: &str) -> String {
+    if winux_core::locale::locale_is_utf8(ctx.env) {
+        format!("\u{2018}{tok}\u{2019}")
+    } else {
+        format!("'{tok}'")
+    }
+}
+
 struct Parser<'a> {
     args: &'a [String],
     pos: usize,
@@ -408,7 +419,7 @@ impl<'a> Parser<'a> {
                 self.ctx,
                 "command.expr.error.syntax_missing_argument_after",
                 "syntax error: missing argument after {token}",
-                token = prev
+                token = quote_token(self.ctx, &prev)
             ))
         }
     }
@@ -438,8 +449,14 @@ impl<'a> Parser<'a> {
     fn do_colon(&self, lhs: &Value, rhs: &Value) -> Result<Value, String> {
         let text = lhs.as_string();
         let pat = rhs.as_string();
-        let re = Regex::compile(Syntax::Basic, &pat)
-            .map_err(|e| e.message().to_owned())?;
+        // GNU reports a failed regcomp with the glibc regerror
+        // text and no "syntax error:" prefix (#1955) — the same
+        // mapping find uses for its -regex compile errors.
+        let re = Regex::compile(Syntax::Basic, &pat).map_err(|e| {
+            winux_regex::dialect::DialectError::from(e)
+                .glibc_message()
+                .to_owned()
+        })?;
         let mut cache = re.new_cache();
         let has_cap = re.capture_count() > 0;
         let Some(m) = re.find_at_bytes_with(&mut cache, text.as_bytes(), 0) else {
@@ -479,7 +496,7 @@ impl<'a> Parser<'a> {
                 self.ctx,
                 "command.expr.error.syntax_unexpected_argument",
                 "syntax error: unexpected argument {token}",
-                token = tok
+                token = quote_token(self.ctx, &tok)
             ));
         }
         Ok(v)
@@ -694,7 +711,7 @@ impl<'a> Parser<'a> {
                     self.ctx,
                     "command.expr.error.syntax_expecting_close_after",
                     "syntax error: expecting ')' after {token}",
-                    token = prev
+                    token = quote_token(self.ctx, &prev)
                 ));
             }
             if !self.next_is(")") {
@@ -703,7 +720,7 @@ impl<'a> Parser<'a> {
                     self.ctx,
                     "command.expr.error.syntax_expecting_close_instead",
                     "syntax error: expecting ')' instead of {token}",
-                    token = tok
+                    token = quote_token(self.ctx, &tok)
                 ));
             }
             return Ok(val);
@@ -791,5 +808,53 @@ mod tests {
             (0, "123\n".to_owned(), String::new())
         );
         assert_eq!(run_expr(&["0"]), (1, "0\n".to_owned(), String::new()));
+    }
+
+    fn run_expr_env(args: &[&str], lc_all: &str) -> (u32, String, String) {
+        let mut sc = ScratchCtx::new("expr-locale");
+        sc.env.set("LC_ALL", lc_all);
+        let mut io = MemIo::new("");
+        let owned: Vec<OsString> = args.iter().map(Into::into).collect();
+        let rc = expr_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
+        (rc, io.out(), io.err())
+    }
+
+    #[test]
+    fn syntax_diagnostics_quote_the_token_like_gnu() {
+        // #1955, GNU coreutils 9.4 (oracle-probed): the diagnostics
+        // quote the offending token with gnulib quote() — curly
+        // quotes in a UTF-8 locale, ASCII apostrophes in C.
+        let (rc, _, err) = run_expr_env(&["1", "+", "2", "3"], "C.UTF-8");
+        assert_eq!(rc, 2);
+        assert_eq!(
+            err,
+            "expr: syntax error: unexpected argument \u{2018}3\u{2019}\n"
+        );
+        let (_, _, err) = run_expr_env(&["1", "+", "2", "3"], "C");
+        assert_eq!(err, "expr: syntax error: unexpected argument '3'\n");
+        let (_, _, err) = run_expr_env(&["1", "+"], "C.UTF-8");
+        assert_eq!(
+            err,
+            "expr: syntax error: missing argument after \u{2018}+\u{2019}\n"
+        );
+        let (_, _, err) = run_expr_env(&["(", "1", "+", "2"], "C.UTF-8");
+        assert_eq!(
+            err,
+            "expr: syntax error: expecting ')' after \u{2018}2\u{2019}\n"
+        );
+        let (_, _, err) = run_expr_env(&["(", "1", "+", "2", "x"], "C.UTF-8");
+        assert_eq!(
+            err,
+            "expr: syntax error: expecting ')' instead of \u{2018}x\u{2019}\n"
+        );
+    }
+
+    #[test]
+    fn regex_compile_error_uses_glibc_regerror_text() {
+        // #1955: a failed regcomp is reported with the glibc
+        // regerror text and no "syntax error:" prefix.
+        let (rc, _, err) = run_expr(&["abc", ":", "[a"]);
+        assert_eq!(rc, 2);
+        assert_eq!(err, "expr: Unmatched [, [^, [:, [., or [=\n");
     }
 }
