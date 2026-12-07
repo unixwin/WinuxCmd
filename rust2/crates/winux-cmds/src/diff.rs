@@ -1677,7 +1677,7 @@ pub fn diff_with_meta(
         let _ = write!(
             io.stdout,
             "{}",
-            gnuhelp::coreutils_version("diff", "WinuxCmd")
+            gnuhelp::diffutils_version("diff", "Paul Eggert, Mike Haertel, David Hayes, Richard Stallman, and Len Tower")
         );
         return Ok(0);
     }
@@ -1776,7 +1776,7 @@ pub fn diff_with_meta(
     let ignore_matching = match de::compile_ignore_matching_patterns(&ignore_texts) {
         Ok(p) => p,
         Err(bad) => {
-            let _ = writeln!(io.stderr, "diff: invalid regular expression '{bad}'");
+            let _ = writeln!(io.stderr, "diff: {bad}: Invalid regular expression");
             return Ok(2);
         }
     };
@@ -1785,7 +1785,7 @@ pub fn diff_with_meta(
         match Regex::compile(ft) {
             Ok(r) => Some(r),
             Err(_) => {
-                let _ = writeln!(io.stderr, "diff: invalid regular expression '{ft}'");
+                let _ = writeln!(io.stderr, "diff: {ft}: Invalid regular expression");
                 return Ok(2);
             }
         }

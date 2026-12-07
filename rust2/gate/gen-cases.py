@@ -9815,6 +9815,9 @@ diff_rows = [
      "seq 1 9 > a.txt; seq 1 9 | sed '5s/.*/X/' > b.txt; "
      "touch -d @1577836800 a.txt b.txt", "", "",
      ["-C", "1", "a.txt", "b.txt"]),
+    ("d16-version", "strict", "", "", "", ["--version"]),
+    ("d17-bad-ignore-regex", "strict", DIFF_FX, "", "",
+     ["-I", "[unclosed", "a.txt", "b.txt"]),
 ]
 
 
@@ -9828,6 +9831,9 @@ sdiff_rows = [
     ("sd04-identical", "strict",
      "printf 'same\\n' > a.txt; printf 'same\\n' > b.txt", "", "",
      ["a.txt", "b.txt"]),
+    ("sd05-version", "strict", "", "", "", ["--version"]),
+    ("sd06-bad-ignore-regex", "strict", DIFF_FX, "", "",
+     ["-I", "[unclosed", "a.txt", "b.txt"]),
 ]
 
 
@@ -9842,6 +9848,7 @@ diff3_rows = [
      "printf 'a\\nMINE\\n' > mine.txt; printf 'a\\nbase\\n' > older.txt; "
      "printf 'a\\nYOURS\\n' > yours.txt", "", "",
      ["mine.txt", "older.txt", "yours.txt"]),
+    ("d303-version", "strict", "", "", "", ["--version"]),
 ]
 
 

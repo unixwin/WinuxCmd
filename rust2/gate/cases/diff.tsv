@@ -15,3 +15,5 @@ d12-ignore-all-space	strict	printf 'a  b\n' > a.txt; printf 'a b\n' > b.txt			-w
 d13-ignore-case	strict	printf 'Hello\n' > a.txt; printf 'HELLO\n' > b.txt			-i	a.txt	b.txt
 d14-unified-context-1	strict	seq 1 9 > a.txt; seq 1 9 | sed '5s/.*/X/' > b.txt; touch -d @1577836800 a.txt b.txt			-U	1	a.txt	b.txt
 d15-context-context-1	strict	seq 1 9 > a.txt; seq 1 9 | sed '5s/.*/X/' > b.txt; touch -d @1577836800 a.txt b.txt			-C	1	a.txt	b.txt
+d16-version	strict				--version
+d17-bad-ignore-regex	strict	printf 'keep\nab-1\nend\n' > a.txt; printf 'keep\nab-2\nend\n' > b.txt; touch -d @1577836800 a.txt b.txt			-I	[unclosed	a.txt	b.txt

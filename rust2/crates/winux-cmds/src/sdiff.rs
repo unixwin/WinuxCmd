@@ -303,7 +303,7 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let _ = write!(
             io.stdout,
             "{}",
-            gnuhelp::coreutils_version("sdiff", "WinuxCmd")
+            gnuhelp::diffutils_version("sdiff", "Thomas Lord")
         );
         return Ok(0);
     }
@@ -371,7 +371,7 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let ignore_matching = match de::compile_ignore_matching_patterns(&ignore_texts) {
         Ok(p) => p,
         Err(bad) => {
-            let _ = writeln!(io.stderr, "diff: invalid regular expression '{bad}'");
+            let _ = writeln!(io.stderr, "diff: {bad}: Invalid regular expression");
             return Ok(2);
         }
     };
