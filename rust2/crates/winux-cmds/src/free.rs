@@ -52,8 +52,56 @@ struct Config {
     wide: bool,
     line: bool,
     committed: bool,
-    interval: i64,
+    interval_us: i64,
     count: i64,
+}
+
+/// procps free.c `-s` validation (#1917): the value is
+/// `1000000 * strtod_nol_or_err(optarg, "seconds argument failed")` —
+/// a strict full-string double (fractional seconds are legal) — and a
+/// result below one microsecond is rejected as not positive. Returns
+/// the interval in microseconds.
+fn parse_seconds_arg(val: &str) -> Result<i64, String> {
+    let v: f64 = match val.parse::<f64>() {
+        Ok(v) if v.is_finite() => v,
+        _ => {
+            return Err(format!(
+                "free: seconds argument failed: '{val}': Invalid argument"
+            ))
+        }
+    };
+    let us = (v * 1_000_000.0) as i64;
+    if us < 1 {
+        return Err(format!(
+            "free: seconds argument `{val}' is not positive number"
+        ));
+    }
+    Ok(us)
+}
+
+/// procps free.c `-c` validation (#1917):
+/// `strtol_or_err(optarg, "failed to parse count argument")`, then a
+/// parsed value below 1 fails with ERANGE.
+fn parse_count_arg(val: &str) -> Result<i64, String> {
+    match val.parse::<i64>() {
+        Ok(v) if v >= 1 => Ok(v),
+        Ok(_) => Err(format!(
+            "free: failed to parse count argument: '{val}': Numerical result out of range"
+        )),
+        Err(_) => {
+            // A digit string that overflows i64 is strtol's ERANGE
+            // case; anything else is a plain parse failure (no suffix).
+            let digits = val.strip_prefix(['-', '+']).unwrap_or(val);
+            if !digits.is_empty() && digits.len() > 18 && digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                Err(format!(
+                    "free: failed to parse count argument: '{val}': Numerical result out of range"
+                ))
+            } else {
+                Err(format!("free: failed to parse count argument: '{val}'"))
+            }
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -430,10 +478,10 @@ pub fn free_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         return Ok(1);
                     }
                     let val = args[i].to_string_lossy();
-                    cfg.interval = match val.parse::<i64>() {
-                        Ok(v) if v >= 0 => v,
-                        _ => {
-                            writeln!(io.stderr, "free: invalid interval")?;
+                    cfg.interval_us = match parse_seconds_arg(&val) {
+                        Ok(us) => us,
+                        Err(msg) => {
+                            writeln!(io.stderr, "{msg}")?;
                             return Ok(1);
                         }
                     };
@@ -450,28 +498,28 @@ pub fn free_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         return Ok(1);
                     }
                     let val = args[i].to_string_lossy();
-                    cfg.count = match val.parse::<i64>() {
-                        Ok(v) if v >= 0 => v,
-                        _ => {
-                            writeln!(io.stderr, "free: invalid count")?;
+                    cfg.count = match parse_count_arg(&val) {
+                        Ok(v) => v,
+                        Err(msg) => {
+                            writeln!(io.stderr, "{msg}")?;
                             return Ok(1);
                         }
                     };
                 }
                 other => {
                     if let Some(val) = other.strip_prefix("--seconds=") {
-                        cfg.interval = match val.parse::<i64>() {
-                            Ok(v) if v >= 0 => v,
-                            _ => {
-                                writeln!(io.stderr, "free: invalid interval")?;
+                        cfg.interval_us = match parse_seconds_arg(val) {
+                            Ok(us) => us,
+                            Err(msg) => {
+                                writeln!(io.stderr, "{msg}")?;
                                 return Ok(1);
                             }
                         };
                     } else if let Some(val) = other.strip_prefix("--count=") {
-                        cfg.count = match val.parse::<i64>() {
-                            Ok(v) if v >= 0 => v,
-                            _ => {
-                                writeln!(io.stderr, "free: invalid count")?;
+                        cfg.count = match parse_count_arg(val) {
+                            Ok(v) => v,
+                            Err(msg) => {
+                                writeln!(io.stderr, "{msg}")?;
                                 return Ok(1);
                             }
                         };
@@ -535,10 +583,10 @@ pub fn free_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             }
                             args[i].to_string_lossy().into_owned()
                         };
-                        cfg.interval = match val.parse::<i64>() {
-                            Ok(v) if v >= 0 => v,
-                            _ => {
-                                writeln!(io.stderr, "free: invalid interval")?;
+                        cfg.interval_us = match parse_seconds_arg(&val) {
+                            Ok(us) => us,
+                            Err(msg) => {
+                                writeln!(io.stderr, "{msg}")?;
                                 return Ok(1);
                             }
                         };
@@ -560,10 +608,10 @@ pub fn free_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             }
                             args[i].to_string_lossy().into_owned()
                         };
-                        cfg.count = match val.parse::<i64>() {
-                            Ok(v) if v >= 0 => v,
-                            _ => {
-                                writeln!(io.stderr, "free: invalid count")?;
+                        cfg.count = match parse_count_arg(&val) {
+                            Ok(v) => v,
+                            Err(msg) => {
+                                writeln!(io.stderr, "{msg}")?;
                                 return Ok(1);
                             }
                         };
@@ -597,8 +645,12 @@ pub fn free_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(1);
     }
 
-    let looping = cfg.interval > 0 || cfg.count > 0;
-    let interval = if cfg.interval > 0 { cfg.interval } else { 1 };
+    let looping = cfg.interval_us > 0 || cfg.count > 0;
+    let interval_us: u64 = if cfg.interval_us > 0 {
+        cfg.interval_us as u64
+    } else {
+        1_000_000
+    };
     let max_count = if looping {
         if cfg.count > 0 {
             cfg.count
@@ -612,7 +664,7 @@ pub fn free_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut iter = 0i64;
     while max_count < 0 || iter < max_count {
         if iter > 0 {
-            thread::sleep(Duration::from_secs(interval as u64));
+            thread::sleep(Duration::from_micros(interval_us));
         }
         print_once(io, &cfg)?;
         iter += 1;
@@ -665,9 +717,56 @@ mod tests {
         let (rc, _, err) = run_free(&["extra"]);
         assert_eq!(rc, 1);
         assert!(err.contains("extra operand 'extra'"));
+    }
 
-        let (rc, out, _) = run_free(&["--seconds", "0", "--count", "1"]);
+    #[test]
+    fn seconds_and_count_validation_matches_procps() {
+        // #1917, procps-ng 4.0.4 free.c (oracle-probed): -s is a
+        // strtod (fractional seconds legal) whose microsecond result
+        // must be >= 1; -c is a strtol that must be >= 1.
+        let cases: &[(&[&str], &str)] = &[
+            (&["-s", "0"], "seconds argument `0' is not positive number"),
+            (
+                &["-s", "-1"],
+                "seconds argument `-1' is not positive number",
+            ),
+            (&["-s", "0.0000001"], "is not positive number"),
+            (
+                &["-s", "abc"],
+                "seconds argument failed: 'abc': Invalid argument",
+            ),
+            (
+                &["-s", "1x"],
+                "seconds argument failed: '1x': Invalid argument",
+            ),
+            (
+                &["-c", "0"],
+                "failed to parse count argument: '0': Numerical result out of range",
+            ),
+            (
+                &["-c", "-1"],
+                "failed to parse count argument: '-1': Numerical result out of range",
+            ),
+            (&["-c", "abc"], "failed to parse count argument: 'abc'\n"),
+            (&["-c", "2x"], "failed to parse count argument: '2x'\n"),
+            (&["--seconds=0"], "is not positive number"),
+            (&["--count=0"], "Numerical result out of range"),
+        ];
+        for (args, needle) in cases {
+            let (rc, out, err) = run_free(args);
+            assert_eq!(rc, 1, "{args:?}");
+            assert!(out.is_empty(), "{args:?}: {out}");
+            assert!(err.contains(needle), "{args:?}: {err}");
+        }
+
+        // Fractional seconds repeat: -s 0.05 -c 3 prints three times.
+        let (rc, out, _) = run_free(&["-s", "0.05", "-c", "3"]);
         assert_eq!(rc, 0);
-        assert!(out.contains("Mem:"));
+        assert_eq!(out.matches("Mem:").count(), 3);
+
+        // -c alone is legal and prints exactly count times.
+        let (rc, out, _) = run_free(&["-c", "1"]);
+        assert_eq!(rc, 0);
+        assert_eq!(out.matches("Mem:").count(), 1);
     }
 }
