@@ -173,7 +173,7 @@ Summarize device usage of the set of FILEs, recursively for directories.
 Mandatory arguments to long options are mandatory for short options too.
   -0, --null            end each output line with NUL, not newline
   -a, --all             write counts for all files, not just directories
-      --apparent-size   print apparent sizes rather than device usage; although
+  -A, --apparent-size   print apparent sizes rather than device usage; although
                           the apparent size is usually smaller, it may be
                           larger due to holes in ('sparse') files, internal
                           fragmentation, indirect blocks, and the like
@@ -2044,6 +2044,7 @@ mod tests {
         assert_eq!(r, 0);
         assert!(err.is_empty());
         assert!(out.starts_with("Usage: du [OPTION]... [FILE]...\n"));
+        assert!(out.contains("  -A, --apparent-size"));
         assert!(out
             .contains("  -b, --bytes           equivalent to '--apparent-size --block-size=1'\n"));
         assert!(out.contains("Binary prefixes can be used, too: KiB=K, MiB=M, and so on."));
