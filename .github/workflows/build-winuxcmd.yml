@@ -589,7 +589,7 @@ jobs:
             commands: "chroot cygpath dd ln mkdir mktemp readlink realpath rm rmdir touch tree truncate unlink"
           - runner: windows-latest
             shard: fs-meta
-            commands: "basename df dirname du ldd locate pathchk stat updatedb"
+            commands: "basename df dirname du install ldd locate patch pathchk split stat updatedb"
           - runner: windows-latest
             shard: fs-owner
             commands: "chattr chcon chgrp chmod chown lsattr mkfifo mknod runcon"
@@ -599,7 +599,7 @@ jobs:
             # line-oriented text family and it shares the text-lines
             # fixtures' shape (stdin, `-`, multiple operands). Appended to
             # keep the token order stable; no existing token moved.
-            commands: "cat clear cut head od paste reset tail tr uniq wc xxd"
+            commands: "cat clear cut head hexdump od paste reset tail tr uniq wc xxd"
           - runner: windows-latest
             shard: text-fields
             # nl joins this shard because it is a line-oriented text filter
