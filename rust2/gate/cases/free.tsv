@@ -8,3 +8,7 @@ fr06-unit-conflict	exit				-b	-m
 fr07-extra	exit				extra
 fr08-version	win				-V
 fr09-help	win				--help
+fr10-seconds-zero	exit				-s	0
+fr11-count-zero	exit				-c	0
+fr12-seconds-alpha	exit				-s	abc
+fr13-count-alpha	exit				-c	abc
