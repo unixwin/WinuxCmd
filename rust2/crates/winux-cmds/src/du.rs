@@ -49,7 +49,7 @@ const OPTS: &[OptSpec] = &[
         takes_value: false,
     },
     OptSpec {
-        short: None,
+        short: Some('A'),
         long: "apparent-size",
         takes_value: false,
     },
@@ -1889,6 +1889,16 @@ mod tests {
         assert_eq!(out, "30\td1/d2\n40\td1\n");
         let (_, out, _) = run_in(&sc, &["-b", "d1/d2"]);
         assert_eq!(out, "30\td1/d2\n");
+    }
+
+    #[test]
+    fn short_apparent_size_alias_is_accepted() {
+        let sc = ScratchCtx::new("du-short-apparent");
+        fixture(&sc);
+        let (r, out, err) = run_in(&sc, &["-A", "f5"]);
+        assert_eq!(r, 0);
+        assert_eq!(out, "1\tf5\n");
+        assert!(err.is_empty());
     }
 
     #[test]
