@@ -1,0 +1,12 @@
+# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+kl01-list	strict				-l
+kl02-table	strict				-L
+kl03-list-name	strict				-l	KILL
+kl04-list-num	strict				-l	9
+kl05-list-unknown	strict				-l	BOGUS
+kl06-no-args	exit				
+kl07-bad-pid	exit				not-a-pid
+kl08-bad-signal-dead	exit				-s	INVALID	2147483647
+kl09-probe-self	win				-0	@SELF_PID@
+kl10-version	win				-V
+kl11-help	win				--help
