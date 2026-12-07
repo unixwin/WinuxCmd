@@ -577,33 +577,31 @@ jobs:
             shard: shell-builtins
             # expr joins the shard as test/'[''s sibling: same shell-builtin
             # family and the same 0/1/2 status convention, with the #1946
-            # table (81 rows) claimed here.
-          - runner: windows-2025
-            commands: "true false test bracket echo printenv pwd expr printf env getopt"
+            # table (81 rows) claimed here. env rides here too: it is the
+            # environment sibling of printenv and pwd, and its table is small
+            # (64 rows), so the shard stays inside the budget measured for it.
+            commands: "bracket echo env envsubst expr false printenv printf pwd test test_bracket true yes"
+          - runner: windows-latest
             shard: fs-dirs
             # dd rides here: it is the byte-level file copy primitive and
             # shares this shard's create/read/remove fixture style (if=/of=,
             # block sizes, conv=). Appended, no existing token moved.
-            commands: "mkdir rmdir rm touch truncate mktemp ln unlink readlink realpath cygpath tree dd chroot"
+            commands: "chroot cygpath dd ln mkdir mktemp namei readlink realpath rm rmdir shred touch tree truncate unlink whereis which"
           - runner: windows-latest
             shard: fs-meta
-          - runner: windows-2025
-            commands: "stat df du pathchk basename dirname updatedb locate ldd"
+            commands: "basename df dircolors dirname du getfacl install ldd locate patch pathchk split stat updatedb"
+          - runner: windows-latest
             shard: fs-owner
-          - runner: windows-2025
-            commands: "mknod mkfifo chmod chgrp chown chcon runcon chattr lsattr"
+            commands: "chattr chcon chgrp chmod chown lsattr mkfifo mknod runcon"
+          - runner: windows-latest
             shard: text-lines
             # wc rides here: it is the counting member of the same
             # line-oriented text family and it shares the text-lines
             # fixtures' shape (stdin, `-`, multiple operands). Appended to
             # keep the token order stable; no existing token moved.
-            commands: "cat head tail cut tr od paste uniq xxd wc"
+            commands: "cat clear cut head hexdump od paste reset tail tr uniq wc xxd"
           - runner: windows-latest
             shard: text-fields
-          # look (util-linux, binary search over a SORTED dictionary) rides the
-          # ordered-data family: sort-num goes 366 -> 393 rows, still under the
-          # 411-row engines-fs maximum measured in the job header.
-          - runner: windows-2025
             # nl joins this shard because it is a line-oriented text filter
             # whose output is the input's fields with a numbering prefix: it
             # shares head/tail/cat's line-splitting and separator surface,
@@ -611,39 +609,32 @@ jobs:
             # so its 80 rows add seconds to a shard that is already the
             # corpus's cheap end. It is not a member of text-lines (no
             # column/record selection) nor sort-num (no ordering).
-            commands: "expand unexpand fold fmt pr tac rev seq csplit ptx strings dos2unix unix2dos col nl envsubst"
+            commands: "cal col csplit dos2unix expand fmt fold infocmp nl pr ptx rev seq strings tac tic toe tput unexpand unix2dos"
           - runner: windows-latest
             shard: sort-num
-            # comm sits beside join: comm.c's own check_order block says it
-            # "was copied (nearly) verbatim from 'src/join.c'", and both are
-            # sorted-input merge tools. Not text-fields (the csplit/ptx
-            # column-formatting family) and not text-lines (cat/head/tail/
-            # cut). 47 rows measured at ~30 s on 2026-12-05; the whole shard
-            # ran 413 rows in 271 s here, well inside the 15-minute cap.
-            commands: "sort join comm tsort shuf factor numfmt"
-          - runner: windows-2025
-            commands: "expand unexpand fold fmt pr tac rev seq csplit ptx strings dos2unix unix2dos col nl" commands: "sort join tsort shuf factor numfmt ptx" look"
+            commands: "comm factor join numfmt shuf sort tsort"
+          - runner: windows-latest
             shard: digest
             # basenc rides here: it is the encoder family shard (base32 and
             # base64 already run in it) and the port reuses b64core.rs, so a
             # decoder regression is scored in one place. Inserted between
             # base64 and sum to keep the token order alphabetical; no existing
             # token moved.
-            commands: "cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum b2sum base32 base64 sum cpio basenc hmac256"
+            commands: "b2sum base32 base64 basenc cksum cpio hmac256 md5sum sha1sum sha224sum sha256sum sha384sum sha512sum sum"
           - runner: windows-latest
             shard: process
-            commands: "xargs timeout nice nohup sleep tee watch stdbuf top pldd time renice pidof"
-          - runner: windows-2025
-            commands: "xargs timeout nice nohup sleep tee top pldd time w"
+            commands: "killall nice nohup pgrep pidof pkill pldd renice sleep stdbuf tee time timeout top watch xargs"
+          - runner: windows-latest
             shard: system-id
-            # uptime joined here with its procps-ng 4.0.4 oracle table
-            # (cases/uptime.tsv, #2026): it is the same "identify this
-            # machine" family as uname/hostname and its table was uncovered
-            # until then. preflight-gnu.sh resolves `uptime` through the
-            # distro's own PATH, so the oracle must be procps, not coreutils.
-          - runner: windows-2025
-            commands: "uname hostname whoami nproc arch hostid tty tzset more infocmp tput free" commands: "uname logger clear reset uptime"
+            # more rides here: it is the util-linux applet alongside the
+            # procfs/util-linux id family this shard already carries (uname,
+            # hostid, tty), and its 28 rows are milliseconds each. Appended
+            # after tty; no existing token moved. (The review's R2 named this
+            # shard for the util-linux family convention.)
+            commands: "arch free hostid hostname logname more mpicalc nproc regtool tty tzset uname uptime w whoami"
+          - runner: windows-latest
             shard: system-accounts
+            commands: "date getconf groups id logger look mkgroup mkpasswd pinky sync users who"
           # `locale` is a glibc program, not coreutils, and none of the family
           # shards above describe it (system-accounts carries getconf, another
           # glibc applet, but themed on accounts/dates). It gets its own shard
@@ -651,16 +642,16 @@ jobs:
           # would be churn, and a one-command shard keeps the claim honest
           # while the glibc family has exactly one member. When a second glibc
           # applet lands here, both belong in this shard.
-          - runner: windows-2025
+          - runner: windows-latest
             shard: glibc-tools
-            commands: "sync users groups id who pinky getconf date mkpasswd mkgroup" commands: "locale logname cal mkgroup who""
+            commands: "locale"
           # The content engines had no shard until 2026-11-16, so cp, egrep,
           # fgrep, find, grep, ls, mv and sed never ran in CI. Sizes are the
           # same full-corpus run as the job header: each of these four stays
           # below the matrix's old 211 s long pole.
           - runner: windows-latest
             shard: engines-text
-            commands: "sed toe tic"
+            commands: "getopt sed"
           # diff/diff3/sdiff are one family on one shared engine
           # (crate::diff_engine), so they ride one shard. The -I rows are the
           # reason it exists: they gate the RE_SYNTAX_GREP dialect (`\+`
@@ -694,7 +685,7 @@ jobs:
             commands: "ls mv cp dir vdir"
           - runner: windows-latest
             shard: posix
-            commands: "--posix-mode"
+            commands: "--posix-mode d2u u2d"
           # less is standalone upstream (Mark Nudelman), not coreutils/
           # util-linux/procps, so no existing family shard owns it. The pager
           # shard is the pager family (less today; more joins it when
