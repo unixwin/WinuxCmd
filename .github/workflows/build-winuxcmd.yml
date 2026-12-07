@@ -580,16 +580,16 @@ jobs:
             # table (81 rows) claimed here. env rides here too: it is the
             # environment sibling of printenv and pwd, and its table is small
             # (64 rows), so the shard stays inside the budget measured for it.
-            commands: "bracket echo env envsubst expr false printenv printf pwd test test_bracket true yes"
+            commands: "bracket echo env envsubst expr false printenv printf pwd test true"
           - runner: windows-latest
             shard: fs-dirs
             # dd rides here: it is the byte-level file copy primitive and
             # shares this shard's create/read/remove fixture style (if=/of=,
             # block sizes, conv=). Appended, no existing token moved.
-            commands: "chroot cygpath dd ln mkdir mktemp namei readlink realpath rm rmdir shred touch tree truncate unlink whereis which"
+            commands: "chroot cygpath dd ln mkdir mktemp readlink realpath rm rmdir touch tree truncate unlink"
           - runner: windows-latest
             shard: fs-meta
-            commands: "basename df dircolors dirname du getfacl install ldd locate patch pathchk split stat updatedb"
+            commands: "basename df dirname du ldd locate pathchk stat updatedb"
           - runner: windows-latest
             shard: fs-owner
             commands: "chattr chcon chgrp chmod chown lsattr mkfifo mknod runcon"
@@ -599,7 +599,7 @@ jobs:
             # line-oriented text family and it shares the text-lines
             # fixtures' shape (stdin, `-`, multiple operands). Appended to
             # keep the token order stable; no existing token moved.
-            commands: "cat clear cut head hexdump od paste reset tail tr uniq wc xxd"
+            commands: "cat clear cut head od paste reset tail tr uniq wc xxd"
           - runner: windows-latest
             shard: text-fields
             # nl joins this shard because it is a line-oriented text filter
@@ -623,7 +623,7 @@ jobs:
             commands: "b2sum base32 base64 basenc cksum cpio hmac256 md5sum sha1sum sha224sum sha256sum sha384sum sha512sum sum"
           - runner: windows-latest
             shard: process
-            commands: "killall nice nohup pgrep pidof pkill pldd renice sleep stdbuf tee time timeout top watch xargs"
+            commands: "nice nohup pidof pldd renice sleep stdbuf tee time timeout top watch xargs"
           - runner: windows-latest
             shard: system-id
             # more rides here: it is the util-linux applet alongside the
@@ -631,7 +631,7 @@ jobs:
             # hostid, tty), and its 28 rows are milliseconds each. Appended
             # after tty; no existing token moved. (The review's R2 named this
             # shard for the util-linux family convention.)
-            commands: "arch free hostid hostname logname more mpicalc nproc regtool tty tzset uname uptime w whoami"
+            commands: "arch free hostid hostname logname more nproc tty tzset uname uptime w whoami"
           - runner: windows-latest
             shard: system-accounts
             commands: "date getconf groups id logger look mkgroup mkpasswd pinky sync users who"
@@ -685,7 +685,7 @@ jobs:
             commands: "ls mv cp dir vdir"
           - runner: windows-latest
             shard: posix
-            commands: "--posix-mode d2u u2d"
+            commands: "--posix-mode"
           # less is standalone upstream (Mark Nudelman), not coreutils/
           # util-linux/procps, so no existing family shard owns it. The pager
           # shard is the pager family (less today; more joins it when

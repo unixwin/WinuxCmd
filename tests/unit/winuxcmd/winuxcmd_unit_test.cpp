@@ -575,7 +575,23 @@ TEST(winuxcmd, i18n_legacy_length_gate_bulk_output_stays_verbatim) {
   // 300 bytes: over the 256-byte key gate, far under cat's 64 KiB chunk
   // size, so cat reaches safePrint as a single oversized call.
   const std::string bulk(300, 'A');
-  const std::string short_output = "ncurses 6.6.20251230";
+  // The probe text comes from the binary itself rather than a literal: the
+  // legacy catalog is only consulted on the C++ path, and `clear` moved to
+  // rust2 (whose bridge drains raw bytes), so this drives a command that is
+  // still C++ and derives the digest key from whatever it actually prints.
+  // A hardcoded literal here would turn a version bump into a red gate.
+  Pipeline probe;
+  probe.add((root.path / "usr" / "bin" / "winuxcmd.exe").wstring(),
+            {L"wpm", L"--version"});
+  auto probe_run = probe.run();
+  ASSERT_EQ(probe_run.exit_code, 0);
+  std::string short_output = probe_run.stdout_text;
+  while (!short_output.empty() &&
+         (short_output.back() == '\n' || short_output.back() == '\r')) {
+    short_output.pop_back();
+  }
+  ASSERT_FALSE(short_output.empty());
+  ASSERT_TRUE(short_output.size() < 256u);
   const std::string catalog =
       "{\"messages\": {\"" + legacy_probe_key(short_output) +
       "\": \"ONE-TRANSLATED\", \"" + legacy_probe_key(bulk) +
@@ -583,15 +599,19 @@ TEST(winuxcmd, i18n_legacy_length_gate_bulk_output_stays_verbatim) {
   root.write(".wpm/i18n/zh-CN/catalog.json", catalog);
   root.write("bulk.txt", bulk);
 
-  // Short output under the gate still translates: clear -V prints its fixed
-  // curses-version line through safePrintLn -> translate_legacy. Both wc and
-  // rev are on rust2, whose bridge drains raw bytes and never consults the
-  // legacy catalog.
+  // Short output under the gate still translates: `wpm --version` is still on
+  // the C++ path, so its fixed banner line goes through safePrintLn ->
+  // translate_legacy and the digest key from the probe run matches. `clear`
+  // cannot serve here any more: it moved to rust2 (the split-engine wire),
+  // and the rust bridge drains raw bytes without consulting the legacy
+  // catalog, so its `-V` line is emitted verbatim no matter what the catalog
+  // carries.
   {
     Pipeline p;
     p.set_env(L"WINUX_LANG", L"zh-CN");
+    p.set_cwd(root.wpath());
     p.add((root.path / "usr" / "bin" / "winuxcmd.exe").wstring(),
-          {L"clear", L"-V"});
+          {L"wpm", L"--version"});
     auto r = p.run();
     EXPECT_EQ(r.exit_code, 0);
     EXPECT_EQ_TEXT(r.stdout_text, "ONE-TRANSLATED\n");
