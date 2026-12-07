@@ -39,7 +39,7 @@ auto constexpr CUT_OPTIONS = std::array{
     OPTION("-s", "--only-delimited",
            "do not print lines not containing delimiter"),
     // [GNU]
-    OPTION("", "--output-delimiter", "use STRING as the output delimiter",
+    OPTION("-O", "--output-delimiter", "use STRING as the output delimiter",
            STRING_TYPE),
     // [GNU]
     OPTION("-z", "--zero-terminated", "line delimiter is NUL, not newline")};
