@@ -84,9 +84,28 @@ fn enumerate_modules(pid: u32) -> Result<Vec<(String, String)>, String> {
     }
 
     const ERROR_BAD_LENGTH: i32 = 24;
-    const ERROR_NO_MORE_FILES: i32 = 18;
-
     let mut snap = INVALID_HANDLE_VALUE;
+    let mut last_err = None;
+    for attempt in 0..20 {
+        let handle =
+            unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) };
+        if handle != INVALID_HANDLE_VALUE && handle != 0 {
+            snap = handle;
+            break;
+        }
+        let err = std::io::Error::last_os_error();
+        let retryable = err.raw_os_error() == Some(ERROR_BAD_LENGTH);
+        last_err = Some(err);
+        if !retryable || attempt == 19 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    if snap == INVALID_HANDLE_VALUE || snap == 0 {
+        let err = last_err.unwrap_or_else(std::io::Error::last_os_error);
+        return Err(err.to_string());
+    }
+
     let mut entry = ModuleEntry32W {
         dw_size: std::mem::size_of::<ModuleEntry32W>() as u32,
         th32_module_id: 0,
@@ -99,61 +118,23 @@ fn enumerate_modules(pid: u32) -> Result<Vec<(String, String)>, String> {
         sz_module: [0; 256],
         sz_exe_path: [0; 260],
     };
-    let mut last_err = None;
 
-    // A live process always has at least its own image, so a snapshot that
-    // walks to zero modules was taken before the loader had populated the
-    // module list — not an empty answer. Two transient codes mark that race on
-    // a process that is still starting: CreateToolhelp32Snapshot reports
-    // ERROR_BAD_LENGTH, and the snapshot it does hand out can then answer
-    // ERROR_NO_MORE_FILES on the first Module32FirstW. That second one is what
-    // made `pldd -n <fresh pid>` read as a spurious rc 1 (the row's
-    // `r_rc=1 c_rc=0`), because the predecessor's retry covered only the
-    // snapshot call. Retry the whole snapshot+first pair so a live PID always
-    // lists (rc 0) the way GNU does. A genuine failure is not retried and keeps
-    // the rc 1 the predecessor reported for it: a protected target fails the
-    // snapshot with ERROR_ACCESS_DENIED, a dead PID with
-    // ERROR_INVALID_PARAMETER, and neither is in the retryable set.
-    let mut first_ok = false;
-    for attempt in 0..20 {
-        let handle =
-            unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) };
-        if handle == INVALID_HANDLE_VALUE || handle == 0 {
-            let err = std::io::Error::last_os_error();
-            let retryable = err.raw_os_error() == Some(ERROR_BAD_LENGTH);
-            last_err = Some(err);
-            if !retryable || attempt == 19 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            continue;
-        }
-        if unsafe { Module32FirstW(handle, &mut entry) } != 0 {
-            snap = handle;
-            first_ok = true;
-            break;
-        }
-        let err = std::io::Error::last_os_error();
-        unsafe {
-            CloseHandle(handle);
-        }
-        let retryable = matches!(
-            err.raw_os_error(),
-            Some(ERROR_NO_MORE_FILES) | Some(ERROR_BAD_LENGTH)
-        );
-        last_err = Some(err);
-        if !retryable || attempt == 19 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    if !first_ok {
-        let err = last_err.unwrap_or_else(std::io::Error::last_os_error);
-        return Err(err.to_string());
-    }
-    // Only exhaustion of the walk (Module32NextW false) ends the loop normally;
-    // there ERROR_NO_MORE_FILES is the success terminator, not a failure.
+    // The first call is the one that reports a snapshot that was created but
+    // cannot be walked (protected process, 32/64-bit mismatch that survived
+    // the SNAPMODULE32 fallback): an empty list there is a failure, not an
+    // empty answer, so it takes the same Err path the predecessor's
+    // `enumerate_win32_modules` took (rc 1) instead of printing nothing with
+    // rc 0. Only exhaustion of the walk (`Module32NextW` false) ends the loop
+    // normally — ERROR_NO_MORE_FILES is the success terminator.
     let mut out = Vec::new();
+    let first = unsafe { Module32FirstW(snap, &mut entry) };
+    if first == 0 {
+        let reason = std::io::Error::last_os_error();
+        unsafe {
+            CloseHandle(snap);
+        }
+        return Err(reason.to_string());
+    }
     loop {
         let name = utf16_z(&entry.sz_module);
         let path = utf16_z(&entry.sz_exe_path);
