@@ -8,10 +8,4 @@
 test_bracket	The `[` invocation is the same dispatcher entry as `test`; its rows live in cases/test.tsv (the row ids there carry the closing-bracket form).
 d2u	Alias of dos2unix; cases live in cases/dos2unix.tsv.
 u2d	Alias of unix2dos; cases live in cases/unix2dos.tsv.
-killall	Legacy rust2 port shipped prior to coverage-inverse guard; requires live process-table fixtures.
-namei	Legacy rust2 port shipped prior to coverage-inverse guard; tracked for case-table backfill.
-pgrep	Legacy rust2 port shipped prior to coverage-inverse guard; requires live process-table fixtures.
-pkill	Legacy rust2 port shipped prior to coverage-inverse guard; requires live process-table fixtures.
-whereis	Legacy rust2 port shipped prior to coverage-inverse guard; tracked for case-table backfill.
-which	Legacy rust2 port shipped prior to coverage-inverse guard; tracked for case-table backfill.
 yes	Legacy rust2 port shipped prior to coverage-inverse guard; infinite-stream output requires SIGPIPE harness.
