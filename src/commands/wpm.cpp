@@ -3654,6 +3654,8 @@ auto receipt_install_records(const fs::path& root)
   return installed;
 }
 
+auto package_commands_json(const nlohmann::json& pkg) -> nlohmann::json;
+
 auto write_install_receipt(const fs::path& root, const nlohmann::json& pkg,
                            const nlohmann::json& artifact) -> void {
   const std::string name = pkg.value("name", "");
@@ -3673,6 +3675,30 @@ auto write_install_receipt(const fs::path& root, const nlohmann::json& pkg,
   for (const auto& [payload, link] : package_entry_links(root, pkg, artifact)) {
     (void)payload;
     receipt["destinations"].push_back(link.string());
+  }
+  // Keep the installed command set, not the mutable index's command set.
+  // Older receipts omitted usr/bin shims and aliases entirely.
+  receipt["commands"] = package_commands_json(pkg);
+  receipt["shims"] = nlohmann::json::array();
+  const bool shim_layout = artifact_layout(artifact) == "shim";
+  auto record_command = [&](const std::string& command) {
+    const auto path = canonical_bin_dir(root) / exe_suffix(command);
+    std::error_code exists_ec;
+    if (!fs::is_regular_file(path, exists_ec)) return;
+    receipt["destinations"].push_back(path.string());
+    if (shim_layout) receipt["shims"].push_back(path.string());
+  };
+  if (shim_layout) {
+    for (const auto& command : receipt["commands"])
+      if (command.is_string()) record_command(command.get<std::string>());
+  }
+  if (pkg.contains("aliases") && pkg["aliases"].is_array()) {
+    receipt["aliases"] = pkg["aliases"];
+    for (const auto& alias : pkg["aliases"]) {
+      const auto alias_name = alias.is_string() ? alias.get<std::string>()
+                                               : alias.value("name", "");
+      if (!alias_name.empty()) record_command(alias_name);
+    }
   }
   std::error_code ec;
   fs::create_directories(receipts_dir(root), ec);
@@ -5831,9 +5857,16 @@ auto uninstall_remove_destination(const Options& opts, const fs::path& dest,
                                   bool directory,
                                   std::vector<std::string>& removed,
                                   std::vector<std::string>& errors) -> bool {
+  // A hardlink shares the core image's file id but not its name. Every usr\bin
+  // shim and every bin\ entry link is such a link, so inode identity with the
+  // core image cannot mean "protected": treating it so skipped all 15 links of
+  // a shim package and left them behind on uninstall (#218). Only the two
+  // names that must survive - the canonical image and the running executable -
+  // are protected, and that is a name comparison, not a file identity one.
   const fs::path core = canonical_winuxcmd_path(opts.root);
+  const fs::path current = current_exe_path();
   std::error_code ec;
-  if (same_file(core, dest) || same_file(current_exe_path(), dest)) {
+  if (same_path_name(core, dest) || same_path_name(current, dest)) {
     errors.push_back(wpm_text("command.wpm.error.uninstall_protected",
                               "wpm: skipping protected file '{}'",
                               dest.string()));
@@ -5855,11 +5888,13 @@ auto uninstall_remove_destination(const Options& opts, const fs::path& dest,
       return false;
     }
   } else {
-    fs::remove(dest, ec);
-    if (ec) {
+    // POSIX unlink: a command link is a hardlink of the running image and
+    // DeleteFileW refuses that name while the image is mapped (self-lock), so
+    // fs::remove cannot be used here (#218).
+    if (!delete_file_name(dest)) {
       errors.push_back(wpm_text("command.wpm.error.uninstall_failed",
                                 "wpm: failed to remove '{}': {}", dest.string(),
-                                ec.message()));
+                                win32_error_text(GetLastError())));
       return false;
     }
   }
@@ -5915,33 +5950,98 @@ auto uninstall_package(const Options& opts, const nlohmann::json& pkg)
             {"dry_run", opts.dry_run}};
   }
 
-  for (const auto& mapping : (*artifact)["files"]) {
-    bool directory = mapping_is_directory(mapping);
-    auto dest =
-        artifact_destination_for_mapping(opts.root, *artifact, name, mapping);
-    if (!dest) continue;
-    if (opts.dry_run) {
-      std::error_code ec;
-      if (fs::exists(*dest, ec)) removed.push_back(dest->string());
-      continue;
-    }
-    if (!uninstall_remove_destination(opts, *dest, directory, removed,
-                                      errors)) {
-      ok = false;
+  // The install receipt records exactly what install placed on disk: payload
+  // destinations, entry links and (new receipts) the usr\bin shims and
+  // aliases. Removal is driven from that record, so a package whose index
+  // command list or file mapping changed after the install still loses every
+  // name it created (#218). A receipt written before the shim record existed
+  // has destinations but no shims; the derived set below still covers it.
+  nlohmann::json receipt;
+  bool has_receipt = false;
+  if (auto text = read_text(receipt_path(opts.root, name))) {
+    if (auto parsed = parse_json_text(*text); parsed && parsed->is_object()) {
+      receipt = std::move(*parsed);
+      has_receipt = true;
     }
   }
-  // Entry links live in <root>/bin on the host PATH, not under the payload, so
-  // they are derived from the package's commands rather than the file mapping.
-  for (const auto& [payload, link] : package_entry_links(opts.root, pkg,
-                                                         *artifact)) {
-    (void)payload;
-    if (opts.dry_run) {
-      std::error_code ec;
-      if (fs::exists(link, ec)) removed.push_back(link.string());
-      continue;
+  std::set<std::wstring> recorded_shim_keys;
+  if (has_receipt && receipt.contains("shims") && receipt["shims"].is_array()) {
+    for (const auto& shim : receipt["shims"]) {
+      if (shim.is_string())
+        recorded_shim_keys.insert(
+            normalized_path_key(fs::path(shim.get<std::string>())));
     }
-    if (!uninstall_remove_destination(opts, link, false, removed, errors)) {
-      ok = false;
+  }
+  std::vector<fs::path> recorded_destinations;
+  if (has_receipt && receipt.contains("destinations") &&
+      receipt["destinations"].is_array()) {
+    for (const auto& dest : receipt["destinations"]) {
+      if (!dest.is_string()) continue;
+      const fs::path path(dest.get<std::string>());
+      // A receipt written for a different root must not delete outside it.
+      if (!path_is_within(opts.root, path)) continue;
+      // Shims are removed below behind the identity check that keeps a file
+      // the user replaced on the same name.
+      if (recorded_shim_keys.contains(normalized_path_key(path))) continue;
+      recorded_destinations.push_back(path);
+    }
+  }
+
+  // Nothing recorded and nothing on disk is a package that is not installed;
+  // reporting it as removed would claim work that never happened.
+  bool present = has_receipt;
+  auto note_present = [&](const fs::path& path) {
+    std::error_code exists_ec;
+    if (fs::exists(path, exists_ec)) present = true;
+  };
+
+  if (!recorded_destinations.empty()) {
+    for (const auto& dest : recorded_destinations) {
+      note_present(dest);
+      if (opts.dry_run) {
+        std::error_code exists_ec;
+        if (fs::exists(dest, exists_ec)) removed.push_back(dest.string());
+        continue;
+      }
+      std::error_code dir_ec;
+      if (!uninstall_remove_destination(opts, dest,
+                                        fs::is_directory(dest, dir_ec), removed,
+                                        errors)) {
+        ok = false;
+      }
+    }
+  } else {
+    for (const auto& mapping : (*artifact)["files"]) {
+      bool directory = mapping_is_directory(mapping);
+      auto dest =
+          artifact_destination_for_mapping(opts.root, *artifact, name, mapping);
+      if (!dest) continue;
+      note_present(*dest);
+      if (opts.dry_run) {
+        std::error_code ec;
+        if (fs::exists(*dest, ec)) removed.push_back(dest->string());
+        continue;
+      }
+      if (!uninstall_remove_destination(opts, *dest, directory, removed,
+                                        errors)) {
+        ok = false;
+      }
+    }
+    // Entry links live in <root>/bin on the host PATH, not under the payload,
+    // so they are derived from the package's commands rather than the file
+    // mapping (a receipt-driven removal already covers them).
+    for (const auto& [payload, link] : package_entry_links(opts.root, pkg,
+                                                           *artifact)) {
+      (void)payload;
+      note_present(link);
+      if (opts.dry_run) {
+        std::error_code ec;
+        if (fs::exists(link, ec)) removed.push_back(link.string());
+        continue;
+      }
+      if (!uninstall_remove_destination(opts, link, false, removed, errors)) {
+        ok = false;
+      }
     }
   }
 
@@ -5949,7 +6049,9 @@ auto uninstall_package(const Options& opts, const nlohmann::json& pkg)
   // usr\bin; drop the forwarders only when they are ours. "Ours" is either a
   // link to the small forwarder (`winuxcmd-shim.exe`, the current model) or a
   // link/copy of winuxcmd.exe itself (an installation that predates the
-  // forwarder) - anything else is a user file and stays.
+  // forwarder) - anything else is a user file and stays. The names come from
+  // the receipt when it recorded them, so a package installed before an index
+  // command-list change still loses its old shims.
   if (artifact_layout(*artifact) == "shim" && !opts.dry_run) {
     const fs::path self_exe = canonical_winuxcmd_path(opts.root);
     const fs::path forwarder = package_shim_source(opts.root);
@@ -5958,41 +6060,55 @@ auto uninstall_package(const Options& opts, const nlohmann::json& pkg)
       return same_file(self_exe, candidate) || files_equal(self_exe, candidate);
     };
     std::vector<std::string> shim_commands;
-    for (const auto& item : package_commands_json(pkg)) {
-      if (item.is_string()) shim_commands.push_back(item.get<std::string>());
+    if (has_receipt && receipt.contains("commands") &&
+        receipt["commands"].is_array()) {
+      for (const auto& item : receipt["commands"]) {
+        if (item.is_string()) shim_commands.push_back(item.get<std::string>());
+      }
+    } else {
+      for (const auto& item : package_commands_json(pkg)) {
+        if (item.is_string()) shim_commands.push_back(item.get<std::string>());
+      }
+    }
+    std::vector<nlohmann::json> alias_entries;
+    if (has_receipt && receipt.contains("aliases") &&
+        receipt["aliases"].is_array()) {
+      for (const auto& alias : receipt["aliases"]) alias_entries.push_back(alias);
+    } else if (pkg.contains("aliases") && pkg["aliases"].is_array()) {
+      for (const auto& alias : pkg["aliases"]) alias_entries.push_back(alias);
     }
     // Aliases first: an alias is a link of its command's shim, so the identity
     // check has to run while that shim is still in place.
-    if (pkg.contains("aliases") && pkg["aliases"].is_array()) {
-      for (const auto& alias : pkg["aliases"]) {
-        const auto alias_name = alias.is_string() ? alias.get<std::string>()
-                                                  : alias.value("name", "");
-        auto target_name =
-            alias.is_string() ? std::string{} : alias.value("target", "");
-        if (target_name.empty() && !shim_commands.empty())
-          target_name = shim_commands[0];
-        if (alias_name.empty() || target_name.empty()) continue;
-        const auto command_shim =
-            canonical_bin_dir(opts.root) / exe_suffix(target_name);
-        const auto alias_path =
-            canonical_bin_dir(opts.root) / exe_suffix(alias_name);
-        std::error_code ec;
-        if (!fs::exists(alias_path, ec)) continue;
-        if (same_file(command_shim, alias_path)) {
-          if (!uninstall_remove_destination(opts, alias_path, false, removed,
-                                            errors))
-            ok = false;
-        } else {
-          errors.push_back(wpm_text("command.wpm.error.uninstall_protected",
-                                    "wpm: skipping protected file '{}'",
-                                    alias_path.string()));
-        }
+    for (const auto& alias : alias_entries) {
+      const auto alias_name = alias.is_string() ? alias.get<std::string>()
+                                                : alias.value("name", "");
+      auto target_name =
+          alias.is_string() ? std::string{} : alias.value("target", "");
+      if (target_name.empty() && !shim_commands.empty())
+        target_name = shim_commands[0];
+      if (alias_name.empty() || target_name.empty()) continue;
+      const auto command_shim =
+          canonical_bin_dir(opts.root) / exe_suffix(target_name);
+      const auto alias_path =
+          canonical_bin_dir(opts.root) / exe_suffix(alias_name);
+      std::error_code ec;
+      if (!fs::exists(alias_path, ec)) continue;
+      note_present(alias_path);
+      if (same_file(command_shim, alias_path)) {
+        if (!uninstall_remove_destination(opts, alias_path, false, removed,
+                                          errors))
+          ok = false;
+      } else {
+        errors.push_back(wpm_text("command.wpm.error.uninstall_protected",
+                                  "wpm: skipping protected file '{}'",
+                                  alias_path.string()));
       }
     }
     for (const auto& command : shim_commands) {
       fs::path shim = canonical_bin_dir(opts.root) / exe_suffix(command);
       std::error_code ec;
       if (!fs::exists(shim, ec)) continue;
+      note_present(shim);
       if (is_our_shim(shim)) {
         if (!uninstall_remove_destination(opts, shim, false, removed, errors)) {
           ok = false;
@@ -6009,6 +6125,7 @@ auto uninstall_package(const Options& opts, const nlohmann::json& pkg)
     fs::path payload = package_payload_dir(opts.root, name);
     std::error_code payload_ec;
     if (fs::exists(payload, payload_ec)) {
+      present = true;
       fs::remove_all(payload, payload_ec);
       if (payload_ec) {
         errors.push_back(wpm_text("command.wpm.error.uninstall_failed",
@@ -6022,7 +6139,9 @@ auto uninstall_package(const Options& opts, const nlohmann::json& pkg)
   }
 
   const std::string status =
-      ok ? (opts.dry_run ? "would_remove" : "removed") : "error";
+      !ok ? "error"
+          : !present ? "not_installed"
+          : (opts.dry_run ? "would_remove" : "removed");
   if (ok && !opts.dry_run) {
     remove_install_receipt(opts.root, name);
   }

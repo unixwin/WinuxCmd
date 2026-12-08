@@ -2390,6 +2390,89 @@ TEST(wpm, wpm_uninstall_keeps_a_foreign_shim_file) {
   EXPECT_NOT_CONTAINS(tmp.read(".wpm/shims.map"), "tool=");
 }
 
+// A shim-layout package installed without the forwarder hardlinks winuxcmd.exe
+// itself into usr\bin (and into bin\). The uninstall protection compared file
+// identity, so every one of those links looked like the running image: all 15
+// links of an xz install were skipped, the receipt stayed, and usr\bin grew a
+// stale name set with every install (unixwin/WinuxCmd#218).
+TEST(wpm, wpm_uninstall_removes_shims_that_link_winuxcmd_itself) {
+  TempDir tmp;
+  const auto artifact_path = tmp.path / L"source" / L"tool.exe";
+  const auto root_exe = canonical_exe(tmp.path, L"winuxcmd.exe");
+  std::filesystem::create_directories(root_exe.parent_path());
+  std::filesystem::copy_file(build_winuxcmd_path(), root_exe,
+                             std::filesystem::copy_options::overwrite_existing);
+  // A user's own file on a name the package never claims must survive.
+  tmp.write("usr/bin/local-user.exe", "user file\n");
+  tmp.write("source/tool.exe", "external exe\n");
+  tmp.write("fixture-shim-index.json",
+            "{\n"
+            "  \"schema\": 1,\n"
+            "  \"name\": \"fixture\",\n"
+            "  \"version\": \"fixture-shim\",\n"
+            "  \"packages\": [\n"
+            "    {\"name\":\"tool\",\"version\":\"1.0.0\","
+            "\"description\":\"shim fixture\",\"kind\":\"external\","
+            "\"commands\":[\"tool\"],\"artifacts\":{\"" +
+                current_arch_key() +
+                "\":{\"type\":\"exe\","
+                "\"sha256\":\"5140f4f6bf8b5691b7bccc1c4f00a2027dae00b2110d38"
+                "a1e090af291226f322\",\"layout\":\"shim\","
+                "\"urls\":[\"" +
+                file_url(artifact_path) +
+                "\"],\"files\":[{\"from\":\"tool.exe\","
+                "\"to\":\"tool.exe\"}]}}}\n"
+                "  ]\n"
+                "}\n");
+
+  Pipeline add;
+  add.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"add", L"fixture",
+           widen_ascii(file_url(tmp.path / L"fixture-shim-index.json")),
+           L"--root", tmp.wpath()});
+  EXPECT_EQ(add.run().exit_code, 0);
+  Pipeline use;
+  use.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"use", L"fixture", L"--root", tmp.wpath()});
+  EXPECT_EQ(use.run().exit_code, 0);
+
+  // No forwarder in this root: the shim is a hardlink of winuxcmd.exe itself.
+  Pipeline install;
+  install.add(L"winuxcmd.exe",
+              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+  EXPECT_EQ(install.run().exit_code, 0);
+  const auto shim = tmp.path / L"usr" / L"bin" / L"tool.exe";
+  const auto entry = tmp.path / L"bin" / L"tool.exe";
+  const auto receipt = tmp.path / L".wpm" / L"installed" / L"tool.json";
+  EXPECT_TRUE(same_file(root_exe, shim));
+  EXPECT_TRUE(std::filesystem::exists(entry));
+  EXPECT_TRUE(std::filesystem::exists(receipt));
+
+  Pipeline uninstall;
+  uninstall.add(L"winuxcmd.exe", {L"wpm", L"uninstall", L"tool", L"--yes",
+                                  L"--json", L"--root", tmp.wpath()});
+  const auto result = uninstall.run();
+  EXPECT_EQ(result.exit_code, 0);
+  EXPECT_FALSE(std::filesystem::exists(shim));
+  EXPECT_FALSE(std::filesystem::exists(entry));
+  EXPECT_FALSE(std::filesystem::exists(receipt));
+  EXPECT_FALSE(std::filesystem::exists(tmp.path / L"opt" / L"tool"));
+  EXPECT_TRUE(std::filesystem::exists(tmp.path / L"usr" / L"bin" /
+                                      L"local-user.exe"));
+  EXPECT_TRUE(std::filesystem::exists(root_exe));
+  EXPECT_NOT_CONTAINS(result.stdout_text, "protected");
+  EXPECT_CONTAINS(result.stdout_text, "\"status\": \"removed\"");
+
+  // A second uninstall is a no-op that says so; it is not an error cascade.
+  Pipeline again;
+  again.add(L"winuxcmd.exe", {L"wpm", L"uninstall", L"tool", L"--yes",
+                              L"--root", tmp.wpath()});
+  const auto second = again.run();
+  EXPECT_EQ(second.exit_code, 0);
+  EXPECT_CONTAINS(second.stderr_text, "is not installed");
+  EXPECT_CONTAINS(second.stdout_text, "removed=0 failed=0");
+}
+
 // An installation that received the forwarder through a self-update has no
 // map yet and its shims are still links of winuxcmd.exe. One
 // `links rebuild --force` - which activation runs at every shell start - has
