@@ -596,7 +596,7 @@ jobs:
             # parses against a file the row writes, so it adds no fixture
             # weight to the shard. Inserted alphabetically after df; no
             # existing token moved.
-            commands: "basename df dircolors dirname du install ldd locate patch pathchk split stat updatedb"
+            commands: "basename df dircolors dirname du getfacl install ldd locate patch pathchk split stat updatedb"
           - runner: windows-latest
             shard: fs-owner
             commands: "chattr chcon chgrp chmod chown lsattr mkfifo mknod runcon"

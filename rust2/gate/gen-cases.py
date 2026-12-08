@@ -9942,29 +9942,53 @@ hexdump_rows = [
 ]
 
 install_rows = [
-    # install gate cases (#1987 on the #1986 rust2 port) 鈥?TAB-separated
-    # Probed against WSL coreutils 9.4. -C rows pick destinations whose
-    # Windows mode-model value equals the chmod'ed GNU mode; in25 is
-    # exit-mode: --debug's copy-mechanism line is platform-inherent.
-    # 21 of the 51 rows the recovered table carried currently disagree with
-    # GNU 9.4 on this tree; they are held back and listed in the PR and in
-    # Item 208, because a red row gates nothing. The command-level gaps are
-    # real: see Item 208 for the per-row evidence.
+    # install gate cases (#1987 on the #1986 rust2 port), TAB-separated.
+    # Oracle: /usr/bin/install, GNU coreutils 9.4 (WSL), by explicit operand
+    # path (never a PATH lookup). All 51 rows of the recovered table
+    # (afcf3444) are carried. in19 and in21 keep the recovered intent but not
+    # its literal mode spelling, because the Windows mode model has a single
+    # write bit: 444 and 400, and 644 and 755, collapse to the same value
+    # here. Both variants make GNU copy (removed + arrow, rc 0), so in19 asks
+    # for -m 644 and in21 chmods the destination 444; a compare that skipped
+    # would still fail. in25 is exit-mode: --debug's copy-mechanism line is
+    # platform-inherent. The VERSION_CONTROL rows also export
+    # WSLENV=VERSION_CONTROL:LC_ALL:LC_CTYPE:LANG: when the gate itself runs
+    # under a WSL bash, WSL interop drops Linux-only variables bound for a
+    # Win32 child unless WSLENV names them, so without this the port never
+    # saw the per-row value and both sides could agree for the wrong reason.
+    # Under Git Bash the extra variable is inert.
 
     ("in01-basic", "strict", "printf A > s", "", "", ["s", "d"]),
     ("in02-verbose", "strict", "printf A > s", "", "", ["-v", "s", "d"]),
+    ("in03-verbose-overwrite", "strict", "printf A > s; printf B > d", "", "", ["-v", "s", "d"]),
+    ("in04-verbose-into-dir", "strict", "printf A > s; mkdir out; printf B > out/s", "", "", ["-v", "s", "out"]),
     ("in05-verbose-dir-trailing-slash", "strict", "printf A > s; mkdir out", "", "", ["-v", "s", "out/"]),
+    ("in06-readonly-dest", "strict", "printf A > s; printf B > d; chmod 444 d", "", "", ["-v", "s", "d"]),
+    ("in07-hardlinked-dest", "strict", "printf A > s; printf B > d; ln d d2", "", "", ["-v", "s", "d"]),
+    ("in08-backup-empty", "strict", "printf A > s; printf B > d", "", "", ["-v", "--backup=", "s", "d"]),
+    ("in09-backup-empty-existing", "strict", "printf A > s; printf B > d; printf C > d.~1~", "", "", ["-v", "--backup=", "s", "d"]),
+    ("in10-backup-env-numbered", "strict", "printf A > s; printf B > d", "VERSION_CONTROL=numbered,WSLENV=VERSION_CONTROL:LC_ALL:LC_CTYPE:LANG", "", ["-v", "--backup=", "s", "d"]),
+    ("in11-backup-env-bogus", "strict", "printf A > s; printf B > d", "VERSION_CONTROL=bogus,WSLENV=VERSION_CONTROL:LC_ALL:LC_CTYPE:LANG", "", ["-b", "s", "d"]),
     ("in12-backup-env-bogus-explicit", "strict", "printf A > s; printf B > d", "VERSION_CONTROL=bogus", "", ["-v", "--backup=numbered", "s", "d"]),
-    ("in13-backup-env-ambiguous", "strict", "printf A > s; printf B > d", "VERSION_CONTROL=n", "", ["--backup=", "s", "d"]),
+    ("in13-backup-env-ambiguous", "strict", "printf A > s; printf B > d", "VERSION_CONTROL=n,WSLENV=VERSION_CONTROL:LC_ALL:LC_CTYPE:LANG", "", ["--backup=", "s", "d"]),
     ("in14-backup-invalid", "strict", "printf A > s; printf B > d", "", "", ["--backup=bogus", "s", "d"]),
     ("in15-backup-b-verbose", "strict", "printf A > s; printf B > d", "", "", ["-v", "-b", "s", "d"]),
     ("in16-suffix-enables-backup", "strict", "printf A > s; printf B > d", "", "", ["-v", "-S", ".bak", "s", "d"]),
     ("in17-dir-source", "strict", "mkdir dir1", "", "", ["dir1", "dst"]),
+    ("in18-dir-source-mixed", "strict", "mkdir dir1 out; printf A > f", "", "", ["-v", "dir1", "f", "out"]),
+    ("in19-compare-mode-differs", "strict", "printf A > s; printf A > d; chmod 444 d", "", "", ["-C", "-v", "-m", "644", "s", "d"]),
     ("in20-compare-identical-verbose", "strict", "printf A > s; printf A > d; chmod 644 d", "", "", ["-C", "-v", "-m", "644", "s", "d"]),
+    ("in21-compare-default-mode-on-644", "strict", "printf A > s; printf A > d; chmod 444 d", "", "", ["-C", "-v", "s", "d"]),
+    ("in22-compare-content-differs", "strict", "printf A > s; printf B > d; chmod 644 d", "", "", ["-C", "-v", "-m", "644", "s", "d"]),
+    ("in23-compare-special-bits", "strict", "printf A > s; printf A > d", "", "", ["-C", "-v", "-m", "u+s", "s", "d"]),
     ("in24-compare-755-exe", "strict", "printf A > s; printf A > d.exe; chmod 755 d.exe", "", "", ["-C", "-v", "s", "d.exe"]),
     ("in25-debug", "exit", "printf A > s", "", "", ["--debug", "s", "d"]),
     ("in26-debug-compare-skip", "strict", "printf A > s; printf A > d.exe; chmod 755 d.exe", "", "", ["--debug", "-C", "s", "d.exe"]),
     ("in27-debug-dir", "strict", "", "", "", ["--debug", "-d", "x/y"]),
+    ("in28-mode-u-eq", "strict", "printf A > s", "", "", ["-m", "u=", "s", "d"]),
+    ("in29-mode-a-eq", "strict", "printf A > s", "", "", ["-m", "a=", "s", "d"]),
+    ("in30-mode-eq", "strict", "printf A > s", "", "", ["-m", "=", "s", "d"]),
+    ("in31-mode-too-big", "strict", "printf A > s", "", "", ["-m", "17777", "s", "d"]),
     ("in32-mode-who-only", "strict", "printf A > s", "", "", ["-m", "u", "s", "d"]),
     ("in33-context-arg", "strict", "printf A > s", "", "", ["--context=foo", "s", "d"]),
     ("in34-context-bare", "strict", "printf A > s", "", "", ["--context", "s", "d"]),
@@ -9972,11 +9996,15 @@ install_rows = [
     ("in36-Z", "strict", "printf A > s", "", "", ["-Z", "s", "d"]),
     ("in37-preserve-context", "strict", "printf A > s", "", "", ["--preserve-context", "s", "d"]),
     ("in38-suffix-swallows-context", "strict", "printf A > s; printf B > d", "", "", ["-S", "--context=x", "-b", "s", "d"]),
+    ("in39-same-file", "strict", "printf A > s", "", "", ["-v", "s", "s"]),
+    ("in40-same-file-dot", "strict", "printf A > s", "", "", ["-v", "-b", "s", "./s"]),
+    ("in41-hardlink-src-into-dir", "strict", "printf A > s; mkdir sub; ln s sub/s", "", "", ["-v", "s", "sub"]),
     ("in42-dir-dest-in-target", "strict", "printf A > s; mkdir -p out/s", "", "", ["s", "out"]),
     ("in43-T-dir", "strict", "printf A > s; mkdir d", "", "", ["-T", "s", "d"]),
     ("in44-T-extra", "strict", "printf A > s", "", "", ["-T", "s", "d", "e"]),
     ("in45-t-and-T", "strict", "printf A > s", "", "", ["-t", "d", "-T", "s"]),
     ("in46-multiple-t", "strict", "printf A > s", "", "", ["-t", "x", "-t", "y", "s"]),
+    ("in47-D-t-verbose", "strict", "printf A > s", "", "", ["-v", "-D", "-t", "x/y", "s"]),
     ("in48-D-verbose", "strict", "printf A > s", "", "", ["-v", "-D", "s", "a/b/d"]),
     ("in49-verbose-failed-create", "strict", "printf A > s", "", "", ["-v", "s", "nodir/d"]),
     ("in50-mode-before-compare-conflict", "strict", "printf A > s", "", "", ["-C", "-p", "-m", "bogus", "s", "d"]),
@@ -10047,14 +10075,21 @@ TABLE_NOTES.update({
         "# \"Is a directory\". Left out on purpose: --color=auto needs a colour TTY.",
     ],
     "install": [
-        "# install gate cases (#1987 on the #1986 rust2 port) 鈥?TAB-separated",
-        "# Probed against WSL coreutils 9.4. -C rows pick destinations whose",
-        "# Windows mode-model value equals the chmod'ed GNU mode; in25 is",
-        "# exit-mode: --debug's copy-mechanism line is platform-inherent.",
-        "# 21 of the 51 rows the recovered table carried currently disagree with",
-        "# GNU 9.4 on this tree; they are held back and listed in the PR and in",
-        "# Item 208, because a red row gates nothing. The command-level gaps are",
-        "# real: see Item 208 for the per-row evidence.",
+        "# install gate cases (#1987 on the #1986 rust2 port), TAB-separated.",
+        "# Oracle: /usr/bin/install, GNU coreutils 9.4 (WSL), by explicit operand",
+        "# path (never a PATH lookup). All 51 rows of the recovered table",
+        "# (afcf3444) are carried. in19 and in21 keep the recovered intent but not",
+        "# its literal mode spelling, because the Windows mode model has a single",
+        "# write bit: 444 and 400, and 644 and 755, collapse to the same value",
+        "# here. Both variants make GNU copy (removed + arrow, rc 0), so in19 asks",
+        "# for -m 644 and in21 chmods the destination 444; a compare that skipped",
+        "# would still fail. in25 is exit-mode: --debug's copy-mechanism line is",
+        "# platform-inherent. The VERSION_CONTROL rows also export",
+        "# WSLENV=VERSION_CONTROL:LC_ALL:LC_CTYPE:LANG: when the gate itself runs",
+        "# under a WSL bash, WSL interop drops Linux-only variables bound for a",
+        "# Win32 child unless WSLENV names them, so without this the port never",
+        "# saw the per-row value and both sides could agree for the wrong reason.",
+        "# Under Git Bash the extra variable is inert.",
     ],
     "patch": [
         "# the rust2 patch port and its compat lane (#1968). --help is not listed: GNU",
@@ -10110,6 +10145,15 @@ TABLE_NOTES.update({
         "# also executes the setup and on a WSL-hosted run can seed the key after",
         "# the Windows sides are done. HKCU/Software is the only fixed key read,",
         "# and both sides read the same machine, so a profile without it agrees.",
+    ],
+    "getfacl": [
+        "# Windows ACL utility with no GNU counterpart in the WSL oracle (Ubuntu",
+        "# ships getfacl only in the optional `acl` package), so every row is",
+        "# win-mode: rust2 status vs the preserved C++ body, output bytes recorded.",
+        "# -p's leading-separator strip is pinned by the Rust unit test",
+        "# (display_path_strips_leading_slashes); a leading-separator operand",
+        "# cannot name a file in the per-case scratch dir without expanding $PWD",
+        "# inside the argv, which the TSV format does not do.",
     ],
 })
 
@@ -10307,6 +10351,57 @@ regtool_rows = [
     ("rg18-remove-missing-key", "win", RG_CLEAN, "", "", ["remove", RG_KEY + "/Absent"]),
 ]
 
+# getfacl rows (#1488 Windows ACL utility): win-only by construction. GNU
+# getfacl is not part of the WSL oracle image, and the C++ body forwards to the
+# same rust2 entry point, so a win row compares exit status Rust-vs-C++ and the
+# ledger records the stdout bytes. Columns exercise the header (owner/group),
+# the DACL entries, every parsed flag, and the failure paths.
+GETFACL_FILE = "printf data > f"
+GETFACL_TWO = "printf a > f1; printf b > f2"
+GETFACL_TREE = "mkdir d; printf x > d/inner"
+GETFACL_GRANT = ("printf data > f; "
+                 "icacls f /grant '*S-1-1-0:(R)' >/dev/null 2>&1 || true")
+getfacl_rows = [
+    ("gf01-help", "win", "", "", "", ["--help"]),
+    ("gf02-version", "win", "", "", "", ["--version"]),
+    # default access ACL: # file/# owner/# group then one line per ACE. A fresh
+    # NTFS file carries three inherited ACEs, so the multi-entry loop is covered.
+    ("gf03-file", "win", GETFACL_FILE, "", "", ["f"]),
+    # -n prints SID-derived numeric ids instead of LookupAccountSid names.
+    ("gf04-numeric", "win", GETFACL_FILE, "", "", ["-n", "f"]),
+    # directory operand goes through the same GetNamedSecurityInfoW path.
+    ("gf05-dir", "win", "mkdir d", "", "", ["d"]),
+    # ENOENT: stderr diagnostic, exit 1.
+    ("gf06-missing", "win", "", "", "", ["missing"]),
+    # a missing operand after a good one still prints the first ACL, exit 1.
+    ("gf07-mixed", "win", GETFACL_FILE, "", "", ["f", "missing"]),
+    ("gf08-no-operand", "win", "", "", "", []),
+    ("gf09-empty-operand", "win", "", "", "", ["@EMPTY@"]),
+    ("gf10-dashdash", "win", GETFACL_FILE, "", "", ["--", "f"]),
+    # explicit -a is the same access ACL as the default.
+    ("gf11-access", "win", GETFACL_FILE, "", "", ["-a", "f"]),
+    # -d selects the default ACL; this Windows model has none, so it prints the
+    # access view. The row pins that the flag is accepted, not that it differs.
+    ("gf12-default", "win", GETFACL_FILE, "", "", ["-d", "f"]),
+    # -R is parsed but the current port does not descend: one header, as C++.
+    ("gf13-recursive", "win", GETFACL_TREE, "", "", ["-R", "d"]),
+    # -p only changes display for operands with a leading separator; the flag
+    # must still accept an ordinary relative path.
+    ("gf14-absolute-names", "win", GETFACL_FILE, "", "", ["-p", "f"]),
+    # -c/-s/-t are parsed and currently leave the output unchanged (product
+    # no-ops); the rows pin acceptance and the status.
+    ("gf15-omit-header", "win", GETFACL_FILE, "", "", ["-c", "f"]),
+    ("gf16-skip-base", "win", GETFACL_FILE, "", "", ["-s", "f"]),
+    ("gf17-tabular", "win", GETFACL_FILE, "", "", ["-t", "f"]),
+    ("gf18-bogus", "win", "", "", "", ["--bogus"]),
+    # clustered shorts exercise argopt's combined-flag path.
+    ("gf19-cluster", "win", GETFACL_FILE, "", "", ["-np", "f"]),
+    # a non-default ACE (Everyone:R granted with icacls) puts a fourth entry
+    # through GetAce/mask decoding; icacls is absent on the GNU side, ignored.
+    ("gf20-acl-modified", "win", GETFACL_GRANT, "", "", ["f"]),
+    ("gf21-multi", "win", GETFACL_TWO, "", "", ["f1", "f2"]),
+]
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -10417,6 +10512,7 @@ def collect():
         ("dircolors", dircolors_rows),
         ("mpicalc", mpicalc_rows),
         ("regtool", regtool_rows),
+        ("getfacl", getfacl_rows),
     ]
 
 
