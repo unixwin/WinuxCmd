@@ -190,7 +190,7 @@ impl IgnoreMatchingPatterns {
 
 pub fn compile_ignore_matching_patterns(
     texts: &[String],
-) -> Result<IgnoreMatchingPatterns, String> {
+) -> Result<IgnoreMatchingPatterns, (String, &'static str)> {
     let mut compiled = IgnoreMatchingPatterns::default();
     for text in texts {
         // GNU diffutils compiles every -I argument with re_compile_pattern
@@ -201,10 +201,96 @@ pub fn compile_ignore_matching_patterns(
         // is the wrong dialect here (GNU diffutils 3.10 WSL oracle, #1449).
         match Regex::compile(Syntax::Basic, text) {
             Ok(pat) => compiled.patterns.push(pat),
-            Err(_) => return Err(text.clone()),
+            Err(e) => return Err((text.clone(), regcomp_error_text(text, &e))),
         }
     }
     Ok(compiled)
+}
+
+/// glibc `regerror` text for a failed `-I` compile. GNU diffutils prints
+/// `error (0, re_errno, "%s: %s", pattern, regerror)` — i.e. the message
+/// depends on the failure class, it is not a constant: a bracket left open
+/// at the very end of the pattern (`[`, `[^`, `a[`) is REG_BADPAT
+/// ("Invalid regular expression"), while a bracket with members before the
+/// end (`[unclosed`, `[]a`) is REG_EBRACK ("Unmatched [, [^, [:, [., or [=").
+/// Probed against pristine GNU diffutils 3.10 (cloud oracle, 2026-12-07).
+pub fn regcomp_error_text(pattern: &str, e: &winux_regex::Error) -> &'static str {
+    use winux_regex::ErrorKind;
+    match e.kind() {
+        ErrorKind::TrailingBackslash => "Trailing backslash",
+        ErrorKind::UnmatchedOpen => "Unmatched ( or \\(",
+        ErrorKind::UnmatchedClose => "Unmatched ) or \\)",
+        ErrorKind::UnmatchedBracket => {
+            if unterminated_bracket_is_bare(pattern.as_bytes()) {
+                "Invalid regular expression"
+            } else {
+                "Unmatched [, [^, [:, [., or [="
+            }
+        }
+        ErrorKind::InvalidInterval => "Invalid content of \\{\\}",
+        ErrorKind::IntervalTooBig | ErrorKind::TooComplex => "Regular expression too big",
+        ErrorKind::InvalidBackReference => "Invalid back reference",
+        ErrorKind::InvalidClassName => "Invalid character class name",
+        ErrorKind::InvalidCollation => "Invalid collation character",
+        ErrorKind::InvalidRangeEnd => "Invalid range end",
+        _ => "Invalid regular expression",
+    }
+}
+
+/// Is the first unterminated bracket of `p` a bare `[` / `[^` at the end?
+/// glibc's parse_bracket_exp hits END_OF_RE immediately after `[` / `[^`
+/// there, which is REG_BADPAT rather than REG_EBRACK. Same scan shape as
+/// grep's (`grep/pattern.rs`), kept local to the diff family.
+pub fn unterminated_bracket_is_bare(p: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < p.len() {
+        match p[i] {
+            b'\\' => i += 2,
+            b'[' => {
+                let (end, closed) = scan_bracket(p, i);
+                if !closed {
+                    let mut q = i + 1;
+                    if p.get(q) == Some(&b'^') {
+                        q += 1;
+                    }
+                    return q >= p.len();
+                }
+                i = end;
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// Scan the bracket expression starting at `p[at] == '['`; returns the index
+/// just past its closing `]` and whether it closed at all. A `]` in the
+/// first member position is a literal, and `[: :]`, `[. .]`, `[= =]`
+/// constructs are consumed whole.
+fn scan_bracket(p: &[u8], at: usize) -> (usize, bool) {
+    let mut i = at + 1;
+    if i < p.len() && p[i] == b'^' {
+        i += 1;
+    }
+    let mut first = true;
+    while i < p.len() {
+        let c = p[i];
+        if c == b']' && !first {
+            return (i + 1, true);
+        }
+        first = false;
+        if c == b'[' && matches!(p.get(i + 1), Some(b':') | Some(b'.') | Some(b'=')) {
+            let t = p[i + 1];
+            let mut j = i + 2;
+            while j + 1 < p.len() && !(p[j] == t && p[j + 1] == b']') {
+                j += 1;
+            }
+            i = (j + 2).min(p.len());
+            continue;
+        }
+        i += 1;
+    }
+    (p.len(), false)
 }
 
 pub fn line_is_blank(line: &str) -> bool {
