@@ -1148,8 +1148,10 @@ TEST(winuxcmd, winuxcmd_env_wrapped_version_belongs_to_child_issue1438) {
   EXPECT_TRUE(r.stdout_text.rfind("WinuxCmd ", 0) != 0);
 }
 
-// [#1438] --version as the command's own option keeps the top-level banner
-// in the verb form.
+// [#1438] --version as the command's own option prints the version in the
+// verb form. fix/version-banner-232: the verb form no longer pre-scans to a
+// one-liner, so the output is the same GNU banner the direct invocation
+// prints.
 TEST(winuxcmd, winuxcmd_ls_version_option_prints_toplevel_banner_issue1438) {
   Pipeline p;
   p.add(L"winuxcmd.exe", {L"ls", L"--version"});
@@ -1157,7 +1159,9 @@ TEST(winuxcmd, winuxcmd_ls_version_option_prints_toplevel_banner_issue1438) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.rfind("WinuxCmd ", 0) == 0);
+  EXPECT_TRUE(r.stdout_text.rfind("ls (WinuxCmd) ", 0) == 0);
+  EXPECT_TRUE(r.stdout_text.find("Written by WinuxCmd contributors.") !=
+              std::string::npos);
 }
 
 // #1581: the verb-form --version pre-scan obeys the same argv-order
@@ -1196,7 +1200,8 @@ TEST(winuxcmd, winuxcmd_mkdir_version_before_help_prints_banner_issue1581) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.rfind("WinuxCmd ", 0) == 0);
+  // fix/version-banner-232: the banner, not the old one-liner.
+  EXPECT_TRUE(r.stdout_text.rfind("mkdir (WinuxCmd) ", 0) == 0);
 }
 
 TEST(winuxcmd, winuxcmd_mkdir_abbreviated_help_before_version_issue1581) {
@@ -1254,7 +1259,13 @@ TEST(winuxcmd, winuxcmd_long_version_still_intercepted_issue1714) {
     auto r = p.run();
 
     EXPECT_EQ(r.exit_code, 0);
-    EXPECT_TRUE(r.stdout_text.rfind("WinuxCmd ", 0) == 0);
+    // fix/version-banner-232: the GNU banner in every invocation mode.
+    std::wstring wide_prefix(cmd);
+    std::string prefix(wide_prefix.begin(), wide_prefix.end());
+    prefix += " (WinuxCmd) ";
+    EXPECT_TRUE(r.stdout_text.rfind(prefix, 0) == 0);
+    EXPECT_TRUE(r.stdout_text.find("Written by WinuxCmd contributors.") !=
+                std::string::npos);
     EXPECT_TRUE(r.stderr_text.empty());
   }
 }
@@ -1285,6 +1296,65 @@ TEST(winuxcmd, winuxcmd_help_does_not_advertise_dash_v_issue1714) {
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_TRUE(r.stdout_text.find("--version") != std::string::npos);
   EXPECT_TRUE(r.stdout_text.find("-V, --version") == std::string::npos);
+}
+
+// fix/version-banner-232: for every command that declares -V, the short
+// flag and --version must produce byte-identical stdout and status, and the
+// output must be the GNU banner (GNU prints the banner for --version); the
+// verb form and direct execution must agree. whereis is included: its -V
+// used to print a stale hardcoded "whereis (WinuxCmd) 1.0".
+TEST(winuxcmd, dash_v_and_long_version_are_byte_identical_issue232) {
+  for (const wchar_t* cmd : {L"whereis", L"killall", L"namei", L"col"}) {
+    Pipeline pv, plong, pdirect;
+    pv.add(L"winuxcmd.exe", {cmd, L"-V"});
+    plong.add(L"winuxcmd.exe", {cmd, L"--version"});
+    const std::wstring exe = std::wstring(cmd) + L".exe";
+    pdirect.add(exe, {L"--version"});
+
+    auto rv = pv.run();
+    auto rlong = plong.run();
+    auto rdirect = pdirect.run();
+
+    std::wstring wide(cmd);
+    std::string name(wide.begin(), wide.end());
+    if (!(rv.exit_code == rlong.exit_code &&
+          rv.stdout_text == rlong.stdout_text &&
+          rv.stdout_text == rdirect.stdout_text)) {
+      TEST_LOG(name + " -V stdout", rv.stdout_text);
+      TEST_LOG(name + " --version stdout", rlong.stdout_text);
+    }
+    EXPECT_TRUE(rv.exit_code == rlong.exit_code);
+    EXPECT_TRUE(rv.stdout_text == rlong.stdout_text);
+    EXPECT_TRUE(rv.stdout_text == rdirect.stdout_text);
+    EXPECT_EQ(rv.exit_code, 0);
+    // The GNU banner shape: "cmd (WinuxCmd) x.y.z" plus the author line.
+    EXPECT_TRUE(rv.stdout_text.rfind(name + " (WinuxCmd) ", 0) == 0);
+    EXPECT_CONTAINS(rv.stdout_text, "Written by WinuxCmd contributors.");
+    EXPECT_TRUE(rv.stderr_text.empty());
+  }
+}
+
+// fix/version-banner-232: the banner version comes from the product version,
+// never a command-private constant.
+TEST(winuxcmd, version_banner_uses_product_version_issue232) {
+  Pipeline pv;
+  pv.add(L"winuxcmd.exe", {L"whereis", L"-V"});
+  auto rv = pv.run();
+  EXPECT_EQ(rv.exit_code, 0);
+  EXPECT_TRUE(rv.stdout_text.rfind("whereis (WinuxCmd) ", 0) == 0);
+  // whereis must not print the stale hardcoded 1.0
+  EXPECT_TRUE(rv.stdout_text.find("(WinuxCmd) 1.0") == std::string::npos);
+
+  Pipeline pl;
+  pl.add(L"winuxcmd.exe", {L"--version"});
+  auto rl = pl.run();
+  EXPECT_EQ(rl.exit_code, 0);
+  // The top-level one-liner is "WinuxCmd x.y.z"; the whereis banner must
+  // carry the same x.y.z.
+  const std::string product = rl.stdout_text.substr(
+      std::string("WinuxCmd ").size(),
+      rl.stdout_text.find('\n') - std::string("WinuxCmd ").size());
+  EXPECT_CONTAINS(rv.stdout_text, "(WinuxCmd) " + product);
 }
 
 // #2027: `winuxcmd update` is a driver-only verb delegating to `wpm update winuxcmd`.
