@@ -39,6 +39,20 @@ fn version_banner(prog: &str, package: &str, authors: &str) -> String {
     )
 }
 
+/// The GNU diffutils `--version` block: `<name> (GNU diffutils) 3.10`,
+/// the GPLv3 copyright stanza and the per-command authors line.
+pub fn diffutils_version(prog: &str, authors: &str) -> String {
+    format!(
+        "{prog} (GNU diffutils) 3.10\n\
+         Copyright (C) 2023 Free Software Foundation, Inc.\n\
+         License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n\
+         This is free software: you are free to change and redistribute it.\n\
+         There is NO WARRANTY, to the extent permitted by law.\n\
+         \n\
+         Written by {authors}.\n"
+    )
+}
+
 /// The GNU coreutils `--help` tail block. `info_node` is the texinfo
 /// node name after `info '(coreutils) '` — usually `"<prog> invocation"`,
 /// except the sha2 family which shares `sha2 utilities`.
@@ -102,6 +116,14 @@ mod tests {
         assert!(v.starts_with("whoami (GNU coreutils) 9.4\n"));
         assert!(v.contains("Copyright (C) 2023 Free Software Foundation, Inc.\n"));
         assert!(v.ends_with("Written by Richard Mlynarik.\n"));
+    }
+
+    #[test]
+    fn diffutils_version_block_shape() {
+        let v = diffutils_version("diff3", "Randy Smith");
+        assert!(v.starts_with("diff3 (GNU diffutils) 3.10\n"));
+        assert!(v.contains("Copyright (C) 2023 Free Software Foundation, Inc.\n"));
+        assert!(v.ends_with("Written by Randy Smith.\n"));
     }
 
     #[test]

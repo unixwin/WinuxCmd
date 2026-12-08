@@ -623,7 +623,7 @@ jobs:
             commands: "b2sum base32 base64 basenc cksum cpio hmac256 md5sum sha1sum sha224sum sha256sum sha384sum sha512sum sum"
           - runner: windows-latest
             shard: process
-            commands: "nice nohup pidof pldd renice sleep stdbuf tee time timeout top watch xargs"
+            commands: "nice nohup pidof pldd renice shred sleep stdbuf tee time timeout top watch xargs"
           - runner: windows-latest
             shard: system-id
             # more rides here: it is the util-linux applet alongside the
