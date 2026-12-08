@@ -591,7 +591,12 @@ jobs:
             commands: "chroot cygpath dd ln mkdir mktemp readlink realpath rm rmdir touch tree truncate unlink"
           - runner: windows-latest
             shard: fs-meta
-            commands: "basename df dirname du install ldd locate patch pathchk split stat updatedb"
+            # dircolors rides here: it is metadata-to-terminal rendering (the
+            # LS_COLORS face of stat/ls), and its strict rows are database
+            # parses against a file the row writes, so it adds no fixture
+            # weight to the shard. Inserted alphabetically after df; no
+            # existing token moved.
+            commands: "basename df dircolors dirname du install ldd locate patch pathchk split stat updatedb"
           - runner: windows-latest
             shard: fs-owner
             commands: "chattr chcon chgrp chmod chown lsattr mkfifo mknod runcon"
@@ -633,7 +638,12 @@ jobs:
             # hostid, tty), and its 28 rows are milliseconds each. Appended
             # after tty; no existing token moved. (The review's R2 named this
             # shard for the util-linux family convention.)
-            commands: "arch free hostid hostname logname more nproc tty tzset uname uptime w whoami"
+            # mpicalc and regtool join it with the #2020 coverage backfill:
+            # neither has a GNU counterpart (a libgcrypt demo calculator, and
+            # the Windows registry), so both tables are win-mode like cygpath,
+            # and this is the shard that already carries the Windows-only id
+            # family (hostid). Inserted alphabetically; no token moved.
+            commands: "arch free hostid hostname logname more mpicalc nproc regtool tty tzset uname uptime w whoami"
           - runner: windows-latest
             shard: system-accounts
             commands: "date getconf groups id logger look mkgroup mkpasswd pinky sync users who"
