@@ -589,7 +589,7 @@ jobs:
             commands: "chroot cygpath dd ln mkdir mktemp readlink realpath rm rmdir touch tree truncate unlink"
           - runner: windows-latest
             shard: fs-meta
-            commands: "basename df dirname du install ldd locate patch pathchk split stat updatedb"
+            commands: "basename df dirname du file install ldd locate patch pathchk split stat updatedb"
           - runner: windows-latest
             shard: fs-owner
             commands: "chattr chcon chgrp chmod chown lsattr mkfifo mknod runcon"

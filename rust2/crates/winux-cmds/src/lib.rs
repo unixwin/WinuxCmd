@@ -33,6 +33,7 @@ pub mod echo;
 pub mod expand;
 pub mod expr;
 pub mod factor;
+pub mod file;
 pub mod find;
 
 pub mod fmt;
@@ -382,6 +383,7 @@ pub fn registry() -> Vec<(&'static str, CmdFn)> {
         ("install", install::install_cmd),
         ("chroot", chroot::chroot_cmd),
         ("split", split::split_cmd),
+        ("file", file::file_cmd),
     ]
 }
 
