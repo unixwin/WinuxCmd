@@ -29,12 +29,27 @@ cmd_meta.cppm looks up ("command." + name + ...), so every emitted
 command.<x>.* key must be spelled with it, not with the macro's first
 (C++ symbol) argument. That check fails on its own, independent of the
 drift baseline.
+
+The four locale buckets above are structural: they compare key sets,
+placeholders and option tokens. A translation written from an older
+English sentence passes all four when the source sentence is rewritten
+with the same placeholders, so the gate stays green while the product
+shows text the code no longer says. The catalog stores only translations
+and no source text, so the missing anchor is kept on this side:
+scripts/i18n-source-hashes.json records a truncated sha256 of every
+extracted source string when the baseline is written. The source_changed
+bucket fails the run when a recorded key's current source hashes
+differently (and when a key has no record at all), and
+--update-baseline re-records the hashes deliberately and visibly in
+review. The record is a hash, not the text, so the file stays small and
+its diff shows exactly which keys moved.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import importlib.util
 import json
 import re
@@ -43,7 +58,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASELINE = Path(__file__).resolve().with_name("i18n-drift-baseline.json")
+DEFAULT_SOURCE_HASHES = Path(__file__).resolve().with_name("i18n-source-hashes.json")
 BUCKETS = ("missing", "extra", "placeholder_mismatch", "option_token_changed", "other")
+HASH_LENGTH = 16
+EXCERPT_LENGTH = 160
+SOURCE_HASHES_NOTE = (
+    "sha256-16 of every extracted English source string, recorded when the "
+    "drift baseline was written. The source_changed bucket fails the run when "
+    "a recorded key's current source hashes differently, and when a key in the "
+    "source has no record here at all; the locale buckets in "
+    "i18n-drift-baseline.json are structural and cannot see a rewritten "
+    "sentence whose placeholders did not change. Re-running "
+    "scripts/check_i18n_drift.py --update-baseline accepts the new hashes "
+    "deliberately and makes the change visible in review - growth in this file "
+    "is deliberate; do not record it without the catalogs it affects."
+)
 
 
 def _load_batch():
@@ -257,6 +286,64 @@ def measure(batch, base: dict, i18n_repo: Path) -> dict:
     return locales
 
 
+def source_hash(value: str) -> str:
+    """Truncated sha256 of one extracted source string.
+
+    The catalog holds translations only, so this is the only place the
+    English side of a key survives between baseline writes.
+    """
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:HASH_LENGTH]
+
+
+def source_hash_index(base: dict) -> dict[str, str]:
+    return {key: source_hash(str(value))
+            for key, value in base["messages"].items()}
+
+
+def source_excerpt(value: str) -> str:
+    """The current text, when short enough to quote next to its hash."""
+    flattened = " ".join(str(value).split())
+    if not flattened or len(flattened) > EXCERPT_LENGTH:
+        return ""
+    return f": {json.dumps(flattened, ensure_ascii=False)}"
+
+
+def source_drift(base: dict, recorded: dict[str, str]) -> tuple[list[str], list[str]]:
+    """(changed, unrecorded) source keys against the recorded hash index.
+
+    A recorded key whose source now hashes differently is the drift the
+    structural locale buckets cannot see. The recorded side is a hash, so
+    the report quotes the current text (the actionable side) rather than a
+    character diff; both hashes are named so the change is verifiable.
+    """
+    current = source_hash_index(base)
+    changed: list[str] = []
+    unrecorded: list[str] = []
+    for key in sorted(current):
+        previous = recorded.get(key)
+        if previous is None:
+            unrecorded.append(key)
+            continue
+        if previous != current[key]:
+            changed.append(f"{key} (recorded {previous}, now {current[key]})"
+                           f"{source_excerpt(base['messages'][key])}")
+    return changed, unrecorded
+
+
+def write_source_hashes(path: Path, base: dict) -> int:
+    """Record the current source hashes; the deliberate baseline adoption."""
+    payload = {
+        "format": 1,
+        "hash": f"sha256-{HASH_LENGTH}",
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
+        "note": SOURCE_HASHES_NOTE,
+        "keys": source_hash_index(base),
+    }
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8")
+    return len(payload["keys"])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--i18n-repo", type=Path, required=True,
@@ -264,6 +351,9 @@ def main() -> int:
     parser.add_argument("--source", type=Path, default=ROOT / "src" / "commands",
                         help="source tree for i18n_batch.extract (default: src/commands)")
     parser.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
+    parser.add_argument("--source-hashes", type=Path, default=DEFAULT_SOURCE_HASHES,
+                        help="record of extracted source-string hashes "
+                             "(the source_changed anchor)")
     parser.add_argument("--update-baseline", action="store_true",
                         help="record the currently measured drift as the baseline")
     args = parser.parse_args()
@@ -282,13 +372,17 @@ def main() -> int:
                      "published locale catalogs, recorded when the drift gate "
                      "landed (issue #1127 P3). May only shrink as translation "
                      "sync batches land; growth in a PR must be deliberate and "
-                     "visible here."),
+                     "visible here. Source-string drift (a rewritten English "
+                     "sentence behind an unchanged key) is recorded separately in "
+                     "scripts/i18n-source-hashes.json."),
             "locales": current,
         }
         args.baseline.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
                                  encoding="utf-8")
+        hash_count = write_source_hashes(args.source_hashes, base)
         total = sum(len(v) for loc in current.values() for v in loc.values())
-        print(f"recorded drift baseline: {total} item(s) across {len(current)} locale(s)")
+        print(f"recorded drift baseline: {total} item(s) across {len(current)} "
+              f"locale(s); recorded {hash_count} source hash(es)")
         if naming:
             return report_naming(naming)
         return 0
@@ -297,7 +391,13 @@ def main() -> int:
     if not args.baseline.is_file():
         print(f"no drift baseline at {args.baseline}; run with --update-baseline to record one")
         return 2
+    if not args.source_hashes.is_file():
+        print(f"no source hash record at {args.source_hashes}; run with "
+              "--update-baseline to record one")
+        return 2
     recorded = json.loads(args.baseline.read_text(encoding="utf-8")).get("locales", {})
+    recorded_hashes = json.loads(
+        args.source_hashes.read_text(encoding="utf-8")).get("keys", {})
     failures = []
     for locale in sorted(set(recorded) | set(current)):
         for bucket in BUCKETS:
@@ -307,15 +407,28 @@ def main() -> int:
                 failures.append(f"{locale}: new drift ({bucket}): {item}")
             for item in sorted(was - now):
                 print(f"{locale}: drift resolved ({bucket}): {item}")
+    changed, unrecorded = source_drift(base, recorded_hashes)
+    failures += [f"source drift (source_changed): {item}" for item in changed]
+    failures += [f"source drift (source_changed): {key} has no recorded source "
+                 "hash; record it with --update-baseline" for key in unrecorded]
+    for key in sorted(set(recorded_hashes) - set(base["messages"])):
+        print(f"source key no longer extracted (source_changed): {key}")
     if failures:
         print("\n".join(failures))
         print("i18n drift grew beyond scripts/i18n-drift-baseline.json; sync the "
               "catalogs in unixwin/winuxcmd-i18n, or - for deliberate new source "
               "strings - record the growth in the same PR with "
               "scripts/check_i18n_drift.py --update-baseline")
+        if changed or unrecorded:
+            print("a source_changed item means the English text behind a key moved "
+                  "while the catalog still holds the translation written from the "
+                  "old text: review the affected catalogs, then record the new "
+                  "hashes with --update-baseline (that acceptance is deliberate and "
+                  "shows up in the diff of scripts/i18n-source-hashes.json)")
         return 1
     total = sum(len(v) for loc in current.values() for v in loc.values())
-    print(f"i18n drift OK ({total} recorded item(s), none new)")
+    print(f"i18n drift OK ({total} recorded item(s), none new; "
+          f"{len(recorded_hashes)} source hash(es) recorded, none changed)")
     return 0
 
 
