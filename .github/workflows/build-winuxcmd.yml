@@ -591,7 +591,13 @@ jobs:
             commands: "chroot cygpath dd ln mkdir mktemp readlink realpath rm rmdir touch tree truncate unlink"
           - runner: windows-latest
             shard: fs-meta
-            commands: "basename df dirname du install ldd locate patch pathchk split stat updatedb"
+            # namei joins here: it is the path-resolution utility of the same
+            # filesystem-inspection family as pathchk and readlink, and its
+            # rows are small relative-path fixtures. which/whereis ride here
+            # too: they are the PATH lookup pair (locate is the index-based
+            # member of the same family). Alphabetical insertion; no existing
+            # token moved.
+            commands: "basename df dirname du getfacl install ldd locate namei patch pathchk split stat updatedb whereis which"
           - runner: windows-latest
             shard: fs-owner
             commands: "chattr chcon chgrp chmod chown lsattr mkfifo mknod runcon"
@@ -625,7 +631,12 @@ jobs:
             commands: "b2sum base32 base64 basenc cksum cpio hmac256 md5sum sha1sum sha224sum sha256sum sha384sum sha512sum sum"
           - runner: windows-latest
             shard: process
-            commands: "nice nohup pidof pldd renice shred sleep stdbuf tee time timeout top watch xargs"
+            # pgrep/pkill/killall ride here: they are the process-selection
+            # family whose pidof/pldd/renice neighbours already live in this
+            # shard. Their tables are no-match and argument-error rows only
+            # (see gen-cases.py TABLE_NOTES). Alphabetical insertion; no
+            # existing token moved.
+            commands: "killall nice nohup pgrep pidof pkill pldd renice shred sleep stdbuf tee time timeout top watch xargs"
           - runner: windows-latest
             shard: system-id
             # more rides here: it is the util-linux applet alongside the
