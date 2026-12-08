@@ -1126,6 +1126,49 @@ mod tests {
     }
 
     #[test]
+    fn short_only_value_in_combined_cluster_keys_under_the_short_char() {
+        // Combined short cluster whose LAST letter is a short-only value
+        // option: `-aL2` (attached value) and `-aL 2` (detached value).
+        // The flag letter records first, the value lands under "L", and
+        // the cluster scan stops at the value option exactly like getopt.
+        let table = vec![
+            OptSpec {
+                short: Some('a'),
+                long: "",
+                takes_value: false,
+            },
+            OptSpec {
+                short: Some('L'),
+                long: "",
+                takes_value: true,
+            },
+        ];
+        let run = |args: &[&str]| {
+            let owned: Vec<std::ffi::OsString> =
+                args.iter().map(std::ffi::OsString::from).collect();
+            let mut io = MemIo::new("");
+            let sc = winux_core::test_support::ScratchCtx::new("argopt-shortonly-cluster");
+            parse("prog", &owned, &table, &mut io.split(), &sc.ctx(), 1).unwrap()
+        };
+        for args in [&["-aL2"][..], &["-aL", "2"][..]] {
+            let p = run(args);
+            assert!(p.has("a"), "{args:?}");
+            assert_eq!(p.value_of("L"), Some("2"), "{args:?}");
+            assert!(p.has("L"), "{args:?}");
+            assert_eq!(p.order, ["a", "L"], "{args:?}");
+            assert!(
+                p.events
+                    .iter()
+                    .any(|e| e.key == "L" && e.value.as_deref() == Some("2")),
+                "{args:?}: {:?}",
+                p.events
+            );
+            assert!(!p.values.iter().any(|(k, _)| k.is_empty()), "{args:?}");
+            assert!(!p.flags.iter().any(|k| k.is_empty()), "{args:?}");
+        }
+    }
+
+    #[test]
     fn attached_value_on_help_is_still_a_usage_error() {
         // `--help=x` keeps the getopt_long "doesn't allow an argument"
         // diagnostic even though help would otherwise short-circuit.
