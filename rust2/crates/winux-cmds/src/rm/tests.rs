@@ -17,8 +17,8 @@ fn run_in(sc: &ScratchCtx, args: &[&str], input: &str, tty: bool) -> (u32, Strin
     let mut io = MemIo::new(input);
     let ctx = sc.ctx();
     let owned: Vec<OsString> = args.iter().map(Into::into).collect();
-    let meta = RmMeta { stdin_tty: tty };
-    let r = rm_with_meta(&owned, &mut io.split(), &ctx, &meta).unwrap();
+    let stdio = StdioMeta::with_tty([tty, false, false]);
+    let r = rm_with_meta(&owned, &mut io.split(), &ctx, &stdio).unwrap();
     (r, io.out(), io.err())
 }
 

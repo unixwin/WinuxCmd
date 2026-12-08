@@ -127,6 +127,9 @@ pub fn help_text(ctx: &Ctx, section: Section) -> String {
     }
     if section == Section::Misc || all {
         out.push_str(&i18n::text(ctx, "command.ps.help.misc", MISC));
+    }
+    // Keep the opt-in WINPID face discoverable from bare --help too.
+    if matches!(section, Section::Default | Section::Misc) || all {
         out.push_str(&i18n::text(ctx, "command.ps.help.windows", WINDOWS));
     }
     if section == Section::Default {

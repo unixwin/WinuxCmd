@@ -616,6 +616,7 @@ fn help_is_the_upstream_six_section_help() {
     assert_eq!(rc, 0);
     assert!(out.starts_with("\nUsage:\n ps [options]\n"), "{out}");
     assert!(out.contains(" Try 'ps --help <simple|list|output|threads|misc|all>'\n"));
+    assert!(out.contains("-W, --windows"), "{out}");
     let (_, all, _) = run(&["--help", "all"]);
     for section in [
         "Basic options:",
@@ -679,6 +680,12 @@ fn windows_listing_keeps_the_cygwin_face() {
         "      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND"
     );
     assert_eq!(l.len(), 9);
+    let (long_rc, long_out, long_err) = run(&["--windows"]);
+    assert_eq!(long_rc, 0, "{long_err}");
+    assert_eq!(
+        long_out, out,
+        "--windows must retain every -W column and row"
+    );
     let (_, out, _) = run(&["-W", "-p", "2000", "--no-headers"]);
     let row = out.trim_end();
     assert!(

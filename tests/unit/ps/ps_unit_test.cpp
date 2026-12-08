@@ -249,6 +249,7 @@ TEST(ps, ps_help) {
   EXPECT_TRUE(r.stdout_text.find("Usage:\n ps [options]") != std::string::npos);
   EXPECT_TRUE(r.stdout_text.find("for additional help text.") !=
               std::string::npos);
+  EXPECT_TRUE(r.stdout_text.find("-W, --windows") != std::string::npos);
 }
 
 TEST(ps, ps_version_names_procps_ng) {
@@ -308,21 +309,25 @@ TEST(ps, ps_default_face_is_procps) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("    PID TTY          TIME CMD\n") == 0);
+  EXPECT_EQ(r.stdout_text.substr(0, r.stdout_text.find('\n') + 1),
+            "    PID TTY          TIME CMD\n");
+  EXPECT_TRUE(r.stdout_text.find("WINPID") == std::string::npos);
 }
 
 // [niubash#993 S5] `ps -W` keeps the Cygwin/Git-Bash listing face:
 // PID PPID PGID WINPID TTY UID STIME COMMAND.
 TEST(ps, ps_windows_face_lists_winpid_column) {
-  Pipeline p;
-  p.add(L"ps.exe", {L"-W"});
+  for (const auto* flag : {L"-W", L"--windows"}) {
+    Pipeline p;
+    p.add(L"ps.exe", {flag});
 
-  auto r = p.run();
+    auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("PID    PPID    PGID     WINPID") !=
-              std::string::npos);
-  EXPECT_TRUE(r.stdout_text.find("STIME COMMAND") != std::string::npos);
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_EQ(r.stdout_text.substr(0, r.stdout_text.find('\n') + 1),
+              "      PID    PPID    PGID     WINPID   TTY         UID    STIME "
+              "COMMAND\n");
+  }
 }
 
 // [niubash#993 S5] `-W` is accepted and selects the whole Windows
