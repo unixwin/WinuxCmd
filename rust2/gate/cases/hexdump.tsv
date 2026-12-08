@@ -3,10 +3,11 @@
 # /usr/bin/hexdump, util-linux 2.39.3 (Ubuntu 24.04). The harness feeds stdin
 # from a regular file, so -s on stdin seeks there exactly as the library's
 # seekable-stdin model does.
-# 22 of the 38 rows the recovered table carried currently disagree with
-# GNU 9.4 on this tree; they are held back and listed in the PR and in
-# Item 208, because a red row gates nothing. The command-level gaps are
-# real: see Item 208 for the per-row evidence.
+# All 38 rows of the recovered table (a0524a8d) are carried. hd09, hd34 and
+# hd17 keep the recovered intent but not its literal spelling: on this
+# oracle a -e argument is one whole format program (a bare -e "%07_ax " or
+# -e "\n" is "bad format"), and a directory operand exits 0 after printing
+# "Is a directory". Left out on purpose: --color=auto needs a colour TTY.
 hd01-default	strict			0123456789abcdefABCDEFGHIJKLMNOP
 hd02-canonical	strict			ABC	-C
 hd03-octal1	strict			abc	-b
@@ -14,12 +15,34 @@ hd04-char	strict			abc	-c
 hd05-dec2	strict			abc	-d
 hd06-oct2	strict			abc	-o
 hd07-hex2	strict			defgh	-x
+hd08-stacked-modes	strict			abc	-C	-x
+hd09-lower-a	strict			abc	-e	"%07_ax " 3/1 "%02x " "\n"
+hd10-upper-A	strict			abc	-e	3/1 "%02x " "%_Ax\n"
+hd11-u-names	strict	printf '\200\377\000\177\033' > u5			-e	5/1 "%_u " "\n"	u5
+hd12-c-escapes	strict	printf '\200\377\000\177\033' > u5			-e	5/1 "%_c " "\n"	u5
+hd13-skip-to-end	strict	printf abc > a3			-s	3	a3
+hd14-skip-past-end	strict	printf abc > a3			-s	100	a3
+hd15-skip-huge	strict	printf abc > a3			-s	4294967295	a3
+hd16-dash-is-a-file	strict			abc	-
+hd17-directory	strict	mkdir d			d
+hd18-long-canonical	strict			abc	--canonical
+hd19-long-length	strict			abc	--length	2	-C
+hd20-long-skip	strict	printf abc > a3			--skip	1	-C	a3
 hd21-squeeze	strict	head -c 64 /dev/zero > z			-C	z
+hd22-no-squeezing	strict	head -c 64 /dev/zero > z			--no-squeezing	-C	z
 hd23-ambiguous-long	strict			abc	--form	x
 hd24-bad-conversion	strict			abc	-e	"%q"
 hd25-bad-byte-count	strict			abc	-e	/3 "%d"
+hd26-no-consuming-format	strict			abc	-e	"hello"
 hd27-color-mode-bad	strict			abc	--color=bogus	-C
+hd28-color-never	strict			abc	--color=never	-e	3/1 "%02x_L[red] " "\n"
+hd29-color-always	strict			abc	--color=always	-e	3/1 "%02x_L[red:0x62] " "\n"
 hd30-skip-spans-files	strict	printf abc > a3; printf defgh > d5			-s	4	a3	d5
+hd31-version	strict				-V
+hd32-help	strict				-h
+hd33-float	strict	printf '\000\000\200\077' > f			-e	1/4 "%e\n"	f
+hd34-signed-bytes	strict	printf '\200\377\000\177\033' > u5			-e	4/1 "%2d" "\n"	u5
 hd35-stdin-skip-length	strict			0123456789	-s	4	-n	2	-C
+hd36-file-then-dash	strict	printf abc > a3			a3	-
 hd37-size-suffix	strict			abc	-n	1KiB	-C
 hd38-bad-size	strict			abc	-n	1.5
