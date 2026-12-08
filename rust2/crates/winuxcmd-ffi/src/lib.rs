@@ -110,15 +110,34 @@ fn contain<T>(fallback: T, body: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(body)).unwrap_or(fallback)
 }
 
-/// One decoded run request: owned copies of the explicit C inputs plus
-/// the host's output slots.
+/// One decoded run request: owned copies of the explicit C inputs.
 struct Call {
     name: String,
     args: Vec<OsString>,
     env: MapEnv,
     cwd: PathBuf,
-    stdout_buf: *mut CBuf,
-    stderr_buf: *mut CBuf,
+}
+
+/// Rust-owned result, including bytes written before a contained panic.
+struct Capture {
+    outcome: Outcome,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+impl Capture {
+    /// Publish only completed captures to the C host. The Rust run retains
+    /// its partial bytes; the C ABI keeps both caller slots untouched on panic.
+    ///
+    /// # Safety
+    /// Both output slots were validated by Call::decode and remain writable.
+    unsafe fn publish(self, stdout_buf: *mut CBuf, stderr_buf: *mut CBuf) -> Outcome {
+        if !matches!(self.outcome, Outcome::Panic) {
+            *stdout_buf = CBuf::from_vec(self.stdout);
+            *stderr_buf = CBuf::from_vec(self.stderr);
+        }
+        self.outcome
+    }
 }
 
 impl Call {
@@ -144,15 +163,12 @@ impl Call {
             args: host_args(argc, argv)?,
             env: host_env(envp),
             cwd: PathBuf::from(c_str(cwd)),
-            stdout_buf,
-            stderr_buf,
         })
     }
 
-    /// Run through the canonical API with the host's page source, capturing
-    /// stdout/stderr into the host's slots. `None` = not a library command
-    /// (the slots stay untouched).
-    fn run(self, stdin: &mut dyn Read, page_source: PageSource) -> Option<Outcome> {
+    /// Run through the canonical API, retaining all captured bytes in Rust.
+    /// `None` = not a library command. C buffer publication is a separate step.
+    fn run(self, stdin: &mut dyn Read, page_source: PageSource) -> Option<Capture> {
         let host = DispatchHost { page_source };
         let ctx = Ctx::with_host(self.cwd, &self.env, &host);
         let mut out: Vec<u8> = Vec::new();
@@ -169,19 +185,11 @@ impl Call {
                 None => run(name, args, io, ctx),
             };
         let outcome = run(&self.name, &self.args, &mut io, &ctx)?;
-        // Rust callers already own their writers and retain partial output.
-        // The published C ABI instead leaves both caller slots untouched on
-        // panic: never publish incomplete captures as completed CBufs.
-        if matches!(outcome, Outcome::Panic) {
-            return Some(outcome);
-        }
-        // SAFETY: decode() checked both slots for NULL; the host keeps them
-        // valid for the whole call.
-        unsafe {
-            *self.stdout_buf = CBuf::from_vec(out);
-            *self.stderr_buf = CBuf::from_vec(err);
-        }
-        Some(outcome)
+        Some(Capture {
+            outcome,
+            stdout: out,
+            stderr: err,
+        })
     }
 }
 
@@ -287,7 +295,9 @@ pub unsafe extern "C" fn winuxcmd_run(
         };
         let mut reader = std::io::Cursor::new(input);
         call.run(&mut reader, PageSource::none())
-            .map_or(FAILURE, |outcome| outcome.status() as c_int)
+            .map_or(FAILURE, |capture| {
+                capture.publish(stdout_buf, stderr_buf).status() as c_int
+            })
     })
 }
 
@@ -354,14 +364,14 @@ pub unsafe extern "C" fn winuxcmd_run_stream(
             None => {
                 let mut empty: &[u8] = &[];
                 call.run(&mut empty, page_source)
-                    .map(|outcome| outcome.status())
+                    .map(|capture| capture.publish(stdout_buf, stderr_buf).status())
             }
             Some(read_fn) => {
                 let mut reader = StreamReader::new(read_fn, stdin_user_data);
                 // The timeout flag is read AFTER the run: the callback
                 // fires while the command reads.
                 call.run(&mut reader, page_source)
-                    .map(|outcome| reader.status_for(&outcome))
+                    .map(|capture| reader.status_for(&capture.publish(stdout_buf, stderr_buf)))
             }
         };
         status.map_or(FAILURE, |s| s as c_int)
