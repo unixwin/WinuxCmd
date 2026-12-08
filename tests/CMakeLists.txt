@@ -206,6 +206,20 @@ add_test(
 )
 set_tests_properties(winux_activation_lifecycle PROPERTIES LABELS "WinuxCmd;PowerShell")
 
+# AutoRun ownership: --install must chain and preserve a foreign
+# HKCU\...\Command Processor\AutoRun (and its byte-identical restore on
+# --uninstall), must not self-chain on a second install, and must never
+# delete a value it did not write.  The test redirects the key through
+# WINUXCMD_AUTORUN_KEY and the generated script through
+# WINUXCMD_AUTORUN_SCRIPT, so it never touches the real shell.
+add_test(
+    NAME winux_autorun_ownership
+    COMMAND ${POWERSHELL_EXE} -NoProfile -ExecutionPolicy Bypass -File
+            "${CMAKE_CURRENT_SOURCE_DIR}/scripts/winux_autorun_ownership_test.ps1"
+            -WinuxCmdPath "$<TARGET_FILE:winuxcmd>"
+)
+set_tests_properties(winux_autorun_ownership PROPERTIES LABELS "WinuxCmd;PowerShell")
+
 # Also add dependency to test-all target
 if(TARGET test-all)
     add_dependencies(test-all create-test-links)
