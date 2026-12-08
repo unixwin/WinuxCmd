@@ -605,8 +605,21 @@ run_case() {
                 printf 'export LC_ALL=%s\n' "$(qsh "${GATE_GNU_LOCALE:-C.UTF-8}")"
                 printf 'export WSLENV="${WSLENV:+$WSLENV:}LC_ALL:LC_CTYPE:LANG"\n'
                 if [ "$has_self_pid" -eq 1 ]; then
-                    printf 'sleep 30 >/dev/null 2>&1 &\n'
-                    printf 'SELF_PID=$!\n'
+                    # This side launches a NATIVE Windows exe, so the operand has
+                    # to be a Windows pid. `sleep 30 &` + `$!` gives an MSYS pid,
+                    # a different number in the Windows process table: pd06 was
+                    # handing 1430 to the driver and getting os error 87 (no such
+                    # process) - and on CI that same number happened to be a live
+                    # unrelated process, so the Rust side "passed" by listing
+                    # something else while C++ failed. Both sides were green on
+                    # main only because both failed identically. Start a native
+                    # helper and resolve its WINPID before the row runs.
+                    printf 'ping.exe -n 30 127.0.0.1 >/dev/null 2>&1 &\n'
+                    printf 'MSYS_HELPER_PID=$!\n'
+                    printf 'SELF_PID=""\n'
+                    printf 'for _ in $(seq 1 80); do SELF_PID=$(ps -W | awk -v p="$MSYS_HELPER_PID" '"'"'$1==p {print $4}'"'"'); [ -n "$SELF_PID" ] && break; sleep 0.05; done\n'
+                    printf 'if [ -z "$SELF_PID" ]; then echo "self-pid helper $MSYS_HELPER_PID has no WINPID" >&2; exit 98; fi\n'
+                    printf 'sleep 0.5\n'
                 fi
                 [ -n "$setup" ] && printf '%s\n' "$setup"
                 local sin_fmt sin_payload
@@ -642,7 +655,8 @@ run_case() {
                 fi
                 printf 'echo $? > .rc\n'
                 if [ "$has_self_pid" -eq 1 ]; then
-                    printf 'kill "$SELF_PID" >/dev/null 2>&1\n'
+                    # kill takes the MSYS pid, not the WINPID the row received.
+                    printf 'kill "$MSYS_HELPER_PID" >/dev/null 2>&1\n'
                 fi
             } > "$sdir/run.sh"
             ( cd "$sdir" && bash run.sh >/dev/null 2>&1 )
