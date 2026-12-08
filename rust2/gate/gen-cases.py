@@ -1225,6 +1225,13 @@ chmod_rows = [
     ("cm54-dash-X-noop", "strict", "touch f", "", "", ["-X", "f"]),
     ("cm55-recursive-symlink-entry", "exit", "mkdir d; touch d/x; ln -s x d/s",
      "", "", ["-Rv", "600", "d"]),
+    # #2007: a dangling command-line symlink fails with its own
+    # diagnostic (rc is the gated surface; the wording is unit-pinned
+    # in chmod.rs dangling_symlink_operand_is_its_own_diagnostic).
+    ("cm56-dangling-operand", "exit", "ln -s gone dangling",
+     "", "", ["755", "dangling"]),
+    ("cm57-dangling-verbose", "exit", "ln -s gone dangling",
+     "", "", ["-v", "755", "dangling"]),
     ("cm58-recursive-zero", "exit", "mkdir -p d/s", "", "", ["-R", "000", "d"]),
     ("cm59-mode-triple-clause", "strict", "touch f", "", "",
      ["u=r,g=w,o=x", "f"]),
@@ -5547,6 +5554,16 @@ chgrp_rows = [
      ["-R", "--preserve-root", "--no-preserve-root", "0", "d"]),
     ("cg32-dot-spec", "strict", "printf x > f", "", "", ["1.2", "f"]),
     ("cg34-v-retained", "note", "printf x > f", "", "", ["-v", "0", "f"]),
+    # #2007: dangling-link shapes. The rc is the gated surface here;
+    # the message wording and the real link-group change are pinned
+    # by the chgrp.rs unit tests (stderr is never gated, and named
+    # groups are Windows-side names).
+    ("cg35-dangling-deref", "exit", "ln -s gone dangling", "", "",
+     ["0", "dangling"]),
+    ("cg36-dangling-h", "exit", "ln -s gone dangling", "", "",
+     ["-h", "0", "dangling"]),
+    ("cg37-recursive-dangling", "exit", "ln -s gone dangling", "", "",
+     ["-R", "0", "dangling"]),
 ]
 
 du_rows = [
