@@ -20,6 +20,10 @@ using cmd::meta::OptionType;
 // +L, +r, +w) are described with their '-' twins; the dispatcher hands
 // every token to the rust2 body (option_policy_for_command), so this
 // table only feeds man pages and completion.
+// The pre-2.0 long spellings the rust2 body still accepts (--pid,
+// --descriptor, --internet, --field, --user, --no-port-translation) stay
+// on their entries: the option key is the long name, so keeping it is what
+// keeps those options' catalog translations in use.
 auto constexpr LSOF_OPTIONS = std::array{
     OPTION("-a", "", "AND the selections (default: OR)"),
     OPTION("-b", "", "avoid kernel functions that might block"),
@@ -27,19 +31,19 @@ auto constexpr LSOF_OPTIONS = std::array{
            "select commands by name prefix, ^name or /regex/[bix]; "
            "+c w sets the COMMAND width",
            STRING_TYPE),
-    OPTION("-d", "",
+    OPTION("-d", "--descriptor",
            "select by file descriptor set; +d DIR and +D DIR select the "
            "files of a directory or a tree",
            STRING_TYPE),
     OPTION("-e", "", "exempt a file system from blocking queries", STRING_TYPE),
     OPTION("-f", "", "treat names as files (+f: as file systems)"),
-    OPTION("-F", "", "field output; -F? lists the fields",
+    OPTION("-F", "--field", "field output; -F? lists the fields",
            OPTIONAL_STRING_TYPE),
     OPTION("-g", "", "exclude or select process group IDs and print them",
            OPTIONAL_STRING_TYPE),
     OPTION("-h", "", "list help"),
     OPTION("-H", "", "human readable sizes"),
-    OPTION("-i", "",
+    OPTION("-i", "--internet",
            "select Internet files: "
            "[46][proto][@host|addr][:svc_list|port_list]",
            OPTIONAL_STRING_TYPE),
@@ -53,8 +57,8 @@ auto constexpr LSOF_OPTIONS = std::array{
     OPTION("-o", "", "list file offsets; -o N sets the 0t offset digits",
            OPTIONAL_STRING_TYPE),
     OPTION("-O", "", "no overhead"),
-    OPTION("-p", "", "exclude or select process IDs", STRING_TYPE),
-    OPTION("-P", "", "no port names"),
+    OPTION("-p", "--pid", "exclude or select process IDs", STRING_TYPE),
+    OPTION("-P", "--no-port-translation", "no port names"),
     OPTION("-Q", "", "allow failed search"),
     OPTION("-r", "", "repeat every t seconds (+r: until no files)",
            OPTIONAL_STRING_TYPE),
@@ -64,7 +68,7 @@ auto constexpr LSOF_OPTIONS = std::array{
     OPTION("-S", "", "stat timeout in seconds", OPTIONAL_STRING_TYPE),
     OPTION("-t", "", "terse listing: process IDs only"),
     OPTION("-T", "", "disable TCP state info", OPTIONAL_STRING_TYPE),
-    OPTION("-u", "", "exclude or select logins or UIDs", STRING_TYPE),
+    OPTION("-u", "--user", "exclude or select logins or UIDs", STRING_TYPE),
     OPTION("-U", "", "select Unix sockets"),
     OPTION("-v", "", "list version info"),
     OPTION("-V", "", "verbose search"),
