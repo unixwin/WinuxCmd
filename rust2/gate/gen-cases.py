@@ -9860,14 +9860,27 @@ diff3_rows = [
 # shard while the gate scores nothing for them. Only the rows that agree
 # with GNU 9.4 on this tree are carried; the rest are listed in Item 208.
 
+HEXDUMP_A3 = "printf abc > a3"
+HEXDUMP_U5 = "printf '\\200\\377\\000\\177\\033' > u5"
+HEXDUMP_ZERO64 = "head -c 64 /dev/zero > z"
+HEXDUMP_F4 = "printf '\\000\\000\\200\\077' > f"
+
 hexdump_rows = [
     # /usr/bin/hexdump, util-linux 2.39.3 (Ubuntu 24.04). The harness feeds stdin
     # from a regular file, so -s on stdin seeks there exactly as the library's
     # seekable-stdin model does.
-    # 22 of the 38 rows the recovered table carried currently disagree with
-    # GNU 9.4 on this tree; they are held back and listed in the PR and in
-    # Item 208, because a red row gates nothing. The command-level gaps are
-    # real: see Item 208 for the per-row evidence.
+    # All 38 rows of the recovered table (a0524a8d) are carried again. Three
+    # rows keep the recovered intent but not its literal spelling, because
+    # the recovered spelling does not do what GNU does on this oracle:
+    #   hd09: a -e argument is one whole format program, so the offset unit,
+    #         the byte unit and the newline unit share a single argument; a
+    #         bare -e "%07_ax " is "bad format" on util-linux.
+    #   hd34: -e "\n" is "bad format" for the same reason; the newline unit
+    #         belongs inside the quoted program.
+    #   hd17: util-linux prints "Is a directory" but still exits 0, so the
+    #         row gates stdout+rc like every other strict row.
+    # Left out on purpose: --color=auto needs a colour TTY, so its bytes are
+    # not deterministic without a pty the gate cannot own.
 
     ("hd01-default", "strict", "", "", "0123456789abcdefABCDEFGHIJKLMNOP", []),
     ("hd02-canonical", "strict", "", "", "ABC", ["-C"]),
@@ -9876,13 +9889,45 @@ hexdump_rows = [
     ("hd05-dec2", "strict", "", "", "abc", ["-d"]),
     ("hd06-oct2", "strict", "", "", "abc", ["-o"]),
     ("hd07-hex2", "strict", "", "", "defgh", ["-x"]),
+    ("hd08-stacked-modes", "strict", "", "", "abc", ["-C", "-x"]),
+    # One -e argv element: the format *program*, not one unit per -e.
+    ("hd09-lower-a", "strict", "", "", "abc",
+     ["-e", "\"%07_ax \" 3/1 \"%02x \" \"\\n\""]),
+    ("hd10-upper-A", "strict", "", "", "abc",
+     ["-e", "3/1 \"%02x \" \"%_Ax\\n\""]),
+    ("hd11-u-names", "strict", HEXDUMP_U5, "", "",
+     ["-e", "5/1 \"%_u \" \"\\n\"", "u5"]),
+    ("hd12-c-escapes", "strict", HEXDUMP_U5, "", "",
+     ["-e", "5/1 \"%_c \" \"\\n\"", "u5"]),
+    ("hd13-skip-to-end", "strict", HEXDUMP_A3, "", "", ["-s", "3", "a3"]),
+    ("hd14-skip-past-end", "strict", HEXDUMP_A3, "", "", ["-s", "100", "a3"]),
+    ("hd15-skip-huge", "strict", HEXDUMP_A3, "", "", ["-s", "4294967295", "a3"]),
+    # "-" is an operand, not stdin: GNU reports it as a missing file.
+    ("hd16-dash-is-a-file", "strict", "", "", "abc", ["-"]),
+    ("hd17-directory", "strict", "mkdir d", "", "", ["d"]),
+    ("hd18-long-canonical", "strict", "", "", "abc", ["--canonical"]),
+    ("hd19-long-length", "strict", "", "", "abc", ["--length", "2", "-C"]),
+    ("hd20-long-skip", "strict", HEXDUMP_A3, "", "", ["--skip", "1", "-C", "a3"]),
     ("hd21-squeeze", "strict", "head -c 64 /dev/zero > z", "", "", ["-C", "z"]),
+    ("hd22-no-squeezing", "strict", HEXDUMP_ZERO64, "", "",
+     ["--no-squeezing", "-C", "z"]),
     ("hd23-ambiguous-long", "strict", "", "", "abc", ["--form", "x"]),
     ("hd24-bad-conversion", "strict", "", "", "abc", ["-e", "\"%q\""]),
     ("hd25-bad-byte-count", "strict", "", "", "abc", ["-e", "/3 \"%d\""]),
+    ("hd26-no-consuming-format", "strict", "", "", "abc", ["-e", "\"hello\""]),
     ("hd27-color-mode-bad", "strict", "", "", "abc", ["--color=bogus", "-C"]),
+    ("hd28-color-never", "strict", "", "", "abc",
+     ["--color=never", "-e", "3/1 \"%02x_L[red] \" \"\\n\""]),
+    ("hd29-color-always", "strict", "", "", "abc",
+     ["--color=always", "-e", "3/1 \"%02x_L[red:0x62] \" \"\\n\""]),
     ("hd30-skip-spans-files", "strict", "printf abc > a3; printf defgh > d5", "", "", ["-s", "4", "a3", "d5"]),
+    ("hd31-version", "strict", "", "", "", ["-V"]),
+    ("hd32-help", "strict", "", "", "", ["-h"]),
+    ("hd33-float", "strict", HEXDUMP_F4, "", "", ["-e", "1/4 \"%e\\n\"", "f"]),
+    ("hd34-signed-bytes", "strict", HEXDUMP_U5, "", "",
+     ["-e", "4/1 \"%2d\" \"\\n\"", "u5"]),
     ("hd35-stdin-skip-length", "strict", "", "", "0123456789", ["-s", "4", "-n", "2", "-C"]),
+    ("hd36-file-then-dash", "strict", HEXDUMP_A3, "", "", ["a3", "-"]),
     ("hd37-size-suffix", "strict", "", "", "abc", ["-n", "1KiB", "-C"]),
     ("hd38-bad-size", "strict", "", "", "abc", ["-n", "1.5"]),
 ]
@@ -10045,10 +10090,11 @@ TABLE_NOTES.update({
         "# /usr/bin/hexdump, util-linux 2.39.3 (Ubuntu 24.04). The harness feeds stdin",
         "# from a regular file, so -s on stdin seeks there exactly as the library's",
         "# seekable-stdin model does.",
-        "# 22 of the 38 rows the recovered table carried currently disagree with",
-        "# GNU 9.4 on this tree; they are held back and listed in the PR and in",
-        "# Item 208, because a red row gates nothing. The command-level gaps are",
-        "# real: see Item 208 for the per-row evidence.",
+        "# All 38 rows of the recovered table (a0524a8d) are carried. hd09, hd34 and",
+        "# hd17 keep the recovered intent but not its literal spelling: on this",
+        "# oracle a -e argument is one whole format program (a bare -e \"%07_ax \" or",
+        "# -e \"\\n\" is \"bad format\"), and a directory operand exits 0 after printing",
+        "# \"Is a directory\". Left out on purpose: --color=auto needs a colour TTY.",
     ],
     "install": [
         "# install gate cases (#1987 on the #1986 rust2 port) 鈥?TAB-separated",
