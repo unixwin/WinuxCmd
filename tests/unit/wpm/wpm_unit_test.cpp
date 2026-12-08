@@ -4332,3 +4332,263 @@ TEST(wpm, wpm_user_path_expose_adds_bin_entry) {
   ASSERT_TRUE(after.has_value());
   EXPECT_TRUE(*after == L"C:\\Tools;" + entry);
 }
+
+// ---------------------------------------------------------------------------
+// Issue #2018: --scope user|machine dual-layer semantics.
+// ---------------------------------------------------------------------------
+
+TEST(wpm, wpm_scope_machine_errors_without_machine_layer) {
+  TempDir tmp;
+  tmp.write(".wpm/indexes/official.json", catalog_fixture_index_json());
+
+  Pipeline install;
+  install.add(L"winuxcmd.exe", {L"wpm", L"install", L"jq", L"--scope",
+                                L"machine", L"--root", tmp.wpath()});
+  auto install_result = install.run();
+  EXPECT_EQ(install_result.exit_code, 1);
+  EXPECT_CONTAINS(install_result.stderr_text,
+                  "this installation has no machine scope");
+  EXPECT_FALSE(std::filesystem::exists(tmp.path / L"usr" / L"bin" / L"jq.exe"));
+
+  Pipeline installed;
+  installed.add(L"winuxcmd.exe", {L"wpm", L"installed", L"--scope", L"machine",
+                                  L"--root", tmp.wpath()});
+  auto installed_result = installed.run();
+  EXPECT_EQ(installed_result.exit_code, 1);
+  EXPECT_CONTAINS(installed_result.stderr_text,
+                  "this installation has no machine scope");
+}
+
+TEST(wpm, wpm_scope_rejects_unknown_value) {
+  TempDir tmp;
+  Pipeline p;
+  p.add(L"winuxcmd.exe",
+        {L"wpm", L"installed", L"--scope", L"galaxy", L"--root", tmp.wpath()});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_CONTAINS(r.stderr_text, "invalid --scope 'galaxy'");
+}
+
+TEST(wpm, wpm_scope_installs_land_in_their_layers) {
+  TempDir machine;
+  TempDir user;
+  TempDir store;
+  const auto artifact_path = store.path / L"source" / L"jq.exe";
+  const auto index_path = store.path / L"fixture-install-index.json";
+  store.write("source/jq.exe", "external exe\n");
+  store.write("fixture-install-index.json",
+              install_fixture_index_json(artifact_path));
+
+  // Each layer carries the fixture source in its own config, the way each
+  // root keeps its own .wpm/config.json on a real installation.
+  for (const auto& root : {machine.wpath(), user.wpath()}) {
+    Pipeline add;
+    add.add(L"winuxcmd.exe", {L"wpm", L"source", L"add", L"fixture",
+                              widen_ascii(file_url(index_path)), L"--root",
+                              root});
+    EXPECT_EQ(add.run().exit_code, 0);
+    Pipeline use;
+    use.add(L"winuxcmd.exe",
+            {L"wpm", L"source", L"use", L"fixture", L"--root", root});
+    EXPECT_EQ(use.run().exit_code, 0);
+  }
+
+  Pipeline install_user;
+  install_user.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
+  install_user.set_env(L"WPM_USER_ROOT", user.wpath());
+  install_user.add(L"winuxcmd.exe",
+                   {L"wpm", L"install", L"jq", L"--root", machine.wpath()});
+  auto user_result = install_user.run();
+  EXPECT_EQ(user_result.exit_code, 0);
+  EXPECT_TRUE(std::filesystem::exists(user.path / L"usr" / L"bin" / L"jq.exe"));
+  EXPECT_FALSE(
+      std::filesystem::exists(machine.path / L"usr" / L"bin" / L"jq.exe"));
+
+  Pipeline install_machine;
+  install_machine.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
+  install_machine.set_env(L"WPM_USER_ROOT", user.wpath());
+  install_machine.add(L"winuxcmd.exe", {L"wpm", L"install", L"jq", L"--scope",
+                                        L"machine", L"--root",
+                                        machine.wpath()});
+  auto machine_result = install_machine.run();
+  EXPECT_EQ(machine_result.exit_code, 0);
+  EXPECT_TRUE(
+      std::filesystem::exists(machine.path / L"usr" / L"bin" / L"jq.exe"));
+}
+
+TEST(wpm, wpm_scope_installed_merges_three_sources) {
+  TempDir machine;
+  TempDir user;
+  machine.write(".wpm/indexes/official.json", catalog_fixture_index_json());
+  user.write(".wpm/indexes/official.json", catalog_fixture_index_json());
+  // Preinstalled payload in the machine layer: files, but no wpm receipt.
+  machine.write("usr/bin/jq.exe", "preinstalled jq\n");
+  // Explicitly installed into the machine layer: files plus a receipt.
+  machine.write("usr/bin/rg.exe", "shared rg\n");
+  machine.write(".wpm/installed/ripgrep.json",
+                install_receipt_json(machine.path, "ripgrep", "15.2.0",
+                                     "present"));
+  // User-layer package.
+  user.write("usr/bin/fd.exe", "user fd\n");
+
+  Pipeline p;
+  p.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
+  p.set_env(L"WPM_USER_ROOT", user.wpath());
+  p.add(L"winuxcmd.exe", {L"wpm", L"installed", L"--root", machine.wpath()});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_CONTAINS(r.stdout_text, "[system] jq 1.8.2");
+  EXPECT_CONTAINS(r.stdout_text, "[shared] ripgrep 15.2.0");
+  EXPECT_CONTAINS(r.stdout_text, "[installed] fd 10.4.2");
+
+  Pipeline only_user;
+  only_user.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
+  only_user.set_env(L"WPM_USER_ROOT", user.wpath());
+  only_user.add(L"winuxcmd.exe", {L"wpm", L"installed", L"--scope", L"user",
+                                  L"--root", machine.wpath()});
+  auto user_result = only_user.run();
+  EXPECT_EQ(user_result.exit_code, 0);
+  EXPECT_CONTAINS(user_result.stdout_text, "[installed] fd 10.4.2");
+  EXPECT_TRUE(user_result.stdout_text.find("jq") == std::string::npos);
+  EXPECT_TRUE(user_result.stdout_text.find("ripgrep") == std::string::npos);
+
+  Pipeline only_machine;
+  only_machine.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
+  only_machine.set_env(L"WPM_USER_ROOT", user.wpath());
+  only_machine.add(L"winuxcmd.exe", {L"wpm", L"installed", L"--scope",
+                                     L"machine", L"--root", machine.wpath()});
+  auto machine_result = only_machine.run();
+  EXPECT_EQ(machine_result.exit_code, 0);
+  EXPECT_CONTAINS(machine_result.stdout_text, "[system] jq 1.8.2");
+  EXPECT_CONTAINS(machine_result.stdout_text, "[shared] ripgrep 15.2.0");
+  EXPECT_TRUE(machine_result.stdout_text.find("fd") == std::string::npos);
+}
+
+TEST(wpm, wpm_scope_installed_priority_flips_shadow_order) {
+  TempDir machine;
+  TempDir user;
+  machine.write(".wpm/indexes/official.json", catalog_fixture_index_json());
+  user.write(".wpm/indexes/official.json", catalog_fixture_index_json());
+  machine.write("usr/bin/jq.exe", "machine jq\n");
+  user.write("usr/bin/jq.exe", "user jq\n");
+
+  Pipeline by_default;
+  by_default.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
+  by_default.set_env(L"WPM_USER_ROOT", user.wpath());
+  by_default.add(L"winuxcmd.exe",
+                 {L"wpm", L"installed", L"--root", machine.wpath()});
+  auto default_result = by_default.run();
+  EXPECT_EQ(default_result.exit_code, 0);
+  const auto user_pos = default_result.stdout_text.find("[installed] jq");
+  const auto machine_pos = default_result.stdout_text.find("[system] jq");
+  EXPECT_TRUE(user_pos != std::string::npos);
+  EXPECT_TRUE(machine_pos != std::string::npos);
+  EXPECT_TRUE(user_pos < machine_pos);
+
+  Pipeline machine_first;
+  machine_first.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
+  machine_first.set_env(L"WPM_USER_ROOT", user.wpath());
+  machine_first.set_env(L"WPM_SCOPE_PRIORITY", L"machine");
+  machine_first.add(L"winuxcmd.exe",
+                    {L"wpm", L"installed", L"--root", machine.wpath()});
+  auto machine_result = machine_first.run();
+  EXPECT_EQ(machine_result.exit_code, 0);
+  EXPECT_TRUE(machine_result.stdout_text.find("[system] jq") <
+              machine_result.stdout_text.find("[installed] jq"));
+}
+
+TEST(wpm, wpm_scope_uninstall_user_copy_falls_back_to_machine) {
+  TempDir machine;
+  TempDir user;
+  machine.write(".wpm/indexes/official.json", catalog_fixture_index_json());
+  user.write(".wpm/indexes/official.json", catalog_fixture_index_json());
+  machine.write("usr/bin/jq.exe", "machine jq\n");
+  machine.write(".wpm/installed/jq.json",
+                install_receipt_json(machine.path, "jq", "1.8.2", "present"));
+  user.write("usr/bin/jq.exe", "user jq\n");
+  user.write(".wpm/installed/jq.json",
+             install_receipt_json(user.path, "jq", "1.8.2", "present"));
+  // A machine-only package the default uninstall must refuse.
+  machine.write("usr/bin/sd.exe", "machine sd\n");
+  machine.write(".wpm/installed/sd.json",
+                install_receipt_json(machine.path, "sd", "1.1.0", "present"));
+
+  Pipeline p;
+  p.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
+  p.set_env(L"WPM_USER_ROOT", user.wpath());
+  p.add(L"winuxcmd.exe", {L"wpm", L"uninstall", L"jq", L"-y", L"--root",
+                          machine.wpath()});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_CONTAINS(r.stdout_text, "uninstalled jq");
+  EXPECT_CONTAINS(r.stdout_text, "now falls back to the machine scope version");
+  EXPECT_FALSE(std::filesystem::exists(user.path / L"usr" / L"bin" / L"jq.exe"));
+  EXPECT_TRUE(
+      std::filesystem::exists(machine.path / L"usr" / L"bin" / L"jq.exe"));
+
+  Pipeline refuse;
+  refuse.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
+  refuse.set_env(L"WPM_USER_ROOT", user.wpath());
+  refuse.add(L"winuxcmd.exe", {L"wpm", L"uninstall", L"sd", L"-y", L"--root",
+                               machine.wpath()});
+  auto refuse_result = refuse.run();
+  EXPECT_EQ(refuse_result.exit_code, 1);
+  EXPECT_CONTAINS(refuse_result.stderr_text, "provided by the installation");
+  EXPECT_CONTAINS(refuse_result.stderr_text, "--scope machine");
+  EXPECT_TRUE(
+      std::filesystem::exists(machine.path / L"usr" / L"bin" / L"sd.exe"));
+}
+
+TEST(wpm, wpm_scope_outdated_reports_user_copy_behind_machine) {
+  TempDir machine;
+  TempDir user;
+  TempDir store;
+  auto index_for = [](const std::string& version) {
+    return "{\n"
+           "  \"schema\": 1,\n"
+           "  \"name\": \"fixture\",\n"
+           "  \"version\": \"v" +
+           version +
+           "\",\n"
+           "  \"packages\": [\n"
+           "    {\"name\":\"jq\",\"version\":\"" +
+           version +
+           "\",\"description\":\"JSON processor\",\"kind\":\"external\","
+           "\"commands\":[\"jq\"],\"artifacts\":{\"" +
+           current_arch_key() +
+           "\":{\"type\":\"exe\",\"sha256\":\"present\","
+           "\"urls\":[\"https://example.invalid/jq.exe\"],"
+           "\"files\":[{\"from\":\"jq.exe\"}]}}}\n"
+           "  ]\n"
+           "}\n";
+  };
+  user.write(".wpm/indexes/official.json", index_for("1.0.0"));
+  machine.write(".wpm/indexes/official.json", index_for("2.0.0"));
+  store.write("remote-index.json", index_for("2.0.0"));
+  user.write("usr/bin/jq.exe", "user jq 1.0.0\n");
+  user.write(".wpm/installed/jq.json",
+             install_receipt_json(user.path, "jq", "1.0.0", "present"));
+  machine.write("usr/bin/jq.exe", "machine jq 2.0.0\n");
+  machine.write(".wpm/installed/jq.json",
+                install_receipt_json(machine.path, "jq", "2.0.0", "present"));
+
+  const auto remote_path = store.path / L"remote-index.json";
+  Pipeline add;
+  add.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"add", L"remote",
+           widen_ascii(file_url(remote_path)), L"--root", machine.wpath()});
+  EXPECT_EQ(add.run().exit_code, 0);
+  Pipeline use;
+  use.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"use", L"remote", L"--root", machine.wpath()});
+  EXPECT_EQ(use.run().exit_code, 0);
+
+  Pipeline outdated;
+  outdated.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
+  outdated.set_env(L"WPM_USER_ROOT", user.wpath());
+  outdated.add(L"winuxcmd.exe",
+               {L"wpm", L"outdated", L"--root", machine.wpath()});
+  auto r = outdated.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_CONTAINS(r.stdout_text, "jq 1.0.0 [user] (machine has 2.0.0)");
+}

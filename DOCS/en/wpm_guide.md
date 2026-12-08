@@ -162,6 +162,48 @@ behind, and names any link it cannot replace.
 wpm update winuxcmd
 ```
 
+### Install scopes (`--scope user|machine`)
+
+On a per-machine installation (Program Files, see unixwin/niubash#1144) wpm
+manages two layers:
+
+| Layer | Location | Writable by |
+|---|---|---|
+| machine | the install root (`{commonpf}\Niubash\winuxcmd`) | administrators / the installer |
+| user | `%LOCALAPPDATA%\Niubash\root` | the current user |
+
+- `wpm install <pkg>` writes the **user** layer by default — no elevation
+  needed, and other users do not see the package.
+- `wpm install <pkg> --scope machine` writes the machine layer for every
+  user. wpm **never elevates itself** (no UAC prompt, no `gsudo`): run it
+  from an elevated shell, or the command fails before changing anything
+  with `this scope requires an elevated shell; or install to your user
+  scope (default)`.
+- A per-user installation has no machine layer: `--scope machine` fails
+  with `this installation has no machine scope; reinstall per-machine or
+  use --scope user`, and plain installs keep landing in the install
+  directory exactly as before.
+- `wpm installed` merges both layers: `[system]` preinstalled payloads,
+  `[shared]` packages installed into the machine layer, and the usual
+  `[installed]` for the user layer. `--scope user|machine` filters to one
+  layer. A user copy that differs from the machine layer is flagged
+  `(machine has <version>)`.
+- `wpm uninstall <pkg>` removes only the user copy; the command then
+  falls back to the machine-layer version. A machine-only package is
+  refused with the `--scope machine` command to run instead.
+- `wpm update <pkg>` refreshes the user layer (shadowing the machine
+  layer); `--scope machine` updates the shared layer. `wpm outdated`
+  also reports a user copy that lags the machine layer, e.g.
+  `gawk 5.4.0 [user] (machine has 5.4.1)`.
+- `wpm update winuxcmd` is a machine-scope write and follows the same
+  elevation path on per-machine installations.
+- `wpm links rebuild` rebuilds each layer's links into that layer's own
+  `bin`; the machine layer is skipped with a note when not elevated.
+- `WPM_SCOPE_PRIORITY=machine` (default `user`) flips which layer wpm
+  treats as effective for reporting; it changes no layer's contents.
+  Actual command resolution is decided by the host's PATH order, with the
+  user layer first.
+
 ### 4.4 `wpm list [query]`
 
 List all packages in the local index. Optionally filter by a search query (matches name, description, category, license, and commands).
@@ -300,6 +342,7 @@ These options apply to all subcommands:
 | Option | Short | Description |
 |---|---|---|
 | `--root <dir>` | `-r` | Manage a specific WinuxCmd root directory instead of the default. |
+| `--scope <user\|machine>` | | Install scope (see *Install scopes* below). Default `user`. No short form on purpose: `-s` is `--source`. |
 | `--source <name>` | `-s` | Use a specific index source for this operation. |
 | `--all` | `-a` | Show index-only (placeholder) packages in `list` output. |
 | `--force` | `-f` | Overwrite existing files when safe to do so. |
