@@ -10022,6 +10022,21 @@ TABLE_NOTES.update({
 # shred rows: every write path leaves stdout empty, so a strict row compares an
 # empty stdout plus the exit status. -v is deliberately absent: its lines
 # carry pass counters and the overwrite content is random by design.
+# dircolors rows: test custom config files / stdin to stay independent of
+# the host coreutils version's built-in extension database, plus error exits.
+dircolors_rows = [
+    ("dc01-sh-file", "strict", "printf '.foo 01;31\\n' > cfg", "", "", ["-b", "cfg"]),
+    ("dc02-csh-file", "strict", "printf '.foo 01;31\\n' > cfg", "", "", ["-c", "cfg"]),
+    ("dc03-stdin-dash", "strict", "", "", ".bar 00;32\n", ["-b", "-"]),
+    ("dc04-print-ls-colors", "strict", "printf '.foo 01;31\\n' > cfg", "", "", ["--print-ls-colors", "cfg"]),
+    ("dc05-term-match", "strict", "printf 'TERM xterm*\\n.foo 01;31\\n' > cfg", "TERM=xterm-256color", "", ["-b", "cfg"]),
+    ("dc06-mutex-p-b", "exit", "", "", "", ["-p", "-b"]),
+    ("dc07-mutex-p-ls", "exit", "", "", "", ["-p", "--print-ls-colors"]),
+    ("dc08-missing-file", "exit", "", "", "", ["__NOPE__"]),
+    ("dc09-extra-operand-p", "exit", "printf '.foo 01;31\\n' > cfg", "", "", ["-p", "cfg"]),
+]
+
+
 shred_rows = [
 # withheld: sh01-help/sh02-version differ from GNU's help and version text,
 # and sh11-dash-operand needs rc 0 for "-" (GNU shreds standard output) where
@@ -10140,6 +10155,7 @@ def collect():
         ("patch", patch_rows),
         ("split", split_rows),
         ("shred", shred_rows),
+        ("dircolors", dircolors_rows),
     ]
 
 

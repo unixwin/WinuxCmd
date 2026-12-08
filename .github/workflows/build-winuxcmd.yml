@@ -682,7 +682,7 @@ jobs:
             # ls::run_as), so their case tables belong to the family that
             # already exercises ls. Appended alphabetically after the
             # existing tokens, which are left in place (#1922).
-            commands: "ls mv cp dir vdir"
+            commands: "cp dir dircolors ls mv vdir"
           - runner: windows-latest
             shard: posix
             commands: "--posix-mode"
