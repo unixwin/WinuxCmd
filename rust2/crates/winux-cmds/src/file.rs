@@ -202,12 +202,14 @@ fn classify_by_shebang(data: &[u8]) -> Option<Classification> {
         .iter()
         .position(|&b| b == b'\n' || b == b'\r')
         .map_or(data.len(), |p| 2 + p);
+    fn basename(p: &str) -> &str {
+        p.rsplit(['/', '\\']).next().unwrap_or(p)
+    }
     let line = String::from_utf8_lossy(&data[2..line_end]);
     let tokens: Vec<&str> = line.split_whitespace().collect();
     if tokens.is_empty() {
         return None;
     }
-    let basename = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p);
     let mut prog = basename(tokens[0]);
     if prog == "env" {
         let mut idx = 1;
