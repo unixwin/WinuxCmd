@@ -22,46 +22,21 @@ Guards (exit 1):
     came up — the #1632 vacuous-green class).
 
 Usage: matrix-summary.py <artifacts-dir> [--out FILE] [--require-product]
+                         [--product-baseline FILE]
 
 --require-product rejects missing/not-run product evidence (used by CI).
 Legacy artifacts without faces.tsv are otherwise shown as product: not run.
+Product disagreements are ratcheted against product-face-baseline.json;
+known-red debt stays visible, and resolved entries must be removed.
 """
 
 import glob
 import os
 import sys
 
-from product_faces import GNU_MODES, summarize as summarize_product
+from product_faces import GNU_MODES, load_ledger, summarize as summarize_product
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-
-
-def load_ledger(path):
-    rows = []
-    if not os.path.isfile(path):
-        return rows
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            line = line.rstrip("\n")
-            if not line:
-                continue
-            f = line.split("|")
-            if len(f) < 6:
-                continue
-            rcs = f[3].split("=", 1)[-1].split("/")
-            out = f[4]
-            rows.append({
-                "cmd": f[0],
-                "id": f[1],
-                "mode": f[2],
-                "r_rc": rcs[0] if len(rcs) > 0 else "?",
-                "g_rc": rcs[1] if len(rcs) > 1 else "?",
-                "c_rc": rcs[2] if len(rcs) > 2 else "?",
-                "g_out_eq": "r=g:yes" in out,
-                "c_eq": "r=c:yes" in out,
-                "note": f[5],
-            })
-    return rows
 
 
 def verdict(row):
@@ -146,6 +121,8 @@ def main(argv):
     if "--out" in argv:
         out_path = argv[argv.index("--out") + 1]
     require_product = "--require-product" in argv
+    product_baseline = (argv[argv.index("--product-baseline") + 1]
+                        if "--product-baseline" in argv else None)
 
     shards = []
     for entry in sorted(os.listdir(root)) if os.path.isdir(root) else []:
@@ -162,8 +139,12 @@ def main(argv):
             shards.append({"name": entry, "missing": True})
             continue
         rows = load_ledger(ledger)
+        product_details = []
         product, product_errors = summarize_product(
-            os.path.join(sdir, "faces.tsv"), rows, required=require_product)
+            os.path.join(sdir, "faces.tsv"), rows, required=require_product,
+            baseline=product_baseline,
+            corpus="cases-posix" if os.path.basename(ledger) == "ledger-posix.tsv" else "cases",
+            details=product_details)
         counts = {}
         for r in rows:
             key = class_of(r) + ":" + verdict(r)
@@ -180,6 +161,7 @@ def main(argv):
             "timing_rows": trows, "ms": ms, "symlink": cap,
             "is_posix": os.path.basename(ledger) == "ledger-posix.tsv",
             "product": product, "product_errors": product_errors,
+            "product_details": product_details,
         })
 
     lines = []
@@ -258,6 +240,12 @@ def main(argv):
         green = sum(verdict(r) in {"ok", "posix-ok"} for r in eligible)
         lines.append(f"| {s['name']} | driver: {green}/{len(eligible)} | {s['product']} |")
         bad.extend(f"{s['name']}: {error}" for error in s["product_errors"])
+    lines.append("")
+    lines.append("Product ratchet: known-red rows remain failures, not passes; "
+                 "new failures and resolved-but-unremoved baseline entries make the gate RED.")
+    for s in shards:
+        if not s["missing"]:
+            lines.extend(f"- {s['name']}: {detail}" for detail in s["product_details"])
     lines.append("")
 
     # ---- coverage guard: every case table must be claimed by a shard ----
