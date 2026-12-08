@@ -27,6 +27,9 @@ const OPTS: &[OptSpec] = &[
     OptSpec { short: Some('v'), long: "inverse", takes_value: false },
     OptSpec { short: Some('w'), long: "lightweight", takes_value: false },
     OptSpec { short: Some('x'), long: "exact", takes_value: false },
+    // procps documents -V/--version; registering the pair makes -V take the
+    // same argopt "version" path as the long spelling.
+    OptSpec { short: Some('V'), long: "version", takes_value: false },
     OptSpec { short: None, long: "signal", takes_value: true },
 ];
 
@@ -289,5 +292,26 @@ mod tests {
         .unwrap();
         assert_eq!(rc2, 2);
         assert!(io2.err().contains("mutually exclusive"));
+    }
+
+    #[test]
+    fn version_short_flag_matches_long_flag() {
+        // procps documents -V; the short spelling must produce the same
+        // stdout and status as --version (the string itself is not pinned).
+        let sc_short = ScratchCtx::new("pgrep-version-short");
+        let mut short_io = MemIo::new("");
+        let short_args = [OsString::from("-V")];
+        let rc_short = pgrep_cmd(&short_args, &mut short_io.split(), &sc_short.ctx()).unwrap();
+
+        let sc_long = ScratchCtx::new("pgrep-version-long");
+        let mut long_io = MemIo::new("");
+        let long_args = [OsString::from("--version")];
+        let rc_long = pgrep_cmd(&long_args, &mut long_io.split(), &sc_long.ctx()).unwrap();
+
+        assert_eq!(rc_short, 0);
+        assert_eq!(rc_long, 0);
+        assert_eq!(short_io.out(), long_io.out());
+        assert!(short_io.err().is_empty());
+        assert!(long_io.err().is_empty());
     }
 }
