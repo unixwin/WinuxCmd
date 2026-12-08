@@ -1567,6 +1567,21 @@ mod tests {
 
     const DEAD: &str = "--pid=2147483647";
 
+    /// Inbox sleeper: %SystemRoot%\System32\ping.exe by absolute path.
+    /// `cmd /c ping` leans on cmd's own PATH search, which a sufficiently
+    /// polluted PATH can break; spawning ping.exe directly keeps the pid
+    /// alive for the full ~2 s (`-n 3`) regardless of PATH contents.
+    #[cfg(windows)]
+    fn ping_exe() -> String {
+        let root = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        root.join("System32")
+            .join("ping.exe")
+            .to_string_lossy()
+            .into_owned()
+    }
+
     #[test]
     fn follow_mode_last_occurrence_wins() {
         // tail.c:2185-2193: every -f/--follow/-F ASSIGNS follow_mode.
@@ -1659,8 +1674,9 @@ mod tests {
         let f = sc.path("f");
         std::fs::write(&f, "a\n").unwrap();
         // the writer stand-in: a child that lives ~2 s
-        let mut child = std::process::Command::new("cmd")
-            .args(["/c", "ping -n 3 127.0.0.1 >nul"])
+        let mut child = std::process::Command::new(ping_exe())
+            .args(["-n", "3", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
         let pid = format!("--pid={}", child.id());
@@ -1771,8 +1787,9 @@ mod tests {
         let sc = ScratchCtx::new("tail-stdin-live");
         let f = sc.path("in");
         std::fs::write(&f, "a\nb\n").unwrap();
-        let mut child = std::process::Command::new("cmd")
-            .args(["/c", "ping -n 3 127.0.0.1 >nul"])
+        let mut child = std::process::Command::new(ping_exe())
+            .args(["-n", "3", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
         let pid = format!("--pid={}", child.id());
