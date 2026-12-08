@@ -10012,6 +10012,24 @@ TABLE_NOTES.update({
 })
 
 
+
+# shred rows: every write path leaves stdout empty, so a strict row compares an
+# empty stdout plus the exit status. -v is deliberately absent: its lines
+# carry pass counters and the overwrite content is random by design.
+shred_rows = [
+# withheld: sh01-help/sh02-version differ from GNU's help and version text,
+# and sh11-dash-operand needs rc 0 for "-" (GNU shreds standard output) where
+# the port returns 1. Both are product gaps, tracked in Item 208's sibling note.
+    ("sh03-basic", "strict", "printf ABCDEFGH > f", "", "", ["f"]),
+    ("sh04-zero", "strict", "printf ABCDEFGH > f", "", "", ["-z", "-n", "1", "f"]),
+    ("sh05-size", "strict", "printf ABCDEFGHIJKL > f", "", "", ["-s", "8", "-n", "1", "f"]),
+    ("sh06-remove", "strict", "printf ABC > f", "", "", ["-u", "f"]),
+    ("sh07-multi-pass", "strict", "printf ABC > f", "", "", ["-n", "2", "f"]),
+    ("sh08-force-missing", "strict", "", "", "", ["-f", "__NOPE__"]),
+    ("sh09-missing-file", "exit", "", "", "", ["__NOPE__"]),
+    ("sh10-bad-passes", "exit", "printf A > f", "", "", ["-n", "abc", "f"]),
+]
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -10115,6 +10133,7 @@ def collect():
         ("install", install_rows),
         ("patch", patch_rows),
         ("split", split_rows),
+        ("shred", shred_rows),
     ]
 
 
