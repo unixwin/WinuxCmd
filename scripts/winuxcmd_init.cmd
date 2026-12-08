@@ -11,63 +11,19 @@ if /i "%~1"=="--install" goto :install_permanent
 if /i "%~1"=="--uninstall" goto :uninstall_permanent
 if /i "%~1"=="--help" goto :show_help
 
-:: Find WinuxCmd Installation
-set WINUXCMD_BIN=
-if exist "%SCRIPT_DIR%\..\build-dev\usr\bin\winuxcmd.exe" (
-    set WINUXCMD_BIN=%SCRIPT_DIR%\..\build-dev\usr\bin
-) else if exist "%LOCALAPPDATA%\WinuxCmd\WinuxCmd-0.16.0-win-x64\usr\bin\winuxcmd.exe" (
-    set WINUXCMD_BIN=%LOCALAPPDATA%\WinuxCmd\WinuxCmd-0.16.0-win-x64\usr\bin
-) else if exist "%SCRIPT_DIR%\..\build-dev\winuxcmd.exe" (
-    set WINUXCMD_BIN=%SCRIPT_DIR%\..\build-dev
-) else if exist "%LOCALAPPDATA%\WinuxCmd\WinuxCmd-0.16.0-win-x64\winuxcmd.exe" (
-    set WINUXCMD_BIN=%LOCALAPPDATA%\WinuxCmd\WinuxCmd-0.16.0-win-x64
-) else (
-    echo [ERROR] WinuxCmd not found.
-    echo Please run from development directory or install WinuxCmd.
-    exit /b 1
-)
-
-:: Normalize path
-if "!WINUXCMD_BIN:~-1!"=="\" set "WINUXCMD_BIN=!WINUXCMD_BIN:~0,-1!"
-
-echo.
-echo [WinuxCmd] Initializing v%SCRIPT_VERSION%...
-echo [OK] Found at: !WINUXCMD_BIN!
-echo.
-
-:: Add to PATH
-set PATH=!WINUXCMD_BIN!;%PATH%
-echo [OK] Added to PATH (temporary)
-echo.
-
-:: Create DOSKEY macros
-echo Creating DOSKEY macros...
-set MACRO_COUNT=0
-for %%f in ("!WINUXCMD_BIN!\*.exe") do (
-    set CMDNAME=%%~nf
-    if /i "!CMDNAME!" neq "winuxcmd" (
-        doskey !CMDNAME!="%%f" $*
-        if !errorlevel! equ 0 (
-            set /a MACRO_COUNT+=1
-            echo   [+] !CMDNAME!
-        ) else (
-            echo   [!] Failed to create macro for !CMDNAME!
-        )
-    )
-)
-doskey winuxcmd="!WINUXCMD_BIN!\winuxcmd.exe" $*
-echo   [+] winuxcmd
-doskey echo="!WINUXCMD_BIN!\echo.exe" $*
-echo   [+] GNU echo
-
-echo.
-echo [WinuxCmd] Activated in current session!
-echo   %MACRO_COUNT% GNU commands ready.
-echo.
-echo For permanent activation (PATH only), run: %~nx0 --install
-echo.
+:: Session activation shares the installed CMD lifecycle implementation.
+:: No DOSKEY writes: existing user macros are never overwritten.
 endlocal
-exit /b 0
+if /i "%~1"=="--deactivate" (
+    call "%~dp0winux.cmd" deactivate
+    exit /b
+)
+if exist "%~dp0winuxcmd.exe" (
+    call "%~dp0winux.cmd" activate
+    exit /b
+)
+call "%~dp0activate-workspace.cmd" %*
+exit /b %errorlevel%
 
 :: ========== Install to AutoRun (Permanent) ==========
 :install_permanent
@@ -162,13 +118,15 @@ echo   permanent AutoRun (PATH only).
 echo.
 echo USAGE:
 echo   %~nx0              - Activate in current session
+echo   %~nx0 --deactivate - Restore this session's saved environment
 echo   %~nx0 --install    - Install to AutoRun (permanent)
 echo   %~nx0 --uninstall  - Remove from AutoRun
 echo   %~nx0 --help       - Show this help
 echo.
 echo NOTES:
-echo   - AutoRun only sets PATH; DOSKEY macros must be created manually
-echo     by running %~nx0 without arguments in each CMD session.
+echo   - AutoRun only sets PATH.
+echo   - --deactivate restores this CMD session only; use --uninstall to remove AutoRun.
+echo   - Session activation preserves your existing DOSKEY macros.
 echo   - Use temporary activation for full functionality.
 echo.
 exit /b 0
