@@ -691,6 +691,20 @@ mod tests {
         run_env(&env, args)
     }
 
+    /// Inbox sleeper: %SystemRoot%\System32\ping.exe by absolute path.
+    /// `cmd /c ping` leans on cmd's own PATH search, which a sufficiently
+    /// polluted PATH can break; spawning ping.exe directly keeps the child
+    /// alive for the full ~29 s (`-n 30`) regardless of PATH contents.
+    fn ping_exe() -> String {
+        let root = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        root.join("System32")
+            .join("ping.exe")
+            .to_string_lossy()
+            .into_owned()
+    }
+
     #[test]
     fn normal_and_child_status() {
         // `true` completes within 10s on both PATHs of this machine
@@ -702,43 +716,33 @@ mod tests {
 
     #[test]
     fn timeout_statuses() {
-        let (r, _, _) = run(&["1", "cmd", "/c", "ping", "-n", "30", "127.0.0.1"]);
+        let ping = ping_exe();
+        let (r, _, _) = run(&["1", ping.as_str(), "-n", "30", "127.0.0.1"]);
         assert_eq!(r, 124);
         let (r, _, _) = run(&[
             "--preserve-status",
             "1",
-            "cmd",
-            "/c",
-            "ping",
+            ping.as_str(),
             "-n",
             "30",
             "127.0.0.1",
         ]);
         assert_eq!(r, 143);
-        let (r, _, _) = run(&[
-            "-s",
-            "KILL",
-            "1",
-            "cmd",
-            "/c",
-            "ping",
-            "-n",
-            "30",
-            "127.0.0.1",
-        ]);
+        let (r, _, _) = run(&["-s", "KILL", "1", ping.as_str(), "-n", "30", "127.0.0.1"]);
         assert_eq!(r, 137);
-        let (r, _, _) = run(&["-s", "9", "1", "cmd", "/c", "ping", "-n", "30", "127.0.0.1"]);
+        let (r, _, _) = run(&["-s", "9", "1", ping.as_str(), "-n", "30", "127.0.0.1"]);
         assert_eq!(r, 137);
         // -k with a command that dies to the first TERM still reports 124
-        let (r, _, _) = run(&["-k", "1", "1", "cmd", "/c", "ping", "-n", "30", "127.0.0.1"]);
+        let (r, _, _) = run(&["-k", "1", "1", ping.as_str(), "-n", "30", "127.0.0.1"]);
         assert_eq!(r, 124);
     }
 
     #[test]
     fn verbose_and_foreground() {
-        let (r, _, err) = run(&["-v", "1", "cmd", "/c", "ping", "-n", "30", "127.0.0.1"]);
+        let ping = ping_exe();
+        let (r, _, err) = run(&["-v", "1", ping.as_str(), "-n", "30", "127.0.0.1"]);
         assert_eq!(r, 124);
-        assert!(err.contains("timeout: sending signal TERM to command 'cmd'"));
+        assert!(err.contains(&format!("timeout: sending signal TERM to command '{ping}'")));
         let (r, _, _) = run(&["--foreground", "10", "cmd", "/c", "exit"]);
         assert_eq!(r, 0);
     }
