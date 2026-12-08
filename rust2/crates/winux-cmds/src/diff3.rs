@@ -791,7 +791,7 @@ pub fn diff3_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let _ = write!(
             io.stdout,
             "{}",
-            gnuhelp::coreutils_version("diff3", "WinuxCmd")
+            gnuhelp::diffutils_version("diff3", "Randy Smith")
         );
         return Ok(0);
     }
