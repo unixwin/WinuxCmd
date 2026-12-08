@@ -41,7 +41,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::Read;
 
-use winux_core::{tr, CmdResult, Ctx, EnvSource, Io, StdioMeta};
+use winux_core::{tr, CmdResult, ConsoleSize, Ctx, Io, StdioMeta};
 
 use crate::argopt::{self, OptSpec};
 use crate::{fsutil, glob};
@@ -527,56 +527,6 @@ pub const HELP: &str = concat!(
     " ctrl-L ................................... Complete filename, list all.\n",
     "",
 );
-
-/// Console geometry the pager sizes itself to.
-///
-/// GNU less asks the terminal (ioctl/`GetConsoleScreenBufferInfo`) and falls
-/// back to `LINES`/`COLUMNS` when that fails (screen.c scrsize():
-/// `sys_height > 0` wins, then `LINES`, then 24; `sys_width`, then
-/// `COLUMNS`, then 80). The library cannot ask the process for a handle, so
-/// the host injects the measured size and the environment is the fallback —
-/// exactly GNU's own order.
-#[derive(Clone, Copy, Debug)]
-pub struct ConsoleSize {
-    pub width: usize,
-    pub height: usize,
-}
-
-impl ConsoleSize {
-    /// No measured console: resolve from `LINES`/`COLUMNS` at run time.
-    pub const fn unknown() -> Self {
-        ConsoleSize {
-            width: 0,
-            height: 0,
-        }
-    }
-
-    pub const fn new(width: usize, height: usize) -> Self {
-        ConsoleSize { width, height }
-    }
-
-    /// GNU's fallback chain (screen.c:955-970): a measured size wins,
-    /// otherwise `LINES`/`COLUMNS`, otherwise 24x80.
-    fn resolve(self, env: &dyn EnvSource) -> (usize, usize) {
-        let height = if self.height > 0 {
-            self.height
-        } else {
-            env.get("LINES")
-                .and_then(|v| v.to_string_lossy().trim().parse::<usize>().ok())
-                .filter(|&n| n > 0)
-                .unwrap_or(24)
-        };
-        let width = if self.width > 0 {
-            self.width
-        } else {
-            env.get("COLUMNS")
-                .and_then(|v| v.to_string_lossy().trim().parse::<usize>().ok())
-                .filter(|&n| n > 0)
-                .unwrap_or(80)
-        };
-        (width, height)
-    }
-}
 
 struct Config {
     quit_at_eof: bool,
@@ -1268,14 +1218,10 @@ fn compile_search(cfg: &Config, pat: &[u8], forward: bool) -> Option<SearchState
 }
 
 pub fn less_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    less_with_console(args, io, ctx, &StdioMeta::pipe(), ConsoleSize::unknown())
+    less_with_console(args, io, ctx, &ctx.host.stdio(), ctx.host.console_size())
 }
 
-pub fn less_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) -> CmdResult {
-    less_with_console(args, io, ctx, stdio, ConsoleSize::unknown())
-}
-
-pub fn less_with_console(
+fn less_with_console(
     args: &[OsString],
     io: &mut Io,
     ctx: &Ctx,
