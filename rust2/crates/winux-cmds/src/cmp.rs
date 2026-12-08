@@ -222,9 +222,21 @@ fn discard_prefix(reader: &mut dyn Read, mut skip: u64) -> std::io::Result<()> {
     Ok(())
 }
 
+fn is_single_byte_locale(ctx: &Ctx) -> bool {
+    let val = winux_core::win32_env_get(ctx.env, "LC_ALL")
+        .or_else(|| winux_core::win32_env_get(ctx.env, "LC_CTYPE"))
+        .or_else(|| winux_core::win32_env_get(ctx.env, "LANG"));
+    let Some(v) = val else {
+        return false;
+    };
+    let s = v.to_string_lossy();
+    s == "C" || s == "POSIX"
+}
+
 fn print_difference(
     cfg: &Config,
     io: &mut Io,
+    ctx: &Ctx,
     file1: &str,
     file2: &str,
     display_pos: u64,
@@ -255,9 +267,14 @@ fn print_difference(
             "{file1} {file2} differ: byte {display_pos}, line {line_number} is {c1:3o} {g1} {c2:3o} {g2}"
         )
     } else {
+        let unit = if is_single_byte_locale(ctx) {
+            "byte"
+        } else {
+            "char"
+        };
         writeln!(
             io.stdout,
-            "{file1} {file2} differ: byte {display_pos}, line {line_number}"
+            "{file1} {file2} differ: {unit} {display_pos}, line {line_number}"
         )
     }
 }
@@ -510,6 +527,7 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 print_difference(
                     &cfg,
                     io,
+                    ctx,
                     &file1,
                     &file2,
                     compared + diff as u64 + 1,
@@ -529,6 +547,7 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     print_difference(
                         &cfg,
                         io,
+                        ctx,
                         &file1,
                         &file2,
                         compared + i as u64 + 1,
@@ -613,7 +632,7 @@ mod tests {
 
         let (rc2, out2, _) = run(&sc, &[a.to_str().unwrap(), b.to_str().unwrap()]);
         assert_eq!(rc2, 1);
-        assert!(out2.contains("differ: byte 7, line 2"), "out2={out2}");
+        assert!(out2.contains("differ: char 7, line 2"), "out2={out2}");
     }
 
     #[test]
