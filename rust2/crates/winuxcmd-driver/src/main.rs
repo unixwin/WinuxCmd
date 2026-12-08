@@ -1,14 +1,19 @@
 //! winuxcmd-driver: the thin CLI adapter used by the differential gate.
 //!
-//! This is the ONLY place process state is read: argv comes from
+//! The driver is one HOST of the canonical API (#1998) — next to the C
+//! shell serving winuxcmd.exe and any Rust host that links the crates. It
+//! is the ONLY place process state is read: argv comes from
 //! `env::args_os`, env from `ProcessEnv`, cwd from `env::current_dir`,
-//! stdio from the process handles. The command itself runs through the same
-//! `winux_cmds::dispatch` the cdylib ABI uses, so the gate exercises the
-//! library semantics, not a separate implementation.
+//! stdio from the process handles, and [`ProcessHost`] answers the stream
+//! facts commands ask through `ctx.host` (terminal classes, the stdin
+//! class, the stdout retiming face) from those same handles. Every command
+//! runs through the same `winux_cmds::run` the C shell uses — there are no
+//! per-command branches here — so the gate exercises the library
+//! semantics, not a separate path.
 //!
 //! Modes (first argument selects; the gate uses only the default):
-//! * default `driver <cmd> args...` — direct dispatch through
-//!   `winux_cmds::dispatch`, process stdio as the injected handles.
+//! * default `driver <cmd> args...` — `winux_cmds::run` with the process
+//!   stdio as the injected handles and [`ProcessHost`] as the host.
 //! * `driver --abi <cmd> args...` — go through the ABI v1 entry
 //!   (`winuxcmd_run`): stdin is slurped into one whole buffer, exactly the
 //!   shape a v1 host produces, so the streaming comparison has a baseline.
@@ -26,22 +31,42 @@ use std::ffi::{c_char, c_int, c_void, CString};
 use std::io::{Read, Write};
 
 use winux_cmds::fs_win::FileTime;
-use winux_cmds::tail::{StdinKind, StdinMeta};
+use winux_core::host::HostServices;
 use winux_core::stream::StreamReadFn;
-use winux_core::{Ctx, EnvSource, Io, ProcessEnv, StdioMeta};
+use winux_core::{Ctx, EnvSource, Io, ProcessEnv, StdinKind, StdinMeta, StdioMeta};
 use winuxcmd_ffi::{winuxcmd_free_buf, winuxcmd_run, winuxcmd_run_stream, CBuf};
 
-/// tail's stdin classification, composed from the process stdin handle.
-///
-/// The driver is the only place process state is read (the shape
-/// contract's sanctioned process-IO tier): the library receives the
-/// result as injected `tail::StdinMeta` — GNU learns the same facts from
-/// `fstat(0)` — and never touches the process handle itself. A redirected
-/// regular file also yields its final path so `tail -f -` can follow the
-/// file by descriptor like GNU's fd 0; the consumed offset is not part of
-/// the metadata (the command derives it from its own injected reads).
+/// The driver's answers for the streams it injects: its own process
+/// handles (the shape contract's sanctioned process-IO tier). The library
+/// sees only the answers, through `ctx.host`, and never touches a process
+/// handle itself. Each fact is read when a command asks for it.
+struct ProcessHost;
+
+impl HostServices for ProcessHost {
+    fn stdio(&self) -> StdioMeta {
+        stdio_meta()
+    }
+
+    fn stdin_meta(&self) -> StdinMeta {
+        process_stdin_meta()
+    }
+
+    fn console_size(&self) -> winux_core::ConsoleSize {
+        console_size()
+    }
+
+    fn set_stdout_times(&self, atime: Option<u64>, mtime: Option<u64>) -> Result<(), u32> {
+        retime_stdout(atime.map(FileTime::from_u64), mtime.map(FileTime::from_u64))
+    }
+}
+
+/// The stdin classification GNU learns from `fstat(0)`, composed from the
+/// process stdin handle (`tail -f -`). A redirected regular file also
+/// yields its final path so `tail -f -` can follow the file by descriptor
+/// like GNU's fd 0; the consumed offset is not part of the metadata (the
+/// command derives it from its own injected reads).
 #[cfg(windows)]
-fn tail_stdin_meta() -> StdinMeta {
+fn process_stdin_meta() -> StdinMeta {
     use std::os::windows::io::AsRawHandle;
     type Handle = *mut c_void;
     #[link(name = "kernel32")]
@@ -97,16 +122,12 @@ fn tail_stdin_meta() -> StdinMeta {
 }
 
 #[cfg(not(windows))]
-fn tail_stdin_meta() -> StdinMeta {
+fn process_stdin_meta() -> StdinMeta {
     StdinMeta::pipe_stream()
 }
 
-/// The process's fd 0/1/2 terminal classes, injected into commands that
-/// need `isatty` (`tty`, `test -t`).
-///
-/// The driver is the sanctioned process-IO tier: it reads the process
-/// handles and the library sees only the resulting [`StdioMeta`] (the
-/// `tail_stdin_meta` precedent). GetConsoleMode decides console-ness for
+/// The process's fd 0/1/2 terminal classes (`tty`, `test -t`, `nohup`,
+/// the `rm`/`mv` prompt gates). GetConsoleMode decides console-ness for
 /// the three real handles; a null/unavailable handle is not a terminal.
 #[cfg(windows)]
 fn stdio_meta() -> StdioMeta {
@@ -150,7 +171,7 @@ fn stdio_meta() -> StdioMeta {
 /// probe returns `unknown()` and the library resolves LINES/COLUMNS itself,
 /// which is exactly GNU's own fallback order.
 #[cfg(windows)]
-fn console_size() -> winux_cmds::less::ConsoleSize {
+fn console_size() -> winux_core::ConsoleSize {
     type Handle = *mut c_void;
     #[repr(C)]
     #[derive(Default)]
@@ -184,15 +205,15 @@ fn console_size() -> winux_cmds::less::ConsoleSize {
     let mut csbi = Csbi::default();
     let h = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
     if unsafe { GetConsoleScreenBufferInfo(h, &mut csbi) } == 0 {
-        return winux_cmds::less::ConsoleSize::unknown();
+        return winux_core::ConsoleSize::unknown();
     }
     let width = (csbi.window.right - csbi.window.left + 1).max(0) as usize;
     let height = (csbi.window.bottom - csbi.window.top + 1).max(0) as usize;
-    winux_cmds::less::ConsoleSize::new(width, height)
+    winux_core::ConsoleSize::new(width, height)
 }
 
 #[cfg(not(windows))]
-fn console_size() -> winux_cmds::less::ConsoleSize {
+fn console_size() -> winux_core::ConsoleSize {
     extern "C" {
         fn ioctl(fd: i32, request: u64, ...) -> i32;
     }
@@ -210,67 +231,49 @@ fn console_size() -> winux_cmds::less::ConsoleSize {
     for fd in [1i32, 0] {
         if unsafe { ioctl(fd, TIOCGWINSZ, &mut w as *mut Winsize) } == 0 {
             if w.rows > 0 && w.cols > 0 {
-                return winux_cmds::less::ConsoleSize::new(w.cols as usize, w.rows as usize);
+                return winux_core::ConsoleSize::new(w.cols as usize, w.rows as usize);
             }
         }
     }
-    winux_cmds::less::ConsoleSize::unknown()
+    winux_core::ConsoleSize::unknown()
 }
 
-/// rm's stdin tty classification (rm_option_init's isatty(STDIN_FILENO)):
-/// the console-attached check GNU uses to decide whether the default
-/// RMI_SOMETIMES mode prompts for write-protected entries. Reads the same
-/// injected console facts as [`stdio_meta`].
-fn rm_stdin_meta() -> winux_cmds::rm::RmMeta {
-    winux_cmds::rm::RmMeta {
-        stdin_tty: stdio_meta().tty[0],
-    }
-}
-
-/// The POSIX `touch -` face of the driver's real stdout handle.
-///
-/// `touch -` retimes fd 1 (GNU touch.c:127-128). The command receives
-/// this capability instead of reaching for `GetStdHandle`; `None` fields
-/// keep the corresponding timestamp untouched (SetFileTime's NULL).
-struct ProcessStdoutTimes;
-
+/// The POSIX `touch -` face of the driver's real stdout handle: `touch -`
+/// retimes fd 1 (GNU touch.c:127-128). `None` keeps the corresponding
+/// timestamp untouched (SetFileTime's NULL).
 #[cfg(windows)]
-impl winux_cmds::touch::StdoutTimes for ProcessStdoutTimes {
-    fn set_times(&mut self, atime: Option<FileTime>, mtime: Option<FileTime>) -> Result<(), u32> {
-        use std::os::windows::io::AsRawHandle;
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn SetFileTime(
-                h: *mut c_void,
-                creation: *const FileTime,
-                access: *const FileTime,
-                write: *const FileTime,
-            ) -> i32;
-        }
-        let h = std::io::stdout().as_raw_handle() as *mut c_void;
-        if h.is_null() {
-            return Err(6); // ERROR_INVALID_HANDLE
-        }
-        let pa = atime
-            .as_ref()
-            .map_or(std::ptr::null(), |t| t as *const FileTime);
-        let pm = mtime
-            .as_ref()
-            .map_or(std::ptr::null(), |t| t as *const FileTime);
-        let rc = unsafe { SetFileTime(h, std::ptr::null(), pa, pm) };
-        if rc == 0 {
-            Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(1) as u32)
-        } else {
-            Ok(())
-        }
+fn retime_stdout(atime: Option<FileTime>, mtime: Option<FileTime>) -> Result<(), u32> {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetFileTime(
+            h: *mut c_void,
+            creation: *const FileTime,
+            access: *const FileTime,
+            write: *const FileTime,
+        ) -> i32;
+    }
+    let h = std::io::stdout().as_raw_handle();
+    if h.is_null() {
+        return Err(6); // ERROR_INVALID_HANDLE
+    }
+    let pa = atime
+        .as_ref()
+        .map_or(std::ptr::null(), |t| t as *const FileTime);
+    let pm = mtime
+        .as_ref()
+        .map_or(std::ptr::null(), |t| t as *const FileTime);
+    let rc = unsafe { SetFileTime(h, std::ptr::null(), pa, pm) };
+    if rc == 0 {
+        Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(1) as u32)
+    } else {
+        Ok(())
     }
 }
 
 #[cfg(not(windows))]
-impl winux_cmds::touch::StdoutTimes for ProcessStdoutTimes {
-    fn set_times(&mut self, _atime: Option<FileTime>, _mtime: Option<FileTime>) -> Result<(), u32> {
-        Err(1)
-    }
+fn retime_stdout(_atime: Option<FileTime>, _mtime: Option<FileTime>) -> Result<(), u32> {
+    Err(1)
 }
 
 fn main() {
@@ -341,18 +344,19 @@ fn main() {
     std::process::exit(status);
 }
 
-/// Default gate path: direct dispatch, process stdio injected as-is.
+/// Default gate path: the canonical entry, process stdio injected as-is
+/// and [`ProcessHost`] answering for it.
 fn run_direct(argv: &[std::ffi::OsString]) -> i32 {
     if argv.is_empty() {
         eprintln!("winuxcmd-driver: missing command name");
         return 2;
     }
     let name = argv[0].to_string_lossy().into_owned();
-    let args: Vec<std::ffi::OsString> = argv[1..].to_vec();
 
     let env = ProcessEnv;
+    let host = ProcessHost;
     let cwd = std::env::current_dir().unwrap_or_default();
-    let ctx = Ctx::new(cwd, &env);
+    let ctx = Ctx::with_host(cwd, &env, &host);
 
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -360,99 +364,14 @@ fn run_direct(argv: &[std::ffi::OsString]) -> i32 {
     let mut stdin_lock = stdin.lock();
     let mut stdout_lock = stdout.lock();
     let mut stderr_lock = stderr.lock();
-    let mut io = Io {
-        stdin: &mut stdin_lock,
-        stdout: &mut stdout_lock,
-        stderr: &mut stderr_lock,
-    };
+    let mut io = Io::new(&mut stdin_lock, &mut stdout_lock, &mut stderr_lock);
 
-    let status = match name.as_str() {
-        "tail" => {
-            // tail's stdin class is input metadata (GNU's fstat(0) facts):
-            // composed from the process handle, injected into the library.
-            let meta = tail_stdin_meta();
-            match winux_cmds::tail::tail_with_meta(&args, &mut io, &ctx, &meta) {
-                Ok(s) => s as i32,
-                Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
-            }
+    let status = match winux_cmds::run(&name, &argv[1..], &mut io, &ctx) {
+        Some(outcome) => outcome.status() as i32,
+        None => {
+            let _ = writeln!(stderr_lock, "winuxcmd-driver: unknown command: {name}");
+            127
         }
-        "rm" => {
-            // rm's tty flag is input metadata (GNU's isatty(0)) for the same
-            // reason: the library only sees the injected Io handles.
-            let meta = rm_stdin_meta();
-            match winux_cmds::rm::rm_with_meta(&args, &mut io, &ctx, &meta) {
-                Ok(s) => s as i32,
-                Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
-            }
-        }
-        // `isatty` facts and the stdout retime face are process-IO tier:
-        // the driver composes them, the library receives metadata.
-        "tty" => {
-            let meta = stdio_meta();
-            match winux_cmds::tty::tty_with_meta(&args, &mut io, &ctx, &meta) {
-                Ok(s) => s as i32,
-                Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
-            }
-        }
-        // tree -C keys off isatty(1) exactly like GNU's `outfile == stdout`
-        // colour gate; the real stdout handle is composed here and the
-        // library only sees the fact (the mv/tty precedent).
-        "tree" => {
-            let meta = stdio_meta();
-            match winux_cmds::tree::tree_with_meta(&args, &mut io, &ctx, &meta) {
-                Ok(s) => s as i32,
-                Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
-            }
-        }
-        "test" => {
-            let meta = stdio_meta();
-            match winux_cmds::test_cmd::test_with_meta(&args, &mut io, &ctx, &meta) {
-                Ok(s) => s as i32,
-                Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
-            }
-        }        "[" => {
-            let meta = stdio_meta();
-            match winux_cmds::test_cmd::bracket_with_meta(&args, &mut io, &ctx, &meta) {
-                Ok(s) => s as i32,
-                Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
-            }
-        }
-        // nohup's terminal faces (stdin->NUL, stdout->nohup.out,
-        // stderr->stdout) key off the same console facts; the ABI path
-        // keeps the pipe default because captured buffers are not ttys.
-        "nohup" => {
-            let meta = stdio_meta();
-            match winux_cmds::nohup::nohup_with_meta(&args, &mut io, &ctx, &meta) {
-                Ok(s) => s as i32,
-                Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
-            }
-        }
-        // less's tty faces need both the isatty facts AND the page geometry
-        // (GNU scrsize(): the console size, then LINES/COLUMNS, then 24x80).
-        // The driver is the process-IO tier; the library sees only the
-        // injected values.
-        "less" => {
-            let meta = stdio_meta();
-            match winux_cmds::less::less_with_console(&args, &mut io, &ctx, &meta, console_size()) {
-                Ok(s) => s as i32,
-                Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
-            }
-        }
-        "touch" => {
-            let mut host = ProcessStdoutTimes;
-            match winux_cmds::touch::touch_with_stdout(&args, &mut io, &ctx, Some(&mut host)) {
-                Ok(s) => s as i32,
-                Err(_) => winux_core::ABI_FAILURE_STATUS as i32,
-            }
-        }
-        _ => match winux_cmds::dispatch(&name, &args, &mut io, &ctx) {
-            Some(Ok(s)) => s as i32,
-            Some(Err(_)) => winux_core::ABI_FAILURE_STATUS as i32,
-            None => {
-                let _ = writeln!(stderr_lock, "winuxcmd-driver: unknown command: {}", name);
-                127
-            }
-        },
     };
     let _ = stdout_lock.flush();
     let _ = stderr_lock.flush();

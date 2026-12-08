@@ -1,18 +1,27 @@
 //! winux-core: the "library-form command" shape contract for WinuxCmd 2.0
-//! (issue unixwin/WinuxCmd#1488, wave1 pilot).
+//! (issue unixwin/WinuxCmd#1488, wave1 pilot; the canonical host API since
+//! #1998).
 //!
 //! Shape rules (see rust2/README.md for the full contract):
-//! * A command is a plain function `fn run(args, io, ctx) -> CmdResult`.
+//! * A command is a plain function `fn run(args, io, ctx) -> CmdResult`
+//!   ([`CmdFn`]).
 //! * All IO is explicit: the caller injects `Read`/`Write` trait objects via
 //!   [`Io`]. Nothing in a command touches process-global stdio.
 //! * Environment and cwd are explicit: [`Ctx`] carries an [`EnvSource`] and a
-//!   cwd the command must treat as its working directory.
+//!   cwd the command must treat as its working directory, plus the host's
+//!   services ([`host::HostServices`]): message lookup and the facts only the
+//!   host knows about the streams it injected (terminal classes, the stdin
+//!   class, the stdout retiming face).
 //! * No process-global mutable state. Commands own no statics; everything
 //!   they need arrives through arguments.
 //! * There is no `exit()`. The command returns a status code
 //!   (`0` success, `1` GNU-style failure, `2` GNU-style usage/syntax error
-//!   for `test`/`[`), and the ABI boundary turns panics into status 125
-//!   (see winuxcmd-ffi).
+//!   for `test`/`[`).
+//! * Every host runs a command through [`run_contained`] (usually via
+//!   `winux_cmds::run`): a broken injected handle or a panic becomes status
+//!   125 there, as a plain Rust call. The CLI driver, a Rust host linking the
+//!   crates, and the thin C shell serving winuxcmd.exe's C++ host
+//!   (winuxcmd-ffi) share that one contract (#1998).
 //!
 //! GNU C coreutils is the semantic specification; wording of stderr may
 //! deviate (recorded by the differential gate), but stdout bytes and exit
@@ -20,6 +29,7 @@
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
 pub use quote::{quoteaf, quotef};
@@ -58,15 +68,16 @@ impl<'a> Io<'a> {
     }
 }
 
-/// The host's standard-stream classification, injected alongside [`Io`].
+/// The host's standard-stream classification, answered by
+/// [`host::HostServices::stdio`].
 ///
 /// A `dyn Read`/`dyn Write` carries no handle identity, and the shape
 /// contract forbids a command from asking the process for its stdio
 /// handles (the #1487 red line), so the `isatty` facts GNU reads from
-/// fd 0/1/2 arrive as metadata — the same injection tier as
-/// `tail::StdinMeta`. The default is "no console": an ABI-injected stdin
-/// is a finite byte buffer and the captured stdout/stderr are buffers,
-/// neither of which can be a terminal.
+/// fd 0/1/2 arrive as metadata — the same injection tier as [`StdinMeta`].
+/// The default is "no console": an ABI-injected stdin is a finite byte
+/// buffer and the captured stdout/stderr are buffers, neither of which can
+/// be a terminal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StdioMeta {
     /// `isatty(fd)` for fds 0, 1, 2 in that order.
@@ -91,6 +102,104 @@ impl StdioMeta {
     }
 }
 
+/// Console geometry supplied by a host for its injected terminal.
+/// A zero dimension falls back to LINES/COLUMNS and then 24x80.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConsoleSize {
+    pub width: usize,
+    pub height: usize,
+}
+
+impl ConsoleSize {
+    pub const fn unknown() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+        }
+    }
+
+    pub const fn new(width: usize, height: usize) -> Self {
+        Self { width, height }
+    }
+
+    /// GNU less's fallback chain: measured size, environment, 24x80.
+    pub fn resolve(self, env: &dyn EnvSource) -> (usize, usize) {
+        let height = if self.height > 0 {
+            self.height
+        } else {
+            env.get("LINES")
+                .and_then(|v| v.to_string_lossy().trim().parse::<usize>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or(24)
+        };
+        let width = if self.width > 0 {
+            self.width
+        } else {
+            env.get("COLUMNS")
+                .and_then(|v| v.to_string_lossy().trim().parse::<usize>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or(80)
+        };
+        (width, height)
+    }
+}
+
+/// GNU's `fstat(STDIN_FILENO)` classes, as far as Windows can tell them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StdinKind {
+    /// redirected regular file (S_ISREG): followed by descriptor
+    Disk,
+    /// pipe / FIFO: `-f` is ignored for it (POSIX, tail.c
+    /// ignore_fifo_and_pipe)
+    #[default]
+    Pipe,
+    /// an interactive console (isatty)
+    Console,
+    /// other character device (NUL): tailable, never yields data
+    CharDev,
+    /// no usable handle (unit tests inject this): treated like a pipe
+    Unknown,
+}
+
+/// What GNU learns from `fstat(0)` and the stdin fd itself, answered by
+/// [`host::HostServices::stdin_meta`] (`tail -f -` is the consumer).
+///
+/// The library never touches the process stdin handle (the shape
+/// contract's red line: no `GetStdHandle`, no fd 0 in the library): the
+/// HOST classifies the source and, for a redirected regular file, hands
+/// the follow target's path. The consumed offset is NOT part of the
+/// metadata — it is what the command's own injected reads consumed
+/// (`read_to_end` of `io.stdin`), mirroring GNU's fd position after the
+/// initial dump.
+///
+/// [`StdinMeta::pipe_stream`] (the `Default`) is the honest description of
+/// an ABI-injected stdin: a finite byte stream (v1 hands one whole buffer;
+/// the v2 callback reaches the end of the host's feed), which is GNU's
+/// pipe/FIFO class — POSIX `ignore_fifo_and_pipe` drops it from a follow
+/// set, so `tail -f` on it dumps and exits exactly like `printf x | tail
+/// -f`. A host that knows more answers the real class: the CLI driver
+/// composes it from its process handles; the C ABI has no metadata channel
+/// yet (the host_v4 `stdin_meta` item, DOCS/2.0-abi-stdin-meta-design.md).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StdinMeta {
+    pub kind: StdinKind,
+    /// Regular-file stdin: the file the host's stdin reads from, so `-f -`
+    /// can follow it by descriptor (tail.c follows fd 0 when fstat says
+    /// S_ISREG). None = the source is not followable under injection; the
+    /// run then treats it as consumed input that cannot grow.
+    pub follow_path: Option<PathBuf>,
+}
+
+impl StdinMeta {
+    /// The hostless default: an injected finite stream (pipe class).
+    pub fn pipe_stream() -> StdinMeta {
+        StdinMeta {
+            kind: StdinKind::Pipe,
+            follow_path: None,
+        }
+    }
+}
+
 /// Explicit environment access. `entries()` returns the environ in the
 /// order the caller provides (GNU iterates `environ[]` order, not sorted).
 pub trait EnvSource {
@@ -98,24 +207,30 @@ pub trait EnvSource {
     fn entries(&self) -> Vec<(OsString, OsString)>;
 }
 
-/// Explicit execution context: the cwd the command must assume plus the
-/// environment it may read. Nothing else is inherited.
+/// Explicit execution context: the cwd the command must assume, the
+/// environment it may read, and the host that answers for the injected
+/// streams. Nothing else is inherited.
 pub struct Ctx<'e> {
     pub cwd: PathBuf,
     pub env: &'e dyn EnvSource,
-    /// Per-invocation host services (message catalog lookup). Defaults to
-    /// [`host::DEFAULT_HOST`] — no catalog, English fallbacks everywhere.
+    /// Per-invocation host services: message catalog lookup plus the facts
+    /// about the injected streams (terminal classes, stdin class, stdout
+    /// retiming). Defaults to [`host::DEFAULT_HOST`] — no catalog (English
+    /// fallbacks everywhere) and the captured-stream defaults.
     pub host: &'e dyn host::HostServices,
 }
 
 impl<'e> Ctx<'e> {
     /// Context with the default (empty) host: every message lookup misses
-    /// and callers use their compiled-in English fallback.
+    /// and callers use their compiled-in English fallback; the streams are
+    /// described as captured buffers (no terminal, pipe-class stdin,
+    /// untimable stdout).
     pub fn new(cwd: PathBuf, env: &'e dyn EnvSource) -> Self {
         Self::with_host(cwd, env, &host::DEFAULT_HOST)
     }
 
-    /// Context with an explicit host (injected catalog / test map).
+    /// Context with an explicit host (injected catalog, a host's stream
+    /// facts, a test map).
     pub fn with_host(
         cwd: PathBuf,
         env: &'e dyn EnvSource,
@@ -141,9 +256,57 @@ impl From<std::io::Error> for CmdError {
     }
 }
 
-/// Status returned at the ABI boundary when a command panics or hits an IO
-/// error on its handles. 125 is GNU's "internal/abnormal" convention.
+/// Status every host reports when a command panics or hits an IO error on
+/// its handles ([`run_contained`]). 125 is GNU's "internal/abnormal"
+/// convention.
 pub const ABI_FAILURE_STATUS: u32 = 125;
+
+/// A library command: explicit arguments, injected IO, explicit context.
+/// Every row of the command registry (`winux_cmds::registry()`) has this
+/// shape.
+pub type CmdFn = fn(&[OsString], &mut Io, &Ctx) -> CmdResult;
+
+/// How one contained run ended ([`run_contained`]).
+#[derive(Debug)]
+pub enum Outcome {
+    /// `Ok(status)`: the command's own exit status.
+    Status(u32),
+    /// `Err(CmdError::Io)`: an injected handle failed under the command.
+    Io(std::io::Error),
+    /// The command panicked; the unwind stopped at [`run_contained`].
+    Panic,
+}
+
+impl Outcome {
+    /// The exit status every host reports: the command's own status, or
+    /// [`ABI_FAILURE_STATUS`] (125) for a broken handle or a panic.
+    pub fn status(&self) -> u32 {
+        match self {
+            Outcome::Status(status) => *status,
+            Outcome::Io(_) | Outcome::Panic => ABI_FAILURE_STATUS,
+        }
+    }
+}
+
+/// Run one command under the boundary contract every host shares (#1998):
+/// `Ok(status)` is the status, `Err(CmdError::Io)` and a panic both end as
+/// [`ABI_FAILURE_STATUS`] — the panic is caught HERE, so it never unwinds
+/// into the caller. A Rust host linking the crates gets the same contract
+/// the C shell (winuxcmd-ffi) returns, as a plain trait call instead of C
+/// serialization.
+///
+/// `AssertUnwindSafe` is sound for this shape: after a panic the caller
+/// only sees the [`Outcome`]; whatever the command wrote through the
+/// injected handles before it panicked stays there, exactly like output a
+/// crashing process already flushed. Flushing the writers stays with the
+/// caller (they are the caller's handles).
+pub fn run_contained(cmd: CmdFn, args: &[OsString], io: &mut Io, ctx: &Ctx) -> Outcome {
+    match catch_unwind(AssertUnwindSafe(|| cmd(args, io, ctx))) {
+        Ok(Ok(status)) => Outcome::Status(status),
+        Ok(Err(CmdError::Io(e))) => Outcome::Io(e),
+        Err(_) => Outcome::Panic,
+    }
+}
 
 /// How a program's family prefixes the `Try '<prog> --help' …` hint that GNU
 /// prints after a usage diagnostic. The wording is family-specific and was
@@ -522,5 +685,73 @@ pub mod test_support {
             env.get("PATH").map(|v| v.to_string_lossy().into_owned()),
             Some(r"C:\two".to_string())
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{os, MemIo};
+    use super::*;
+
+    fn says_hi(_args: &[OsString], io: &mut Io, _ctx: &Ctx) -> CmdResult {
+        writeln!(io.stdout, "hi")?;
+        Ok(3)
+    }
+
+    fn broken_handle(_args: &[OsString], io: &mut Io, _ctx: &Ctx) -> CmdResult {
+        writeln!(io.stderr, "before")?;
+        Err(CmdError::Io(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "injected handle closed",
+        )))
+    }
+
+    fn panics_midway(_args: &[OsString], io: &mut Io, _ctx: &Ctx) -> CmdResult {
+        writeln!(io.stdout, "partial")?;
+        panic!("library bug");
+    }
+
+    fn contained(cmd: CmdFn) -> (Outcome, String, String) {
+        let env = MapEnv::new();
+        let ctx = Ctx::new(PathBuf::from("wd"), &env);
+        let mut io = MemIo::new("");
+        let outcome = run_contained(cmd, &os(&["x"]), &mut io.split(), &ctx);
+        (outcome, io.out(), io.err())
+    }
+
+    #[test]
+    fn contained_run_reports_the_command_status() {
+        let (outcome, out, err) = contained(says_hi);
+        assert!(matches!(outcome, Outcome::Status(3)), "{outcome:?}");
+        assert_eq!(outcome.status(), 3);
+        assert_eq!((out.as_str(), err.as_str()), ("hi\n", ""));
+    }
+
+    #[test]
+    fn contained_run_maps_a_broken_handle_to_125() {
+        let (outcome, _, err) = contained(broken_handle);
+        match &outcome {
+            Outcome::Io(e) => assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe),
+            other => panic!("expected Outcome::Io, got {other:?}"),
+        }
+        assert_eq!(outcome.status(), ABI_FAILURE_STATUS);
+        assert_eq!(err, "before\n");
+    }
+
+    #[test]
+    fn contained_run_stops_a_panic_at_the_boundary() {
+        // The unwind ends inside run_contained: the caller gets 125 and the
+        // bytes the command wrote before the panic, never the unwind.
+        let (outcome, out, _) = contained(panics_midway);
+        assert!(matches!(outcome, Outcome::Panic), "{outcome:?}");
+        assert_eq!(outcome.status(), 125);
+        assert_eq!(out, "partial\n");
+    }
+
+    #[test]
+    fn stdin_meta_default_is_the_pipe_stream() {
+        assert_eq!(StdinMeta::default(), StdinMeta::pipe_stream());
+        assert_eq!(StdinKind::default(), StdinKind::Pipe);
+        assert_eq!(StdioMeta::default(), StdioMeta::pipe());
     }
 }

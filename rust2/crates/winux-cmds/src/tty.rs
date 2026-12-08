@@ -10,12 +10,12 @@
 //! have — recorded divergence, stdout byte-gated on the not-a-tty side
 //! only in the gate).
 //!
-//! Console-ness is INJECTED ([`winux_core::StdioMeta`], the
-//! `tail::StdinMeta` precedent): the library never asks the process for
-//! its stdin handle. The gate driver composes the real class from the
-//! process side (the sanctioned process-IO tier); the registry default is
-//! the pipe class, which is the honest ABI shape (a captured stdin buffer
-//! is never a terminal).
+//! Console-ness is INJECTED ([`winux_core::StdioMeta`], answered by the
+//! host through `ctx.host`): the library never asks the process for its
+//! stdin handle. The CLI driver's host composes the real class from its
+//! process handles; the default host (the C shell's) answers the pipe
+//! class, which is the honest ABI shape (a captured stdin buffer is never
+//! a terminal).
 //!
 //! Exit status: 0 when stdin is a terminal, 1 when it is not, 2 usage
 //! error (probed: `tty extra` -> rc 2), 3 write failure on stdout (GNU
@@ -54,13 +54,13 @@ Print the file name of the terminal connected to standard input.
 
 "#;
 
-/// `tty_cmd` with the host's stdio classification injected.
+/// `tty_cmd` with the stdio classification explicit.
 ///
 /// `stdio.is_tty(0)` is tty.c's `isatty(STDIN_FILENO)`. In the gate the
 /// driver's stdin is redirected on every side, so every gate row observes
-/// the not-a-tty branch; the interactive face is exercised by the driver
-/// composition and the unit tests' injected console class.
-pub fn tty_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) -> CmdResult {
+/// the not-a-tty branch; the interactive face is exercised by the driver's
+/// host and the unit tests' injected console class.
+fn tty_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) -> CmdResult {
     let p = match argopt::parse("tty", args, OPTS, io, ctx, 2) {
         Ok(p) => p,
         Err(s) => return Ok(s),
@@ -119,10 +119,11 @@ pub fn tty_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMet
     }
 }
 
-/// Registry entry: no host stdin class is known, so the ABI-honest pipe
-/// class applies (a captured stdin buffer is never a terminal).
+/// Registry entry: the stdin class is the host's answer
+/// ([`winux_core::host::HostServices::stdio`]; the default host's pipe
+/// class for a captured stdin buffer, which is never a terminal).
 pub fn tty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    tty_with_meta(args, io, ctx, &StdioMeta::pipe())
+    tty_with_meta(args, io, ctx, &ctx.host.stdio())
 }
 
 #[cfg(test)]
