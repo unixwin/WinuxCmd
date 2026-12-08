@@ -36,19 +36,36 @@
 //! command or invalid host input (NULL name/cwd/argv slot/output slot); v2
 //! host-stops-feeding -> 124 ([`StreamReader::status_for`]).
 //!
-//! Versioning: `winuxcmd_abi_version()` stayed 1 while v2 was additive; it
-//! is 2 since the C++ bridge adopted `winuxcmd_run_stream` (#1488 streaming
-//! ABI v2 bridge adoption) — rust2_abi.h + rust2_bridge.cppm bumped in the
-//! same commit, per the header's own rule. See rust2/README.md.
+//! Versioning: ABI 3 preserves main's twelve-argument streaming entry,
+//! including its optional manual-page callbacks. The C++ header and bridge
+//! use the same version; the canonical Rust API does not alter that ABI.
 
 use std::ffi::{c_char, c_int, c_void, CStr, OsString};
 use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
+use winux_core::page::{NameListFn, PageFn, PageSource};
 use winux_core::stream::{StreamReadFn, StreamReader};
 use winux_core::{Ctx, Io, MapEnv, Outcome, ABI_FAILURE_STATUS};
 
+/// The `HostServices` the ABI hands a command: the host's page source for
+/// this one invocation, nothing else. Message lookup stays at the default
+/// (no catalog), which is the ABI's documented behaviour.
+struct DispatchHost {
+    page_source: PageSource,
+}
+
+impl winux_core::host::HostServices for DispatchHost {
+    fn page_source(&self) -> PageSource {
+        self.page_source
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests;
+#[cfg(test)]
+mod panic_tests;
 #[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
@@ -132,19 +149,32 @@ impl Call {
         })
     }
 
-    /// Run through the canonical API with the default host, capturing
+    /// Run through the canonical API with the host's page source, capturing
     /// stdout/stderr into the host's slots. `None` = not a library command
     /// (the slots stay untouched).
-    fn run(self, stdin: &mut dyn Read) -> Option<Outcome> {
-        let ctx = Ctx::new(self.cwd, &self.env);
+    fn run(self, stdin: &mut dyn Read, page_source: PageSource) -> Option<Outcome> {
+        let host = DispatchHost { page_source };
+        let ctx = Ctx::with_host(self.cwd, &self.env, &host);
         let mut out: Vec<u8> = Vec::new();
         let mut err: Vec<u8> = Vec::new();
-        let outcome = winux_cmds::run(
-            &self.name,
-            &self.args,
-            &mut Io::new(stdin, &mut out, &mut err),
-            &ctx,
-        )?;
+        let mut io = Io::new(stdin, &mut out, &mut err);
+        let run = winux_cmds::run;
+        // Test commands use the same containment boundary as registry commands,
+        // rather than panicking outside the canonical API under the outer guard.
+        #[cfg(test)]
+        let run =
+            |name: &str, args: &[OsString], io: &mut Io, ctx: &Ctx| match panic_tests::lookup(name)
+            {
+                Some(cmd) => Some(winux_core::run_contained(cmd, args, io, ctx)),
+                None => run(name, args, io, ctx),
+            };
+        let outcome = run(&self.name, &self.args, &mut io, &ctx)?;
+        // Rust callers already own their writers and retain partial output.
+        // The published C ABI instead leaves both caller slots untouched on
+        // panic: never publish incomplete captures as completed CBufs.
+        if matches!(outcome, Outcome::Panic) {
+            return Some(outcome);
+        }
         // SAFETY: decode() checked both slots for NULL; the host keeps them
         // valid for the whole call.
         unsafe {
@@ -201,11 +231,16 @@ unsafe fn host_env(envp: *const *const c_char) -> MapEnv {
     env
 }
 
-/// ABI surface version, bumped on signature changes. 2 since the C++ side
-/// adopted `winuxcmd_run_stream` (see the module docs).
+/// ABI surface version, bumped on signature changes.
+///
+/// 2 since the C++ side adopted `winuxcmd_run_stream`. 3 since that entry
+/// gained the `man` page-source parameters (`page`/`names`/`page_user_data`,
+/// #1488 man lane): the C++ mirror `src/shared/rust2_abi.h` changed in the
+/// same commit and the bridge refuses a mismatch, so an old header cannot
+/// call a new library with the wrong argument count.
 #[no_mangle]
 pub extern "C" fn winuxcmd_abi_version() -> c_int {
-    2
+    3
 }
 
 /// Run command `name` with explicit argv/env/cwd and an explicit whole
@@ -221,8 +256,8 @@ pub extern "C" fn winuxcmd_abi_version() -> c_int {
 ///   `winuxcmd_free_buf`.
 ///
 /// Returns the command's status code, or 125 on panic / handle IO error /
-/// unknown command / invalid host input. A contained panic still hands
-/// back what the command wrote before it.
+/// unknown command / invalid host input. A contained panic leaves both
+/// caller output slots untouched; only Rust callers retain partial output.
 ///
 /// # Safety
 /// Every non-NULL pointer must be valid for the whole call: `name`, `cwd`
@@ -251,7 +286,7 @@ pub unsafe extern "C" fn winuxcmd_run(
             std::slice::from_raw_parts(stdin_buf, stdin_len).to_vec()
         };
         let mut reader = std::io::Cursor::new(input);
-        call.run(&mut reader)
+        call.run(&mut reader, PageSource::none())
             .map_or(FAILURE, |outcome| outcome.status() as c_int)
     })
 }
@@ -281,6 +316,13 @@ pub unsafe extern "C" fn winuxcmd_run(
 /// # Safety
 /// The [`winuxcmd_run`] pointer rules, plus: `stdin_read` (when non-NULL)
 /// is callable with `stdin_user_data` for the whole call.
+/// `page_source` (#1488 man lane) is the additive page/registry seam: the
+/// host may supply a `page(name)` callback (and, optionally, a names
+/// callback) so `man` reads the C++ REGISTER metadata, which the Rust
+/// library cannot see. It is nullable and per-invocation; a NULL source is
+/// the supported default (the driver and the ABI default), and `man` then
+/// answers from `winux_cmds::registry` for existence only. The C++ caller
+/// passes NULL unless it is driving `man`.
 #[no_mangle]
 pub unsafe extern "C" fn winuxcmd_run_stream(
     name: *const c_char,
@@ -292,21 +334,33 @@ pub unsafe extern "C" fn winuxcmd_run_stream(
     stdin_user_data: *mut c_void,
     stdout_buf: *mut CBuf,
     stderr_buf: *mut CBuf,
+    page: Option<PageFn>,
+    names: Option<NameListFn>,
+    page_user_data: *mut std::ffi::c_void,
 ) -> c_int {
     contain(FAILURE, || {
         let Some(call) = Call::decode(name, argc, argv, envp, cwd, stdout_buf, stderr_buf) else {
             return FAILURE;
         };
+        let page_source = match page {
+            Some(page) => PageSource::Host {
+                user_data: page_user_data,
+                page,
+                names,
+            },
+            None => PageSource::none(),
+        };
         let status = match stdin_read {
             None => {
                 let mut empty: &[u8] = &[];
-                call.run(&mut empty).map(|outcome| outcome.status())
+                call.run(&mut empty, page_source)
+                    .map(|outcome| outcome.status())
             }
             Some(read_fn) => {
                 let mut reader = StreamReader::new(read_fn, stdin_user_data);
                 // The timeout flag is read AFTER the run: the callback
                 // fires while the command reads.
-                call.run(&mut reader)
+                call.run(&mut reader, page_source)
                     .map(|outcome| reader.status_for(&outcome))
             }
         };
@@ -343,6 +397,30 @@ pub unsafe extern "C" fn winuxcmd_has_command(name: *const c_char) -> c_int {
     })
 }
 
+/// The registry's names as a sorted newline-separated buffer for the
+/// host's `man` name-list callback. Free with `winuxcmd_free_buf`.
+///
+/// # Safety
+/// `out` is NULL or a writable `CBuf` slot.
+#[no_mangle]
+pub unsafe extern "C" fn winuxcmd_command_names(out: *mut CBuf) -> c_int {
+    contain(0, || {
+        if out.is_null() {
+            return 0;
+        }
+        let mut names: Vec<&str> = winux_cmds::registry().iter().map(|&(n, _)| n).collect();
+        names.sort_unstable();
+        names.dedup();
+        let mut text = String::new();
+        for name in names {
+            text.push_str(name);
+            text.push('\n');
+        }
+        *out = CBuf::from_vec(text.into_bytes());
+        1
+    })
+}
+
 /// Routing query for the grep wire (WinuxCmd #1488 grep lane): 1 when this
 /// grep/egrep/fgrep argument vector selects the Perl matcher (`-P`,
 /// `--perl-regexp` or `-X perl` as OPTIONS, judged with grep's own
@@ -357,9 +435,8 @@ pub unsafe extern "C" fn winuxcmd_has_command(name: *const c_char) -> c_int {
 /// POSIXLY_CORRECT presence — the same flag the library derives from the
 /// injected env (grep/mod.rs run), so both engines scan argv identically.
 ///
-/// Additive export (no run-contract change): `winuxcmd_abi_version()`
-/// stays 2, mirroring how v2's addition kept it 1 until adoption changed
-/// consumer-visible behavior.
+/// Additive export (no run-contract change); it does not bump the ABI
+/// version independently of the streaming-entry signature.
 ///
 /// # Safety
 /// `argv` follows the [`winuxcmd_run`] argv rule.

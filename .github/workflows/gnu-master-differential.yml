@@ -78,7 +78,7 @@ jobs:
 
   compare:
     needs: oracle
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
@@ -161,7 +161,7 @@ jobs:
     # #1478); without it the runner drops to ungoverned host-PATH
     # resolution, warns loudly, and records every verdict in the report
     # as host-resolved instead of tree-resolved.
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6

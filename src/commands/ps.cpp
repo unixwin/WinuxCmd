@@ -946,7 +946,12 @@ auto run(const Config& cfg) -> int {
     print_simple(processes, cfg.no_headers, cfg.wide_output);
   }
 
-  return 0;
+  // [GNU] procps-ng: ps exits 1 when no process row was printed
+  // (display.c's final show_one_proc((proc_t *)-1) sentinel exits 1
+  // when did_stuff is still 0; the header alone does not count, and
+  // the rule is independent of --no-headers). This is what makes
+  // `while ps -p "$pid"` terminate once the process is gone.
+  return processes.empty() ? 1 : 0;
 }
 
 }  // namespace ps_pipeline

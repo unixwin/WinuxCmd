@@ -585,6 +585,90 @@ pub fn resolve_child(name: &str, ctx: &Ctx) -> ChildResolve {
     resolve_chain(name, ctx, 0)
 }
 
+/// Path-only child resolution, mirroring the pre-classification helper the
+/// shell-command callers use (childproc.cppm resolve_child_command_in_path):
+/// PATH-only for a bare name, explicit-path spelling as given, PATHEXT
+/// completion, no image-format classification and no same-package fallback.
+pub(crate) fn resolve_child_path(name: &str, ctx: &Ctx) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    let mut fallback = ChildResolve::NotFound;
+    let explicit_extension = !lowercase_extension(name).is_empty();
+    if name.contains('/') || name.contains('\\') {
+        if name.ends_with('/') || name.ends_with('\\') {
+            return None;
+        }
+        return scan_candidates(
+            &normalize_entry(name),
+            explicit_extension,
+            ctx,
+            &mut fallback,
+        );
+    }
+
+    let entries = match win32_env_get(ctx.env, "PATH") {
+        Some(v) => normalize_path_entries(&v.to_string_lossy()),
+        None => {
+            let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+            vec![format!("{root}\\System32"), root]
+        }
+    };
+    for dir in &entries {
+        let base = format!("{dir}\\{name}");
+        if let Some(path) = scan_candidates(&base, explicit_extension, ctx, &mut fallback) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Rewrites the first shell word of a shell-command string ("split --filter
+/// 'cat > $FILE'") to its PATH-resolved absolute form. Quote grouping ('"'
+/// and '\'') is honored when isolating the first word; words that do not
+/// resolve are left untouched so the shell reports the error verbatim.
+pub(crate) fn resolve_shell_command_first_word(shell_command: &str, ctx: &Ctx) -> String {
+    let bytes = shell_command.as_bytes();
+    let mut begin = 0usize;
+    while begin < bytes.len() && (bytes[begin] == b' ' || bytes[begin] == b'\t') {
+        begin += 1;
+    }
+    if begin >= bytes.len() {
+        return shell_command.to_string();
+    }
+
+    let mut word_bytes = Vec::new();
+    let mut cursor = begin;
+    let mut closed = true;
+    while cursor < bytes.len() {
+        let ch = bytes[cursor];
+        if ch == b'"' || ch == b'\'' {
+            closed = !closed;
+            cursor += 1;
+            continue;
+        }
+        if closed && (ch == b' ' || ch == b'\t') {
+            break;
+        }
+        word_bytes.push(ch);
+        cursor += 1;
+    }
+    if word_bytes.is_empty() {
+        return shell_command.to_string();
+    }
+    let word = String::from_utf8_lossy(&word_bytes);
+
+    let Some(resolved) = resolve_child_path(&word, ctx) else {
+        return shell_command.to_string();
+    };
+    let replacement = quote_windows_arg(&resolved);
+    let mut result = String::with_capacity(shell_command.len() + replacement.len());
+    result.push_str(&shell_command[..begin]);
+    result.push_str(&replacement);
+    result.push_str(&shell_command[cursor..]);
+    result
+}
+
 /// Canonical Win32 command-line quoting for one argument.
 pub(crate) fn quote_windows_arg(arg: &str) -> String {
     if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '"']) {

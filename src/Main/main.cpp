@@ -400,6 +400,9 @@ static int printHelp() noexcept {
   printGuideLine(
       "main.guide.search",
       "  wpm search <capability>       find and install extra packages");
+  printGuideLine(
+      "main.guide.update",
+      "  winuxcmd update               update WinuxCmd via wpm");
   safePrintLn("");
 
   // Grouped listing: registered commands bucketed into the categories above,
@@ -584,6 +587,57 @@ int wmain(int argc, wchar_t* wargv[]) noexcept {
           "main.error.help_too_many_topics",
           "winuxcmd: help accepts at most one command name"));
       return 1;
+    }
+
+    // #2027: driver-only verb delegating self-update to `wpm update winuxcmd`.
+    if (!args.empty() && args[0] == "update") {
+      const std::span<std::string_view> sub_args(args.data() + 1,
+                                                 args.size() - 1);
+      for (const auto arg : sub_args) {
+        if (arg == "-h" || arg == "--help") {
+          safePrintLn(winux::i18n::translate(
+              "main.update.help",
+              "Usage: winuxcmd update [options]\n"
+              "Update WinuxCmd to the latest release via wpm (equivalent to: wpm update winuxcmd).\n\n"
+              "Options are forwarded to wpm (for example: --dry-run, --force, --root <dir>, --source <url>, --json)."));
+          return 0;
+        }
+      }
+      auto takes_value = [](std::string_view flag) {
+        return flag == "-r" || flag == "--root" || flag == "-s" ||
+               flag == "--source" || flag == "--category" ||
+               flag == "--proxy" || flag == "--from";
+      };
+      bool expect_value = false;
+      bool seen_dash_dash = false;
+      for (const auto arg : sub_args) {
+        if (expect_value) {
+          expect_value = false;
+          continue;
+        }
+        if (!seen_dash_dash && arg == "--") {
+          seen_dash_dash = true;
+          continue;
+        }
+        if (!seen_dash_dash && arg.starts_with('-')) {
+          if (arg.find('=') == std::string_view::npos && takes_value(arg)) {
+            expect_value = true;
+          }
+          continue;
+        }
+        safeErrorPrintLn(winux::i18n::format(
+            "main.error.update_positional",
+            "winuxcmd update: unexpected argument '{}'; use 'wpm' for other packages",
+            arg));
+        return 1;
+      }
+
+      std::vector<std::string_view> wpm_args;
+      wpm_args.reserve(sub_args.size() + 2);
+      wpm_args.push_back("update");
+      wpm_args.push_back("winuxcmd");
+      wpm_args.insert(wpm_args.end(), sub_args.begin(), sub_args.end());
+      return CommandRegistry::dispatch("wpm", wpm_args);
     }
 
     // Extract command name and remaining arguments

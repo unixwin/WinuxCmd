@@ -32,9 +32,14 @@ use std::io::{Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
+pub use quote::{quoteaf, quotef};
+
 pub mod host;
 pub mod i18n;
+pub mod locale;
+pub mod page;
 pub mod path;
+pub mod quote;
 pub mod stream;
 
 /// Explicit IO bundle injected by the caller.
@@ -94,6 +99,48 @@ impl StdioMeta {
     /// other number (including negatives) is not a terminal.
     pub fn is_tty(&self, fd: i128) -> bool {
         (0..=2).contains(&fd) && self.tty[fd as usize]
+    }
+}
+
+/// Console geometry supplied by a host for its injected terminal.
+/// A zero dimension falls back to LINES/COLUMNS and then 24x80.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConsoleSize {
+    pub width: usize,
+    pub height: usize,
+}
+
+impl ConsoleSize {
+    pub const fn unknown() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+        }
+    }
+
+    pub const fn new(width: usize, height: usize) -> Self {
+        Self { width, height }
+    }
+
+    /// GNU less's fallback chain: measured size, environment, 24x80.
+    pub fn resolve(self, env: &dyn EnvSource) -> (usize, usize) {
+        let height = if self.height > 0 {
+            self.height
+        } else {
+            env.get("LINES")
+                .and_then(|v| v.to_string_lossy().trim().parse::<usize>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or(24)
+        };
+        let width = if self.width > 0 {
+            self.width
+        } else {
+            env.get("COLUMNS")
+                .and_then(|v| v.to_string_lossy().trim().parse::<usize>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or(80)
+        };
+        (width, height)
     }
 }
 
@@ -261,6 +308,30 @@ pub fn run_contained(cmd: CmdFn, args: &[OsString], io: &mut Io, ctx: &Ctx) -> O
     }
 }
 
+/// How a program's family prefixes the `Try '<prog> --help' …` hint that GNU
+/// prints after a usage diagnostic. The wording is family-specific and was
+/// probed command-by-command against the Ubuntu 24.04 oracles (2026-12-06):
+///
+/// * [`TryHelpFamily::Bare`] — coreutils (`ls`, `cat`, `mv`, …), findutils
+///   (`xargs`), grep and util-linux (`rev`, `col`, `hexdump`) print
+///   `Try '<prog> --help' for more information.` with no program-name prefix.
+/// * [`TryHelpFamily::Prefixed`] — **diffutils** (`cmp`, and the upcoming
+///   `diff`/`diff3`/`sdiff` ports) print `<prog>: Try '<prog> --help' …`,
+///   because their `try_help` is `error (0, 0, …)`-wrapped and carries the
+///   program name like every other diffutils diagnostic.
+///
+/// A rust2 command picks its family once (in its entry point) and passes it
+/// to [`usage_error_in`] / `argopt::rejected_short_h_in`; the rule lives only
+/// here, so `diff` inherits it instead of growing a copy.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TryHelpFamily {
+    /// `<prog>: <msg>\nTry '<prog> --help' for more information.`
+    #[default]
+    Bare,
+    /// `<prog>: <msg>\n<prog>: Try '<prog> --help' for more information.`
+    Prefixed,
+}
+
 /// Write a GNU-style usage diagnostic to stderr:
 /// `<prog>: <msg>\nTry '<prog> --help' for more information.\n`
 ///
@@ -270,11 +341,31 @@ pub fn run_contained(cmd: CmdFn, args: &[OsString], io: &mut Io, ctx: &Ctx) -> O
 /// always used), so every caller gets the translation for free: the host
 /// lookup wins, otherwise the English line is rendered from `prog`.
 ///
+/// This is [`usage_error_in`] with [`TryHelpFamily::Bare`] — correct for
+/// coreutils/findutils/grep/util-linux. A diffutils command calls
+/// [`usage_error_in`] with [`TryHelpFamily::Prefixed`] instead.
+///
 /// Wording is recorded by the gate, not gated byte-for-byte (GNU quotes with
 /// Unicode quotation marks; we use ASCII quotes on stderr).
 pub fn usage_error(ctx: &Ctx, io: &mut Io, prog: &str, msg: &str) -> std::io::Result<()> {
+    usage_error_in(ctx, io, prog, msg, TryHelpFamily::Bare)
+}
+
+/// [`usage_error`] with an explicit program-family hint prefix. This is the
+/// single place the family rule lives; see [`TryHelpFamily`].
+pub fn usage_error_in(
+    ctx: &Ctx,
+    io: &mut Io,
+    prog: &str,
+    msg: &str,
+    family: TryHelpFamily,
+) -> std::io::Result<()> {
     writeln!(io.stderr, "{prog}: {msg}")?;
-    writeln!(io.stderr, "{}", try_help(ctx, prog))
+    let hint = try_help(ctx, prog);
+    match family {
+        TryHelpFamily::Bare => writeln!(io.stderr, "{hint}"),
+        TryHelpFamily::Prefixed => writeln!(io.stderr, "{prog}: {hint}"),
+    }
 }
 
 /// The `Try '<prog> --help' for more information.` line as the catalog
@@ -482,6 +573,24 @@ pub mod test_support {
         pub fn path(&self, rel: &str) -> PathBuf {
             self.dir.join(rel)
         }
+
+        /// The MSYS/Git-Bash drive spelling of this scratch directory
+        /// (`C:\Users\...` -> `/c/Users/...`). That is the dialect rubash
+        /// hands its applets, and the one the operand boundary folds
+        /// (`winux_core::path::normalize_operand`); tests that pin a
+        /// POSIX-style ABSOLUTE glob build their pattern from it. The bare
+        /// `/x/...` form is chosen over `/tmp/...` on purpose: the tmp
+        /// namespace maps through TMPDIR and would exercise that mapper
+        /// instead of the drive dialect.
+        pub fn posix(&self) -> String {
+            let native = self.dir.to_string_lossy().replace('\\', "/");
+            let b = native.as_bytes();
+            assert!(
+                b.len() >= 3 && b[1] == b':' && b[0].is_ascii_alphabetic(),
+                "scratch dir is not an absolute drive path: {native}"
+            );
+            format!("/{}{}", (b[0] as char).to_ascii_lowercase(), &native[2..])
+        }
     }
 
     impl Drop for ScratchCtx {
@@ -513,6 +622,40 @@ pub mod test_support {
         assert_eq!(
             io.err(),
             "sort: bad option\nTry 'sort --help' for more information.\n"
+        );
+    }
+
+    #[test]
+    fn usage_error_family_hint_prefix() {
+        // #2030/Item204: the Try line is family-specific. Bare = coreutils/
+        // findutils/grep/util-linux (the default), Prefixed = diffutils
+        // (cmp, later diff/diff3/sdiff). Probed against the Ubuntu 24.04
+        // oracles on 2026-12-06.
+        let env = MapEnv::new();
+        let ctx = Ctx::new(PathBuf::from("wd"), &env);
+
+        // The default helper is Bare: every existing coreutils caller keeps
+        // its bytes.
+        let mut io = MemIo::new("");
+        usage_error(&ctx, &mut io.split(), "ls", "bad option").unwrap();
+        assert_eq!(
+            io.err(),
+            "ls: bad option\nTry 'ls --help' for more information.\n"
+        );
+
+        // Prefixed repeats the program name on the hint line (diffutils).
+        let mut io = MemIo::new("");
+        usage_error_in(
+            &ctx,
+            &mut io.split(),
+            "cmp",
+            "missing operand",
+            TryHelpFamily::Prefixed,
+        )
+        .unwrap();
+        assert_eq!(
+            io.err(),
+            "cmp: missing operand\ncmp: Try 'cmp --help' for more information.\n"
         );
     }
 

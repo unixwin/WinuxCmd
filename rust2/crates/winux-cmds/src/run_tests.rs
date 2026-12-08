@@ -179,6 +179,71 @@ fn host_stdin_class_reaches_tail() {
     );
 }
 
+#[test]
+fn host_stdio_classes_reach_newer_commands() {
+    let sc = ScratchCtx::new("run-new-stdio");
+    let tty = console([true, true, false]);
+    let pipe = MapHost::default();
+    for name in ["less", "more"] {
+        let (status, _, err) = run_with(&tty, &sc, name, &[], "");
+        assert_eq!(status, Some(1), "{name}");
+        assert!(
+            err.contains("missing filename or piped input"),
+            "{name}: {err}"
+        );
+        assert_eq!(run_with(&pipe, &sc, name, &[], "").0, Some(0));
+    }
+    std::fs::create_dir(sc.path("subdir")).unwrap();
+    let (_, colored, _) = run_with(&tty, &sc, "tree", &["-C"], "");
+    let (_, plain, _) = run_with(&pipe, &sc, "tree", &["-C"], "");
+    assert!(colored.contains('\x1b'));
+    assert!(!plain.contains('\x1b'));
+
+    std::fs::write(sc.path("one"), "one\n").unwrap();
+    std::fs::write(sc.path("two"), "two\n").unwrap();
+    let args = ["-u", "--color=auto", "one", "two"];
+    let (status, colored, _) = run_with(&tty, &sc, "diff", &args, "");
+    assert_eq!(status, Some(1));
+    assert!(colored.contains('\x1b'));
+    assert!(!run_with(&pipe, &sc, "diff", &args, "").1.contains('\x1b'));
+
+    std::fs::write(sc.path("tool.exe"), "").unwrap();
+    let args = ["--tty-only", "tool"];
+    let (status, out, _) = run_with(&tty, &sc, "which", &args, "");
+    assert_eq!(status, Some(0));
+    assert!(out.contains("tool.exe"));
+    assert!(run_with(&pipe, &sc, "which", &args, "").1.is_empty());
+}
+
+struct PagerHost(winux_core::ConsoleSize);
+
+impl HostServices for PagerHost {
+    fn stdio(&self) -> StdioMeta {
+        StdioMeta::with_tty([true, true, false])
+    }
+
+    fn console_size(&self) -> winux_core::ConsoleSize {
+        self.0
+    }
+}
+
+#[test]
+fn host_console_geometry_reaches_less() {
+    let sc = ScratchCtx::new("run-less-size");
+    std::fs::write(sc.path("four.txt"), "l1\nl2\nl3\nl4\n").unwrap();
+    let tall = PagerHost(winux_core::ConsoleSize::new(80, 5));
+    let short = PagerHost(winux_core::ConsoleSize::new(80, 3));
+    let args = ["-F", "four.txt"];
+    assert_eq!(
+        run_with(&tall, &sc, "less", &args, "q").1,
+        "l1\nl2\nl3\nl4\n"
+    );
+    let (status, out, _) = run_with(&short, &sc, "less", &args, "q");
+    assert_eq!(status, Some(0));
+    assert!(out.starts_with("l1\nl2\n"));
+    assert!(out.contains(":four.txt"));
+}
+
 /// A host whose stdout can be retimed; records every request.
 #[derive(Default)]
 struct RetimeHost {

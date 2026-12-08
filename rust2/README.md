@@ -49,9 +49,11 @@ pub fn run(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult;
 * **Host facts travel with the context.** What only the host knows about
   the streams it injected — `isatty` of fd 0/1/2 (`HostServices::stdio`),
   GNU's `fstat(0)` class of stdin (`stdin_meta`), the `touch -` retiming of
-  stdout (`set_stdout_times`) — is answered by `ctx.host`. Every method
+  stdout (`set_stdout_times`), terminal geometry (`console_size`), and the
+  host's manual pages (`page_source`) — is answered by `ctx.host`. Every method
   defaults to the captured-buffer answer (no terminal, pipe-class stdin,
-  untimable stdout), so the C shell keeps the defaults and the driver's
+  untimable stdout, unknown geometry, no pages), so the C shell keeps the
+  stream defaults, forwards ABI3's optional page callbacks, and the driver's
   `ProcessHost` answers from its process handles. No command has a second,
   metadata-taking entry point (#1998).
 * **No process-global mutable state.** No statics, no thread-locals, no
@@ -71,7 +73,10 @@ pub fn run(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult;
   argv/envp/cwd C strings and the stdin buffer/callback, calls `run`, and
   hands stdout/stderr back as `CBuf`s freed by `winuxcmd_free_buf`; each
   export also runs under its own `catch_unwind`, so nothing unwinds into
-  the C++ host — no environment stdio crosses the boundary.
+  the C++ host — no environment stdio crosses the boundary. On panic the
+  C shell drops partial captures and leaves both caller slots untouched,
+  preserving the published ABI contract; direct Rust callers retain bytes
+  already written into their own injected writers.
 
 ### Why these 15 (wave1)
 
@@ -283,7 +288,11 @@ Two shapes were on the table; the pull callback is the one implemented.
    thread) — no ABI change required, which is exactly why the simpler
    shape goes first.
 
-### Signature (C form, adopted into `rust2_abi.h` by the v2 bridge adoption)
+### Signature (current ABI3 C form in `rust2_abi.h`)
+
+The page/name callback types are declared in `src/shared/rust2_abi.h`.
+Hosts not supplying manual pages pass NULL for all three trailing fields.
+These fields bumped the ABI to 3; the historical v2 entry had nine arguments.
 
 ```c
 /* Fill buf (cap bytes, cap >= 1) with the next stdin bytes. Returns:
@@ -305,7 +314,9 @@ int winuxcmd_run_stream(const char* name, int argc,
                         winuxcmd_stream_read_fn* stdin_read,
                         void* stdin_user_data,
                         winuxcmd_cbuf* stdout_buf,
-                        winuxcmd_cbuf* stderr_buf);
+                        winuxcmd_cbuf* stderr_buf,
+                        winuxcmd_page_fn* page, winuxcmd_names_fn* names,
+                        void* page_user_data);
 ```
 
 Rust mirror: `winux_core::stream::StreamReadFn` (the fn-pointer type),

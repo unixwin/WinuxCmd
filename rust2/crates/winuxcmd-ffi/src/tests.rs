@@ -129,10 +129,11 @@ fn run_canonical(
 }
 
 #[test]
-fn abi_version_is_two() {
-    // 2 since the C++ bridge adopted winuxcmd_run_stream (#1488); v1 and v2
-    // symbols stay, so the surface is additive.
-    assert_eq!(winuxcmd_abi_version(), 2);
+fn abi_version_is_three() {
+    // 3 since winuxcmd_run_stream gained the man page-source parameters
+    // (#1488 man lane); v1/v2 symbols and semantics stay, so the surface is
+    // still additive.
+    assert_eq!(winuxcmd_abi_version(), 3);
 }
 
 #[test]
@@ -147,6 +148,71 @@ fn registry_lookup() {
         let n = CString::new(*name).unwrap();
         assert_eq!(unsafe { winuxcmd_has_command(n.as_ptr()) }, 1, "{name}");
     }
+}
+
+#[test]
+fn abi3_page_source_survives_the_canonical_shell() {
+    use std::ffi::c_void;
+    unsafe extern "C" fn page(
+        _ud: *mut c_void,
+        name: *const u8,
+        out: *mut *const u8,
+        len: *mut usize,
+    ) -> i32 {
+        assert_eq!(
+            std::ffi::CStr::from_ptr(name.cast()).to_bytes(),
+            b"only-host-page"
+        );
+        let text = b"host page body\n";
+        *out = text.as_ptr();
+        *len = text.len();
+        1
+    }
+    unsafe extern "C" fn names(_ud: *mut c_void, out: *mut *const u8, len: *mut usize) -> i32 {
+        let text = b"only-host-page\n";
+        *out = text.as_ptr();
+        *len = text.len();
+        1
+    }
+    let name = CString::new("man").unwrap();
+    let args = Argv::new(&["only-host-page"]);
+    let cwd = CString::new(temp_cwd()).unwrap();
+    let mut out = CBuf::empty();
+    let mut err = CBuf::empty();
+    let status = unsafe {
+        crate::winuxcmd_run_stream(
+            name.as_ptr(),
+            1,
+            args.ptrs.as_ptr(),
+            std::ptr::null(),
+            cwd.as_ptr(),
+            None,
+            std::ptr::null_mut(),
+            &mut out,
+            &mut err,
+            Some(page),
+            Some(names),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, 0);
+    assert_eq!(drain(&mut out), b"host page body\n");
+    assert!(drain(&mut err).is_empty());
+}
+
+#[test]
+fn command_names_export_matches_the_canonical_registry() {
+    let mut out = CBuf::empty();
+    assert_eq!(unsafe { crate::winuxcmd_command_names(&mut out) }, 1);
+    let bytes = drain(&mut out);
+    let names = String::from_utf8(bytes).unwrap();
+    let mut expected: Vec<&str> = winux_cmds::registry().iter().map(|&(n, _)| n).collect();
+    expected.sort_unstable();
+    assert_eq!(names, format!("{}\n", expected.join("\n")));
+    assert_eq!(
+        unsafe { crate::winuxcmd_command_names(std::ptr::null_mut()) },
+        0
+    );
 }
 
 #[test]

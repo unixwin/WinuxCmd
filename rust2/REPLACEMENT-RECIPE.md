@@ -221,6 +221,8 @@ wired without turning streaming into slurp-then-run.
  *  -1     host stopped feeding: timeout / interrupted (see 124 below)
  *  -2     host read failure (any other negative is reserved, treated as -2)
  * The pointer is borrowed for the duration of the call and never stored. */
+/* ABI3 page/name callback types come from src/shared/rust2_abi.h.
+ * Pass NULL for page, names and page_user_data when not providing pages. */
 typedef long long winuxcmd_stream_read_fn(void* user_data,
                                           unsigned char* buf, size_t cap);
 
@@ -234,7 +236,9 @@ int winuxcmd_run_stream(const char* name, int argc,
                         winuxcmd_stream_read_fn* stdin_read,
                         void* stdin_user_data,
                         winuxcmd_cbuf* stdout_buf,
-                        winuxcmd_cbuf* stderr_buf);
+                        winuxcmd_cbuf* stderr_buf,
+                        winuxcmd_page_fn* page, winuxcmd_names_fn* names,
+                        void* page_user_data);
 ```
 
 Rust mirror: `winux_core::stream::StreamReadFn` (the fn-pointer type),

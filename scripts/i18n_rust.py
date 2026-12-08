@@ -30,6 +30,12 @@ from string import Formatter
 # the same message (same literal shape, same field count/order), and any
 # other C++/Rust fallback disagreement stays a hard extraction failure.
 POSITIONAL_TO_NAMED: dict[str, tuple[str, ...]] = {
+    "command.nl.error.invalid_increment": ("value",),
+    "command.nl.error.invalid_join": ("value",),
+    "command.nl.error.invalid_start": ("value",),
+    "command.nl.error.invalid_width": ("value",),
+    "command.nl.error.numbering_format": ("value",),
+    "command.nl.error.numbering_style": ("section", "value"),
     "common.try_help": ("prog",),
     "common.error.option_no_argument": ("option",),
     "common.error.extra_operand": ("operand",),
@@ -40,6 +46,7 @@ POSITIONAL_TO_NAMED: dict[str, tuple[str, ...]] = {
     "command.fmt.error.invalid_width": ("width",),
     "command.join.error.incompatible_fields": ("first", "second"),
     "command.join.error.file_not_sorted": ("file", "line", "text"),
+    "command.comm.error.file_not_sorted": ("n",),
 }
 
 

@@ -51,6 +51,10 @@ impl HostServices for ProcessHost {
         process_stdin_meta()
     }
 
+    fn console_size(&self) -> winux_core::ConsoleSize {
+        console_size()
+    }
+
     fn set_stdout_times(&self, atime: Option<u64>, mtime: Option<u64>) -> Result<(), u32> {
         retime_stdout(atime.map(FileTime::from_u64), mtime.map(FileTime::from_u64))
     }
@@ -157,6 +161,81 @@ fn stdio_meta() -> StdioMeta {
         *slot = unsafe { isatty(fd as i32) } == 1;
     }
     StdioMeta::with_tty(tty)
+}
+
+/// The stdout console window size, for the pager's page geometry.
+///
+/// GNU less asks the terminal (`GetConsoleScreenBufferInfo` srWindow /
+/// ioctl TIOCGWINSZ) and falls back to LINES/COLUMNS; the library cannot ask,
+/// so the driver measures and injects (the `stdio_meta` precedent). A failed
+/// probe returns `unknown()` and the library resolves LINES/COLUMNS itself,
+/// which is exactly GNU's own fallback order.
+#[cfg(windows)]
+fn console_size() -> winux_core::ConsoleSize {
+    type Handle = *mut c_void;
+    #[repr(C)]
+    #[derive(Default)]
+    struct Coord {
+        x: i16,
+        y: i16,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct SmallRect {
+        left: i16,
+        top: i16,
+        right: i16,
+        bottom: i16,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct Csbi {
+        size: Coord,
+        cursor: Coord,
+        attrs: u16,
+        window: SmallRect,
+        max_window: Coord,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(which: u32) -> Handle;
+        fn GetConsoleScreenBufferInfo(h: Handle, info: *mut Csbi) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
+    let mut csbi = Csbi::default();
+    let h = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    if unsafe { GetConsoleScreenBufferInfo(h, &mut csbi) } == 0 {
+        return winux_core::ConsoleSize::unknown();
+    }
+    let width = (csbi.window.right - csbi.window.left + 1).max(0) as usize;
+    let height = (csbi.window.bottom - csbi.window.top + 1).max(0) as usize;
+    winux_core::ConsoleSize::new(width, height)
+}
+
+#[cfg(not(windows))]
+fn console_size() -> winux_core::ConsoleSize {
+    extern "C" {
+        fn ioctl(fd: i32, request: u64, ...) -> i32;
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct Winsize {
+        rows: u16,
+        cols: u16,
+        xpixel: u16,
+        ypixel: u16,
+    }
+    // TIOCGWINSZ is 0x5413 on Linux (x86 and arm).
+    const TIOCGWINSZ: u64 = 0x5413;
+    let mut w = Winsize::default();
+    for fd in [1i32, 0] {
+        if unsafe { ioctl(fd, TIOCGWINSZ, &mut w as *mut Winsize) } == 0 {
+            if w.rows > 0 && w.cols > 0 {
+                return winux_core::ConsoleSize::new(w.cols as usize, w.rows as usize);
+            }
+        }
+    }
+    winux_core::ConsoleSize::unknown()
 }
 
 /// The POSIX `touch -` face of the driver's real stdout handle: `touch -`
@@ -471,6 +550,12 @@ fn run_abi_stream(argv: &[std::ffi::OsString], feed_chunk: Option<usize>) -> i32
             &mut state as *mut FeedState as *mut c_void,
             &mut out,
             &mut err,
+            // No page source in the driver: it links winux-cmds only, so
+            // `man` answers existence from the Rust registry and has no page
+            // text. This is the supported default the ABI documents.
+            None,
+            None,
+            std::ptr::null_mut(),
         )
     };
     emit_outputs(drain_cbuf(&mut out), drain_cbuf(&mut err));

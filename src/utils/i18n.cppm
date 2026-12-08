@@ -363,47 +363,16 @@ export std::string translate_error(std::string_view error) {
     return ::winux::i18n::format("common.error.options_incompatible",
                                  "options '{}' are incompatible", value);
   }
-  // pr: "'-l' invalid number of lines: '0'" — three dynamic parts (option
-  // label, unit, value).
-  {
-    constexpr std::string_view kPrNumberSep = "' invalid number of ";
-    if (error.size() > kPrNumberSep.size() + 2 && error.front() == '\'' &&
-        error.back() == '\'') {
-      const auto sep_pos = error.find(kPrNumberSep, 1);
-      if (sep_pos != std::string_view::npos) {
-        const auto label = error.substr(1, sep_pos - 1);
-        const auto rest = error.substr(sep_pos + kPrNumberSep.size());
-        constexpr std::string_view kPrValueSep = ": '";
-        const auto value_sep = rest.rfind(kPrValueSep);
-        if (value_sep != std::string_view::npos && value_sep > 0) {
-          const auto what = rest.substr(0, value_sep);
-          auto value = rest.substr(value_sep + kPrValueSep.size());
-          value.remove_suffix(1);
-          return ::winux::i18n::format("command.pr.error.invalid_number",
-                                       "'{}' invalid number of {}: '{}'", label,
-                                       what, value);
-        }
-      }
-    }
-  }
-  // pr: "'-e' extra characters or invalid number in the argument: '0'".
-  {
-    constexpr std::string_view kPrExtraSep =
-        "' extra characters or invalid number in the argument: '";
-    if (error.size() > kPrExtraSep.size() && error.front() == '\'' &&
-        error.back() == '\'') {
-      const auto sep_pos = error.find(kPrExtraSep);
-      if (sep_pos != std::string_view::npos && sep_pos > 0) {
-        const auto label = error.substr(1, sep_pos - 1);
-        auto value = error.substr(sep_pos + kPrExtraSep.size());
-        value.remove_suffix(1);
-        return ::winux::i18n::format(
-            "command.pr.error.extra_characters",
-            "'{}' extra characters or invalid number in the argument: '{}'",
-            label, value);
-      }
-    }
-  }
+  // (#1488 pr lane) the two `pr` heuristics that used to live here —
+  // "'LABEL' invalid number of WHAT: 'VALUE'" and "'LABEL' extra characters
+  // or invalid number in the argument: 'VALUE'" — were reachable only from
+  // the 1.x `pr` body's std::unexpected() literals. That body is gone (the
+  // wired pr reports its diagnostics from rust2/pr.rs through tr!), and no
+  // surviving C++ producer emits either shape: split/shred emit
+  // `invalid number of X: 'v'` with no leading quote, so neither rule could
+  // ever fire. Keeping them made a live catalog key out of a dead branch,
+  // which then needed a POSITIONAL_TO_NAMED annotation to reconcile with the
+  // Rust spelling. Both went together.
   // #1301: "option '--flag' doesn't allow an argument" (getopt_long).
   constexpr std::string_view kNoArgumentPrefix = "option '";
   constexpr std::string_view kNoArgumentSuffix = "' doesn't allow an argument";

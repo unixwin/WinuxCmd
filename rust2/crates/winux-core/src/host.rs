@@ -26,7 +26,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::{StdinMeta, StdioMeta};
+use crate::page::PageSource;
+use crate::{ConsoleSize, StdinMeta, StdioMeta};
 
 /// Win32 `ERROR_INVALID_PARAMETER`: the default answer for retiming a
 /// capture-buffer stdout (GNU's EINVAL for an untimable fd 1, rendered
@@ -49,6 +50,12 @@ pub trait HostServices {
         StdioMeta::pipe()
     }
 
+    /// Measured terminal geometry for the injected stdout (the pager).
+    /// Unknown dimensions defer to the invocation's environment.
+    fn console_size(&self) -> ConsoleSize {
+        ConsoleSize::unknown()
+    }
+
     /// What `fstat(0)` says about the injected stdin (`tail -f -`).
     /// Default: a finite stream of the pipe class, never followed.
     fn stdin_meta(&self) -> StdinMeta {
@@ -63,6 +70,15 @@ pub trait HostServices {
     #[allow(unused_variables)]
     fn set_stdout_times(&self, atime: Option<u64>, mtime: Option<u64>) -> Result<(), u32> {
         Err(ERROR_INVALID_PARAMETER)
+    }
+
+    /// The `man` page source for this invocation. Defaults to
+    /// [`PageSource::None`]: no host, so `man` answers from the Rust
+    /// registry and has no page text (the driver and every test). The
+    /// product's bridge overrides this with a callback onto its REGISTER
+    /// metadata; see `winux_core::page`.
+    fn page_source(&self) -> PageSource {
+        PageSource::None
     }
 }
 
