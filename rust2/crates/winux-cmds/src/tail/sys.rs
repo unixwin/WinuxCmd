@@ -6,8 +6,8 @@
 //! arguments (operand paths, the `--pid` value): opened files, directory
 //! change notifications, the opened process. The process stdin handle is
 //! never touched — its class and follow target arrive injected
-//! (`tail::StdinMeta`; the gate driver composes them from the process
-//! side, which is the only sanctioned process-IO tier).
+//! (`winux_core::StdinMeta`, answered by the host through `ctx.host`; the
+//! CLI driver composes them from its process side).
 //!
 //! Zero crates — raw kernel32 declarations in the fs_win.rs/winsys.rs
 //! style. Non-Windows builds get std-only fallbacks so the workspace still
@@ -29,22 +29,6 @@ pub struct Stat {
     pub is_dir: bool,
     /// a regular disk file (S_ISREG); false for char devices like NUL
     pub regular: bool,
-}
-
-/// GNU's fstat(STDIN_FILENO) classes, as far as Windows can tell them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StdinKind {
-    /// redirected regular file (S_ISREG): followed by descriptor
-    Disk,
-    /// pipe / FIFO: `-f` is ignored for it (POSIX, tail.c
-    /// ignore_fifo_and_pipe)
-    Pipe,
-    /// an interactive console (isatty)
-    Console,
-    /// other character device (NUL): tailable, never yields data
-    CharDev,
-    /// no usable handle (unit tests inject this): treated like a pipe
-    Unknown,
 }
 
 #[cfg(windows)]
