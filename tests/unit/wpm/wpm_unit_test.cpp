@@ -2473,6 +2473,102 @@ TEST(wpm, wpm_uninstall_removes_shims_that_link_winuxcmd_itself) {
   EXPECT_CONTAINS(second.stdout_text, "removed=0 failed=0");
 }
 
+// A link another process holds open without FILE_SHARE_DELETE cannot be
+// unlinked, not even with POSIX semantics. The package must still count as
+// gone: the receipt is dropped and the name is queued next to the receipts,
+// then a later wpm invocation (which does not hold the name) removes it and
+// prunes the queue (unixwin/WinuxCmd#218).
+TEST(wpm, wpm_uninstall_defers_a_locked_link_and_next_run_prunes_it) {
+  TempDir tmp;
+  const auto artifact_path = tmp.path / L"source" / L"tool.exe";
+  const auto root_exe = canonical_exe(tmp.path, L"winuxcmd.exe");
+  std::filesystem::create_directories(root_exe.parent_path());
+  std::filesystem::copy_file(build_winuxcmd_path(), root_exe,
+                             std::filesystem::copy_options::overwrite_existing);
+  tmp.write("source/tool.exe", "external exe\n");
+  tmp.write("fixture-shim-index.json",
+            "{\n"
+            "  \"schema\": 1,\n"
+            "  \"name\": \"fixture\",\n"
+            "  \"version\": \"fixture-shim\",\n"
+            "  \"packages\": [\n"
+            "    {\"name\":\"tool\",\"version\":\"1.0.0\","
+            "\"description\":\"shim fixture\",\"kind\":\"external\","
+            "\"commands\":[\"tool\"],\"artifacts\":{\"" +
+                current_arch_key() +
+                "\":{\"type\":\"exe\","
+                "\"sha256\":\"5140f4f6bf8b5691b7bccc1c4f00a2027dae00b2110d38"
+                "a1e090af291226f322\",\"layout\":\"shim\","
+                "\"urls\":[\"" +
+                file_url(artifact_path) +
+                "\"],\"files\":[{\"from\":\"tool.exe\","
+                "\"to\":\"tool.exe\"}]}}}\n"
+                "  ]\n"
+                "}\n");
+
+  Pipeline add;
+  add.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"add", L"fixture",
+           widen_ascii(file_url(tmp.path / L"fixture-shim-index.json")),
+           L"--root", tmp.wpath()});
+  EXPECT_EQ(add.run().exit_code, 0);
+  Pipeline use;
+  use.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"use", L"fixture", L"--root", tmp.wpath()});
+  EXPECT_EQ(use.run().exit_code, 0);
+  Pipeline install;
+  install.add(L"winuxcmd.exe",
+              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+  EXPECT_EQ(install.run().exit_code, 0);
+
+  const auto shim = tmp.path / L"usr" / L"bin" / L"tool.exe";
+  const auto entry = tmp.path / L"bin" / L"tool.exe";
+  const auto receipt = tmp.path / L".wpm" / L"installed" / L"tool.json";
+  const auto pending =
+      tmp.path / L".wpm" / L"pending-removal" / L"tool.json";
+  ASSERT_TRUE(std::filesystem::exists(shim));
+  ASSERT_TRUE(std::filesystem::exists(entry));
+
+  // Hold the shim open without FILE_SHARE_DELETE, like a running process.
+  HANDLE hold =
+      CreateFileW(shim.wstring().c_str(), GENERIC_READ, FILE_SHARE_READ,
+                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  ASSERT_TRUE(hold != INVALID_HANDLE_VALUE);
+  if (hold == INVALID_HANDLE_VALUE) return;
+
+  Pipeline uninstall;
+  uninstall.add(L"winuxcmd.exe", {L"wpm", L"uninstall", L"tool", L"--yes",
+                                  L"--json", L"--root", tmp.wpath()});
+  const auto result = uninstall.run();
+  // Logical removal succeeds and says what was deferred.
+  EXPECT_EQ(result.exit_code, 0);
+  EXPECT_CONTAINS(result.stdout_text, "\"status\": \"removed\"");
+  EXPECT_CONTAINS(result.stderr_text, "queued for removal");
+  EXPECT_FALSE(std::filesystem::exists(receipt));
+  EXPECT_FALSE(std::filesystem::exists(tmp.path / L"opt" / L"tool"));
+  EXPECT_FALSE(std::filesystem::exists(entry));
+  EXPECT_TRUE(std::filesystem::exists(shim));
+  EXPECT_TRUE(std::filesystem::exists(pending));
+  EXPECT_CONTAINS(tmp.read(".wpm/pending-removal/tool.json"),
+                  "usr\\\\bin\\\\tool.exe");
+  CloseHandle(hold);
+
+  // Any later wpm invocation retries the queue and prunes the record.
+  Pipeline list;
+  list.add(L"winuxcmd.exe", {L"wpm", L"list", L"--root", tmp.wpath()});
+  EXPECT_EQ(list.run().exit_code, 0);
+  EXPECT_FALSE(std::filesystem::exists(shim));
+  EXPECT_FALSE(std::filesystem::exists(pending));
+
+  // Nothing left and no receipt: a second uninstall is a no-op.
+  Pipeline again;
+  again.add(L"winuxcmd.exe", {L"wpm", L"uninstall", L"tool", L"--yes",
+                              L"--root", tmp.wpath()});
+  const auto second = again.run();
+  EXPECT_EQ(second.exit_code, 0);
+  EXPECT_CONTAINS(second.stderr_text, "is not installed");
+}
+
 // An installation that received the forwarder through a self-update has no
 // map yet and its shims are still links of winuxcmd.exe. One
 // `links rebuild --force` - which activation runs at every shell start - has

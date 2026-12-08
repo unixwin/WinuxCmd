@@ -5849,6 +5849,104 @@ auto export_installed_packages_plain(const Options& opts) -> int {
   return 0;
 }
 
+// Deferred removal (#218). POSIX unlink frees a link to the running image, but
+// a name another process holds open without FILE_SHARE_DELETE cannot be
+// unlinked from this process at all. Uninstall must not keep the install
+// receipt in that case - a receipt whose destinations still exist makes
+// "installed" answer yes while the package is logically gone - so the
+// undeletable names are queued next to the receipts, and every later wpm
+// invocation on the root retries them. The record is pruned as soon as its
+// last path is gone, which is also what leaves a second uninstall a plain
+// "not installed" no-op.
+auto pending_removal_dir(const fs::path& root) -> fs::path {
+  return root / ".wpm" / "pending-removal";
+}
+
+auto pending_removal_path(const fs::path& root, std::string_view package)
+    -> fs::path {
+  return pending_removal_dir(root) / (std::string(package) + ".json");
+}
+
+auto queue_pending_removal(const fs::path& root, const std::string& name,
+                           const std::vector<fs::path>& paths) -> void {
+  if (paths.empty()) return;
+  nlohmann::json record = {
+      {"schema", 1}, {"name", name}, {"paths", nlohmann::json::array()}};
+  std::set<std::wstring> seen;
+  if (auto text = read_text(pending_removal_path(root, name))) {
+    if (auto parsed = parse_json_text(*text); parsed && parsed->is_object() &&
+        parsed->contains("paths") && (*parsed)["paths"].is_array()) {
+      for (const auto& item : (*parsed)["paths"]) {
+        if (!item.is_string()) continue;
+        const fs::path path(item.get<std::string>());
+        if (seen.insert(normalized_path_key(path)).second)
+          record["paths"].push_back(path.string());
+      }
+    }
+  }
+  for (const auto& path : paths) {
+    if (seen.insert(normalized_path_key(path)).second)
+      record["paths"].push_back(path.string());
+  }
+  std::error_code ec;
+  fs::create_directories(pending_removal_dir(root), ec);
+  if (ec) return;
+  write_text(pending_removal_path(root, name), record.dump(2) + "\n");
+}
+
+/// Retry the queued removals of one root. Quiet by default; a path still held
+/// by another process simply stays queued, and a record with no surviving
+/// paths is deleted - that is the "pruned" half of deferred cleanup.
+auto retry_pending_removals(const fs::path& root, bool verbose) -> void {
+  std::error_code ec;
+  const fs::path dir = pending_removal_dir(root);
+  if (!fs::is_directory(dir, ec)) return;
+  std::vector<fs::path> records;
+  for (fs::directory_iterator it(dir, ec), end; !ec && it != end;
+       it.increment(ec)) {
+    std::error_code file_ec;
+    if (it->is_regular_file(file_ec) && it->path().extension() == ".json")
+      records.push_back(it->path());
+  }
+  const fs::path core = canonical_winuxcmd_path(root);
+  const fs::path current = current_exe_path();
+  for (const auto& record_path : records) {
+    auto text = read_text(record_path);
+    auto parsed = text ? parse_json_text(*text) : std::nullopt;
+    if (!parsed || !parsed->contains("paths") ||
+        !(*parsed)["paths"].is_array()) {
+      fs::remove(record_path, ec);
+      continue;
+    }
+    nlohmann::json remaining = nlohmann::json::array();
+    for (const auto& item : (*parsed)["paths"]) {
+      if (!item.is_string()) continue;
+      const fs::path path(item.get<std::string>());
+      // A tampered or foreign-root record must not delete anything else, and
+      // the two names that must survive are never queued to begin with.
+      if (!path_is_within(root, path) || same_path_name(core, path) ||
+          (!current.empty() && same_path_name(current, path)))
+        continue;
+      std::error_code exists_ec;
+      if (!fs::exists(path, exists_ec)) continue;  // already gone
+      if (!delete_file_name(path)) {
+        remaining.push_back(path.string());
+        continue;
+      }
+      if (verbose)
+        safePrintLn(wpm_text("command.wpm.status.deferred_removed",
+                             "wpm: removed deferred path {}", path.string()));
+    }
+    if (remaining.empty()) {
+      std::error_code rm_ec;
+      fs::remove(record_path, rm_ec);
+    } else {
+      (*parsed)["paths"] = remaining;
+      write_text(record_path, parsed->dump(2) + "\n");
+    }
+  }
+}
+
 // Uninstall removes the files a package's artifact mapping placed on disk.
 // Installation state is derived (no manifest), so removal targets are exactly
 // the destinations `package_is_installed` checks. Protected files — the
@@ -5856,7 +5954,9 @@ auto export_installed_packages_plain(const Options& opts) -> int {
 auto uninstall_remove_destination(const Options& opts, const fs::path& dest,
                                   bool directory,
                                   std::vector<std::string>& removed,
-                                  std::vector<std::string>& errors) -> bool {
+                                  std::vector<std::string>& errors,
+                                  std::vector<fs::path>* deferred = nullptr)
+    -> bool {
   // A hardlink shares the core image's file id but not its name. Every usr\bin
   // shim and every bin\ entry link is such a link, so inode identity with the
   // core image cannot mean "protected": treating it so skipped all 15 links of
@@ -5892,6 +5992,13 @@ auto uninstall_remove_destination(const Options& opts, const fs::path& dest,
     // DeleteFileW refuses that name while the image is mapped (self-lock), so
     // fs::remove cannot be used here (#218).
     if (!delete_file_name(dest)) {
+      // A link another process holds open cannot be unlinked from here. The
+      // package is still logically gone: queue the name for the next wpm run
+      // instead of keeping the install receipt alive (#218).
+      if (deferred != nullptr) {
+        deferred->push_back(dest);
+        return true;
+      }
       errors.push_back(wpm_text("command.wpm.error.uninstall_failed",
                                 "wpm: failed to remove '{}': {}", dest.string(),
                                 win32_error_text(GetLastError())));
@@ -5918,6 +6025,7 @@ auto uninstall_package(const Options& opts, const nlohmann::json& pkg)
   const std::string name = pkg.value("name", "");
   std::vector<std::string> removed;
   std::vector<std::string> errors;
+  std::vector<fs::path> deferred;
   bool ok = true;
 
   if (name == "winuxcmd") {
@@ -6004,9 +6112,16 @@ auto uninstall_package(const Options& opts, const nlohmann::json& pkg)
         continue;
       }
       std::error_code dir_ec;
+      // Entry links in bin\ are link names: a locked one is deferred rather
+      // than reported as a failed removal. Payload files keep the loud
+      // failure contract (#1156).
+      const bool is_entry_link =
+          normalized_path_key(dest.parent_path()) ==
+          normalized_path_key(entry_dir(opts.root));
       if (!uninstall_remove_destination(opts, dest,
                                         fs::is_directory(dest, dir_ec), removed,
-                                        errors)) {
+                                        errors,
+                                        is_entry_link ? &deferred : nullptr)) {
         ok = false;
       }
     }
@@ -6039,7 +6154,8 @@ auto uninstall_package(const Options& opts, const nlohmann::json& pkg)
         if (fs::exists(link, ec)) removed.push_back(link.string());
         continue;
       }
-      if (!uninstall_remove_destination(opts, link, false, removed, errors)) {
+      if (!uninstall_remove_destination(opts, link, false, removed, errors,
+                                        &deferred)) {
         ok = false;
       }
     }
@@ -6096,7 +6212,7 @@ auto uninstall_package(const Options& opts, const nlohmann::json& pkg)
       note_present(alias_path);
       if (same_file(command_shim, alias_path)) {
         if (!uninstall_remove_destination(opts, alias_path, false, removed,
-                                          errors))
+                                          errors, &deferred))
           ok = false;
       } else {
         errors.push_back(wpm_text("command.wpm.error.uninstall_protected",
@@ -6110,7 +6226,8 @@ auto uninstall_package(const Options& opts, const nlohmann::json& pkg)
       if (!fs::exists(shim, ec)) continue;
       note_present(shim);
       if (is_our_shim(shim)) {
-        if (!uninstall_remove_destination(opts, shim, false, removed, errors)) {
+        if (!uninstall_remove_destination(opts, shim, false, removed, errors,
+                                          &deferred)) {
           ok = false;
         }
       } else {
@@ -6143,11 +6260,18 @@ auto uninstall_package(const Options& opts, const nlohmann::json& pkg)
           : !present ? "not_installed"
           : (opts.dry_run ? "would_remove" : "removed");
   if (ok && !opts.dry_run) {
+    // A locked link does not keep the package installed: queue it for the next
+    // wpm run and drop the receipt, so "installed" cannot answer yes for a
+    // package that is logically gone (#218).
+    if (!deferred.empty()) queue_pending_removal(opts.root, name, deferred);
     remove_install_receipt(opts.root, name);
   }
+  nlohmann::json deferred_paths = nlohmann::json::array();
+  for (const auto& path : deferred) deferred_paths.push_back(path.string());
   return {{"name", name},
           {"status", status},
           {"removed", removed},
+          {"deferred", deferred_paths},
           {"errors", errors},
           {"dry_run", opts.dry_run}};
 }
@@ -6236,6 +6360,22 @@ auto uninstall_packages(const Options& opts,
         if (opts.verbose) {
           for (const auto& path : result["removed"])
             safePrintLn("  - " + path.get<std::string>());
+        }
+      }
+      // Deferred cleanup is documented, not silent: the package is gone, but
+      // a name another process held open is removed by the next wpm run.
+      if (result.contains("deferred") && !result["deferred"].empty()) {
+        auto deferred_line = wpm_text(
+            "command.wpm.status.uninstall_deferred",
+            "wpm: {} locked path(s) queued for removal on the next wpm run",
+            result["deferred"].size());
+        if (opts.json) {
+          safeErrorPrintLn(deferred_line);
+        } else {
+          safePrintLn(deferred_line);
+          if (opts.verbose)
+            for (const auto& path : result["deferred"])
+              safePrintLn("  - " + path.get<std::string>());
         }
       }
     }
@@ -6972,6 +7112,12 @@ auto dispatch(const Options& opts, std::span<const std::string_view> args)
                               opts.proxy));
     return 1;
   }
+
+  // Finish removals a previous uninstall had to defer (a link another process
+  // held open without FILE_SHARE_DELETE). This process usually does not map
+  // those names, so retrying here is what empties usr\bin after the fact
+  // (#218).
+  if (!opts.dry_run) retry_pending_removals(opts.root, opts.verbose);
 
   if (args[0] == "__apply-update") {
     return apply_update(args.subspan(1));
