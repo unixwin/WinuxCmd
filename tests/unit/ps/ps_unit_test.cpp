@@ -357,6 +357,72 @@ TEST(ps, ps_windows_pid_filter_finds_current_process) {
 
 // [niubash#993 S5] WINPID == PID: the real Windows process id of the
 // row's process (niubash has no second pid namespace).
+// [WinuxCmd#2084] procps-ng exits 1 when the selection matches no
+// process: display.c ends every listing with the
+// show_one_proc((proc_t *)-1) sentinel, which exits 1 when did_stuff
+// is still 0. The header alone does not count, and the rule is
+// independent of --no-headers.
+TEST(ps, ps_pid_no_match_exits_1) {
+  Pipeline p;
+  p.add(L"ps.exe", {L"-p", L"999999"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 1);
+  // The header is still printed; only the exit code changes.
+  EXPECT_TRUE(r.stdout_text.find("PID") != std::string::npos);
+}
+
+TEST(ps, ps_pid_no_match_full_format_exits_1) {
+  Pipeline p;
+  p.add(L"ps.exe", {L"--pid", L"999999", L"-f"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 1);
+}
+
+TEST(ps, ps_user_no_match_exits_1) {
+  Pipeline p;
+  p.add(L"ps.exe", {L"--user", L"nosuchuser_q2084"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 1);
+}
+
+TEST(ps, ps_pid_no_match_no_headers_exits_1) {
+  Pipeline p;
+  p.add(L"ps.exe", {L"-p", L"999999", L"--no-headers"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stdout_text.empty());
+}
+
+TEST(ps, ps_positional_pid_no_match_exits_1) {
+  Pipeline p;
+  p.add(L"ps.exe", {L"999999"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 1);
+}
+
+// Control: a matching -p selection still exits 0 and prints the row.
+TEST(ps, ps_pid_match_exits_0) {
+  Pipeline p;
+  const auto pid = std::to_wstring(GetCurrentProcessId());
+  const auto pid_text = std::to_string(GetCurrentProcessId());
+  p.add(L"ps.exe", {L"-p", pid});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stdout_text.find(pid_text) != std::string::npos);
+}
+
 TEST(ps, ps_windows_winpid_column_matches_pid) {
   Pipeline p;
   const auto pid = std::to_wstring(GetCurrentProcessId());

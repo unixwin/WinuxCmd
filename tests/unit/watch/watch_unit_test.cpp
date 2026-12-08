@@ -44,14 +44,22 @@ TEST(watch, watch_finite_run_returns_zero_without_errexit) {
   EXPECT_EQ(r.exit_code, 0);
 }
 
-TEST(watch, watch_errexit_returns_child_status) {
+// procps watch -e exits with its own status, not the child's: watch.c's
+// WATCH_ERREXIT branch calls exit(8) whatever the command returned.
+// Probed with procps-ng 4.0.4 (Ubuntu 24.04, 2026-12-05):
+//   watch -e -n 1 "exit 7"  -> 8
+//   watch -e -n 1 "exit 3"  -> 8
+//   watch -e -n 1 true      -> keeps running (killed by timeout, 124)
+// `--count 1` is the port's run-once extension (procps has no --count), so
+// this pins the product's errexit status against that probe.
+TEST(watch, watch_errexit_reports_the_errexit_status) {
   Pipeline p;
   p.add(L"watch.exe", {L"-n", L"0", L"--count", L"1", L"-t", L"-e", L"cmd",
                        L"/c", L"exit", L"7"});
 
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 7);
+  EXPECT_EQ(r.exit_code, 8);
 }
 
 TEST(watch, watch_differences_option) {

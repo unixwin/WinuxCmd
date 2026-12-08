@@ -164,17 +164,10 @@ fn atoi(s: &str) -> i64 {
 }
 
 /// Multibyte (UTF-8) locale unless the effective LC_CTYPE names another.
+/// The rule lives in [`winux_core::locale::locale_is_utf8`]; this name is
+/// the call site's.
 fn utf8_locale(ctx: &Ctx) -> bool {
-    for key in ["LC_ALL", "LC_CTYPE", "LANG"] {
-        if let Some(v) = ctx.env.get(key) {
-            let v = v.to_string_lossy().to_ascii_lowercase();
-            if v.is_empty() {
-                continue;
-            }
-            return v.contains("utf-8") || v.contains("utf8");
-        }
-    }
-    true
+    winux_core::locale::locale_is_utf8(ctx.env)
 }
 
 enum Opt {
@@ -755,6 +748,32 @@ mod tests {
         assert_eq!(run(&["-n", "N;/^b/Mp"], "a\nb\n").1, "a\nb\n");
         assert_eq!(run(&["-n", "N;/b$/Mp"], "a\nb\n").1, "a\nb\n");
         assert_eq!(run(&["-n", "N;/a.b/Mp"], "a\nb\n").1, "");
+    }
+
+    #[test]
+    fn byte_ranges_follow_the_locale() {
+        let run_locale = |locale: &str, args: &[&str], input: &str| {
+            let mut sc = ScratchCtx::new("sed-locale");
+            sc.env.set("LC_ALL", locale);
+            run_in(&sc, args, input).1
+        };
+        let strip = r"s/[\x80-\xff]//g";
+        for locale in ["C", "POSIX", "en_US.ISO-8859-1"] {
+            assert_eq!(run_locale(locale, &[strip], "a中é-b\n"), "a-b\n");
+            // `.`, quantifiers and addresses count bytes
+            assert_eq!(run_locale(locale, &["s/./x/g"], "é中\n"), "xxxxx\n");
+            assert_eq!(run_locale(locale, &["-n", "/^..$/p"], "é\n中\n"), "é\n");
+            assert_eq!(
+                run_locale(locale, &["-E", r"s/[\x80-\xff]{2}/X/"], "é\n"),
+                "X\n"
+            );
+            assert_eq!(run_locale(locale, &["s/é/X/I"], "É é\n"), "É X\n");
+        }
+        // UTF-8 locales keep character semantics: the range is raw bytes
+        // only, which well-formed text does not contain.
+        assert_eq!(run_locale("C.UTF-8", &[strip], "a中é-b\n"), "a中é-b\n");
+        assert_eq!(run_locale("C.UTF-8", &["s/./x/g"], "é中\n"), "xx\n");
+        assert_eq!(run_locale("C.UTF-8", &["s/é/X/I"], "É é\n"), "X é\n");
     }
 
     #[test]

@@ -14,6 +14,7 @@
 import std;
 import core;
 import utils;
+import rust2_bridge;
 
 using cmd::meta::OptionMeta;
 using cmd::meta::OptionType;
@@ -42,23 +43,5 @@ REGISTER_COMMAND(
 
     /* see also */
     "reset(1)", "WinuxCmd", "Copyright © 2026 WinuxCmd", CLEAR_OPTIONS) {
-  namespace cp = core::pipeline;
-
-  if (ctx.get<bool>("-V", false)) {
-    safePrintLn("ncurses 6.6.20251230");
-    return 0;
-  }
-
-  // Send ANSI escape sequence to clear screen and move cursor to home
-  // \033[2J - Clear entire screen
-  // \033[H  - Move cursor to home position (top-left)
-  // \033[3J - Clear scrollback (the terminfo E3 extension); GNU clear
-  // omits it under -x (ncurses clear.c: "-x do not try to clear
-  // scrollback").
-  safePrint("\033[H\033[2J");
-  if (!ctx.get<bool>("-x", false)) {
-    safePrint("\033[3J");
-  }
-
-  return 0;
+  return winux::rust2::run_command("clear", ctx.raw_args);
 }

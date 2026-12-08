@@ -575,21 +575,43 @@ TEST(winuxcmd, i18n_legacy_length_gate_bulk_output_stays_verbatim) {
   // 300 bytes: over the 256-byte key gate, far under cat's 64 KiB chunk
   // size, so cat reaches safePrint as a single oversized call.
   const std::string bulk(300, 'A');
+  // The probe text comes from the binary itself rather than a literal: the
+  // legacy catalog is only consulted on the C++ path, and `clear` moved to
+  // rust2 (whose bridge drains raw bytes), so this drives a command that is
+  // still C++ and derives the digest key from whatever it actually prints.
+  // A hardcoded literal here would turn a version bump into a red gate.
+  Pipeline probe;
+  probe.add((root.path / "usr" / "bin" / "winuxcmd.exe").wstring(),
+            {L"wpm", L"--version"});
+  auto probe_run = probe.run();
+  ASSERT_EQ(probe_run.exit_code, 0);
+  std::string short_output = probe_run.stdout_text;
+  while (!short_output.empty() &&
+         (short_output.back() == '\n' || short_output.back() == '\r')) {
+    short_output.pop_back();
+  }
+  ASSERT_FALSE(short_output.empty());
+  ASSERT_TRUE(short_output.size() < 256u);
   const std::string catalog =
-      "{\"messages\": {\"" + legacy_probe_key("1") +
+      "{\"messages\": {\"" + legacy_probe_key(short_output) +
       "\": \"ONE-TRANSLATED\", \"" + legacy_probe_key(bulk) +
       "\": \"BULK-TRANSLATED\"}}";
   root.write(".wpm/i18n/zh-CN/catalog.json", catalog);
   root.write("bulk.txt", bulk);
 
-  // Short output under the gate still translates: wc prints its stdin
-  // count line "1" through safePrintLn -> translate_legacy.
+  // Short output under the gate still translates: `wpm --version` is still on
+  // the C++ path, so its fixed banner line goes through safePrintLn ->
+  // translate_legacy and the digest key from the probe run matches. `clear`
+  // cannot serve here any more: it moved to rust2 (the split-engine wire),
+  // and the rust bridge drains raw bytes without consulting the legacy
+  // catalog, so its `-V` line is emitted verbatim no matter what the catalog
+  // carries.
   {
     Pipeline p;
     p.set_env(L"WINUX_LANG", L"zh-CN");
-    p.set_stdin("x\n");
+    p.set_cwd(root.wpath());
     p.add((root.path / "usr" / "bin" / "winuxcmd.exe").wstring(),
-          {L"wc", L"-l"});
+          {L"wpm", L"--version"});
     auto r = p.run();
     EXPECT_EQ(r.exit_code, 0);
     EXPECT_EQ_TEXT(r.stdout_text, "ONE-TRANSLATED\n");
@@ -672,6 +694,7 @@ TEST(winuxcmd, bare_help_groups_commands_into_coreutils_style_sections) {
   EXPECT_TRUE(r.stdout_text.find("winuxcmd --list-all") != std::string::npos);
   EXPECT_TRUE(r.stdout_text.find("wpm search <capability>") !=
               std::string::npos);
+  EXPECT_TRUE(r.stdout_text.find("winuxcmd update") != std::string::npos);
 }
 
 TEST(winuxcmd, bare_help_sections_are_alphabetically_sorted) {
@@ -1262,4 +1285,36 @@ TEST(winuxcmd, winuxcmd_help_does_not_advertise_dash_v_issue1714) {
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_TRUE(r.stdout_text.find("--version") != std::string::npos);
   EXPECT_TRUE(r.stdout_text.find("-V, --version") == std::string::npos);
+}
+
+// #2027: `winuxcmd update` is a driver-only verb delegating to `wpm update winuxcmd`.
+TEST(winuxcmd, update_verb_help_and_not_an_applet) {
+  {
+    Pipeline p;
+    p.set_env(L"WINUX_LANG", L"en");
+    p.add(L"winuxcmd.exe", {L"update", L"--help"});
+    auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_TRUE(r.stdout_text.find("Usage: winuxcmd update") !=
+                std::string::npos);
+  }
+  {
+    Pipeline p;
+    p.set_env(L"WINUX_LANG", L"en");
+    p.add(L"winuxcmd.exe", {L"--list-all"});
+    auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    const auto names = command_names(parse_command_summaries(r.stdout_text));
+    EXPECT_TRUE(std::find(names.begin(), names.end(), "update") == names.end());
+  }
+}
+
+TEST(winuxcmd, update_verb_rejects_positional_package_argument) {
+  Pipeline p;
+  p.set_env(L"WINUX_LANG", L"en");
+  p.add(L"winuxcmd.exe", {L"update", L"ripgrep"});
+  auto r = p.run();
+  EXPECT_NE(r.exit_code, 0);
+  EXPECT_TRUE(r.stderr_text.find("unexpected argument 'ripgrep'") !=
+              std::string::npos);
 }

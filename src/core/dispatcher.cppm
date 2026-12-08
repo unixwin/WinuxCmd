@@ -675,51 +675,6 @@ auto rewrite_nice_args(std::span<std::string_view> args)
   return rewrite_nice_legacy_args("nice", args);
 }
 
-auto rewrite_pr_legacy_column_args(std::string_view cmdName,
-                                   std::span<std::string_view> args)
-    -> std::optional<std::vector<std::string>> {
-  if (cmdName != "pr" || args.empty()) {
-    return std::nullopt;
-  }
-
-  std::vector<std::string> rewritten;
-  rewritten.reserve(args.size() + 2);
-  bool changed = false;
-  bool stop_option_parsing = false;
-
-  for (auto arg : args) {
-    if (!stop_option_parsing && arg == "--") {
-      stop_option_parsing = true;
-      rewritten.emplace_back(arg);
-      continue;
-    }
-
-    if (!stop_option_parsing && arg.size() >= 2 && arg[0] == '-' &&
-        arg[1] != '-') {
-      size_t suffix_pos = parse_decimal_prefix(arg, 1);
-      if (suffix_pos == arg.size() && suffix_pos > 1) {
-        rewritten.emplace_back("-COLUMN");
-        rewritten.emplace_back(std::string(arg.substr(1)));
-        changed = true;
-        continue;
-      }
-    }
-
-    rewritten.emplace_back(arg);
-  }
-
-  if (!changed) {
-    return std::nullopt;
-  }
-
-  return rewritten;
-}
-
-auto rewrite_pr_args(std::span<std::string_view> args)
-    -> std::optional<std::vector<std::string>> {
-  return rewrite_pr_legacy_column_args("pr", args);
-}
-
 // GNU fold accepts the obsolete "-WIDTH" form (e.g. "fold -5"). The rewrite
 // happens in place so a later "-WIDTH" overrides an earlier "-w WIDTH", the
 // same last-one-wins rule GNU gets from processing options in sequence.
@@ -937,8 +892,6 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
     append_rewrite_hook(behavior, rewrite_chattr_args);
   } else if (name == "nice") {
     append_rewrite_hook(behavior, rewrite_nice_args);
-  } else if (name == "pr") {
-    append_rewrite_hook(behavior, rewrite_pr_args);
   } else if (name == "fold") {
     append_rewrite_hook(behavior, rewrite_fold_obsolete_args);
   } else if (name == "fmt") {
@@ -977,8 +930,15 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
   // are strict against the GNU oracle). ps, vmstat and lsof print the
   // procps-ng 4.0.4 / lsof 4.99.7 help and version texts from their rust2
   // bodies (WinuxCmd #1965, #1962, #1966).
-  if (name == "top" || name == "mpicalc" || name == "tzset" ||
-      name == "find" || name == "ps" || name == "vmstat" || name == "lsof") {
+  //
+  // less joins them for the same reason (#1997 R3a/R3b): GNU less owns
+  // --help/-V/--version and prints its own 710 blocks (the Rust body embeds
+  // them), so the WinuxCmd-branded metadata interception must not preempt
+  // it. Probed 710: `less --version` = "less 710 (POSIX regular
+  // expressions)" and `less --help` = the SUMMARY OF LESS COMMANDS screen,
+  // rc 0 for both; the abbreviated `--ver`/`--hel` resolve the same way.
+  if (name == "top" || name == "mpicalc" || name == "tzset" || name == "find" ||
+      name == "less" || name == "ps" || name == "vmstat" || name == "lsof") {
     behavior.standard_interception_enabled =
         command_owned_help_interception_disabled;
   }
