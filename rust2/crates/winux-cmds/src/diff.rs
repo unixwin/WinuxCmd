@@ -1654,10 +1654,10 @@ fn parse_context_len(v: &str) -> Option<usize> {
 }
 
 pub fn diff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    diff_with_meta(args, io, ctx, &StdioMeta::pipe())
+    diff_with_meta(args, io, ctx, &ctx.host.stdio())
 }
 
-pub fn diff_with_meta(
+fn diff_with_meta(
     args: &[OsString],
     io: &mut Io,
     ctx: &Ctx,
