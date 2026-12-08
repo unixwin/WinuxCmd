@@ -98,6 +98,10 @@ jobs:
         shell: bash
         run: |
           bash -n rust2/gate/run-gate.sh
+          bash -n rust2/gate/product-face.sh
+          bash -n rust2/gate/posix-side-fixture.sh
+          bash rust2/gate/test-product-face.sh
+          python rust2/gate/test_product_faces.py
 
       - name: Extract Version
         id: extract_version
@@ -940,7 +944,9 @@ jobs:
           export GATE_ARTIFACT_DIR="$ART"
           rm -rf "$ART"
           mkdir -p "$ART"
-          bash rust2/gate/run-gate.sh ${{ matrix.commands }} | tee "$ART/summary.txt"
+          # Score the shipped dispatcher too, using the captures already made
+          # for r=c. Every GNU-gated row, not a sample; real failures stay red.
+          bash rust2/gate/run-gate.sh --product-face ${{ matrix.commands }} | tee "$ART/summary.txt"
 
       - name: Upload gate shard artifacts (${{ matrix.shard }})
         if: always()
@@ -952,6 +958,8 @@ jobs:
             rust2/target/gate-${{ matrix.shard }}/ledger-posix.tsv
             rust2/target/gate-${{ matrix.shard }}/summary.txt
             rust2/target/gate-${{ matrix.shard }}/rust-failed-stderr.txt
+            rust2/target/gate-${{ matrix.shard }}/product-failed-stderr.txt
+            rust2/target/gate-${{ matrix.shard }}/faces.tsv
             rust2/target/gate-${{ matrix.shard }}/timing.tsv
             rust2/target/gate-${{ matrix.shard }}/symlink-capability.txt
             rust2/target/gate-${{ matrix.shard }}/gnu-stderr-samples.txt
@@ -995,7 +1003,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python3 rust2/gate/matrix-summary.py gates --out gate-dashboard.md \
+          python3 rust2/gate/matrix-summary.py gates --require-product --out gate-dashboard.md \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
       # The ledger merge starts from the tables that exist, so a command that
