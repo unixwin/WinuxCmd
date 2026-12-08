@@ -591,7 +591,13 @@ jobs:
             commands: "chroot cygpath dd ln mkdir mktemp readlink realpath rm rmdir touch tree truncate unlink"
           - runner: windows-latest
             shard: fs-meta
-            commands: "basename df dirname du install ldd locate patch pathchk split stat updatedb"
+            # namei joins here: it is the path-resolution utility of the same
+            # filesystem-inspection family as pathchk and readlink, and its
+            # rows are small relative-path fixtures. which/whereis ride here
+            # too: they are the PATH lookup pair (locate is the index-based
+            # member of the same family). Alphabetical insertion; no existing
+            # token moved.
+            commands: "basename df dirname du getfacl install ldd locate namei patch pathchk split stat updatedb whereis which"
           - runner: windows-latest
             shard: fs-owner
             commands: "chattr chcon chgrp chmod chown lsattr mkfifo mknod runcon"
@@ -631,9 +637,10 @@ jobs:
             # because its neighbours are pidof and pldd - programs that inspect
             # a live process - not the path-walk tables in fs-meta: its data
             # source is the process table's open descriptors, and its rows are
-            # the same status-only shape. Inserted alphabetically; no existing
-            # token moved or removed.
-            commands: "lsof nice nohup pidof pldd ps renice shred sleep stdbuf tee time timeout top vmstat watch xargs"
+            # the same status-only shape. pgrep/pkill/killall are the
+            # process-selection family beside pidof/pldd/renice. Inserted
+            # alphabetically; no existing token moved or removed.
+            commands: "killall lsof nice nohup pgrep pidof pkill pldd ps renice shred sleep stdbuf tee time timeout top vmstat watch xargs"
           - runner: windows-latest
             shard: system-id
             # more rides here: it is the util-linux applet alongside the

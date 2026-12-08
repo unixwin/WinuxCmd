@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-08T11:41:51.677141+00:00",
-  "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here. The 228 items recorded on 2026-12-08 are the deliberate growth of the procps-family port (#1488: ps, vmstat and lsof now run from rust2, PR #2023): 205 new source strings (lsof 119, ps 78, vmstat 8), 22 extra catalog keys (the 18 legacy.* entries of the C++ bodies it removed, and four option keys whose option changed meaning or is gone), and the command.lsof.synopsis placeholder mismatch left for a translation sync because the port's synopsis is the one lsof 4.99.7 actually has.",
+  "recorded_at": "2026-12-08T16:40:34.382530+00:00",
+  "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here. Source-string drift (a rewritten English sentence behind an unchanged key) is recorded separately in scripts/i18n-source-hashes.json.",
   "locales": {
     "zh-CN": {
       "missing": [

@@ -10054,6 +10054,171 @@ split_rows = [
     ("sp12-line-bytes-kB", "strict", "head -c 3000 /dev/zero | tr '\\0' 'x' > big", "", "", ["--verbose", "-C", "1kB", "big"]),
 ]
 
+# sonus wave3: pgrep/pkill/killall (procps-ng + psmisc) and
+# namei/which/whereis (util-linux + Debian which). See TABLE_NOTES for the
+# rows that are deliberately absent.
+pgrep_rows = [
+    ("pg01-no-args", "strict", "", "", "", []),
+    ("pg02-nomatch", "strict", "", "", "", ["wxgt_np_zz"]),
+    ("pg03-nomatch-count", "strict", "", "", "", ["-c", "wxgt_np_zz"]),
+    ("pg04-nomatch-exact", "strict", "", "", "", ["-x", "wxgt_np_zz"]),
+    ("pg05-nomatch-exact-count", "strict", "", "", "", ["-c", "-x", "wxgt_np_zz"]),
+    ("pg06-nomatch-list-name", "strict", "", "", "", ["-l", "-x", "wxgt_np_zz"]),
+    ("pg07-nomatch-list-full", "strict", "", "", "", ["-a", "wxgt_np_zz"]),
+    ("pg08-newest-oldest", "strict", "", "", "", ["-n", "-o", "wxgt_np_zz"]),
+    ("pg09-bad-regex", "strict", "", "", "", ["["]),
+    ("pg10-pidfile-missing", "strict", "", "", "", ["-F", "__NOPE__"]),
+    ("pg11-logpidfile-without-F", "strict", "", "", "", ["-L", "wxgt_np_zz"]),
+    ("pg12-bad-user", "strict", "", "", "", ["-u", "wxgt_no_such_user_zz", "wxgt_np_zz"]),
+    ("pg13-bad-signal", "strict", "", "", "", ["--signal=NOSUCHSIG", "wxgt_np_zz"]),
+    ("pg14-two-patterns", "strict", "", "", "", ["wxgt_np_zz", "wxgt_np_yy"]),
+    ("pg15-long-name-hint", "strict", "", "", "", ["winuxcmd_gate_no_such_process_zz"]),
+    ("pg16-unrecognized-option", "strict", "", "", "", ["--bogus"]),
+    ("pg17-help", "win", "", "", "", ["--help"]),
+    ("pg18-version", "win", "", "", "", ["--version"]),
+]
+
+pkill_rows = [
+    ("pk01-no-args", "strict", "", "", "", []),
+    ("pk02-nomatch", "strict", "", "", "", ["wxgt_np_zz"]),
+    ("pk03-nomatch-count", "strict", "", "", "", ["-c", "wxgt_np_zz"]),
+    ("pk04-nomatch-exact", "strict", "", "", "", ["-x", "wxgt_np_zz"]),
+    ("pk05-nomatch-signal-zero", "strict", "", "", "", ["-0", "wxgt_np_zz"]),
+    ("pk06-newest-oldest", "strict", "", "", "", ["-n", "-o", "wxgt_np_zz"]),
+    ("pk07-bad-regex", "strict", "", "", "", ["["]),
+    ("pk08-pidfile-missing", "strict", "", "", "", ["-F", "__NOPE__"]),
+    ("pk09-logpidfile-without-F", "strict", "", "", "", ["-L", "wxgt_np_zz"]),
+    ("pk10-bad-signal", "strict", "", "", "", ["--signal=NOSUCHSIG", "wxgt_np_zz"]),
+    ("pk11-bad-user", "strict", "", "", "", ["-u", "wxgt_no_such_user_zz", "wxgt_np_zz"]),
+    ("pk12-two-patterns", "strict", "", "", "", ["wxgt_np_zz", "wxgt_np_yy"]),
+    ("pk13-unrecognized-option", "strict", "", "", "", ["--bogus"]),
+    ("pk14-help", "win", "", "", "", ["--help"]),
+    ("pk15-version", "win", "", "", "", ["--version"]),
+]
+
+killall_rows = [
+    ("ka01-no-name", "strict", "", "", "", []),
+    ("ka02-nomatch", "strict", "", "", "", ["wxgt_np_zz"]),
+    ("ka03-nomatch-quiet", "strict", "", "", "", ["-q", "wxgt_np_zz"]),
+    ("ka04-nomatch-signal-zero", "strict", "", "", "", ["-s", "0", "wxgt_np_zz"]),
+    ("ka05-bad-signal", "strict", "", "", "", ["-s", "NOSUCHSIG", "wxgt_np_zz"]),
+    ("ka06-bad-age", "strict", "", "", "", ["-o", "abc", "wxgt_np_zz"]),
+    ("ka07-nomatch-verbose", "strict", "", "", "", ["-v", "wxgt_np_zz"]),
+    ("ka08-nomatch-wait", "strict", "", "", "", ["-w", "wxgt_np_zz"]),
+    ("ka09-unrecognized-option", "strict", "", "", "", ["--bogus"]),
+    ("ka10-list-signals", "exit", "", "", "", ["-l"]),
+    ("ka11-help", "win", "", "", "", ["--help"]),
+    ("ka12-version", "win", "", "", "", ["--version"]),
+]
+
+namei_rows = [
+    ("nm01-no-operand", "exit", "", "", "", []),
+    ("nm02-relative-file", "exit", "mkdir -p sub; printf x > sub/file.txt", "", "", ["sub/file.txt"]),
+    ("nm03-relative-dir", "exit", "mkdir -p sub", "", "", ["sub"]),
+    ("nm04-missing-leaf", "exit", "mkdir -p sub", "", "", ["sub/__NOPE__"]),
+    ("nm05-missing-root", "exit", "", "", "", ["__NOPE__/x"]),
+    ("nm06-vertical", "exit", "mkdir -p sub; printf x > sub/file.txt", "", "", ["-v", "sub/file.txt"]),
+    ("nm07-unrecognized-option", "exit", "", "", "", ["--bogus"]),
+    ("nm08-dot-component", "exit", "mkdir -p d", "", "", ["d/./x"]),
+    ("nm09-long-format", "exit", "mkdir -p sub; printf x > sub/file.txt", "", "", ["-l", "sub/file.txt"]),
+    ("nm10-modes", "exit", "mkdir -p sub; printf x > sub/file.txt", "", "", ["-m", "sub/file.txt"]),
+    ("nm11-owners", "exit", "mkdir -p sub; printf x > sub/file.txt", "", "", ["-o", "sub/file.txt"]),
+    ("nm12-context", "exit", "mkdir -p sub; printf x > sub/file.txt", "", "", ["-Z", "sub/file.txt"]),
+    ("nm13-help", "win", "", "", "", ["--help"]),
+]
+
+which_rows = [
+    ("wh01-no-operand", "exit", "", "", "", []),
+    ("wh02-nomatch", "exit", "", "", "", ["wxgt_np_zz"]),
+    ("wh03-nomatch-silent", "exit", "", "", "", ["-s", "wxgt_np_zz"]),
+    ("wh04-nomatch-all", "exit", "", "", "", ["-a", "wxgt_np_zz"]),
+    ("wh05-hit-and-miss", "exit", "", "", "", ["ls", "wxgt_np_zz"]),
+    ("wh06-unrecognized-option", "win", "", "", "", ["--bogus"]),
+    ("wh07-help", "win", "", "", "", ["--help"]),
+    ("wh08-version", "win", "", "", "", ["--version"]),
+]
+
+whereis_rows = [
+    ("we01-no-operand", "exit", "", "", "", []),
+    ("we02-nomatch", "exit", "", "", "", ["wxgt_np_zz"]),
+    ("we03-binary", "exit", "", "", "", ["-b", "ls"]),
+    ("we04-manual", "exit", "", "", "", ["-m", "ls"]),
+    ("we05-source", "exit", "", "", "", ["-s", "ls"]),
+    ("we06-unusual", "exit", "", "", "", ["-u", "ls"]),
+    ("we07-all-categories", "exit", "", "", "", ["ls"]),
+    ("we08-list-paths", "exit", "", "", "", ["-l"]),
+    ("we09-B-without-f", "exit", "", "", "", ["-B", "/usr/bin", "ls"]),
+    ("we10-f-multiple", "exit", "", "", "", ["-f", "ls", "cat"]),
+    ("we11-unrecognized-option", "exit", "", "", "", ["--bogus"]),
+    ("we12-help", "win", "", "", "", ["--help"]),
+]
+
+TABLE_NOTES.update({
+    "pgrep": [
+        "# pgrep gate cases (sonus wave3) \u2014 TAB-separated",
+        "# Oracle: procps-ng 4.0.4 (Ubuntu 24.04, LC_ALL=C.UTF-8). Every strict",
+        "# row is a no-match or an argument-error row, whose stdout is empty, so",
+        "# no assertion carries this host's process table. --help/--version are",
+        "# win: the ports answer with their own branded text.",
+        "# Held out: -f (the gate's own shell command line contains the pattern,",
+        "# so GNU matched the harness, not the test: rc 0 with two pids), a bare",
+        "# empty PATTERN (it matches every process), and every positive-match",
+        "# row: setup runs under the gate's bash, so the helper lands in that",
+        "# shell's process table, which CreateToolhelp32Snapshot does not see",
+        "# (procps_select.rs); the Windows ports cannot be given that process.",
+    ],
+    "pkill": [
+        "# pkill gate cases (sonus wave3) \u2014 TAB-separated",
+        "# Oracle: procps-ng 4.0.4. No row signals a matching process: every",
+        "# pattern is one that cannot exist, so pkill sends nothing, and the",
+        "# -0 row is signal 0 on top of that. Positive kills are held out for",
+        "# the pgrep reason (the harness cannot give both sides a process with",
+        "# the same visible name); a win row would only compare two 'found",
+        "# nothing' statuses and assert no signal path.",
+        "# pk13 keeps strict even though the C++ side exits 1 here (Rust and",
+        "# GNU both exit 2): C++ parity is recorded, not gated.",
+    ],
+    "killall": [
+        "# killall gate cases (sonus wave3) \u2014 TAB-separated",
+        "# Oracle: PSmisc 23.7. Every name row is a no-match or validation row,",
+        "# so killall terminates nothing; -s 0 is the extra guard on the one",
+        "# row that names a signal. -l is exit (the list is platform-shaped).",
+        "# --help/--version are win: GNU writes the version to stderr, both",
+        "# ports to stdout, and GNU --help exits 1 while the ports exit 0.",
+        "# Held out: -V, PSmisc's short version option, which the Rust port",
+        "# rejects with rc 1 where GNU and C++ answer rc 0 (a real gap, so a",
+        "# win row would be red for a product reason, not a table problem).",
+    ],
+    "namei": [
+        "# namei gate cases (sonus wave3) \u2014 TAB-separated",
+        "# Oracle: util-linux 2.39.3. Path rows are exit, not strict: the",
+        "# Windows sides print the resolved absolute drive path while GNU",
+        "# prints the components as given, so the bytes are platform-form-",
+        "# bound. exit still gates rc, which is where resolved (0),",
+        "# unresolved component (1) and missing operand (1) live.",
+        "# --help is win (product-branded text on both ports).",
+    ],
+    "which": [
+        "# which gate cases (sonus wave3) \u2014 TAB-separated",
+        "# Oracle: Debian which 2.21 (/usr/bin/which is its shell script, not",
+        "# coreutils). A hit prints the resolved path, inherently platform-",
+        "# specific, so resolution rows are exit (rc only). --help/--version/",
+        "# --bogus are win: Debian which has no long options and rejects them",
+        "# with rc 2, the ports handle them themselves, so only Rust-vs-C++",
+        "# status is meaningful. A `which ls` hit row is held out: this",
+        "# WSL-hosted gate hands the ports /mnt-spelled PATH entries they do",
+        "# not resolve, while a Git Bash host would, i.e. host-dependent.",
+    ],
+    "whereis": [
+        "# whereis gate cases (sonus wave3) \u2014 TAB-separated",
+        "# Oracle: util-linux 2.39.3. The printed search paths are this",
+        "# machine's (C:/Windows vs /usr/bin), so every lookup row is exit:",
+        "# rc 0 when the search ran (hit or miss), 1 for a usage error. -l",
+        "# prints the port's own path list and is exit for the same reason.",
+        "# --help is win (product-branded text on both ports).",
+    ],
+})
+
 TABLE_NOTES.update({
     "hexdump": [
         "# /usr/bin/hexdump, util-linux 2.39.3 (Ubuntu 24.04). The harness feeds stdin",
@@ -10095,6 +10260,15 @@ TABLE_NOTES.update({
         "# 9.4 on this tree and are held back: the help/version text, and four",
         "# --filter rows whose wording and exit status differ (Item 208). The",
         "# byte-size rows now pass: parse_size learned coreutils' suffix grammar.",
+    ],
+    "getfacl": [
+        "# Windows ACL utility with no GNU counterpart in the WSL oracle (Ubuntu",
+        "# ships getfacl only in the optional `acl` package), so every row is",
+        "# win-mode: rust2 status vs the preserved C++ body, output bytes recorded.",
+        "# -p's leading-separator strip is pinned by the Rust unit test",
+        "# (display_path_strips_leading_slashes); a leading-separator operand",
+        "# cannot name a file in the per-case scratch dir without expanding $PWD",
+        "# inside the argv, which the TSV format does not do.",
     ],
 })
 
@@ -10230,6 +10404,57 @@ TABLE_NOTES.update({
 })
 
 
+# getfacl rows (#1488 Windows ACL utility): win-only by construction. GNU
+# getfacl is not part of the WSL oracle image, and the C++ body forwards to the
+# same rust2 entry point, so a win row compares exit status Rust-vs-C++ and the
+# ledger records the stdout bytes. Columns exercise the header (owner/group),
+# the DACL entries, every parsed flag, and the failure paths.
+GETFACL_FILE = "printf data > f"
+GETFACL_TWO = "printf a > f1; printf b > f2"
+GETFACL_TREE = "mkdir d; printf x > d/inner"
+GETFACL_GRANT = ("printf data > f; "
+                 "icacls f /grant '*S-1-1-0:(R)' >/dev/null 2>&1 || true")
+getfacl_rows = [
+    ("gf01-help", "win", "", "", "", ["--help"]),
+    ("gf02-version", "win", "", "", "", ["--version"]),
+    # default access ACL: # file/# owner/# group then one line per ACE. A fresh
+    # NTFS file carries three inherited ACEs, so the multi-entry loop is covered.
+    ("gf03-file", "win", GETFACL_FILE, "", "", ["f"]),
+    # -n prints SID-derived numeric ids instead of LookupAccountSid names.
+    ("gf04-numeric", "win", GETFACL_FILE, "", "", ["-n", "f"]),
+    # directory operand goes through the same GetNamedSecurityInfoW path.
+    ("gf05-dir", "win", "mkdir d", "", "", ["d"]),
+    # ENOENT: stderr diagnostic, exit 1.
+    ("gf06-missing", "win", "", "", "", ["missing"]),
+    # a missing operand after a good one still prints the first ACL, exit 1.
+    ("gf07-mixed", "win", GETFACL_FILE, "", "", ["f", "missing"]),
+    ("gf08-no-operand", "win", "", "", "", []),
+    ("gf09-empty-operand", "win", "", "", "", ["@EMPTY@"]),
+    ("gf10-dashdash", "win", GETFACL_FILE, "", "", ["--", "f"]),
+    # explicit -a is the same access ACL as the default.
+    ("gf11-access", "win", GETFACL_FILE, "", "", ["-a", "f"]),
+    # -d selects the default ACL; this Windows model has none, so it prints the
+    # access view. The row pins that the flag is accepted, not that it differs.
+    ("gf12-default", "win", GETFACL_FILE, "", "", ["-d", "f"]),
+    # -R is parsed but the current port does not descend: one header, as C++.
+    ("gf13-recursive", "win", GETFACL_TREE, "", "", ["-R", "d"]),
+    # -p only changes display for operands with a leading separator; the flag
+    # must still accept an ordinary relative path.
+    ("gf14-absolute-names", "win", GETFACL_FILE, "", "", ["-p", "f"]),
+    # -c/-s/-t are parsed and currently leave the output unchanged (product
+    # no-ops); the rows pin acceptance and the status.
+    ("gf15-omit-header", "win", GETFACL_FILE, "", "", ["-c", "f"]),
+    ("gf16-skip-base", "win", GETFACL_FILE, "", "", ["-s", "f"]),
+    ("gf17-tabular", "win", GETFACL_FILE, "", "", ["-t", "f"]),
+    ("gf18-bogus", "win", "", "", "", ["--bogus"]),
+    # clustered shorts exercise argopt's combined-flag path.
+    ("gf19-cluster", "win", GETFACL_FILE, "", "", ["-np", "f"]),
+    # a non-default ACE (Everyone:R granted with icacls) puts a fourth entry
+    # through GetAce/mask decoding; icacls is absent on the GNU side, ignored.
+    ("gf20-acl-modified", "win", GETFACL_GRANT, "", "", ["f"]),
+    ("gf21-multi", "win", GETFACL_TWO, "", "", ["f1", "f2"]),
+]
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -10340,6 +10565,14 @@ def collect():
         ("ps", ps_rows),
         ("vmstat", vmstat_rows),
         ("lsof", lsof_rows),
+        ("getfacl", getfacl_rows),
+        # sonus wave3: the process-table tools and the path lookup family
+        ("pgrep", pgrep_rows),
+        ("pkill", pkill_rows),
+        ("killall", killall_rows),
+        ("namei", namei_rows),
+        ("which", which_rows),
+        ("whereis", whereis_rows),
     ]
 
 
