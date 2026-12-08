@@ -5,7 +5,7 @@ fl03-pdf-magic	win	printf '%%PDF-1.7\n' > doc.bin			-b	doc.bin
 fl04-mime-pdf	win	printf '%%PDF-1.7\n' > doc.bin			-b	-i	doc.bin
 fl05-json	strict	printf '{"a":1}\n' > data.json			-b	data.json
 fl06-shebang-sh	strict	printf '#!/bin/sh\necho hi\n' > script.sh			-b	script.sh
-fl07-exclude-soft	strict	printf '#!/bin/sh\necho hi\n' > script.sh			-b	-e	soft	script.sh
+fl07-exclude-encoding	strict	printf '#!/bin/sh\necho hi\n' > script.sh			-b	-e	encoding	script.sh
 fl08-bad-exclude	exit	printf 'hi\n' > a.txt			-e	bogus_test	a.txt
 fl09-no-args	exit				
 fl10-missing	win				missing_file_xyz
