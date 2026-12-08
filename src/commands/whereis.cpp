@@ -30,7 +30,8 @@ auto constexpr WHEREIS_OPTIONS = std::array{
     OPTION("-f", "", "terminate the last directory list"),
     OPTION("-l", "", "list the effective lookup paths"),
     OPTION("-g", "", "search using glob patterns", BOOL_TYPE),
-    OPTION("-h", "", "", BOOL_TYPE), OPTION("-V", "", "", BOOL_TYPE)};
+    OPTION("-h", "--help", "output this help and exit"),
+    OPTION("-V", "--version", "output version information and exit")};
 
 REGISTER_COMMAND(
     whereis, "whereis", "whereis [OPTION]... NAME...",
