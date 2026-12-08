@@ -39,6 +39,7 @@ pub mod echo;
 pub mod expand;
 pub mod expr;
 pub mod factor;
+pub mod file;
 pub mod find;
 
 pub mod fmt;
@@ -392,6 +393,7 @@ static REGISTRY: &[(&str, CmdFn)] = &[
     ("chroot", chroot::chroot_cmd),
     ("split", split::split_cmd),
     ("kill", kill::kill_cmd),
+    ("file", file::file_cmd),
 ];
 
 /// Every library command by name: one row per name, registration order.
