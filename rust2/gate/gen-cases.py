@@ -9860,14 +9860,27 @@ diff3_rows = [
 # shard while the gate scores nothing for them. Only the rows that agree
 # with GNU 9.4 on this tree are carried; the rest are listed in Item 208.
 
+HEXDUMP_A3 = "printf abc > a3"
+HEXDUMP_U5 = "printf '\\200\\377\\000\\177\\033' > u5"
+HEXDUMP_ZERO64 = "head -c 64 /dev/zero > z"
+HEXDUMP_F4 = "printf '\\000\\000\\200\\077' > f"
+
 hexdump_rows = [
     # /usr/bin/hexdump, util-linux 2.39.3 (Ubuntu 24.04). The harness feeds stdin
     # from a regular file, so -s on stdin seeks there exactly as the library's
     # seekable-stdin model does.
-    # 22 of the 38 rows the recovered table carried currently disagree with
-    # GNU 9.4 on this tree; they are held back and listed in the PR and in
-    # Item 208, because a red row gates nothing. The command-level gaps are
-    # real: see Item 208 for the per-row evidence.
+    # All 38 rows of the recovered table (a0524a8d) are carried again. Three
+    # rows keep the recovered intent but not its literal spelling, because
+    # the recovered spelling does not do what GNU does on this oracle:
+    #   hd09: a -e argument is one whole format program, so the offset unit,
+    #         the byte unit and the newline unit share a single argument; a
+    #         bare -e "%07_ax " is "bad format" on util-linux.
+    #   hd34: -e "\n" is "bad format" for the same reason; the newline unit
+    #         belongs inside the quoted program.
+    #   hd17: util-linux prints "Is a directory" but still exits 0, so the
+    #         row gates stdout+rc like every other strict row.
+    # Left out on purpose: --color=auto needs a colour TTY, so its bytes are
+    # not deterministic without a pty the gate cannot own.
 
     ("hd01-default", "strict", "", "", "0123456789abcdefABCDEFGHIJKLMNOP", []),
     ("hd02-canonical", "strict", "", "", "ABC", ["-C"]),
@@ -9876,41 +9889,97 @@ hexdump_rows = [
     ("hd05-dec2", "strict", "", "", "abc", ["-d"]),
     ("hd06-oct2", "strict", "", "", "abc", ["-o"]),
     ("hd07-hex2", "strict", "", "", "defgh", ["-x"]),
+    ("hd08-stacked-modes", "strict", "", "", "abc", ["-C", "-x"]),
+    # One -e argv element: the format *program*, not one unit per -e.
+    ("hd09-lower-a", "strict", "", "", "abc",
+     ["-e", "\"%07_ax \" 3/1 \"%02x \" \"\\n\""]),
+    ("hd10-upper-A", "strict", "", "", "abc",
+     ["-e", "3/1 \"%02x \" \"%_Ax\\n\""]),
+    ("hd11-u-names", "strict", HEXDUMP_U5, "", "",
+     ["-e", "5/1 \"%_u \" \"\\n\"", "u5"]),
+    ("hd12-c-escapes", "strict", HEXDUMP_U5, "", "",
+     ["-e", "5/1 \"%_c \" \"\\n\"", "u5"]),
+    ("hd13-skip-to-end", "strict", HEXDUMP_A3, "", "", ["-s", "3", "a3"]),
+    ("hd14-skip-past-end", "strict", HEXDUMP_A3, "", "", ["-s", "100", "a3"]),
+    ("hd15-skip-huge", "strict", HEXDUMP_A3, "", "", ["-s", "4294967295", "a3"]),
+    # "-" is an operand, not stdin: GNU reports it as a missing file.
+    ("hd16-dash-is-a-file", "strict", "", "", "abc", ["-"]),
+    ("hd17-directory", "strict", "mkdir d", "", "", ["d"]),
+    ("hd18-long-canonical", "strict", "", "", "abc", ["--canonical"]),
+    ("hd19-long-length", "strict", "", "", "abc", ["--length", "2", "-C"]),
+    ("hd20-long-skip", "strict", HEXDUMP_A3, "", "", ["--skip", "1", "-C", "a3"]),
     ("hd21-squeeze", "strict", "head -c 64 /dev/zero > z", "", "", ["-C", "z"]),
+    ("hd22-no-squeezing", "strict", HEXDUMP_ZERO64, "", "",
+     ["--no-squeezing", "-C", "z"]),
     ("hd23-ambiguous-long", "strict", "", "", "abc", ["--form", "x"]),
     ("hd24-bad-conversion", "strict", "", "", "abc", ["-e", "\"%q\""]),
     ("hd25-bad-byte-count", "strict", "", "", "abc", ["-e", "/3 \"%d\""]),
+    ("hd26-no-consuming-format", "strict", "", "", "abc", ["-e", "\"hello\""]),
     ("hd27-color-mode-bad", "strict", "", "", "abc", ["--color=bogus", "-C"]),
+    ("hd28-color-never", "strict", "", "", "abc",
+     ["--color=never", "-e", "3/1 \"%02x_L[red] \" \"\\n\""]),
+    ("hd29-color-always", "strict", "", "", "abc",
+     ["--color=always", "-e", "3/1 \"%02x_L[red:0x62] \" \"\\n\""]),
     ("hd30-skip-spans-files", "strict", "printf abc > a3; printf defgh > d5", "", "", ["-s", "4", "a3", "d5"]),
+    ("hd31-version", "strict", "", "", "", ["-V"]),
+    ("hd32-help", "strict", "", "", "", ["-h"]),
+    ("hd33-float", "strict", HEXDUMP_F4, "", "", ["-e", "1/4 \"%e\\n\"", "f"]),
+    ("hd34-signed-bytes", "strict", HEXDUMP_U5, "", "",
+     ["-e", "4/1 \"%2d\" \"\\n\"", "u5"]),
     ("hd35-stdin-skip-length", "strict", "", "", "0123456789", ["-s", "4", "-n", "2", "-C"]),
+    ("hd36-file-then-dash", "strict", HEXDUMP_A3, "", "", ["a3", "-"]),
     ("hd37-size-suffix", "strict", "", "", "abc", ["-n", "1KiB", "-C"]),
     ("hd38-bad-size", "strict", "", "", "abc", ["-n", "1.5"]),
 ]
 
 install_rows = [
-    # install gate cases (#1987 on the #1986 rust2 port) 鈥?TAB-separated
-    # Probed against WSL coreutils 9.4. -C rows pick destinations whose
-    # Windows mode-model value equals the chmod'ed GNU mode; in25 is
-    # exit-mode: --debug's copy-mechanism line is platform-inherent.
-    # 21 of the 51 rows the recovered table carried currently disagree with
-    # GNU 9.4 on this tree; they are held back and listed in the PR and in
-    # Item 208, because a red row gates nothing. The command-level gaps are
-    # real: see Item 208 for the per-row evidence.
+    # install gate cases (#1987 on the #1986 rust2 port), TAB-separated.
+    # Oracle: /usr/bin/install, GNU coreutils 9.4 (WSL), by explicit operand
+    # path (never a PATH lookup). All 51 rows of the recovered table
+    # (afcf3444) are carried. in19 and in21 keep the recovered intent but not
+    # its literal mode spelling, because the Windows mode model has a single
+    # write bit: 444 and 400, and 644 and 755, collapse to the same value
+    # here. Both variants make GNU copy (removed + arrow, rc 0), so in19 asks
+    # for -m 644 and in21 chmods the destination 444; a compare that skipped
+    # would still fail. in25 is exit-mode: --debug's copy-mechanism line is
+    # platform-inherent. The VERSION_CONTROL rows also export
+    # WSLENV=VERSION_CONTROL:LC_ALL:LC_CTYPE:LANG: when the gate itself runs
+    # under a WSL bash, WSL interop drops Linux-only variables bound for a
+    # Win32 child unless WSLENV names them, so without this the port never
+    # saw the per-row value and both sides could agree for the wrong reason.
+    # Under Git Bash the extra variable is inert.
 
     ("in01-basic", "strict", "printf A > s", "", "", ["s", "d"]),
     ("in02-verbose", "strict", "printf A > s", "", "", ["-v", "s", "d"]),
+    ("in03-verbose-overwrite", "strict", "printf A > s; printf B > d", "", "", ["-v", "s", "d"]),
+    ("in04-verbose-into-dir", "strict", "printf A > s; mkdir out; printf B > out/s", "", "", ["-v", "s", "out"]),
     ("in05-verbose-dir-trailing-slash", "strict", "printf A > s; mkdir out", "", "", ["-v", "s", "out/"]),
+    ("in06-readonly-dest", "strict", "printf A > s; printf B > d; chmod 444 d", "", "", ["-v", "s", "d"]),
+    ("in07-hardlinked-dest", "strict", "printf A > s; printf B > d; ln d d2", "", "", ["-v", "s", "d"]),
+    ("in08-backup-empty", "strict", "printf A > s; printf B > d", "", "", ["-v", "--backup=", "s", "d"]),
+    ("in09-backup-empty-existing", "strict", "printf A > s; printf B > d; printf C > d.~1~", "", "", ["-v", "--backup=", "s", "d"]),
+    ("in10-backup-env-numbered", "strict", "printf A > s; printf B > d", "VERSION_CONTROL=numbered,WSLENV=VERSION_CONTROL:LC_ALL:LC_CTYPE:LANG", "", ["-v", "--backup=", "s", "d"]),
+    ("in11-backup-env-bogus", "strict", "printf A > s; printf B > d", "VERSION_CONTROL=bogus,WSLENV=VERSION_CONTROL:LC_ALL:LC_CTYPE:LANG", "", ["-b", "s", "d"]),
     ("in12-backup-env-bogus-explicit", "strict", "printf A > s; printf B > d", "VERSION_CONTROL=bogus", "", ["-v", "--backup=numbered", "s", "d"]),
-    ("in13-backup-env-ambiguous", "strict", "printf A > s; printf B > d", "VERSION_CONTROL=n", "", ["--backup=", "s", "d"]),
+    ("in13-backup-env-ambiguous", "strict", "printf A > s; printf B > d", "VERSION_CONTROL=n,WSLENV=VERSION_CONTROL:LC_ALL:LC_CTYPE:LANG", "", ["--backup=", "s", "d"]),
     ("in14-backup-invalid", "strict", "printf A > s; printf B > d", "", "", ["--backup=bogus", "s", "d"]),
     ("in15-backup-b-verbose", "strict", "printf A > s; printf B > d", "", "", ["-v", "-b", "s", "d"]),
     ("in16-suffix-enables-backup", "strict", "printf A > s; printf B > d", "", "", ["-v", "-S", ".bak", "s", "d"]),
     ("in17-dir-source", "strict", "mkdir dir1", "", "", ["dir1", "dst"]),
+    ("in18-dir-source-mixed", "strict", "mkdir dir1 out; printf A > f", "", "", ["-v", "dir1", "f", "out"]),
+    ("in19-compare-mode-differs", "strict", "printf A > s; printf A > d; chmod 444 d", "", "", ["-C", "-v", "-m", "644", "s", "d"]),
     ("in20-compare-identical-verbose", "strict", "printf A > s; printf A > d; chmod 644 d", "", "", ["-C", "-v", "-m", "644", "s", "d"]),
+    ("in21-compare-default-mode-on-644", "strict", "printf A > s; printf A > d; chmod 444 d", "", "", ["-C", "-v", "s", "d"]),
+    ("in22-compare-content-differs", "strict", "printf A > s; printf B > d; chmod 644 d", "", "", ["-C", "-v", "-m", "644", "s", "d"]),
+    ("in23-compare-special-bits", "strict", "printf A > s; printf A > d", "", "", ["-C", "-v", "-m", "u+s", "s", "d"]),
     ("in24-compare-755-exe", "strict", "printf A > s; printf A > d.exe; chmod 755 d.exe", "", "", ["-C", "-v", "s", "d.exe"]),
     ("in25-debug", "exit", "printf A > s", "", "", ["--debug", "s", "d"]),
     ("in26-debug-compare-skip", "strict", "printf A > s; printf A > d.exe; chmod 755 d.exe", "", "", ["--debug", "-C", "s", "d.exe"]),
     ("in27-debug-dir", "strict", "", "", "", ["--debug", "-d", "x/y"]),
+    ("in28-mode-u-eq", "strict", "printf A > s", "", "", ["-m", "u=", "s", "d"]),
+    ("in29-mode-a-eq", "strict", "printf A > s", "", "", ["-m", "a=", "s", "d"]),
+    ("in30-mode-eq", "strict", "printf A > s", "", "", ["-m", "=", "s", "d"]),
+    ("in31-mode-too-big", "strict", "printf A > s", "", "", ["-m", "17777", "s", "d"]),
     ("in32-mode-who-only", "strict", "printf A > s", "", "", ["-m", "u", "s", "d"]),
     ("in33-context-arg", "strict", "printf A > s", "", "", ["--context=foo", "s", "d"]),
     ("in34-context-bare", "strict", "printf A > s", "", "", ["--context", "s", "d"]),
@@ -9918,11 +9987,15 @@ install_rows = [
     ("in36-Z", "strict", "printf A > s", "", "", ["-Z", "s", "d"]),
     ("in37-preserve-context", "strict", "printf A > s", "", "", ["--preserve-context", "s", "d"]),
     ("in38-suffix-swallows-context", "strict", "printf A > s; printf B > d", "", "", ["-S", "--context=x", "-b", "s", "d"]),
+    ("in39-same-file", "strict", "printf A > s", "", "", ["-v", "s", "s"]),
+    ("in40-same-file-dot", "strict", "printf A > s", "", "", ["-v", "-b", "s", "./s"]),
+    ("in41-hardlink-src-into-dir", "strict", "printf A > s; mkdir sub; ln s sub/s", "", "", ["-v", "s", "sub"]),
     ("in42-dir-dest-in-target", "strict", "printf A > s; mkdir -p out/s", "", "", ["s", "out"]),
     ("in43-T-dir", "strict", "printf A > s; mkdir d", "", "", ["-T", "s", "d"]),
     ("in44-T-extra", "strict", "printf A > s", "", "", ["-T", "s", "d", "e"]),
     ("in45-t-and-T", "strict", "printf A > s", "", "", ["-t", "d", "-T", "s"]),
     ("in46-multiple-t", "strict", "printf A > s", "", "", ["-t", "x", "-t", "y", "s"]),
+    ("in47-D-t-verbose", "strict", "printf A > s", "", "", ["-v", "-D", "-t", "x/y", "s"]),
     ("in48-D-verbose", "strict", "printf A > s", "", "", ["-v", "-D", "s", "a/b/d"]),
     ("in49-verbose-failed-create", "strict", "printf A > s", "", "", ["-v", "s", "nodir/d"]),
     ("in50-mode-before-compare-conflict", "strict", "printf A > s", "", "", ["-C", "-p", "-m", "bogus", "s", "d"]),
@@ -9953,10 +10026,11 @@ patch_rows = [
 ]
 
 split_rows = [
-    # 11 of the 26 rows the recovered table carried currently disagree with
-    # GNU 9.4 on this tree; they are held back and listed in the PR and in
-    # Item 208, because a red row gates nothing. The command-level gaps are
-    # real: see Item 208 for the per-row evidence.
+    # 6 of the 26 rows the recovered table carried still disagree with GNU 9.4
+    # on this tree and are held back: the help/version text, and four --filter
+    # rows whose wording and exit status differ. They are listed in Item 208.
+    # The byte-size rows now pass, because parse_size learned coreutils' suffix
+    # grammar (kB/kD decimal, K/KiB binary, a bare unit allowed, Q/R saturated).
 
     ("sp06-bytes-kiB", "strict", "head -c 3000 /dev/zero | tr '\\0' 'x' > big", "", "", ["--verbose", "-b", "1kiB", "big"]),
     ("sp08-bytes-512b", "strict", "head -c 3000 /dev/zero | tr '\\0' 'x' > big", "", "", ["--verbose", "-b", "2b", "big"]),
@@ -9973,6 +10047,11 @@ split_rows = [
     ("sp24-rr-more-chunks", "strict", "printf 'l1\\nl2\\nl3\\nl4\\nl5\\n' > in5", "", "", ["--verbose", "-n", "r/8", "in5"]),
     ("sp25-rr-elide", "strict", "printf 'l1\\nl2\\nl3\\nl4\\nl5\\n' > in5", "", "", ["-e", "--verbose", "-n", "r/8", "in5"]),
     ("sp26-extra-operand", "strict", "printf 'l1\\nl2\\nl3\\nl4\\nl5\\n' > in5", "", "", ["in5", "p", "q"]),
+    ("sp03-bytes-kB", "strict", "head -c 3000 /dev/zero | tr '\\0' 'x' > big", "", "", ["--verbose", "-b", "1kB", "big"]),
+    ("sp04-bytes-mB", "strict", "head -c 3000 /dev/zero | tr '\\0' 'x' > big", "", "", ["--verbose", "-b", "1mB", "big"]),
+    ("sp05-bytes-bare-K", "strict", "head -c 3000 /dev/zero | tr '\\0' 'x' > big", "", "", ["--verbose", "-b", "K", "big"]),
+    ("sp07-bytes-kD", "strict", "head -c 3000 /dev/zero | tr '\\0' 'x' > big", "", "", ["--verbose", "-b", "1kD", "big"]),
+    ("sp12-line-bytes-kB", "strict", "head -c 3000 /dev/zero | tr '\\0' 'x' > big", "", "", ["--verbose", "-C", "1kB", "big"]),
 ]
 
 # sonus wave3: pgrep/pkill/killall (procps-ng + psmisc) and
@@ -10145,20 +10224,28 @@ TABLE_NOTES.update({
         "# /usr/bin/hexdump, util-linux 2.39.3 (Ubuntu 24.04). The harness feeds stdin",
         "# from a regular file, so -s on stdin seeks there exactly as the library's",
         "# seekable-stdin model does.",
-        "# 22 of the 38 rows the recovered table carried currently disagree with",
-        "# GNU 9.4 on this tree; they are held back and listed in the PR and in",
-        "# Item 208, because a red row gates nothing. The command-level gaps are",
-        "# real: see Item 208 for the per-row evidence.",
+        "# All 38 rows of the recovered table (a0524a8d) are carried. hd09, hd34 and",
+        "# hd17 keep the recovered intent but not its literal spelling: on this",
+        "# oracle a -e argument is one whole format program (a bare -e \"%07_ax \" or",
+        "# -e \"\\n\" is \"bad format\"), and a directory operand exits 0 after printing",
+        "# \"Is a directory\". Left out on purpose: --color=auto needs a colour TTY.",
     ],
     "install": [
-        "# install gate cases (#1987 on the #1986 rust2 port) 鈥?TAB-separated",
-        "# Probed against WSL coreutils 9.4. -C rows pick destinations whose",
-        "# Windows mode-model value equals the chmod'ed GNU mode; in25 is",
-        "# exit-mode: --debug's copy-mechanism line is platform-inherent.",
-        "# 21 of the 51 rows the recovered table carried currently disagree with",
-        "# GNU 9.4 on this tree; they are held back and listed in the PR and in",
-        "# Item 208, because a red row gates nothing. The command-level gaps are",
-        "# real: see Item 208 for the per-row evidence.",
+        "# install gate cases (#1987 on the #1986 rust2 port), TAB-separated.",
+        "# Oracle: /usr/bin/install, GNU coreutils 9.4 (WSL), by explicit operand",
+        "# path (never a PATH lookup). All 51 rows of the recovered table",
+        "# (afcf3444) are carried. in19 and in21 keep the recovered intent but not",
+        "# its literal mode spelling, because the Windows mode model has a single",
+        "# write bit: 444 and 400, and 644 and 755, collapse to the same value",
+        "# here. Both variants make GNU copy (removed + arrow, rc 0), so in19 asks",
+        "# for -m 644 and in21 chmods the destination 444; a compare that skipped",
+        "# would still fail. in25 is exit-mode: --debug's copy-mechanism line is",
+        "# platform-inherent. The VERSION_CONTROL rows also export",
+        "# WSLENV=VERSION_CONTROL:LC_ALL:LC_CTYPE:LANG: when the gate itself runs",
+        "# under a WSL bash, WSL interop drops Linux-only variables bound for a",
+        "# Win32 child unless WSLENV names them, so without this the port never",
+        "# saw the per-row value and both sides could agree for the wrong reason.",
+        "# Under Git Bash the extra variable is inert.",
     ],
     "patch": [
         "# the rust2 patch port and its compat lane (#1968). --help is not listed: GNU",
@@ -10169,13 +10256,31 @@ TABLE_NOTES.update({
         "# real: see Item 208 for the per-row evidence.",
     ],
     "split": [
-        "# 11 of the 26 rows the recovered table carried currently disagree with",
-        "# GNU 9.4 on this tree; they are held back and listed in the PR and in",
-        "# Item 208, because a red row gates nothing. The command-level gaps are",
-        "# real: see Item 208 for the per-row evidence.",
+        "# 6 of the 26 rows the recovered table carried still disagree with GNU",
+        "# 9.4 on this tree and are held back: the help/version text, and four",
+        "# --filter rows whose wording and exit status differ (Item 208). The",
+        "# byte-size rows now pass: parse_size learned coreutils' suffix grammar.",
     ],
 })
 
+
+
+# shred rows: every write path leaves stdout empty, so a strict row compares an
+# empty stdout plus the exit status. -v is deliberately absent: its lines
+# carry pass counters and the overwrite content is random by design.
+shred_rows = [
+# withheld: sh01-help/sh02-version differ from GNU's help and version text,
+# and sh11-dash-operand needs rc 0 for "-" (GNU shreds standard output) where
+# the port returns 1. Both are product gaps, tracked in Item 208's sibling note.
+    ("sh03-basic", "strict", "printf ABCDEFGH > f", "", "", ["f"]),
+    ("sh04-zero", "strict", "printf ABCDEFGH > f", "", "", ["-z", "-n", "1", "f"]),
+    ("sh05-size", "strict", "printf ABCDEFGHIJKL > f", "", "", ["-s", "8", "-n", "1", "f"]),
+    ("sh06-remove", "strict", "printf ABC > f", "", "", ["-u", "f"]),
+    ("sh07-multi-pass", "strict", "printf ABC > f", "", "", ["-n", "2", "f"]),
+    ("sh08-force-missing", "strict", "", "", "", ["-f", "__NOPE__"]),
+    ("sh09-missing-file", "exit", "", "", "", ["__NOPE__"]),
+    ("sh10-bad-passes", "exit", "printf A > f", "", "", ["-n", "abc", "f"]),
+]
 
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
@@ -10280,6 +10385,7 @@ def collect():
         ("install", install_rows),
         ("patch", patch_rows),
         ("split", split_rows),
+        ("shred", shred_rows),
         # sonus wave3: the process-table tools and the path lookup family
         ("pgrep", pgrep_rows),
         ("pkill", pkill_rows),
