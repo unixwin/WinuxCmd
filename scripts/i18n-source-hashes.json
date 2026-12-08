@@ -3180,6 +3180,8 @@
     "command.whereis.option.m": "d9dbe6d8487af29e",
     "command.whereis.option.s": "75fabb61f3f8ea82",
     "command.whereis.option.u": "77a50beb0a9fdaf3",
+    "command.whereis.option.help": "32d5ffc3467b33ca",
+    "command.whereis.option.version": "c46763abfc577481",
     "command.whereis.synopsis": "b96a6073c3a0a795",
     "command.which.description": "f739fe9f2c226c4c",
     "command.which.option.all": "b48898881a49e7d5",
