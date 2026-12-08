@@ -10261,6 +10261,15 @@ TABLE_NOTES.update({
         "# --filter rows whose wording and exit status differ (Item 208). The",
         "# byte-size rows now pass: parse_size learned coreutils' suffix grammar.",
     ],
+    "getfacl": [
+        "# Windows ACL utility with no GNU counterpart in the WSL oracle (Ubuntu",
+        "# ships getfacl only in the optional `acl` package), so every row is",
+        "# win-mode: rust2 status vs the preserved C++ body, output bytes recorded.",
+        "# -p's leading-separator strip is pinned by the Rust unit test",
+        "# (display_path_strips_leading_slashes); a leading-separator operand",
+        "# cannot name a file in the per-case scratch dir without expanding $PWD",
+        "# inside the argv, which the TSV format does not do.",
+    ],
 })
 
 
@@ -10280,6 +10289,57 @@ shred_rows = [
     ("sh08-force-missing", "strict", "", "", "", ["-f", "__NOPE__"]),
     ("sh09-missing-file", "exit", "", "", "", ["__NOPE__"]),
     ("sh10-bad-passes", "exit", "printf A > f", "", "", ["-n", "abc", "f"]),
+]
+
+# getfacl rows (#1488 Windows ACL utility): win-only by construction. GNU
+# getfacl is not part of the WSL oracle image, and the C++ body forwards to the
+# same rust2 entry point, so a win row compares exit status Rust-vs-C++ and the
+# ledger records the stdout bytes. Columns exercise the header (owner/group),
+# the DACL entries, every parsed flag, and the failure paths.
+GETFACL_FILE = "printf data > f"
+GETFACL_TWO = "printf a > f1; printf b > f2"
+GETFACL_TREE = "mkdir d; printf x > d/inner"
+GETFACL_GRANT = ("printf data > f; "
+                 "icacls f /grant '*S-1-1-0:(R)' >/dev/null 2>&1 || true")
+getfacl_rows = [
+    ("gf01-help", "win", "", "", "", ["--help"]),
+    ("gf02-version", "win", "", "", "", ["--version"]),
+    # default access ACL: # file/# owner/# group then one line per ACE. A fresh
+    # NTFS file carries three inherited ACEs, so the multi-entry loop is covered.
+    ("gf03-file", "win", GETFACL_FILE, "", "", ["f"]),
+    # -n prints SID-derived numeric ids instead of LookupAccountSid names.
+    ("gf04-numeric", "win", GETFACL_FILE, "", "", ["-n", "f"]),
+    # directory operand goes through the same GetNamedSecurityInfoW path.
+    ("gf05-dir", "win", "mkdir d", "", "", ["d"]),
+    # ENOENT: stderr diagnostic, exit 1.
+    ("gf06-missing", "win", "", "", "", ["missing"]),
+    # a missing operand after a good one still prints the first ACL, exit 1.
+    ("gf07-mixed", "win", GETFACL_FILE, "", "", ["f", "missing"]),
+    ("gf08-no-operand", "win", "", "", "", []),
+    ("gf09-empty-operand", "win", "", "", "", ["@EMPTY@"]),
+    ("gf10-dashdash", "win", GETFACL_FILE, "", "", ["--", "f"]),
+    # explicit -a is the same access ACL as the default.
+    ("gf11-access", "win", GETFACL_FILE, "", "", ["-a", "f"]),
+    # -d selects the default ACL; this Windows model has none, so it prints the
+    # access view. The row pins that the flag is accepted, not that it differs.
+    ("gf12-default", "win", GETFACL_FILE, "", "", ["-d", "f"]),
+    # -R is parsed but the current port does not descend: one header, as C++.
+    ("gf13-recursive", "win", GETFACL_TREE, "", "", ["-R", "d"]),
+    # -p only changes display for operands with a leading separator; the flag
+    # must still accept an ordinary relative path.
+    ("gf14-absolute-names", "win", GETFACL_FILE, "", "", ["-p", "f"]),
+    # -c/-s/-t are parsed and currently leave the output unchanged (product
+    # no-ops); the rows pin acceptance and the status.
+    ("gf15-omit-header", "win", GETFACL_FILE, "", "", ["-c", "f"]),
+    ("gf16-skip-base", "win", GETFACL_FILE, "", "", ["-s", "f"]),
+    ("gf17-tabular", "win", GETFACL_FILE, "", "", ["-t", "f"]),
+    ("gf18-bogus", "win", "", "", "", ["--bogus"]),
+    # clustered shorts exercise argopt's combined-flag path.
+    ("gf19-cluster", "win", GETFACL_FILE, "", "", ["-np", "f"]),
+    # a non-default ACE (Everyone:R granted with icacls) puts a fourth entry
+    # through GetAce/mask decoding; icacls is absent on the GNU side, ignored.
+    ("gf20-acl-modified", "win", GETFACL_GRANT, "", "", ["f"]),
+    ("gf21-multi", "win", GETFACL_TWO, "", "", ["f1", "f2"]),
 ]
 
 def collect():
@@ -10386,6 +10446,7 @@ def collect():
         ("patch", patch_rows),
         ("split", split_rows),
         ("shred", shred_rows),
+        ("getfacl", getfacl_rows),
         # sonus wave3: the process-table tools and the path lookup family
         ("pgrep", pgrep_rows),
         ("pkill", pkill_rows),

@@ -9,7 +9,6 @@ test_bracket	The `[` invocation is the same dispatcher entry as `test`; its rows
 d2u	Alias of dos2unix; cases live in cases/dos2unix.tsv.
 u2d	Alias of unix2dos; cases live in cases/unix2dos.tsv.
 dircolors	Legacy rust2 port shipped prior to coverage-inverse guard; tracked for case-table backfill.
-getfacl	Windows-only ACL utility shipped prior to coverage-inverse guard; tracked for win-only table backfill.
 mpicalc	Legacy rust2 port shipped prior to coverage-inverse guard; tracked for case-table backfill.
 regtool	Windows-only registry utility shipped prior to coverage-inverse guard; tracked for win-only table backfill.
 yes	Legacy rust2 port shipped prior to coverage-inverse guard; infinite-stream output requires SIGPIPE harness.
