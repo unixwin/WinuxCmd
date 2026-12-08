@@ -1,10 +1,6 @@
 {
   "format": 1,
-<<<<<<< HEAD
   "recorded_at": "2026-12-10T11:35:43.157788+00:00",
-=======
-  "recorded_at": "2026-12-08T16:50:21.841834+00:00",
->>>>>>> febb61ee (chore(i18n): record the two whereis option keys' source hashes)
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here. Source-string drift (a rewritten English sentence behind an unchanged key) is recorded separately in scripts/i18n-source-hashes.json.",
   "locales": {
     "zh-CN": {
