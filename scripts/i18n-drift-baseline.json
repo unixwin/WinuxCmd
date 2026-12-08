@@ -32,6 +32,8 @@
         "command.stdbuf.option.error",
         "command.stdbuf.option.input",
         "command.stdbuf.option.output",
+        "command.whereis.option.help",
+        "command.whereis.option.version",
         "main.error.update_positional",
         "main.update.help"
       ],
