@@ -239,23 +239,160 @@ auto drain_result(const char* name, int status, winuxcmd_cbuf& out,
   return status;
 }
 
-// Shared v1 body: turn the dispatcher's operands, the environment snapshot
-// and the cwd into the explicit v1 buffers and drain the result. `stdin_buf`
-// is the v1 whole-buffer stdin (NULL/0 = empty stdin); the host slurped it
-// before the call and owns the bytes for the duration of the run.
-auto run_with_stdin_bytes(const char* name, std::span<std::string_view> args,
-                          const unsigned char* stdin_buf,
-                          size_t stdin_len) noexcept -> int {
+// ---- ABI v4 host facts (#2127) ----
+//
+// The v1/v2 entries carried no stream facts, so every command saw the
+// default host (no terminal anywhere) and tty-gated behavior (the
+// pager, --color=auto, nohup's redirect, test -t, tty itself) silently
+// degraded in the shipped binary. The v4 entry takes one snapshot of
+// the process's real std handles per run — the same handles the bridge
+// reads and drains — computed here, once, for every command.
+
+struct HostFactsState {
+  winuxcmd_host_v4 facts{};
+  std::wstring stdin_path;
+};
+
+auto handle_is_console(HANDLE h) -> bool {
+  if (h == nullptr || h == INVALID_HANDLE_VALUE) return false;
+  DWORD mode = 0;
+  return GetConsoleMode(h, &mode) != 0;
+}
+
+auto compute_host_facts() -> HostFactsState {
+  HostFactsState state;
+  state.facts.size = sizeof(winuxcmd_host_v4);
+  const HANDLE hin = GetStdHandle(STD_INPUT_HANDLE);
+  const HANDLE hout = GetStdHandle(STD_OUTPUT_HANDLE);
+  const HANDLE herr = GetStdHandle(STD_ERROR_HANDLE);
+  unsigned tty = 0;
+  if (handle_is_console(hin)) tty |= 1u;
+  if (handle_is_console(hout)) tty |= 2u;
+  if (handle_is_console(herr)) tty |= 4u;
+  state.facts.stdio_tty = tty;
+  for (const HANDLE h : {hout, herr}) {
+    if (!handle_is_console(h)) continue;
+    CONSOLE_SCREEN_BUFFER_INFO info{};
+    if (GetConsoleScreenBufferInfo(h, &info)) {
+      state.facts.console_width =
+          static_cast<unsigned>(info.srWindow.Right - info.srWindow.Left + 1);
+      state.facts.console_height =
+          static_cast<unsigned>(info.srWindow.Bottom - info.srWindow.Top + 1);
+    }
+    break;
+  }
+  switch (GetFileType(hin)) {
+    case FILE_TYPE_DISK: {
+      state.facts.stdin_kind = WINUXCMD_STDIN_DISK;
+      // The follow path must name the file this very handle reads
+      // (design doc H1): classify the handle, never a guessed path.
+      std::wstring buf(32768, L'\0');
+      const DWORD n =
+          GetFinalPathNameByHandleW(hin, buf.data(),
+                                    static_cast<DWORD>(buf.size()), 0);
+      if (n > 0 && n < buf.size()) {
+        buf.resize(n);
+        state.stdin_path = std::move(buf);
+        state.facts.stdin_path =
+            reinterpret_cast<const unsigned short*>(state.stdin_path.data());
+        state.facts.stdin_path_len = state.stdin_path.size();
+      }
+      break;
+    }
+    case FILE_TYPE_CHAR:
+      state.facts.stdin_kind = handle_is_console(hin)
+                                   ? WINUXCMD_STDIN_CONSOLE
+                                   : WINUXCMD_STDIN_CHARDEV;
+      break;
+    case FILE_TYPE_PIPE:
+      state.facts.stdin_kind = WINUXCMD_STDIN_PIPE;
+      break;
+    default:
+      state.facts.stdin_kind = WINUXCMD_STDIN_UNKNOWN;
+      break;
+  }
+  return state;
+}
+
+// Live stream writer (ABI v4): bytes go straight to the process's real
+// output handle during the run — the pager's screen cannot wait for
+// the post-run drain.
+struct LiveWriteState {
+  HANDLE handle;
+};
+
+auto live_stream_write(void* user_data, const unsigned char* buf,
+                       size_t len) -> long long {
+  auto* state = static_cast<LiveWriteState*>(user_data);
+  if (state == nullptr || state->handle == nullptr ||
+      state->handle == INVALID_HANDLE_VALUE) {
+    return -1;
+  }
+  DWORD written = 0;
+  const DWORD want = static_cast<DWORD>(
+      std::min<size_t>(len, std::numeric_limits<DWORD>::max()));
+  if (!WriteFile(state->handle, buf, want, &written, nullptr)) return -1;
+  return static_cast<long long>(written);
+}
+
+// One v4 run shape: where stdin comes from, whether output is live,
+// and the optional man page-source callbacks.
+struct RunShape {
+  const unsigned char* stdin_buf = nullptr;
+  size_t stdin_len = 0;
+  winuxcmd_stream_read_fn* stdin_read = nullptr;
+  void* stdin_user_data = nullptr;
+  bool live = false;
+  winuxcmd_page_fn* page = nullptr;
+  winuxcmd_names_fn* names = nullptr;
+  void* page_user_data = nullptr;
+};
+
+// The one body every bridge entry now shares: explicit buffers in,
+// host facts computed from the real handles, result drained (or, for
+// live runs, already on the console — nothing to drain).
+auto run_v4(const char* name, std::span<std::string_view> args,
+            const RunShape& shape) noexcept -> int {
   if (!abi_version_ok(name)) return kAbiFailureStatus;
 
   HostCall call(args);
+  HostFactsState facts_state = compute_host_facts();
+  LiveWriteState out_state{GetStdHandle(STD_OUTPUT_HANDLE)};
+  LiveWriteState err_state{GetStdHandle(STD_ERROR_HANDLE)};
+  if (shape.live) {
+    facts_state.facts.stdout_write = &live_stream_write;
+    facts_state.facts.stdout_user_data = &out_state;
+    facts_state.facts.stderr_write = &live_stream_write;
+    facts_state.facts.stderr_user_data = &err_state;
+  }
   winuxcmd_cbuf out{nullptr, 0, 0};
   winuxcmd_cbuf err{nullptr, 0, 0};
-  const int status = winuxcmd_run(name, static_cast<int>(call.argv.size()),
-                                  call.argv.empty() ? nullptr : call.argv.data(),
-                                  call.envp.data(), call.cwd.c_str(), stdin_buf,
-                                  stdin_len, &out, &err);
+  const int status = winuxcmd_run_v4(
+      name, static_cast<int>(call.argv.size()),
+      call.argv.empty() ? nullptr : call.argv.data(), call.envp.data(),
+      call.cwd.c_str(), shape.stdin_buf, shape.stdin_len, shape.stdin_read,
+      shape.stdin_user_data, &facts_state.facts, &out, &err, shape.page,
+      shape.names, shape.page_user_data);
+  if (shape.live) {
+    winuxcmd_free_buf(&out);
+    winuxcmd_free_buf(&err);
+    return status;
+  }
   return drain_result(name, status, out, err);
+}
+
+// Shared v1-shaped body: the dispatcher's operands plus an explicit
+// whole-buffer stdin, now through the v4 entry so the run still gets
+// real host facts. `stdin_buf` is the v1 whole-buffer stdin (NULL/0 =
+// empty stdin); the host slurped it before the call and owns the bytes
+// for the duration of the run.
+auto run_with_stdin_bytes(const char* name, std::span<std::string_view> args,
+                          const unsigned char* stdin_buf,
+                          size_t stdin_len) noexcept -> int {
+  RunShape shape;
+  shape.stdin_buf = stdin_buf;
+  shape.stdin_len = stdin_len;
+  return run_v4(name, args, shape);
 }
 
 // ---- ABI v2 streaming stdin (#1556 stream-ABI adoption, #1488) ----
@@ -312,6 +449,68 @@ auto stdin_feed_read(void* user_data, unsigned char* buf, size_t cap)
   return static_cast<long long>(got);
 }
 
+// ---- Pager stdin feed (#2127) ----
+//
+// less/more read single keys. The cooked console record path cannot
+// deliver a keypress before Enter, so the pager feed switches a real
+// console to raw mode for the duration of the run (restored by
+// run_command_pager) and reads key bytes as they arrive. A non-console
+// stdin keeps the normal record path.
+
+struct PagerFeedState {
+  HANDLE handle = nullptr;
+  DWORD saved_mode = 0;
+  bool prepared = false;
+  bool raw = false;
+
+  void restore() noexcept {
+    if (raw && handle != nullptr && handle != INVALID_HANDLE_VALUE) {
+      SetConsoleMode(handle, saved_mode);
+    }
+    raw = false;
+  }
+};
+
+auto pager_feed_read(void* user_data, unsigned char* buf, size_t cap)
+    -> long long {
+  if (cap == 0) return 0;
+  auto* state = static_cast<PagerFeedState*>(user_data);
+  if (!state->prepared) {
+    state->prepared = true;
+    file_io::set_stdin_binary();
+    state->handle = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode = 0;
+    if (state->handle != nullptr &&
+        state->handle != INVALID_HANDLE_VALUE &&
+        GetConsoleMode(state->handle, &mode)) {
+      const DWORD raw_mode =
+          mode & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT |
+                   ENABLE_PROCESSED_INPUT);
+      if (SetConsoleMode(state->handle, raw_mode)) {
+        state->saved_mode = mode;
+        state->raw = true;
+      }
+    }
+  }
+  DWORD got = 0;
+  const DWORD want = static_cast<DWORD>(
+      std::min<size_t>(cap, std::numeric_limits<DWORD>::max()));
+  const bool ok = state->raw
+                      ? ReadFile(state->handle, buf, want, &got, nullptr) != 0
+                      : file_io::read_stdin_record(
+                            state->handle, reinterpret_cast<char*>(buf), want,
+                            &got);
+  if (!ok) {
+    const DWORD err = GetLastError();
+    if (err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA ||
+        err == ERROR_HANDLE_EOF) {
+      return 0;
+    }
+    return -2;
+  }
+  return static_cast<long long>(got);
+}
+
 // Shared v2 body: same host-side setup and drain as v1, stdin through the
 // host pull callback. `stdin_read` may be NULL (empty stdin, same as
 // `stdin_buf == NULL` in v1). Status contract per the header: the command's
@@ -322,19 +521,10 @@ auto stdin_feed_read(void* user_data, unsigned char* buf, size_t cap)
 auto run_with_stdin_source(const char* name, std::span<std::string_view> args,
                            winuxcmd_stream_read_fn* stdin_read,
                            void* stdin_user_data) noexcept -> int {
-  if (!abi_version_ok(name)) return kAbiFailureStatus;
-
-  HostCall call(args);
-  winuxcmd_cbuf out{nullptr, 0, 0};
-  winuxcmd_cbuf err{nullptr, 0, 0};
-  const int status =
-      winuxcmd_run_stream(name, static_cast<int>(call.argv.size()),
-                          call.argv.empty() ? nullptr : call.argv.data(),
-                          call.envp.data(), call.cwd.c_str(), stdin_read,
-                          stdin_user_data, &out, &err,
-                          /*page=*/nullptr, /*names=*/nullptr,
-                          /*page_user_data=*/nullptr);
-  return drain_result(name, status, out, err);
+  RunShape shape;
+  shape.stdin_read = stdin_read;
+  shape.stdin_user_data = stdin_user_data;
+  return run_v4(name, args, shape);
 }
 
 // ---- man page-source seam (#1488 man lane) ----
@@ -384,16 +574,11 @@ auto run_man(std::span<std::string_view> args,
     return 1;
   };
 
-  HostCall call(args);
-  winuxcmd_cbuf out{nullptr, 0, 0};
-  winuxcmd_cbuf err{nullptr, 0, 0};
-  const int status =
-      winuxcmd_run_stream("man", static_cast<int>(call.argv.size()),
-                          call.argv.empty() ? nullptr : call.argv.data(),
-                          call.envp.data(), call.cwd.c_str(),
-                          /*stdin_read=*/nullptr, /*stdin_user_data=*/nullptr,
-                          &out, &err, page_cb, names_cb, &state);
-  return drain_result("man", status, out, err);
+  RunShape shape;
+  shape.page = page_cb;
+  shape.names = names_cb;
+  shape.page_user_data = &state;
+  return run_v4("man", args, shape);
 }
 
 }  // namespace
@@ -555,6 +740,22 @@ int run_command_with_stdin_streaming(
     const char* name, std::span<std::string_view> args) noexcept {
   StdinFeedState state;
   return run_with_stdin_source(name, args, &stdin_feed_read, &state);
+}
+
+/// Run an interactive screen command (less/more, #2127): real host
+/// facts, live stdout/stderr (the screen is written during the run),
+/// and the raw-key stdin feed. The console mode saved by the feed is
+/// restored before returning, whatever the run's status.
+int run_command_pager(const char* name,
+                      std::span<std::string_view> args) noexcept {
+  PagerFeedState feed;
+  RunShape shape;
+  shape.stdin_read = &pager_feed_read;
+  shape.stdin_user_data = &feed;
+  shape.live = true;
+  const int status = run_v4(name, args, shape);
+  feed.restore();
+  return status;
 }
 
 }  // namespace winux::rust2

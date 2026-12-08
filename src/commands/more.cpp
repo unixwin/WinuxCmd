@@ -62,5 +62,6 @@ REGISTER_COMMAND(
     "  more -n 40 file.txt   use 40 lines per page\n"
     "  cat file | more       page through piped input",
     "less(1)", "WinuxCmd", "Copyright © 2026 WinuxCmd", MORE_OPTIONS) {
-  return winux::rust2::run_command_with_stdin_streaming("more", ctx.raw_args);
+  // #2127: more is an interactive screen command — see less.cpp.
+  return winux::rust2::run_command_pager("more", ctx.raw_args);
 }
