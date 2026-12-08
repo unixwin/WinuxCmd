@@ -631,12 +631,16 @@ jobs:
             commands: "b2sum base32 base64 basenc cksum cpio hmac256 md5sum sha1sum sha224sum sha256sum sha384sum sha512sum sum"
           - runner: windows-latest
             shard: process
-            # pgrep/pkill/killall ride here: they are the process-selection
-            # family whose pidof/pldd/renice neighbours already live in this
-            # shard. Their tables are no-match and argument-error rows only
-            # (see gen-cases.py TABLE_NOTES). Alphabetical insertion; no
-            # existing token moved.
-            commands: "killall nice nohup pgrep pidof pkill pldd renice shred sleep stdbuf tee time timeout top watch xargs"
+            # ps and vmstat ride here: they are this wave's process-table
+            # commands, they join top/watch (already in this shard), and their
+            # rows are fixture-free static-text/status rows. lsof joins them
+            # because its neighbours are pidof and pldd - programs that inspect
+            # a live process - not the path-walk tables in fs-meta: its data
+            # source is the process table's open descriptors, and its rows are
+            # the same status-only shape. pgrep/pkill/killall are the
+            # process-selection family beside pidof/pldd/renice. Inserted
+            # alphabetically; no existing token moved or removed.
+            commands: "killall lsof nice nohup pgrep pidof pkill pldd ps renice shred sleep stdbuf tee time timeout top vmstat watch xargs"
           - runner: windows-latest
             shard: system-id
             # more rides here: it is the util-linux applet alongside the

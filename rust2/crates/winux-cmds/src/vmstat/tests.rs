@@ -1,0 +1,401 @@
+//! vmstat unit tests over a scripted counter source (no sleeping, no live
+//! counters).
+
+use super::*;
+use std::cell::RefCell;
+use winux_core::test_support::{os, MemIo, ScratchCtx};
+
+/// 2026-11-30T12:00:00Z.
+const NOW: i64 = 1_796_040_000;
+
+fn s0() -> Sample {
+    Sample {
+        procs_running: 3,
+        procs_blocked: 1,
+        mem_total: 16_000_000,
+        mem_used: 6_000_000,
+        mem_free: 2048,
+        mem_buffers: 512,
+        mem_cached: 4096,
+        mem_active: 6_000_000,
+        mem_inactive: 4096,
+        swap_total: 20_000_000,
+        swap_used: 1024,
+        swap_free: 19_998_976,
+        pswpin: 100,
+        pswpout: 50,
+        pgpgin: 3600,
+        pgpgout: 7200,
+        interrupts: 36_000,
+        ctx_switches: 72_000,
+        cpu_user: 100,
+        cpu_system: 50,
+        cpu_idle: 800,
+        cpu_irq: 25,
+        cpu_softirq: 25,
+        boot_time: (NOW - 3600) as u64,
+        uptime: 3600.0,
+        page_kib: 4,
+    }
+}
+
+/// s0 advanced by one second of activity.
+fn s1() -> Sample {
+    let mut s = s0();
+    s.pswpin += 250;
+    s.pgpgin += 2048;
+    s.interrupts += 100;
+    s.ctx_switches += 500;
+    s.cpu_user += 50;
+    s.cpu_system += 20;
+    s.cpu_irq += 5;
+    s.cpu_softirq += 5;
+    s.cpu_idle += 20;
+    s
+}
+
+struct Fake {
+    samples: RefCell<Vec<Sample>>,
+    sleeps: RefCell<Vec<u64>>,
+    slabs: Option<Vec<SlabRow>>,
+}
+
+impl Fake {
+    fn new() -> Fake {
+        Fake {
+            samples: RefCell::new(vec![s0(), s1()]),
+            sleeps: RefCell::new(Vec::new()),
+            slabs: Some(vec![
+                SlabRow {
+                    name: "Ntfx-nonpaged".into(),
+                    active: 10,
+                    total: 10,
+                    size: 128,
+                    pages: 1,
+                },
+                SlabRow {
+                    name: "File-paged".into(),
+                    active: 3,
+                    total: 3,
+                    size: 400,
+                    pages: 1,
+                },
+            ]),
+        }
+    }
+}
+
+fn disk(name: &str) -> DiskRow {
+    DiskRow {
+        name: name.into(),
+        reads: 1000,
+        read_sectors: 80_000,
+        read_ms: 500,
+        writes: 2000,
+        write_sectors: 160_000,
+        write_ms: 900,
+        in_progress: 0,
+        io_ms: 120_000,
+        weighted_ms: 1_400_000,
+    }
+}
+
+impl Source for Fake {
+    fn sample(&self) -> Sample {
+        let mut v = self.samples.borrow_mut();
+        if v.len() > 1 {
+            v.remove(0)
+        } else {
+            v[0].clone()
+        }
+    }
+    fn disks(&self) -> Vec<DiskRow> {
+        vec![disk("sda"), disk("sdb")]
+    }
+    fn partition_count(&self) -> u64 {
+        5
+    }
+    fn partition(&self, name: &str) -> Option<DiskRow> {
+        (name == "sda1" || name == "C:").then(|| disk(name))
+    }
+    fn slabs(&self) -> Option<Vec<SlabRow>> {
+        self.slabs.clone()
+    }
+    fn forks(&self) -> u64 {
+        4242
+    }
+    fn sleep(&self, secs: u64) {
+        self.sleeps.borrow_mut().push(secs);
+    }
+    fn now(&self) -> i64 {
+        NOW
+    }
+}
+
+fn run_with(src: &Fake, args: &[&str]) -> (u32, String, String) {
+    let mut sb = ScratchCtx::new("vmstat");
+    sb.env.set("TZ", "UTC0");
+    let ctx = sb.ctx();
+    let mut h = MemIo::new("");
+    let rc = {
+        let mut io = h.split();
+        vmstat_run(&os(args), &mut io, &ctx, src).unwrap()
+    };
+    (rc, h.out(), h.err())
+}
+
+fn run(args: &[&str]) -> (u32, String, String) {
+    run_with(&Fake::new(), args)
+}
+
+const HEAD1: &str =
+    "procs -----------memory---------- ---swap-- -----io---- -system-- -------cpu-------";
+const HEAD2: &str =
+    " r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st gu";
+
+#[test]
+fn default_report_is_the_since_boot_row() {
+    let (rc, out, err) = run(&[]);
+    assert_eq!(rc, 0, "{err}");
+    assert_eq!(
+        out,
+        format!(
+            "{HEAD1}\n{HEAD2}\n \
+             3  1   1024   2048    512   4096    0    0     1     2   10   72 10 10 80  0  0  0\n"
+        )
+    );
+}
+
+#[test]
+fn delay_rows_are_per_second_deltas() {
+    let f = Fake::new();
+    let (rc, out, _) = run_with(&f, &["1", "2"]);
+    assert_eq!(rc, 0);
+    let l: Vec<&str> = out.lines().collect();
+    assert_eq!(l.len(), 4);
+    // si: 250 pages * 4 KiB; bi: 2048 KiB; in 100; cs 500; cpu 50/30/20
+    assert_eq!(
+        l[3],
+        " 3  1   1024   2048    512   4096 1000    0  2048     0  100  500 50 30 20  0  0  0"
+    );
+    assert_eq!(*f.sleeps.borrow(), vec![1]);
+}
+
+#[test]
+fn no_first_skips_the_boot_row() {
+    let f = Fake::new();
+    let (_, out, _) = run_with(&f, &["-y", "1", "2"]);
+    assert_eq!(out.lines().count(), 4);
+    assert_eq!(*f.sleeps.borrow(), vec![1, 1]);
+}
+
+#[test]
+fn headers_repeat_per_screen_unless_one_header() {
+    let (_, out, _) = run(&["1", "25"]);
+    assert_eq!(out.lines().filter(|l| l.starts_with("procs")).count(), 2);
+    let (_, out, _) = run(&["-n", "1", "25"]);
+    assert_eq!(out.lines().filter(|l| l.starts_with("procs")).count(), 1);
+}
+
+#[test]
+fn active_and_wide_headers() {
+    let (_, out, _) = run(&["-a"]);
+    assert!(out.contains("  swpd   free  inact active   si"), "{out}");
+    // inact = standby (4096), active = in use (6000000)
+    assert!(out.contains("   4096 6000000"), "{out}");
+    let (_, out, _) = run(&["-w"]);
+    assert!(
+        out.starts_with("--procs-- -----------------------memory----------------------"),
+        "{out}"
+    );
+    assert!(
+        out.contains("   r    b         swpd         free         buff        cache"),
+        "{out}"
+    );
+}
+
+#[test]
+fn timestamps_use_the_local_zone() {
+    let (_, out, _) = run(&["-t"]);
+    let l: Vec<&str> = out.lines().collect();
+    assert!(l[0].ends_with(" -----timestamp-----"), "{out}");
+    assert!(l[1].ends_with("                 UTC"), "{out}");
+    assert!(l[2].ends_with(" 2026-11-30 12:00:00"), "{out}");
+}
+
+#[test]
+fn stats_summary() {
+    let (rc, out, _) = run(&["-s"]);
+    assert_eq!(rc, 0);
+    let l: Vec<&str> = out.lines().collect();
+    assert_eq!(l.len(), 28);
+    assert_eq!(l[0], "     16000000 K total memory");
+    assert_eq!(l[5], "          512 K buffer memory");
+    assert_eq!(l[15], "           25 IRQ cpu ticks");
+    assert_eq!(l[20], "         3600 K paged in");
+    assert_eq!(l[22], "          100 pages swapped in");
+    assert_eq!(l[26], format!("   {:10} boot time", NOW - 3600));
+    assert_eq!(l[27], "         4242 forks");
+    let (_, out, _) = run(&["-s", "-S", "M"]);
+    assert!(out.starts_with("        15625 M total memory\n"), "{out}");
+}
+
+#[test]
+fn forks_prints_one_line() {
+    let (rc, out, _) = run(&["-f"]);
+    assert_eq!(rc, 0);
+    assert_eq!(out, "         4242 forks\n");
+    // -f acts as soon as getopt returns it: a later bad option is unseen
+    let (rc, out, err) = run(&["-f", "-x"]);
+    assert_eq!(rc, 0);
+    assert_eq!(out, "         4242 forks\n");
+    assert!(err.is_empty());
+}
+
+#[test]
+fn bad_unit_and_delay_diagnostics() {
+    let (rc, _, err) = run(&["-S", "x"]);
+    assert_eq!(rc, 1);
+    assert_eq!(err, "vmstat: -S requires k, K, m or M (default is KiB)\n");
+    let (rc, _, err) = run(&["0"]);
+    assert_eq!(rc, 1);
+    assert_eq!(err, "vmstat: delay must be positive integer\n");
+    let (rc, _, err) = run(&["abc"]);
+    assert_eq!(rc, 1);
+    assert_eq!(err, "vmstat: failed to parse argument: 'abc'\n");
+    let (rc, _, err) = run(&["99999999999999999999"]);
+    assert_eq!(rc, 1);
+    assert_eq!(
+        err,
+        "vmstat: failed to parse argument: '99999999999999999999': Numerical result out of range\n"
+    );
+    let (rc, _, err) = run(&["4294967296"]);
+    assert_eq!(rc, 1);
+    assert_eq!(err, "vmstat: too large delay value\n");
+}
+
+#[test]
+fn conflicts_and_extra_operands_print_usage_to_stderr() {
+    for args in [&["-s", "-d"][..], &["1", "2", "3"][..], &["-d", "-D"][..]] {
+        let (rc, out, err) = run(args);
+        assert_eq!(rc, 1, "{args:?}");
+        assert!(out.is_empty());
+        assert!(
+            err.starts_with("\nUsage:\n vmstat [options] [delay [count]]\n"),
+            "{err}"
+        );
+        assert!(err.ends_with("For more details see vmstat(8).\n"), "{err}");
+    }
+}
+
+#[test]
+fn getopt_diagnostics_precede_usage() {
+    let (rc, _, err) = run(&["-x"]);
+    assert_eq!(rc, 1);
+    assert!(
+        err.starts_with("vmstat: invalid option -- 'x'\n\nUsage:"),
+        "{err}"
+    );
+    let (_, _, err) = run(&["--bogus"]);
+    assert!(
+        err.starts_with("vmstat: unrecognized option '--bogus'\n"),
+        "{err}"
+    );
+    let (_, _, err) = run(&["--dis"]);
+    assert!(
+        err.starts_with(
+            "vmstat: option '--dis' is ambiguous; possibilities: '--disk' '--disk-sum'\n"
+        ),
+        "{err}"
+    );
+    let (_, _, err) = run(&["-p"]);
+    assert!(
+        err.starts_with("vmstat: option requires an argument -- 'p'\n"),
+        "{err}"
+    );
+    // unique abbreviations work
+    let (rc, out, _) = run(&["--stat"]);
+    assert_eq!(rc, 0);
+    assert!(out.contains("total memory"));
+}
+
+#[test]
+fn help_and_version() {
+    for args in [&["-h"][..], &["--help"][..]] {
+        let (rc, out, err) = run(args);
+        assert_eq!(rc, 0);
+        assert!(err.is_empty());
+        assert!(
+            out.starts_with("\nUsage:\n vmstat [options] [delay [count]]\n\nOptions:\n"),
+            "{out}"
+        );
+    }
+    for args in [&["-V"][..], &["--version"][..]] {
+        let (rc, out, _) = run(args);
+        assert_eq!(rc, 0);
+        assert_eq!(out, "vmstat from procps-ng 4.0.4\n");
+    }
+}
+
+#[test]
+fn disk_table_reprints_its_header_each_update() {
+    let f = Fake::new();
+    let (rc, out, _) = run_with(&f, &["-d", "1", "2"]);
+    assert_eq!(rc, 0);
+    let l: Vec<&str> = out.lines().collect();
+    assert_eq!(l.iter().filter(|x| x.starts_with("disk-")).count(), 2);
+    assert_eq!(
+        l[2],
+        "sda     1000      0   80000     500   2000      0  160000     900      0    120"
+    );
+    assert_eq!(*f.sleeps.borrow(), vec![1]);
+    let (_, out, _) = run(&["-d", "-n"]);
+    assert_eq!(out.lines().filter(|x| x.starts_with("disk-")).count(), 1);
+}
+
+#[test]
+fn disk_summary_uses_busy_and_weighted_times() {
+    let (rc, out, _) = run(&["-D"]);
+    assert_eq!(rc, 0);
+    let l: Vec<&str> = out.lines().collect();
+    assert_eq!(l[0], "            2 disks");
+    assert_eq!(l[1], "            5 partitions");
+    assert_eq!(l[11], "          240 milli spent IO");
+    assert_eq!(l[12], "         2800 milli weighted IO");
+}
+
+#[test]
+fn partition_table_and_lookup_failure() {
+    let (rc, out, _) = run(&["-p", "/dev/sda1"]);
+    assert_eq!(rc, 0);
+    let l: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        l[0],
+        "sda1            reads      read sectors      writes  requested writes"
+    );
+    assert_eq!(
+        l[1],
+        "                 1000             80000        2000            160000"
+    );
+    let (rc, out, err) = run(&["-p", "nosuch"]);
+    assert_eq!(rc, 1);
+    assert!(out.is_empty());
+    assert_eq!(err, "vmstat: Disk/Partition nosuch not found\n");
+}
+
+#[test]
+fn slab_table_sorted_with_header_per_update() {
+    let f = Fake::new();
+    let (rc, out, _) = run_with(&f, &["-m", "1", "2"]);
+    assert_eq!(rc, 0);
+    let l: Vec<&str> = out.lines().collect();
+    assert_eq!(l[0], "Cache                       Num  Total   Size  Pages");
+    assert_eq!(l[1], "File-paged                    3      3    400      1");
+    assert_eq!(l[2], "Ntfx-nonpaged                10     10    128      1");
+    assert_eq!(l.iter().filter(|x| x.starts_with("Cache")).count(), 2);
+    let mut none = Fake::new();
+    none.slabs = None;
+    let (rc, _, err) = run_with(&none, &["-m"]);
+    assert_eq!(rc, 1);
+    assert_eq!(err, "vmstat: Unable to create slabinfo structure\n");
+}

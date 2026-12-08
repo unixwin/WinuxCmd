@@ -278,6 +278,17 @@ export auto option_policy_for_command(std::string_view command)
     // reporting "invalid predicate -context: SELinux is not enabled.").
     policy.all_args_are_positionals = true;
   }
+  // [procps-ng 4.0.4 / lsof 4.99.7] ps, vmstat and lsof own their whole
+  // argument language in the wired rust2 bodies (WinuxCmd #1965, #1962,
+  // #1966): ps mixes SysV, BSD ("aux", "f", a bare PID list) and GNU
+  // options with its own two-pass parser; vmstat runs getopt_long with
+  // procps diagnostics and usage on stderr; lsof has '+'-prefixed options
+  // (+c, +d, +D, +L, +r) and options whose value is optional and pushed
+  // back when it is not one (-F, -i, -o, -r). The generic parser must not
+  // consume, reject or abbreviate any token ahead of them.
+  if (command == "ps" || command == "vmstat" || command == "lsof") {
+    policy.all_args_are_positionals = true;
+  }
   // [GNU] man-db owns its whole argument language too: its getopt_long run
   // produces man's own wording ("unrecognized option '--x'" but the Try line
   // is "Try 'man --help' or 'man --usage' ...", not coreutils'), and the

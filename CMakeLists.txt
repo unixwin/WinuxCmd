@@ -77,7 +77,7 @@ endif()
 # source, three REGISTER_COMMANDs): the split-engine wire keeps grep.cpp
 # in the build for the -P/PCRE2 face even with rust2 ON, and the OFF
 # filter below drops all three applets together (no dual track).
-set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;basenc;cal;cat;chattr;chcon;chgrp;chmod;chown;chroot;cksum;clear;col;comm;cp;cpio;csplit;cut;cygpath;d2u;date;dd;df;diff;diff3;dir;dircolors;dirname;dos2unix;du;echo;env;envsubst;expand;expr;factor;false;find;fmt;fold;free;getconf;getfacl;getopt;grep;groups;head;hexdump;hmac256;hostid;hostname;id;infocmp;install;join;killall;ldd;less;ln;locale;locate;logger;logname;look;ls;lsattr;man;md5sum;mkdir;mkfifo;mkgroup;mknod;mkpasswd;mktemp;more;mpicalc;mv;namei;nice;nl;nohup;nproc;numfmt;od;paste;patch;pathchk;pgrep;pidof;pinky;pkill;pldd;pr;printenv;printf;ptx;pwd;readlink;realpath;regtool;renice;reset;rev;rm;rmdir;runcon;sdiff;sed;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shred;shuf;sleep;sort;split;stat;stdbuf;strings;stty;sum;sync;tac;tail;tee;test;test_bracket;tic;time;timeout;toe;top;touch;tput;tr;tree;true;truncate;tsort;tty;tzset;u2d;uname;unexpand;uniq;unix2dos;unlink;updatedb;uptime;users;vdir;w;watch;wc;whereis;which;who;whoami;xargs;xxd;yes")
+set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;basenc;cal;cat;chattr;chcon;chgrp;chmod;chown;chroot;cksum;clear;col;comm;cp;cpio;csplit;cut;cygpath;d2u;date;dd;df;diff;diff3;dir;dircolors;dirname;dos2unix;du;echo;env;envsubst;expand;expr;factor;false;find;fmt;fold;free;getconf;getfacl;getopt;grep;groups;head;hexdump;hmac256;hostid;hostname;id;infocmp;install;join;killall;ldd;less;ln;locale;locate;logger;logname;look;ls;lsattr;lsof;man;md5sum;mkdir;mkfifo;mkgroup;mknod;mkpasswd;mktemp;more;mpicalc;mv;namei;nice;nl;nohup;nproc;numfmt;od;paste;patch;pathchk;pgrep;pidof;pinky;pkill;pldd;pr;printenv;printf;ps;ptx;pwd;readlink;realpath;regtool;renice;reset;rev;rm;rmdir;runcon;sdiff;sed;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shred;shuf;sleep;sort;split;stat;stdbuf;strings;stty;sum;sync;tac;tail;tee;test;test_bracket;tic;time;timeout;toe;top;touch;tput;tr;tree;true;truncate;tsort;tty;tzset;u2d;uname;unexpand;uniq;unix2dos;unlink;updatedb;uptime;users;vdir;vmstat;w;watch;wc;whereis;which;who;whoami;xargs;xxd;yes")
 
 # Guard the command-set union itself (#195).
 #
@@ -746,13 +746,14 @@ if(WINUXCMD_ENABLE_RUST2)
             IMPORTED_LOCATION "${WINUXCMD_RUST2_LIB}"
             # rustc strips #[link] directives from staticlib outputs, so the
             # Windows libs the command cores bind via extern blocks (WTS
-            # sessions for who, NetUserGetGroups for groups) must be linked
+            # sessions for who, NetUserGetGroups for groups, iphlpapi for
+            # lsof's GetExtendedTcpTable/GetExtendedUdpTable) must be linked
             # by the consumer. Interface propagates to both winuxcmd.exe and
             # the stream driver. synchronization: newer Rust std binds
             # WaitOnAddress/WakeByAddress* through it (LNK2001
             # __imp_WakeByAddressSingle with the windows-2025 image's
             # default toolchain); harmless where std does not need it.
-            INTERFACE_LINK_LIBRARIES "advapi32;kernel32;ntdll;userenv;ws2_32;dbghelp;wtsapi32;netapi32;synchronization")
+            INTERFACE_LINK_LIBRARIES "advapi32;kernel32;ntdll;userenv;ws2_32;dbghelp;wtsapi32;netapi32;iphlpapi;synchronization")
     add_dependencies(winuxcmd-commands winuxcmd-rust2)
     target_link_libraries(winuxcmd-commands PRIVATE winuxcmd-rust2-lib)
     message(STATUS "rust2 command library: ON (${WINUXCMD_RUST2_COMMANDS}) via ${WINUXCMD_CARGO_EXECUTABLE}")

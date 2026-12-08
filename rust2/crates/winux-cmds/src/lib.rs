@@ -58,6 +58,7 @@ pub mod id;
 pub mod join;
 pub mod ln;
 pub mod ls;
+pub mod lsof;
 pub mod messages;
 pub mod mkdir;
 pub mod mkfifo;
@@ -76,6 +77,7 @@ pub mod paste;
 pub mod pathchk;
 pub mod pinky;
 pub mod printenv;
+pub mod ps;
 pub mod ptx;
 pub mod pwd;
 pub mod readlink;
@@ -109,8 +111,10 @@ pub mod unexpand;
 pub mod uniq;
 pub mod unlink;
 pub mod users;
+pub mod vmstat;
 pub mod who;
 pub mod whoami;
+pub mod winproc;
 pub mod winsys;
 pub mod xargs;
 pub mod cal;
@@ -205,6 +209,7 @@ static REGISTRY: &[(&str, CmdFn)] = &[
     ("cat", cat::cat_cmd),
     ("dirname", dirname::dirname_cmd),
     ("printenv", printenv::printenv_cmd),
+    ("ps", ps::ps_cmd),
     ("pwd", pwd::pwd_cmd),
     ("mkdir", mkdir::mkdir_cmd),
     ("rm", rm::rm_cmd),
@@ -261,6 +266,7 @@ static REGISTRY: &[(&str, CmdFn)] = &[
     ("tsort", tsort::tsort_cmd),
     ("hostid", hostid::hostid_cmd),
     ("users", users::users_cmd),
+    ("vmstat", vmstat::vmstat_cmd),
     ("timeout", timeout::timeout_cmd),
     ("expand", expand::expand_cmd),
     ("unexpand", unexpand::unexpand_cmd),
@@ -301,6 +307,7 @@ static REGISTRY: &[(&str, CmdFn)] = &[
     // (reparse SYMLINK/MOUNT_POINT/LX tags, junction identity,
     // FSCTL_GET_REPARSE_POINT targets, synthesized permission strings,
     // no exec bit).
+    ("lsof", lsof::lsof_cmd),
     ("ls", ls::ls_cmd),
     // #1488: GNU findutils 4.9 xargs (shared childproc spawner family)
     ("xargs", xargs::xargs_cmd),
