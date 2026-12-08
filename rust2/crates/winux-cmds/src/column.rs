@@ -761,8 +761,9 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     cfg.any_table_option = saw_table_opt;
 
     if !cfg.termwidth_given {
-        if let Some(val) = ctx.env("COLUMNS") {
-            if let Some(n) = parse_u32(val) {
+        if let Some(val) = winux_core::win32_env_get(ctx.env, "COLUMNS") {
+            let val = val.to_string_lossy();
+            if let Some(n) = parse_u32(&val) {
                 if n > 0 {
                     cfg.termwidth = n;
                 }
