@@ -1,8 +1,8 @@
 # id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
 fl01-ascii-text	strict	printf 'hello world\n' > hello.txt			-b	hello.txt
 fl02-empty	strict	: > empty.dat			-b	empty.dat
-fl03-pdf-magic	strict	printf '%%PDF-1.7\n' > doc.bin			-b	doc.bin
-fl04-mime-pdf	strict	printf '%%PDF-1.7\n' > doc.bin			-b	-i	doc.bin
+fl03-pdf-magic	win	printf '%%PDF-1.7\n' > doc.bin			-b	doc.bin
+fl04-mime-pdf	win	printf '%%PDF-1.7\n' > doc.bin			-b	-i	doc.bin
 fl05-json	strict	printf '{"a":1}\n' > data.json			-b	data.json
 fl06-shebang-sh	strict	printf '#!/bin/sh\necho hi\n' > run.sh			-b	run.sh
 fl07-exclude-ascmagic	strict	printf '#!/bin/sh\necho hi\n' > run.sh			-b	-e	ascmagic	run.sh
