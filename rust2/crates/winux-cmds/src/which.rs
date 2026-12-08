@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use crate::argopt::{self, OptSpec};
@@ -435,7 +435,7 @@ pub fn which_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(1);
     }
 
-    let suppress_tty = cfg.tty_only && !std::io::stdout().is_terminal();
+    let suppress_tty = cfg.tty_only && !ctx.host.stdio().is_tty(1);
     let mut all_found = true;
     for name in &cfg.names {
         let hits = find_one(name, &cfg, ctx);

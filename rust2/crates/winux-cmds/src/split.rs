@@ -258,23 +258,20 @@ fn parse_positive_units(text: &str) -> Result<i64, ()> {
     }
 }
 
-fn checked_mul(value: i64, multiplier: i64) -> Result<i64, ()> {
-    if value <= 0 || multiplier <= 0 {
-        return Err(());
-    }
-    if value > i64::MAX / multiplier {
-        Ok(i64::MAX)
-    } else {
-        Ok(value * multiplier)
-    }
-}
-
 fn parse_size(size_str: &str) -> Result<i64, ()> {
     if size_str.is_empty() {
         return Err(());
     }
     const K1000: i64 = 1000;
     const K1024: i64 = 1024;
+    // Suffix table measured against GNU split 9.4 by probing every form:
+    // `b` is 512, a trailing `B` or `D` is decimal, `iB` is binary, and a bare
+    // unit is binary. The letter set is asymmetric - `k` and `m` are accepted
+    // lower case while `g`/`t`/`p`/`e`/`z`/`y` are not - so the table is
+    // written out rather than derived. Entries are longest first because
+    // strip_suffix takes the first match. Z and Y do not fit in i64, so they
+    // saturate: any realistic file still yields a single chunk either way.
+    const SATURATE: i64 = i64::MAX;
     const SUFFIXES: &[(&str, i64)] = &[
         ("KiB", K1024),
         ("kiB", K1024),
@@ -288,57 +285,79 @@ fn parse_size(size_str: &str) -> Result<i64, ()> {
         ("piB", K1024 * K1024 * K1024 * K1024 * K1024),
         ("EiB", K1024 * K1024 * K1024 * K1024 * K1024 * K1024),
         ("eiB", K1024 * K1024 * K1024 * K1024 * K1024 * K1024),
+        ("ZiB", SATURATE),
+        ("YiB", SATURATE),
+        ("QiB", SATURATE),
+        ("RiB", SATURATE),
+        ("kB", K1000),
         ("KB", K1000),
+        ("kD", K1000),
         ("MB", K1000 * K1000),
+        ("mB", K1000 * K1000),
+        ("mD", K1000 * K1000),
         ("GB", K1000 * K1000 * K1000),
+        ("GD", K1000 * K1000 * K1000),
         ("TB", K1000 * K1000 * K1000 * K1000),
+        ("TD", K1000 * K1000 * K1000 * K1000),
         ("PB", K1000 * K1000 * K1000 * K1000 * K1000),
+        ("PD", K1000 * K1000 * K1000 * K1000 * K1000),
         ("EB", K1000 * K1000 * K1000 * K1000 * K1000 * K1000),
+        ("ED", K1000 * K1000 * K1000 * K1000 * K1000 * K1000),
+        ("ZB", SATURATE),
+        ("ZD", SATURATE),
+        ("YB", SATURATE),
+        ("YD", SATURATE),
+        ("QB", SATURATE),
+        ("QD", SATURATE),
+        ("RB", SATURATE),
+        ("RD", SATURATE),
         ("K", K1024),
+        ("k", K1024),
         ("M", K1024 * K1024),
+        ("m", K1024 * K1024),
         ("G", K1024 * K1024 * K1024),
         ("T", K1024 * K1024 * K1024 * K1024),
         ("P", K1024 * K1024 * K1024 * K1024 * K1024),
         ("E", K1024 * K1024 * K1024 * K1024 * K1024 * K1024),
-        ("k", K1024),
-        ("m", K1024 * K1024),
-        ("Q", -1),
-        ("R", -1),
-        ("Y", -1),
-        ("Z", -1),
+        ("Z", SATURATE),
+        ("Y", SATURATE),
+        ("Q", SATURATE),
+        ("R", SATURATE),
         ("b", 512),
     ];
 
-    let mut s = size_str;
+    let mut digits = size_str;
     let mut multiplier = 1i64;
+    let mut matched = false;
     for &(suf, factor) in SUFFIXES {
-        if let Some(prefix) = s.strip_suffix(suf) {
-            s = prefix;
+        if let Some(prefix) = digits.strip_suffix(suf) {
+            digits = prefix;
             multiplier = factor;
+            matched = true;
             break;
         }
     }
-    if s.is_empty() {
-        return Err(());
-    }
-    let value_text = s.strip_prefix('+').unwrap_or(s);
-    if value_text.is_empty() {
-        return Err(());
-    }
-    let value: i64 = match value_text.parse::<i64>() {
-        Ok(v) => v,
-        Err(_) => {
-            if !value_text.starts_with('-') && value_text.bytes().all(|b| b.is_ascii_digit()) {
-                i64::MAX
-            } else {
-                return Err(());
+
+    // GNU reads a bare unit as one of it, so `-b K` means one kibibyte.
+    let value_text = digits.strip_prefix('+').unwrap_or(digits);
+    let value: i64 = if value_text.is_empty() {
+        if !matched {
+            return Err(());
+        }
+        1
+    } else {
+        match value_text.parse::<i64>() {
+            Ok(v) => v,
+            Err(_) => {
+                if !value_text.starts_with('-') && value_text.bytes().all(|b| b.is_ascii_digit()) {
+                    i64::MAX
+                } else {
+                    return Err(());
+                }
             }
         }
     };
-    if multiplier == -1 {
-        return Ok(if value > 0 { i64::MAX } else { value });
-    }
-    checked_mul(value, multiplier)
+    Ok(value.saturating_mul(multiplier))
 }
 
 fn parse_suffix_start(value: &str, base: u32) -> Result<u64, &'static str> {
