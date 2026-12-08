@@ -38,8 +38,11 @@ using cmd::meta::OptionType;
 auto constexpr LN_OPTIONS = std::array{
     // [GNU]
     OPTION("-s", "--symbolic", "make symbolic links instead of hard links"),
-    // [EXTENSION] Windows-only directory junction (no privilege required)
-    OPTION("-j", "--junction", "create a directory junction [EXTENSION]"),
+    // [EXTENSION] Windows-only directory junction (no privilege required);
+    // the target is not validated, exactly like mklink /j.
+    OPTION("-j", "--junction",
+           "create a directory junction [EXTENSION]; target is not "
+           "validated (same as mklink /j)"),
     // [GNU]
     OPTION("-f", "--force", "remove existing destination files"),
     // [GNU]
@@ -89,7 +92,8 @@ REGISTER_COMMAND(
     "Create links between files. By default, make hard links.\n"
     "\n"
     "  -s, --symbolic         make symbolic links instead of hard links\n"
-    "  -j, --junction         create a directory junction [EXTENSION]\n"
+    "  -j, --junction         create a directory junction [EXTENSION];\n"
+    "                         target is not validated (same as mklink /j)\n"
     "  -f, --force            remove existing destination files\n"
     "  -i, --interactive      prompt whether to remove destinations\n"
     "  -b, --backup           make a backup of each existing destination\n"
@@ -99,7 +103,9 @@ REGISTER_COMMAND(
     "  -r, --relative         create links relative to link location\n"
     "\n"
     "On Windows, hard links and symbolic links are supported.\n"
-    "Note: Creating symbolic links may require administrator privileges.",
+    "Note: Creating symbolic links may require administrator privileges.\n"
+    "A junction target must be on a local volume (UNC paths are rejected)\n"
+    "and is stored as an absolute path, though it is never validated.",
     "  ln source link         Create a hard link\n"
     "  ln -s source link      Create a symbolic link\n"
     "  ln -sf source link     Force create, overwrite if exists\n"
