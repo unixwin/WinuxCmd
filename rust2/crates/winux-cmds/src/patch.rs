@@ -17,12 +17,16 @@ use std::path::{Component, Path, PathBuf};
 use winux_core::{CmdResult, Ctx, Io};
 
 use crate::argopt::{self, OptSpec};
-use crate::{fsutil, gnuhelp};
+use crate::fsutil;
 
 const DEFAULT_FUZZ: i64 = 2;
 
 const fn opt(short: Option<char>, long: &'static str, takes_value: bool) -> OptSpec {
-    OptSpec { short, long, takes_value }
+    OptSpec {
+        short,
+        long,
+        takes_value,
+    }
 }
 
 const OPTS: &[OptSpec] = &[
@@ -44,25 +48,31 @@ const OPTS: &[OptSpec] = &[
     opt(Some('r'), "reject-file", true),
     opt(None, "reject-format", true),
     opt(Some('s'), "silent", false),
-    opt(Some('q'), "quiet", false),
+    // GNU patch 2.7.6 has no -q short option: only --quiet/--silent and -s.
+    opt(None, "quiet", false),
     opt(Some('t'), "batch", false),
     opt(Some('T'), "set-time", false),
-    opt(None, "set-utc", false),
+    opt(Some('Z'), "set-utc", false),
     opt(Some('u'), "unified", false),
     opt(Some('l'), "ignore-whitespace", false),
     opt(Some('c'), "context", false),
     opt(Some('n'), "normal", false),
     opt(Some('e'), "ed", false),
     opt(Some('V'), "version-control", true),
-    opt(None, "prefix", true),
-    opt(None, "basename-prefix", true),
+    opt(Some('B'), "prefix", true),
+    opt(Some('Y'), "basename-prefix", true),
     opt(None, "quoting-style", true),
     opt(None, "get", true),
     opt(None, "read-only", true),
-    opt(Some('v'), "verbose", false),
+    // -v is --version, not --verbose, in GNU patch 2.7.6.
+    opt(Some('v'), "version", false),
+    opt(None, "verbose", false),
     opt(None, "binary", false),
     opt(None, "posix", false),
     opt(None, "merge", false),
+    // Undocumented -x NUM: raise the debugging level (GNU patch prints the
+    // offset change it settled on when the level is positive).
+    opt(Some('x'), "debug", true),
     opt(None, "strip-trailing-slashes", false),
 ];
 
@@ -116,6 +126,20 @@ Examples:
   patch -p1 < changes.diff
   patch -i patch.txt original.c
   patch -b -z .bak < changes.diff
+";
+
+/// GNU patch 2.7.6 --version text. GNU patch is neither coreutils nor
+/// diffutils, so the shared version helpers cannot produce this banner.
+const VERSION_TEXT: &str = "\
+GNU patch 2.7.6
+Copyright (C) 2003, 2009-2012 Free Software Foundation, Inc.
+Copyright (C) 1988 Larry Wall
+
+License GPLv3+: GNU GPL version 3 or later <http://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Written by Larry Wall and Paul Eggert
 ";
 
 fn is_dev_null(name: &str) -> bool {
@@ -262,6 +286,13 @@ fn parse_hunk_header(line: &str, hunk: &mut Hunk) -> bool {
 }
 
 fn split_lines(raw: &str) -> (Vec<TLine>, bool) {
+    split_lines_mode(raw, false)
+}
+
+/// `keep_cr` is --binary: GNU reads the file verbatim, so a CRLF input no
+/// longer matches LF patch lines and the hunk fails with "different line
+/// endings" instead of being silently accepted.
+fn split_lines_mode(raw: &str, keep_cr: bool) -> (Vec<TLine>, bool) {
     let mut lines = Vec::new();
     let crlf = raw.contains("\r\n");
     let mut start = 0usize;
@@ -269,7 +300,7 @@ fn split_lines(raw: &str) -> (Vec<TLine>, bool) {
         match raw[start..].find('\n') {
             None => {
                 let mut text = raw[start..].to_string();
-                if text.ends_with('\r') {
+                if !keep_cr && text.ends_with('\r') {
                     text.pop();
                 }
                 lines.push(TLine { text, nl: false });
@@ -278,7 +309,7 @@ fn split_lines(raw: &str) -> (Vec<TLine>, bool) {
             Some(rel_nl) => {
                 let nl = start + rel_nl;
                 let mut text = raw[start..nl].to_string();
-                if text.ends_with('\r') {
+                if !keep_cr && text.ends_with('\r') {
                     text.pop();
                 }
                 lines.push(TLine { text, nl: true });
@@ -616,7 +647,15 @@ fn locate_hunk(
     };
     for offset in min_offset..=max_offset {
         if offset <= max_pos_offset
-            && patch_match(file, pat, first_guess, offset, prefix_fuzz, suffix_fuzz, ignore_ws)
+            && patch_match(
+                file,
+                pat,
+                first_guess,
+                offset,
+                prefix_fuzz,
+                suffix_fuzz,
+                ignore_ws,
+            )
         {
             *in_offset += offset;
             return first_guess + offset;
@@ -1078,6 +1117,319 @@ fn numeric_string(io: &mut Io, s: &str, argtype: &str) -> Option<i64> {
     Some(value)
 }
 
+/// Does this patch input look like an ed script? GNU patch autodetects one
+/// when the first non-empty line starts with an address followed by an ed
+/// command, and only when an ORIGFILE operand names the file to edit.
+fn ed_looks_like_script(content: &str) -> bool {
+    for line in content.lines() {
+        // A normal diff also starts with "2c2", so its own markers rule the
+        // input out before the first-line test.
+        if line.starts_with("< ") || line.starts_with("> ") || line == "---" {
+            return false;
+        }
+    }
+    for line in content.lines() {
+        let t = line.trim_end();
+        if t.is_empty() {
+            continue;
+        }
+        let mut saw_cmd = false;
+        for c in t.chars() {
+            match c {
+                '0'..='9' | '.' | '$' | ',' | ';' | '+' | '-' => {}
+                'a' | 'c' | 'd' | 'i' | 's' => {
+                    saw_cmd = true;
+                    break;
+                }
+                _ => return false,
+            }
+        }
+        return saw_cmd;
+    }
+    false
+}
+
+/// Parse a unified-diff header timestamp ("2020-01-01 00:00:00 +0000") into
+/// seconds since the epoch (UTC), for -Z/-T's "time mismatch" decision.
+fn header_epoch(raw: &str) -> Option<i64> {
+    let ts = raw.split('\t').nth(1)?.trim();
+    if ts.len() < 19 {
+        return None;
+    }
+    let y: i64 = ts.get(0..4)?.parse().ok()?;
+    let mo: i64 = ts.get(5..7)?.parse().ok()?;
+    let d: i64 = ts.get(8..10)?.parse().ok()?;
+    let h: i64 = ts.get(11..13)?.parse().ok()?;
+    let mi: i64 = ts.get(14..16)?.parse().ok()?;
+    let s: i64 = ts.get(17..19)?.parse().ok()?;
+    // Days from civil, Howard Hinnant's algorithm.
+    let y2 = y - i64::from(mo <= 2);
+    let era = if y2 >= 0 { y2 } else { y2 - 399 } / 400;
+    let yoe = y2 - era * 400;
+    let mp = mo + if mo > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + h * 3600 + mi * 60 + s)
+}
+
+fn ed_address(expr: &str, cur: usize, len: usize) -> Option<usize> {
+    let mut rest = expr;
+    let mut n = if let Some(r) = rest.strip_prefix('$') {
+        rest = r;
+        len
+    } else if let Some(r) = rest.strip_prefix('.') {
+        rest = r;
+        cur
+    } else {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            cur
+        } else {
+            rest = &rest[digits.len()..];
+            digits.parse::<usize>().ok()?
+        }
+    };
+    loop {
+        if let Some(r) = rest.strip_prefix('+') {
+            let d: String = r.chars().take_while(|c| c.is_ascii_digit()).collect();
+            n += if d.is_empty() {
+                1
+            } else {
+                d.parse::<usize>().ok()?
+            };
+            rest = &r[d.len()..];
+        } else if let Some(r) = rest.strip_prefix('-') {
+            let d: String = r.chars().take_while(|c| c.is_ascii_digit()).collect();
+            n -= if d.is_empty() {
+                1
+            } else {
+                d.parse::<usize>().ok()?
+            };
+            rest = &r[d.len()..];
+        } else {
+            break;
+        }
+    }
+    if rest.is_empty() {
+        Some(n)
+    } else {
+        None
+    }
+}
+
+/// Basic regular expression match: literals, '.', '^'/'$' anchors and '*' on
+/// the preceding atom. Enough of POSIX BRE that an `ed` s-command behaves like
+/// ed's for the scripts a patch normally carries.
+fn bre_match_at(t: &[char], p: &[char], ti: usize, pi: usize) -> Option<usize> {
+    if pi == p.len() {
+        return Some(ti);
+    }
+    if p[pi] == '$' && pi + 1 == p.len() {
+        return if ti == t.len() { Some(ti) } else { None };
+    }
+    let (atom, plen) = if p[pi] == '.' {
+        (None, 1usize)
+    } else if p[pi] == '\\' && pi + 1 < p.len() {
+        (Some(p[pi + 1]), 2usize)
+    } else {
+        (Some(p[pi]), 1usize)
+    };
+    let star = pi + plen < p.len() && p[pi + plen] == '*';
+    let next = pi + plen + usize::from(star);
+    if star {
+        let mut k = ti;
+        loop {
+            if let Some(r) = bre_match_at(t, p, k, next) {
+                return Some(r);
+            }
+            let ok = k < t.len() && atom.is_none_or(|a| t[k] == a);
+            if !ok {
+                return None;
+            }
+            k += 1;
+        }
+    } else if ti < t.len() && atom.is_none_or(|a| t[ti] == a) {
+        bre_match_at(t, p, ti + 1, next)
+    } else {
+        None
+    }
+}
+
+fn bre_find(text: &[char], pat: &[char], from: usize) -> Option<(usize, usize)> {
+    let anchored = pat.first() == Some(&'^');
+    let pat = if anchored { &pat[1..] } else { pat };
+    let mut start = from;
+    loop {
+        if let Some(end) = bre_match_at(text, pat, start, 0) {
+            return Some((start, end));
+        }
+        if anchored || start >= text.len() {
+            return None;
+        }
+        start += 1;
+    }
+}
+
+/// Apply an ed script to `orig` the way GNU patch does by spawning `ed` with
+/// the script plus `w`/`q`. Windows has no `ed` to spawn, so the command
+/// subset an ed patch uses (a, c, d, i, s, w, q with numeric/./$ addresses and
+/// ranges) is interpreted here. Err(()) mirrors ed's "?" failure.
+fn ed_apply_script(orig: &[String], script: &str) -> Result<Vec<String>, ()> {
+    let mut lines: Vec<String> = orig.to_vec();
+    let mut cur = lines.len();
+    let script_lines: Vec<&str> = script.split('\n').collect();
+    let mut i = 0usize;
+    while i < script_lines.len() {
+        let raw = script_lines[i].trim_end_matches('\r');
+        i += 1;
+        if raw.is_empty() {
+            continue;
+        }
+        let Some((pos, cmd)) = raw
+            .char_indices()
+            .find(|(_, c)| matches!(c, 'a' | 'c' | 'd' | 'i' | 's' | 'w' | 'q'))
+        else {
+            return Err(());
+        };
+        let addr = raw[..pos].trim();
+        let arg = &raw[pos + 1..];
+        let len = lines.len();
+        let (a1, a2) = if addr.is_empty() {
+            (cur, cur)
+        } else if let Some((l, r)) = addr.split_once(',') {
+            (
+                ed_address(l, cur, len).ok_or(())?,
+                ed_address(r, cur, len).ok_or(())?,
+            )
+        } else if let Some((l, r)) = addr.split_once(';') {
+            let first = ed_address(l, cur, len).ok_or(())?;
+            (first, ed_address(r, first, len).ok_or(())?)
+        } else {
+            let a = ed_address(addr, cur, len).ok_or(())?;
+            (a, a)
+        };
+        match cmd {
+            'q' => break,
+            'w' => {
+                cur = if len == 0 { 0 } else { len };
+            }
+            'a' | 'i' => {
+                if cmd == 'a' && a1 > len || cmd == 'i' && a1 > len {
+                    return Err(());
+                }
+                let mut text = Vec::new();
+                while i < script_lines.len() {
+                    let l = script_lines[i].trim_end_matches('\r');
+                    i += 1;
+                    if l == "." {
+                        break;
+                    }
+                    text.push(l.to_string());
+                }
+                let at = if cmd == 'a' { a1 } else { a1.saturating_sub(1) };
+                let n = text.len();
+                lines.splice(at..at, text);
+                cur = if n == 0 { at } else { at + n };
+            }
+            'c' => {
+                if a1 == 0 || a1 > a2 || a2 > len {
+                    return Err(());
+                }
+                let mut text = Vec::new();
+                while i < script_lines.len() {
+                    let l = script_lines[i].trim_end_matches('\r');
+                    i += 1;
+                    if l == "." {
+                        break;
+                    }
+                    text.push(l.to_string());
+                }
+                let n = text.len();
+                let at = a1 - 1;
+                lines.splice(at..a2, text);
+                cur = if n == 0 { at } else { at + n };
+                cur = cur.min(lines.len());
+            }
+            'd' => {
+                if a1 == 0 || a1 > a2 || a2 > len {
+                    return Err(());
+                }
+                lines.drain(a1 - 1..a2);
+                cur = a1.saturating_sub(1).min(lines.len());
+            }
+            's' => {
+                if a1 == 0 || a1 > a2 || a2 > len {
+                    return Err(());
+                }
+                let delim = arg.chars().next().ok_or(())?;
+                let rest = &arg[delim.len_utf8()..];
+                let mut parts: Vec<String> = Vec::new();
+                let mut buf = String::new();
+                let mut esc = false;
+                for ch in rest.chars() {
+                    if esc {
+                        if ch != delim {
+                            buf.push('\\');
+                        }
+                        buf.push(ch);
+                        esc = false;
+                    } else if ch == '\\' {
+                        esc = true;
+                    } else if ch == delim {
+                        parts.push(std::mem::take(&mut buf));
+                    } else {
+                        buf.push(ch);
+                    }
+                }
+                parts.push(buf);
+                if parts.len() < 2 {
+                    return Err(());
+                }
+                let pat: Vec<char> = parts[0].chars().collect();
+                let repl = &parts[1];
+                let global = parts.get(2).is_some_and(|f| f.contains('g'));
+                let mut last = cur;
+                for idx in a1 - 1..a2 {
+                    let chars: Vec<char> = lines[idx].chars().collect();
+                    let mut out = String::new();
+                    let mut pos = 0usize;
+                    let mut changed = false;
+                    while let Some((s, e)) = bre_find(&chars, &pat, pos) {
+                        out.extend(&chars[pos..s]);
+                        let mut ri = 0usize;
+                        let rc: Vec<char> = repl.chars().collect();
+                        while ri < rc.len() {
+                            if rc[ri] == '&' {
+                                out.extend(&chars[s..e]);
+                            } else if rc[ri] == '\\' && ri + 1 < rc.len() {
+                                ri += 1;
+                                out.push(rc[ri]);
+                            } else {
+                                out.push(rc[ri]);
+                            }
+                            ri += 1;
+                        }
+                        changed = true;
+                        pos = e.max(s + 1);
+                        if !global {
+                            break;
+                        }
+                    }
+                    if changed {
+                        out.extend(&chars[pos..]);
+                        lines[idx] = out;
+                        last = idx + 1;
+                    }
+                }
+                cur = last;
+            }
+            _ => return Err(()),
+        }
+    }
+    Ok(lines)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VcMode {
     Simple,
@@ -1150,7 +1502,21 @@ fn quote_name(name: &str, quoting_style: &str) -> String {
 }
 
 pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    let parsed = match argopt::parse("patch", args, OPTS, io, ctx, 2) {
+    // GNU accepts --merge[=diff3], i.e. an *optional* argument, which argopt
+    // cannot express. Normalize the token and keep the style here.
+    let mut merge_style = "merge";
+    let mut norm_args: Vec<OsString> = Vec::with_capacity(args.len());
+    for a in args {
+        let s = a.to_string_lossy();
+        if let Some(v) = s.strip_prefix("--merge=") {
+            merge_style = if v == "diff3" { "diff3" } else { "merge" };
+            norm_args.push(OsString::from("--merge"));
+        } else {
+            norm_args.push(a.clone());
+        }
+    }
+    let args = &norm_args[..];
+    let mut parsed = match argopt::parse("patch", args, OPTS, io, ctx, 2) {
         Ok(p) => p,
         Err(rc) => return Ok(rc),
     };
@@ -1159,12 +1525,22 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(0);
     }
     if parsed.has("version") {
-        let _ = write!(
-            io.stdout,
-            "{}",
-            gnuhelp::coreutils_version("patch", "WinuxCmd")
-        );
+        let _ = write!(io.stdout, "{VERSION_TEXT}");
         return Ok(0);
+    }
+
+    // Obsolete "-b SUFFIX": with three operands GNU reads the first one as the
+    // backup suffix, warns, and applies the remaining two.  Two operands keep
+    // their normal meaning (probed against GNU patch 2.7.6).
+    let mut obsolete_suffix: Option<String> = None;
+    if parsed.has("backup") && !parsed.has("suffix") && parsed.positionals.len() == 3 {
+        let first = parsed.positionals.remove(0);
+        let suffix = first.to_string_lossy().into_owned();
+        let _ = writeln!(
+            io.stdout,
+            "warning: the '-b {suffix}' option is obsolete; use '-b -z {suffix}' instead"
+        );
+        obsolete_suffix = Some(suffix);
     }
 
     let posixly_env = ctx.env.get("POSIXLY_CORRECT").is_some();
@@ -1198,10 +1574,34 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let dry_run = parsed.has("dry-run");
     let make_backups = parsed.has("backup");
     let backup_if_mismatch = !posix_mode;
+    let debug_level = if parsed.has("debug") {
+        parsed
+            .value_of("debug")
+            .unwrap_or("")
+            .parse::<i64>()
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let binary = parsed.has("binary");
+    let set_time = parsed.has("set-time") || parsed.has("set-utc");
+    let ifdef_word = parsed.value_of("ifdef").unwrap_or("").to_string();
+    let merge = parsed.has("merge");
+    let reject_format = parsed.value_of("reject-format").unwrap_or("").to_string();
+    if !reject_format.is_empty() && !matches!(reject_format.as_str(), "context" | "unified") {
+        let _ = writeln!(
+            io.stderr,
+            "patch: **** unknown reject file format '{reject_format}'"
+        );
+        return Ok(2);
+    }
 
     let output_file = parsed.value_of("output").unwrap_or("").to_string();
     let reject_file_opt = parsed.value_of("reject-file").unwrap_or("").to_string();
-    let mut backup_suffix = parsed.value_of("suffix").unwrap_or("").to_string();
+    let mut backup_suffix = match &obsolete_suffix {
+        Some(s) => s.clone(),
+        None => parsed.value_of("suffix").unwrap_or("").to_string(),
+    };
     if backup_suffix.is_empty() {
         if let Some(env_suf) = ctx.env.get("SIMPLE_BACKUP_SUFFIX") {
             backup_suffix = env_suf.to_string_lossy().into_owned();
@@ -1244,21 +1644,24 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     let backup_prefix = parsed.value_of("prefix").unwrap_or("").to_string();
     let backup_basename_prefix = parsed.value_of("basename-prefix").unwrap_or("").to_string();
+    if parsed.has("prefix") && backup_prefix.is_empty() {
+        let _ = writeln!(io.stderr, "patch: **** backup prefix is empty");
+        return Ok(2);
+    }
+    if parsed.has("basename-prefix") && backup_basename_prefix.is_empty() {
+        let _ = writeln!(io.stderr, "patch: **** backup basename prefix is empty");
+        return Ok(2);
+    }
 
     let compute_backup_name = |target: &str| -> String {
-        if !backup_prefix.is_empty() {
-            return format!("{backup_prefix}{target}");
-        }
-        if !backup_basename_prefix.is_empty() {
-            return match target.rfind(['/', '\\']) {
-                None => format!("{backup_basename_prefix}{target}"),
-                Some(sep) => format!(
-                    "{}{}{}",
-                    &target[..=sep],
-                    backup_basename_prefix,
-                    &target[sep + 1..]
-                ),
+        // GNU applies -B to the whole name and -Y to the basename, so the two
+        // compose: -B bk_ -Y y_ on f is bk_y_f (probed on 2.7.6).
+        if !backup_prefix.is_empty() || !backup_basename_prefix.is_empty() {
+            let (dir, base) = match target.rfind(['/', '\\']) {
+                Some(sep) => (&target[..=sep], &target[sep + 1..]),
+                None => ("", target),
             };
+            return format!("{backup_prefix}{dir}{backup_basename_prefix}{base}");
         }
         let numbered_name = || -> String {
             let mut n = 1i64;
@@ -1273,8 +1676,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         match vc_mode.unwrap_or(VcMode::Simple) {
             VcMode::Numbered => numbered_name(),
             VcMode::Existing => {
-                let any_numbered = (1..=100_000i64)
-                    .any(|n| file_exists(ctx, &format!("{target}.~{n}~")));
+                let any_numbered =
+                    (1..=100_000i64).any(|n| file_exists(ctx, &format!("{target}.~{n}~")));
                 if any_numbered {
                     numbered_name()
                 } else {
@@ -1285,8 +1688,20 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     };
 
-    let quoting_style = parsed.value_of("quoting-style").unwrap_or("").to_string();
-    if !quoting_style.is_empty() {
+    let quoting_style = {
+        let opt = parsed.value_of("quoting-style").unwrap_or("").to_string();
+        if !opt.is_empty() {
+            opt
+        } else {
+            // GNU's default is shell quoting (QUOTING_STYLE overrides it).
+            ctx.env
+                .get("QUOTING_STYLE")
+                .map(|v| v.to_string_lossy().into_owned())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "shell".to_string())
+        }
+    };
+    {
         const STYLES: &[&str] = &[
             "literal",
             "shell",
@@ -1322,8 +1737,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     let read_only_mode = parsed.value_of("read-only").unwrap_or("").to_string();
-    if !read_only_mode.is_empty()
-        && !matches!(read_only_mode.as_str(), "ignore" | "warn" | "fail")
+    if !read_only_mode.is_empty() && !matches!(read_only_mode.as_str(), "ignore" | "warn" | "fail")
     {
         let _ = writeln!(
             io.stderr,
@@ -1339,7 +1753,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let directory = parsed.value_of("directory").unwrap_or("").to_string();
     let mut patch_file = parsed.value_of("input").unwrap_or("").to_string();
     let expand_first_operand = |operand: &str| -> String {
-        let native_glob = ctx.env.get("WINUX_SHELL_GLOB").as_deref() == Some(std::ffi::OsStr::new("native"));
+        let native_glob =
+            ctx.env.get("WINUX_SHELL_GLOB").as_deref() == Some(std::ffi::OsStr::new("native"));
         if native_glob && crate::glob::contains_wildcard(operand) {
             if let Some(files) = crate::glob::glob_expand_in(ctx, operand) {
                 if let Some(first) = files.first() {
@@ -1361,34 +1776,23 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let remove_empty_flag = parsed.has("remove-empty-files");
     let remove_empty_output = remove_empty_flag || !posix_mode;
 
-    let unsupported = |io: &mut Io, name: &str| -> CmdResult {
-        let _ = writeln!(io.stderr, "patch: {name} is not supported on Windows");
-        Ok(2)
+    let force_unified = parsed.has("unified");
+    let join_dir = |name: &str| -> String {
+        if directory.is_empty() || name.is_empty() || Path::new(name).is_absolute() {
+            return name.to_string();
+        }
+        let sep = if directory.ends_with(['/', '\\']) {
+            ""
+        } else {
+            "/"
+        };
+        format!("{directory}{sep}{name}").replace('\\', "/")
     };
-    if !parsed.value_of("ifdef").unwrap_or("").is_empty() {
-        return unsupported(io, "--ifdef/-D");
-    }
-    if parsed.has("merge") {
-        return unsupported(io, "--merge");
-    }
-    if !parsed.value_of("reject-format").unwrap_or("").is_empty() {
-        return unsupported(io, "--reject-format");
-    }
-    if parsed.has("set-time") {
-        return unsupported(io, "--set-time/-T");
-    }
-    if parsed.has("set-utc") {
-        return unsupported(io, "--set-utc");
-    }
-    if parsed.has("binary") {
-        return unsupported(io, "--binary");
-    }
-
-    // Read patch input (either from file or stdin; if from stdin, keep a
-    // buffered reader around only when needed? Here we read patch_content
-    // from stdin when patch_file is empty, matching C++ behavior).
+    // -d changes the working directory before anything is opened, so relative
+    // -i/operand patch files resolve under it (pt28).
+    let patch_path = join_dir(&patch_file);
     let patch_content = if !patch_file.is_empty() {
-        let Some(raw) = read_file_raw(ctx, &patch_file) else {
+        let Some(raw) = read_file_raw(ctx, &patch_path) else {
             let _ = writeln!(
                 io.stderr,
                 "patch: cannot open patch file '{patch_file}': No such file or directory"
@@ -1405,10 +1809,58 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         String::from_utf8_lossy(&buf).into_owned()
     };
 
-    let force_unified = parsed.has("unified");
-    let force_other =
-        parsed.has("context") || parsed.has("normal") || parsed.has("ed");
-    if force_other && !force_unified {
+    // Ed scripts: -e forces the format, and GNU also autodetects one from the
+    // first line when an ORIGFILE operand names the file to edit (pt16).
+    if parsed.has("ed")
+        || (!orig_file_arg.is_empty() && !force_unified && ed_looks_like_script(&patch_content))
+    {
+        if orig_file_arg.is_empty() {
+            let _ = writeln!(
+                io.stderr,
+                "patch: **** Only garbage was found in the patch input."
+            );
+            return Ok(2);
+        }
+        let target = join_dir(&orig_file_arg);
+        let Some(raw) = read_file_raw(ctx, &target) else {
+            let _ = writeln!(
+                io.stderr,
+                "patch: cannot open file '{target}': No such file or directory"
+            );
+            return Ok(2);
+        };
+        let (input_lines, _) = split_lines(&raw);
+        let texts: Vec<String> = input_lines.iter().map(|l| l.text.clone()).collect();
+        return match ed_apply_script(&texts, &patch_content) {
+            Err(()) => {
+                let _ = writeln!(io.stdout, "?");
+                let _ = writeln!(io.stderr, "patch: **** ed FAILED");
+                Ok(2)
+            }
+            Ok(out) => {
+                let mut content = out.join("\n");
+                if !out.is_empty() {
+                    content.push('\n');
+                }
+                let wrote = if output_file == "-" {
+                    let _ = write!(io.stdout, "{content}");
+                    true
+                } else if !output_file.is_empty() {
+                    write_file_raw(ctx, &output_file, &content)
+                } else {
+                    write_file_raw(ctx, &target, &content)
+                };
+                if !wrote {
+                    let _ = writeln!(io.stderr, "patch: cannot write to file '{target}'");
+                    Ok(2)
+                } else {
+                    Ok(0)
+                }
+            }
+        };
+    }
+
+    if (parsed.has("context") || parsed.has("normal") || parsed.has("ed")) && !force_unified {
         let _ = writeln!(
             io.stderr,
             "patch: **** Only garbage was found in the patch input."
@@ -1543,7 +1995,15 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
             };
 
-            read_side(old_count, '<', '-', &mut h.old_no_newline, &mut i, &mut h.lines, &mut malformed);
+            read_side(
+                old_count,
+                '<',
+                '-',
+                &mut h.old_no_newline,
+                &mut i,
+                &mut h.lines,
+                &mut malformed,
+            );
             if !malformed && nop == 'c' {
                 if i < total && raw_lines[i] == "---" {
                     i += 1;
@@ -1552,7 +2012,15 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
             }
             if !malformed {
-                read_side(new_count, '>', '+', &mut h.new_no_newline, &mut i, &mut h.lines, &mut malformed);
+                read_side(
+                    new_count,
+                    '>',
+                    '+',
+                    &mut h.new_no_newline,
+                    &mut i,
+                    &mut h.lines,
+                    &mut malformed,
+                );
             }
             if malformed {
                 return head_idx + 1;
@@ -1650,16 +2118,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         cur.index_name = std::mem::take(&mut pending_index);
                         normal_delta = 0;
                     }
-                    let next = parse_normal_body(
-                        li,
-                        nof,
-                        nol,
-                        nop,
-                        nnf,
-                        nnl,
-                        &mut cur,
-                        &mut normal_delta,
-                    );
+                    let next =
+                        parse_normal_body(li, nof, nol, nop, nnf, nnl, &mut cur, &mut normal_delta);
                     group_end_li = next;
                     li = next;
                     continue;
@@ -1752,6 +2212,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     ));
 
     let mut failed_total = 0i64;
+    let mut merge_conflict = false;
     let mut combined_out = String::new();
     let mut reject_out = String::new();
     let mut rej_files_created: BTreeSet<String> = BTreeSet::new();
@@ -1856,24 +2317,23 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             };
 
             let mut refused_names: BTreeSet<String> = BTreeSet::new();
-            let refuse_candidate = |c: &Candidate,
-                                    refused: &mut BTreeSet<String>,
-                                    stdout: &mut dyn Write|
-             -> bool {
-                if !header_name_is_dangerous(ctx, &c.name, &with_dir(&c.name), &anchor_plain) {
-                    return false;
-                }
-                if refused.insert(c.name.clone()) && !silent {
-                    let qname = quote_name(&c.name, &quoting_style);
-                    let msg = winux_core::i18n::format_with_fallback(
-                        ctx.host.message("command.patch.warning.ignoring_dangerous_name"),
-                        format!("Ignoring potentially dangerous file name {qname}"),
-                        &[("0", &qname)],
-                    );
-                    let _ = writeln!(stdout, "{msg}");
-                }
-                true
-            };
+            let refuse_candidate =
+                |c: &Candidate, refused: &mut BTreeSet<String>, stdout: &mut dyn Write| -> bool {
+                    if !header_name_is_dangerous(ctx, &c.name, &with_dir(&c.name), &anchor_plain) {
+                        return false;
+                    }
+                    if refused.insert(c.name.clone()) && !silent {
+                        let qname = quote_name(&c.name, &quoting_style);
+                        let msg = winux_core::i18n::format_with_fallback(
+                            ctx.host
+                                .message("command.patch.warning.ignoring_dangerous_name"),
+                            format!("Ignoring potentially dangerous file name {qname}"),
+                            &[("0", &qname)],
+                        );
+                        let _ = writeln!(stdout, "{msg}");
+                    }
+                    true
+                };
             let best_safe_of = |mut pool: Vec<Candidate>,
                                 refused: &mut BTreeSet<String>,
                                 stdout: &mut dyn Write|
@@ -1936,7 +2396,11 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     }
                     missing
                 };
-                let min_missing = candidates.iter().map(|c| new_dirs(&c.name)).min().unwrap_or(0);
+                let min_missing = candidates
+                    .iter()
+                    .map(|c| new_dirs(&c.name))
+                    .min()
+                    .unwrap_or(0);
                 let nearest: Vec<Candidate> = candidates
                     .into_iter()
                     .filter(|c| new_dirs(&c.name) == min_missing)
@@ -2011,7 +2475,10 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         Some(r) => r.read_line(&mut again).unwrap_or(0) > 0,
                         None => false,
                     };
-                    if !got2 || again.trim_end_matches(['\r', '\n']).is_empty() || !again.starts_with('n') {
+                    if !got2
+                        || again.trim_end_matches(['\r', '\n']).is_empty()
+                        || !again.starts_with('n')
+                    {
                         if !silent {
                             let _ = writeln!(io.stdout, "Skipping patch.");
                         }
@@ -2023,7 +2490,11 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 let n_hunks = group.hunks.len() as i64;
                 failed_total += n_hunks;
                 if !silent {
-                    let _ = writeln!(io.stdout, "{}", summary_text(n_hunks, group.hunks.len(), true));
+                    let _ = writeln!(
+                        io.stdout,
+                        "{}",
+                        summary_text(n_hunks, group.hunks.len(), true)
+                    );
                 }
                 continue;
             }
@@ -2034,12 +2505,38 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
 
         if !silent {
-            let _ = writeln!(
-                io.stdout,
-                "{}{}",
-                if dry_run { "checking file " } else { "patching file " },
-                quote_name(&target, &quoting_style)
-            );
+            let verb = if dry_run {
+                "checking file "
+            } else {
+                "patching file "
+            };
+            // -d is a chdir in GNU, so names print relative to it.
+            let display_target = if directory.is_empty() {
+                target.clone()
+            } else {
+                let prefix = format!("{}/", directory.trim_end_matches(['/', '\\']));
+                target
+                    .strip_prefix(&prefix)
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| target.clone())
+            };
+            let display_target = display_target.as_str();
+            let msg = if output_file.is_empty() {
+                format!("{verb}{}", quote_name(display_target, &quoting_style))
+            } else {
+                format!(
+                    "{verb}{} (read from {})",
+                    quote_name(&output_file, &quoting_style),
+                    quote_name(display_target, &quoting_style)
+                )
+            };
+            // -o - writes the result to stdout, so the diagnostic goes to
+            // stderr exactly as GNU does.
+            if output_file == "-" {
+                let _ = writeln!(io.stderr, "{msg}");
+            } else {
+                let _ = writeln!(io.stdout, "{msg}");
+            }
         }
 
         let mut st = FileState {
@@ -2051,7 +2548,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 let _ = writeln!(io.stderr, "patch: cannot open file '{target}'");
                 return Ok(2);
             };
-            let (lines, crlf) = split_lines(&raw);
+            let (lines, crlf) = split_lines_mode(&raw, binary);
             st.input = lines;
             st.crlf = crlf;
         } else if !creation && !argv_missing {
@@ -2103,8 +2600,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             if h.exact_position {
                 let where0 = h.old_start - 1;
-                let mut ok = where0 >= st.copy_ptr
-                    && where0 + (pat.len() as i64) <= st.input.len() as i64;
+                let mut ok =
+                    where0 >= st.copy_ptr && where0 + (pat.len() as i64) <= st.input.len() as i64;
                 if ok {
                     for (k, p) in pat.iter().enumerate() {
                         if st.input[where0 as usize + k].text != *p {
@@ -2149,7 +2646,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             };
             let mut att = attempt_locate(&st, &eff);
 
-            if !att.ok && hunk_no == 1 && !dwim_decided && !force {
+            if !att.ok && hunk_no == 1 && !dwim_decided && !force && !merge {
                 dwim_decided = true;
                 let sw = attempt_locate(&st, &reversed_hunk(&eff));
                 if sw.ok {
@@ -2228,13 +2725,135 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
 
             if !att.ok {
+                if merge {
+                    let rev = reversed_hunk(&eff);
+                    let ratt = attempt_locate(&st, &rev);
+                    if ratt.ok {
+                        // The file already carries the patched text.
+                        let lead_ctx = eff.lines.iter().take_while(|l| l.tag == ' ').count() as i64;
+                        let consumed = (ratt.where0 + rev.old_count).max(st.copy_ptr);
+                        for i in st.copy_ptr..consumed.min(st.input.len() as i64) {
+                            st.out.push(st.input[i as usize].clone());
+                        }
+                        st.copy_ptr = consumed;
+                        if !silent && output_file != "-" {
+                            let _ = writeln!(
+                                io.stdout,
+                                "Hunk #{hunk_no} already applied at {}.",
+                                eff.old_start + lead_ctx
+                            );
+                        } else if !silent {
+                            let _ = writeln!(
+                                io.stderr,
+                                "Hunk #{hunk_no} already applied at {}.",
+                                eff.old_start + lead_ctx
+                            );
+                        }
+                        continue;
+                    }
+                    // Conflict: emit a per-hunk two-way merge, GNU's --merge
+                    // shape (diff3 style adds the preimage between markers).
+                    let len = st.input.len() as i64;
+                    let region_start = (eff.old_start - 1 + st.in_offset).max(st.copy_ptr).min(len);
+                    let region_end = (region_start + eff.old_count).min(len);
+                    let current: Vec<String> = st.input[region_start as usize..region_end as usize]
+                        .iter()
+                        .map(|l| l.text.clone())
+                        .collect();
+                    let old: Vec<String> = eff
+                        .lines
+                        .iter()
+                        .filter(|l| l.tag != '+')
+                        .map(|l| l.text.clone())
+                        .collect();
+                    let new: Vec<String> = eff
+                        .lines
+                        .iter()
+                        .filter(|l| l.tag != '-')
+                        .map(|l| l.text.clone())
+                        .collect();
+                    let mut pre = 0usize;
+                    while pre < old.len() && pre < new.len() && old[pre] == new[pre] {
+                        pre += 1;
+                    }
+                    let mut suf = 0usize;
+                    while suf < old.len() - pre
+                        && suf < new.len() - pre
+                        && old[old.len() - 1 - suf] == new[new.len() - 1 - suf]
+                    {
+                        suf += 1;
+                    }
+                    for i in st.copy_ptr..region_start {
+                        st.out.push(st.input[i as usize].clone());
+                    }
+                    let push = |out: &mut Vec<TLine>, s: &str| {
+                        out.push(TLine {
+                            text: s.to_string(),
+                            nl: true,
+                        });
+                    };
+                    let cur_mid = if current.len() >= pre + suf {
+                        &current[pre..current.len() - suf]
+                    } else {
+                        &current[pre.min(current.len())..]
+                    };
+                    for line in &current[..pre.min(current.len())] {
+                        push(&mut st.out, line);
+                    }
+                    let marker_start = st.out.len() as i64 + 1;
+                    push(&mut st.out, "<<<<<<<");
+                    for line in cur_mid {
+                        push(&mut st.out, line);
+                    }
+                    let mut extra = 4i64;
+                    if merge_style == "diff3" {
+                        push(&mut st.out, "|||||||");
+                        for line in &old[pre..old.len() - suf] {
+                            push(&mut st.out, line);
+                        }
+                        extra = 6;
+                    }
+                    push(&mut st.out, "=======");
+                    for line in &new[pre..new.len() - suf] {
+                        push(&mut st.out, line);
+                    }
+                    push(&mut st.out, ">>>>>>>");
+                    for line in &current[current.len() - suf.min(current.len())..] {
+                        push(&mut st.out, line);
+                    }
+                    st.copy_ptr = region_end;
+                    merge_conflict = true;
+                    if !silent {
+                        let msg = format!(
+                            "Hunk #{hunk_no} NOT MERGED at {marker_start}-{}.",
+                            marker_start + extra
+                        );
+                        if output_file == "-" {
+                            let _ = writeln!(io.stderr, "{msg}");
+                        } else {
+                            let _ = writeln!(io.stdout, "{msg}");
+                        }
+                    }
+                    continue;
+                }
                 failed += 1;
                 failed_total += 1;
                 if !silent {
+                    let line_endings = binary
+                        && st.input.iter().any(|l| l.text.ends_with('\r'))
+                        && eff
+                            .lines
+                            .iter()
+                            .any(|l| l.tag != '+' && !l.text.ends_with('\r'));
                     let _ = writeln!(
                         io.stdout,
-                        "Hunk #{hunk_no} FAILED at {}.",
-                        eff.old_start + st.out_offset
+                        "Hunk #{hunk_no} FAILED at {}{}.",
+                        eff.old_start + st.out_offset,
+                        if line_endings {
+                            " (different line endings)"
+                        } else {
+                            ""
+                        }
                     );
                 }
                 rejects.push(RejectRec {
@@ -2276,6 +2895,52 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     *frozen = target;
                     true
                 };
+            // -D/--ifdef: keep both sides wrapped in #ifdef/#ifndef instead of
+            // choosing one, GNU's merged if-then-else output.
+            if !ifdef_word.is_empty() {
+                if !copy_till(&mut st.out, &st.input, &mut last_frozen, where0) {
+                    misordered = true;
+                }
+                if !misordered {
+                    let mut k = 0i64;
+                    let ifdef_line = |out: &mut Vec<TLine>, s: String| {
+                        out.push(TLine { text: s, nl: true });
+                    };
+                    for pl in &eff.lines {
+                        match pl.tag {
+                            ' ' => {
+                                if let Some(l) = st.input.get((where0 + k) as usize) {
+                                    st.out.push(l.clone());
+                                }
+                                k += 1;
+                            }
+                            '-' => {
+                                ifdef_line(&mut st.out, format!("#ifndef {ifdef_word}"));
+                                if let Some(l) = st.input.get((where0 + k) as usize) {
+                                    st.out.push(l.clone());
+                                } else {
+                                    ifdef_line(&mut st.out, pl.text.clone());
+                                }
+                                ifdef_line(&mut st.out, "#endif".to_string());
+                                k += 1;
+                            }
+                            _ => {
+                                ifdef_line(&mut st.out, format!("#ifdef {ifdef_word}"));
+                                ifdef_line(&mut st.out, pl.text.clone());
+                                ifdef_line(&mut st.out, "#endif".to_string());
+                            }
+                        }
+                    }
+                    st.copy_ptr = where0 + eff.old_count;
+                } else {
+                    failed += 1;
+                    failed_total += 1;
+                    if !silent {
+                        let _ = writeln!(io.stdout, "misordered hunks! output would be garbled");
+                    }
+                }
+                continue;
+            }
             'apply: for pl in &eff.lines {
                 match pl.tag {
                     // Context line: GNU advances old and new without copying.
@@ -2331,12 +2996,22 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
             let out_before = st.out_offset;
             st.in_offset += att.offset;
+            if debug_level > 0 && att.offset != 0 && !silent {
+                let _ = writeln!(
+                    io.stdout,
+                    "Offset changing from {} to {}",
+                    st.in_offset - att.offset,
+                    st.in_offset
+                );
+            }
             st.out_offset += eff.new_count - eff.old_count;
             if att.fuzz > 0 || st.in_offset != 0 {
                 mismatch = true;
                 if !silent {
-                    let mut msg =
-                        format!("Hunk #{hunk_no} succeeded at {}", att.where0 + 1 + out_before);
+                    let mut msg = format!(
+                        "Hunk #{hunk_no} succeeded at {}",
+                        att.where0 + 1 + out_before
+                    );
                     if att.fuzz > 0 {
                         msg.push_str(&format!(" with fuzz {}", att.fuzz));
                     }
@@ -2385,10 +3060,17 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     format!("{first},{}", first + count - 1)
                 }
             };
+            // --reject-format overrides the reject body's format; otherwise it
+            // follows the input format, as GNU does.
+            let unified_rejects = if reject_format.is_empty() {
+                group.format == PatchFormat::Unified
+            } else {
+                reject_format == "unified"
+            };
             for (idx, rec) in rejects.iter().enumerate() {
                 let first = idx == 0;
                 let h = &rec.hunk;
-                if group.format == PatchFormat::Unified {
+                if unified_rejects {
                     if first {
                         if !group.index_name.is_empty() {
                             content.push_str(&format!("Index: {}\n", group.index_name));
@@ -2455,17 +3137,30 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         ocount = h.old_count;
                         nfirst = h.new_start;
                         ncount = h.new_count;
+                        // A pure change pair on both sides is "!" in context
+                        // rejects; one-sided runs keep "-"/"+" (GNU probe).
+                        let pair = h.lines.iter().any(|l| l.tag == '-')
+                            && h.lines.iter().any(|l| l.tag == '+');
                         for l in &h.lines {
-                            if l.tag == '-' {
-                                synth_old.push(SecLine {
-                                    tag: '-',
+                            match l.tag {
+                                '-' => synth_old.push(SecLine {
+                                    tag: if pair { '!' } else { '-' },
                                     text: l.text.clone(),
-                                });
-                            } else if l.tag == '+' {
-                                synth_new.push(SecLine {
-                                    tag: '+',
+                                }),
+                                '+' => synth_new.push(SecLine {
+                                    tag: if pair { '!' } else { '+' },
                                     text: l.text.clone(),
-                                });
+                                }),
+                                _ => {
+                                    synth_old.push(SecLine {
+                                        tag: ' ',
+                                        text: l.text.clone(),
+                                    });
+                                    synth_new.push(SecLine {
+                                        tag: ' ',
+                                        text: l.text.clone(),
+                                    });
+                                }
                             }
                         }
                         (&synth_old, &synth_new)
@@ -2512,7 +3207,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         write_file_raw(ctx, &rej_path, &content)
                     };
                     if !ok {
-                        let _ = writeln!(io.stderr, "patch: cannot create reject file '{rej_path}'");
+                        let _ =
+                            writeln!(io.stderr, "patch: cannot create reject file '{rej_path}'");
                         return Ok(2);
                     }
                     rej_files_created.insert(rej_path.clone());
@@ -2537,6 +3233,32 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
         if skip_rest {
             continue;
+        }
+
+        if set_time && st.exists && !creation && !dry_run && !silent {
+            let old_raw = if flipped {
+                &group.new_header_raw
+            } else {
+                &group.old_header_raw
+            };
+            let mismatch_time = match (
+                header_epoch(old_raw),
+                fs::metadata(fsutil::resolve(ctx, &target))
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64),
+            ) {
+                (Some(want), Some(have)) => want != have,
+                _ => false,
+            };
+            if mismatch_time {
+                let _ = writeln!(
+                    io.stdout,
+                    "Not setting time of file {} (time mismatch)",
+                    quote_name(&target, &quoting_style)
+                );
+            }
         }
 
         let backup = make_backups || (backup_if_mismatch && (mismatch || failed > 0));
@@ -2570,9 +3292,13 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
-    if !output_file.is_empty() && !dry_run && !write_file_raw(ctx, &output_file, &combined_out) {
-        let _ = writeln!(io.stderr, "patch: cannot write to file '{output_file}'");
-        return Ok(2);
+    if !output_file.is_empty() && !dry_run {
+        if output_file == "-" {
+            let _ = write!(io.stdout, "{combined_out}");
+        } else if !write_file_raw(ctx, &output_file, &combined_out) {
+            let _ = writeln!(io.stderr, "patch: cannot write to file '{output_file}'");
+            return Ok(2);
+        }
     }
     if !reject_out.is_empty()
         && !reject_file_opt.is_empty()
@@ -2587,7 +3313,11 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(2);
     }
 
-    Ok(if failed_total > 0 { 1 } else { 0 })
+    Ok(if failed_total > 0 || merge_conflict {
+        1
+    } else {
+        0
+    })
 }
 
 #[cfg(test)]
@@ -2612,8 +3342,14 @@ mod tests {
         assert_eq!(rc, 0, "stderr: {err}");
         assert!(out.contains("patching file a.txt"));
         assert!(out.contains("succeeded at 2 (offset 1 line)"));
-        assert_eq!(std::fs::read_to_string(sc.path("a.txt")).unwrap(), "zero\none\nTWO\nthree\n");
-        assert_eq!(std::fs::read_to_string(sc.path("a.txt.orig")).unwrap(), "zero\none\ntwo\nthree\n");
+        assert_eq!(
+            std::fs::read_to_string(sc.path("a.txt")).unwrap(),
+            "zero\none\nTWO\nthree\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(sc.path("a.txt.orig")).unwrap(),
+            "zero\none\ntwo\nthree\n"
+        );
     }
 
     #[test]
@@ -2623,12 +3359,18 @@ mod tests {
         let ctx_diff = "*** f.txt\n--- f.txt\n***************\n*** 1,3 ****\n  alpha\n! beta\n  gamma\n--- 1,3 ----\n  alpha\n! BETA\n  gamma\n";
         let (rc, _, err) = run_in(&sc, &[], ctx_diff);
         assert_eq!(rc, 0, "stderr: {err}");
-        assert_eq!(std::fs::read_to_string(sc.path("f.txt")).unwrap(), "alpha\nBETA\ngamma\n");
+        assert_eq!(
+            std::fs::read_to_string(sc.path("f.txt")).unwrap(),
+            "alpha\nBETA\ngamma\n"
+        );
 
         let norm_diff = "2c2\n< BETA\n---\n> beta2\n";
         let (rc2, _, err2) = run_in(&sc, &["f.txt"], norm_diff);
         assert_eq!(rc2, 0, "stderr: {err2}");
-        assert_eq!(std::fs::read_to_string(sc.path("f.txt")).unwrap(), "alpha\nbeta2\ngamma\n");
+        assert_eq!(
+            std::fs::read_to_string(sc.path("f.txt")).unwrap(),
+            "alpha\nbeta2\ngamma\n"
+        );
     }
 
     #[test]
@@ -2639,7 +3381,9 @@ mod tests {
         let (rc, out, _) = run_in(&sc, &[], bad);
         assert_eq!(rc, 1);
         assert!(out.contains("1 out of 1 hunk FAILED -- saving rejects to file r.txt.rej"));
-        assert!(std::fs::read_to_string(sc.path("r.txt.rej")).unwrap().contains("-NOPE"));
+        assert!(std::fs::read_to_string(sc.path("r.txt.rej"))
+            .unwrap()
+            .contains("-NOPE"));
     }
 
     #[test]
