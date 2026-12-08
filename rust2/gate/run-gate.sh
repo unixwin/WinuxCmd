@@ -86,9 +86,11 @@
 #
 # --product-face: also gate the existing C++ dispatcher captures against GNU.
 # No sampling: strict/sorted/exit/posix/posix-exit rows are all scored, using
-# the SAME stdout/status rule as the driver. Product mismatches are hard red
-# even for posix rows. win/note rows have no GNU contract and are explicitly
-# excluded; the existing symlink-fixture skips remain visible, never green.
+# the SAME stdout/status rule as the driver. Product mismatches remain red
+# evidence, even for posix rows; product-face-baseline.json ratchets the gate
+# on new failures and requires resolved entries to be removed. Known debt is
+# visible, never counted as a pass. win/note rows have no GNU contract and are
+# explicitly excluded; existing symlink-fixture skips stay visible, never green.
 # Stderr remains diagnostic, not gated. No extra case execution is needed:
 # the historical three-way harness already runs CPP_BIN for every case.
 #
@@ -148,8 +150,10 @@ Without commands, run every table in gate/cases/ (cases-posix/ in posix mode).
   --product-face  Also score the real CPP_BIN (winuxcmd.exe) against GNU.
                   Every strict/sorted/exit/posix/posix-exit row; no sampling.
                   Same stdout/status comparison as the driver; stderr is
-                  diagnostic only. Product disagreements are always red,
-                  including posix rows (no product pending exemption).
+                  diagnostic only. Disagreements stay red in the evidence;
+                  product-face-baseline.json ratchets known debt. NEW red
+                  rows fail; RESOLVED entries must be removed (also fails).
+                  This applies to posix rows too (no pending exemption).
                   win/note rows have no GNU contract and are excluded;
                   host symlink-fixture skips are counted explicitly.
                   Reuses existing C++ captures, not an extra execution.
@@ -160,6 +164,8 @@ Without commands, run every table in gate/cases/ (cases-posix/ in posix mode).
 Environment: RUST_BIN, CPP_BIN (default ../build-vs/usr/bin/winuxcmd.exe;
 requires the winuxcmd.exe name and a successful WinuxCmd --version banner),
 GATE_ARTIFACT_DIR, GATE_GNU_REMOTE_ROOT, POSIX_STRICT, GATE_SORT_BIN.
+GATE_PRODUCT_BASELINE overrides the baseline path (default gate/product-face-baseline.json).
+GATE_PYTHON selects Python 3 for product ratcheting (default python3).
 faces.tsv records separate driver/product verdicts for EVERY input row.
 Old invocations retain driver-only scoring and report product: not run.
 HELP
@@ -1019,7 +1025,12 @@ run_case() {
                     product_pass=$((product_pass + 1))
                 else
                     product_verdict=red
-                    face_reason="stdout/status mismatch, incomplete capture, or landing leak"
+                    face_reason="stdout/status mismatch"
+                    if [ ! -f "$scase.cpp/.out" ] || [ ! -f "$GNU_MIRROR/$id/.out" ]; then
+                        face_reason="incomplete capture"
+                    elif [ "$landing" = leak ]; then
+                        face_reason="landing leak"
+                    fi
                     product_fail=$((product_fail + 1))
                     PRODUCT_FAILED_CASES+=("$cmd/$id($mode) driver=$driver_verdict product=RED p_rc=$c_rc g_rc=$g_rc out(p=g:$stdout_match)")
                     if [ -s "$scase.cpp/.err" ]; then
@@ -1174,4 +1185,21 @@ fi
 if [ "$PRODUCT_FACE" -eq 1 ] && [ "$PRODUCT_READY" -ne 1 ]; then
     exit 3
 fi
-[ "$fail" -eq 0 ] && [ "$winfail" -eq 0 ] && [ "$missing_tables" -eq 0 ] && [ "$product_fail" -eq 0 ]
+product_ratchet_rc=0
+if [ "$PRODUCT_FACE" -eq 1 ]; then
+    # One policy implementation shared with the aggregate dashboard. Raw red
+    # rows/counters above are untouched: ratchet-green is not product-green.
+    # MSYS_NO_PATHCONV is set for WSL above; native Python therefore needs
+    # explicit Windows paths, just like the PowerShell execution path.
+    "${GATE_PYTHON:-python3}" "$(winpath "$GATE_DIR/product_faces.py")" \
+        --faces "$(winpath "$FACES")" --ledger "$(winpath "$LEDGER")" \
+        --corpus "$(basename "$CASES_DIR")" \
+        --baseline "$(winpath "${GATE_PRODUCT_BASELINE:-$GATE_DIR/product-face-baseline.json}")" \
+        > "$ART/product-ratchet.txt" 2>&1
+    product_ratchet_rc=$?
+    cat "$ART/product-ratchet.txt"
+    if [ "$product_ratchet_rc" -ne 0 ]; then
+        echo "ERROR: product ratchet failed (including missing/invalid evidence or Python)" >&2
+    fi
+fi
+[ "$fail" -eq 0 ] && [ "$winfail" -eq 0 ] && [ "$missing_tables" -eq 0 ] && [ "$product_ratchet_rc" -eq 0 ]

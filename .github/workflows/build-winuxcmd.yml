@@ -945,7 +945,8 @@ jobs:
           rm -rf "$ART"
           mkdir -p "$ART"
           # Score the shipped dispatcher too, using the captures already made
-          # for r=c. Every GNU-gated row, not a sample; real failures stay red.
+          # for r=c. Every GNU-gated row, not a sample; known debt stays visible
+          # while the product baseline ratchets new failures and resolved rows.
           bash rust2/gate/run-gate.sh --product-face ${{ matrix.commands }} | tee "$ART/summary.txt"
 
       - name: Upload gate shard artifacts (${{ matrix.shard }})
@@ -959,6 +960,7 @@ jobs:
             rust2/target/gate-${{ matrix.shard }}/summary.txt
             rust2/target/gate-${{ matrix.shard }}/rust-failed-stderr.txt
             rust2/target/gate-${{ matrix.shard }}/product-failed-stderr.txt
+            rust2/target/gate-${{ matrix.shard }}/product-ratchet.txt
             rust2/target/gate-${{ matrix.shard }}/faces.tsv
             rust2/target/gate-${{ matrix.shard }}/timing.tsv
             rust2/target/gate-${{ matrix.shard }}/symlink-capability.txt
