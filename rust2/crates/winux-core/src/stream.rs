@@ -1,10 +1,12 @@
 //! Streaming stdin for the ABI boundary (#1488, #1550 follow-up).
 //!
 //! A host that owns a real stream (console, pipe, file) registers one
-//! pull callback — [`StreamReadFn`] — and [`winuxcmd_run_stream`]
+//! pull callback — [`StreamReadFn`] — and `winuxcmd_run_stream`
 //! (winuxcmd-ffi) wraps it as a [`std::io::Read`] so commands consume it
 //! through the ordinary `Io.stdin` handle. Nothing in a command changes;
-//! streaming is purely an ABI/core property.
+//! streaming is purely an ABI/core property. The 124 rule lives next to
+//! the flag it reads ([`StreamReader::status_for`]), so the C shell only
+//! forwards the run's [`Outcome`](crate::Outcome).
 //!
 //! Contract (full text in rust2/README.md "Streaming stdin ABI"):
 //! * callback fills a host-owned `buf` (`cap >= 1`; Rust never calls with
@@ -27,6 +29,8 @@
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::io::{self, Read};
+
+use crate::{Outcome, ABI_FAILURE_STATUS};
 
 /// Host-side "fill this buffer" callback (the C form is
 /// `long long (*)(void* user_data, unsigned char* buf, size_t cap)`).
@@ -78,6 +82,20 @@ impl StreamReader {
     /// may have swallowed the read error internally).
     pub fn timed_out(&self) -> bool {
         self.timed_out.get()
+    }
+
+    /// The status of a run that read through this wrapper:
+    /// [`STREAM_TIMEOUT_STATUS`] (124) when the host stopped feeding at any
+    /// point, even if the command swallowed the read error or failed on a
+    /// handle afterwards; otherwise the outcome's own status. A contained
+    /// panic stays [`ABI_FAILURE_STATUS`]: a timeout never masks a library
+    /// bug.
+    pub fn status_for(&self, outcome: &Outcome) -> u32 {
+        match outcome {
+            Outcome::Panic => ABI_FAILURE_STATUS,
+            _ if self.timed_out() => STREAM_TIMEOUT_STATUS,
+            other => other.status(),
+        }
     }
 }
 
@@ -164,6 +182,25 @@ mod tests {
         let mut b = [0u8; 8];
         assert_eq!(r.read(&mut b).unwrap_err().kind(), io::ErrorKind::Other);
         assert!(!r.timed_out());
+    }
+
+    #[test]
+    fn status_for_applies_the_124_rule_but_never_masks_a_panic() {
+        let broken = || Outcome::Io(io::Error::other("handle"));
+        // Host kept feeding: the outcome decides.
+        let r = StreamReader::new(io_fail, std::ptr::null_mut());
+        assert_eq!(r.status_for(&Outcome::Status(1)), 1);
+        assert_eq!(r.status_for(&broken()), ABI_FAILURE_STATUS);
+        assert_eq!(r.status_for(&Outcome::Panic), ABI_FAILURE_STATUS);
+        // Host stopped feeding: 124 over the command's own status and over
+        // a handle failure, but a contained panic is still reported.
+        let mut r = StreamReader::new(stop_now, std::ptr::null_mut());
+        let _ = r.read(&mut [0u8; 4]);
+        assert!(r.timed_out());
+        assert_eq!(r.status_for(&Outcome::Status(1)), STREAM_TIMEOUT_STATUS);
+        assert_eq!(r.status_for(&Outcome::Status(0)), STREAM_TIMEOUT_STATUS);
+        assert_eq!(r.status_for(&broken()), STREAM_TIMEOUT_STATUS);
+        assert_eq!(r.status_for(&Outcome::Panic), ABI_FAILURE_STATUS);
     }
 
     // Single-threaded model, structural note: StreamReader holds a raw

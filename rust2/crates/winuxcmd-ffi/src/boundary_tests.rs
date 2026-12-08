@@ -497,16 +497,16 @@ fn multi_mib_stdin_round_trips() {
 
 #[test]
 fn has_command_matches_registry() {
-    let names: Vec<&str> = winux_cmds::registry().into_iter().map(|(n, _)| n).collect();
+    let names: Vec<&str> = winux_cmds::registry().iter().map(|&(n, _)| n).collect();
     assert!(!names.is_empty());
     for n in &names {
         let c = CString::new(*n).unwrap();
-        assert_eq!(winuxcmd_has_command(c.as_ptr()), 1, "{n}");
+        assert_eq!(unsafe { winuxcmd_has_command(c.as_ptr()) }, 1, "{n}");
     }
-    assert_eq!(winuxcmd_has_command(std::ptr::null()), 0);
+    assert_eq!(unsafe { winuxcmd_has_command(std::ptr::null()) }, 0);
     for bad in ["", "LS", "ls ", " ls", "ls.exe", "winuxcmd", "link"] {
         let c = CString::new(bad).unwrap();
-        assert_eq!(winuxcmd_has_command(c.as_ptr()), 0, "{bad:?}");
+        assert_eq!(unsafe { winuxcmd_has_command(c.as_ptr()) }, 0, "{bad:?}");
     }
 }
 
@@ -515,7 +515,7 @@ fn has_command_agrees_with_run() {
     for n in ["true", "no-such-command"] {
         let (rc, _, _) = both(&Call::new(n, &[]));
         let c = CString::new(n).unwrap();
-        let known = winuxcmd_has_command(c.as_ptr()) == 1;
+        let known = unsafe { winuxcmd_has_command(c.as_ptr()) } == 1;
         assert_eq!(rc == ABI_FAILURE, !known, "{n}");
     }
 }
@@ -524,7 +524,7 @@ fn has_command_agrees_with_run() {
 
 fn uses_perl(args: &[&str], posixly_correct: bool) -> c_int {
     let argv = CStrs::strs(args, false);
-    winuxcmd_grep_uses_perl(argv.len(), argv.ptrs.as_ptr(), posixly_correct as c_int)
+    unsafe { winuxcmd_grep_uses_perl(argv.len(), argv.ptrs.as_ptr(), posixly_correct as c_int) }
 }
 
 #[test]
@@ -557,8 +557,11 @@ fn grep_uses_perl_predicate() {
 #[test]
 fn grep_uses_perl_null_argv_slot_is_false() {
     let argv: [*const c_char; 1] = [std::ptr::null()];
-    assert_eq!(winuxcmd_grep_uses_perl(1, argv.as_ptr(), 0), 0);
-    assert_eq!(winuxcmd_grep_uses_perl(0, std::ptr::null(), 0), 0);
+    assert_eq!(unsafe { winuxcmd_grep_uses_perl(1, argv.as_ptr(), 0) }, 0);
+    assert_eq!(
+        unsafe { winuxcmd_grep_uses_perl(0, std::ptr::null(), 0) },
+        0
+    );
 }
 
 // ---------- winuxcmd_free_buf ----------

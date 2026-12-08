@@ -53,7 +53,7 @@ use std::path::PathBuf;
 
 use crate::argopt::{self, OptSpec};
 use crate::fs_win;
-use winux_core::{quoteaf, tr, usage_error, CmdResult, Ctx, Io};
+use winux_core::{quoteaf, tr, usage_error, CmdResult, Ctx, Io, StdioMeta};
 
 const OPTS: &[OptSpec] = &[
     OptSpec {
@@ -126,23 +126,6 @@ const ALL_LONGS: &[&str] = &[
     "verbose",
     "version",
 ];
-
-/// Per-invocation stdin classification, composed by the caller (the same
-/// shape as tail's StdinMeta): the library cannot see whether the injected
-/// `io.stdin` is a terminal, and GNU's RMI_SOMETIMES default prompts for
-/// write-protected entries only on one (rm_option_init's `isatty`,
-/// rm.c:198-199).
-pub struct RmMeta {
-    pub stdin_tty: bool,
-}
-
-impl RmMeta {
-    /// Default for dispatch hosts that cannot report tty-ness: stdin is
-    /// not a terminal, so the default mode never prompts.
-    pub fn no_tty() -> Self {
-        RmMeta { stdin_tty: false }
-    }
-}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Interactive {
@@ -430,14 +413,19 @@ fn prescan(args: &[OsString]) -> Prescan {
 // Entry point
 // ---------------------------------------------------------------------------
 
+/// `rm` — GNU's RMI_SOMETIMES default prompts for write-protected entries
+/// only when stdin is a terminal (rm_option_init's `isatty
+/// (STDIN_FILENO)`, rm.c:198-199). The library cannot see that through the
+/// injected `io.stdin`; the host that injected it answers
+/// ([`winux_core::host::HostServices::stdio`]: the CLI driver from its
+/// process handle, the C shell's captured stdin never a terminal).
 pub fn rm_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    rm_with_meta(args, io, ctx, &RmMeta::no_tty())
+    rm_with_meta(args, io, ctx, &ctx.host.stdio())
 }
 
-/// `rm_cmd` with the stdin tty classification injected (rm_option_init's
-/// `isatty (STDIN_FILENO)`, rm.c:198). The driver composes it from the
-/// process handle; the ABI and tests get [`RmMeta::no_tty`].
-pub fn rm_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, meta: &RmMeta) -> CmdResult {
+/// `rm_cmd` with the stdio classes explicit (unit tests pin the stdin
+/// class here without building a host).
+fn rm_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) -> CmdResult {
     let scan = prescan(args);
 
     // argopt validates the residual argv with stderr captured so the
@@ -533,7 +521,7 @@ pub fn rm_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, meta: &RmMeta) ->
         one_file_system: p.has("one-file-system"),
         preserve_root: true,
         preserve_all_root: false,
-        stdin_tty: meta.stdin_tty,
+        stdin_tty: stdio.is_tty(0),
     };
     for e in &scan.events {
         match e {

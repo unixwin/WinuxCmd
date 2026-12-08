@@ -355,7 +355,7 @@ fn exists(ctx: &Ctx, name: &str) -> bool {
     if let Some(names) = source.names() {
         return names.iter().any(|n| n == name);
     }
-    crate::registry().into_iter().any(|(n, _)| n == name)
+    crate::lookup(name).is_some()
 }
 
 /// The page text, when the host has one. The driver always gets `None`.

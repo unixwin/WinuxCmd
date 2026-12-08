@@ -5,15 +5,14 @@
 //! a half-written buffer), and stay usable for the next call.
 //!
 //! The registry has no panicking command, so the boundary is driven
-//! through test-only names intercepted in `dispatch_and_collect` just
-//! before `winux_cmds::dispatch` (see [`maybe_panic`]). They exist only
-//! under `cfg(test)` and are not registry names.
+//! through test-only names resolved by [`lookup`] inside the C shell and
+//! run through `winux_core::run_contained`, like registry commands. They
+//! exist only under `cfg(test)` and are not registry names.
 
-use std::ffi::{c_char, c_int, c_void, CString};
-use std::io::{Read, Write};
+use std::ffi::{c_char, c_int, c_void, CString, OsString};
 
 use winux_core::stream::{STREAM_IO_ERROR, STREAM_TIMED_OUT};
-use winux_core::Io;
+use winux_core::{CmdFn, CmdResult, Ctx, Io};
 
 use crate::{winuxcmd_free_buf, winuxcmd_has_command, winuxcmd_run, winuxcmd_run_stream, CBuf};
 
@@ -24,18 +23,24 @@ const PANIC_STRING: &str = "__winuxcmd_test_panic_string__";
 /// Same, but with a non-string payload (`panic_any(42u32)`).
 const PANIC_ANY: &str = "__winuxcmd_test_panic_any__";
 
-/// Test hook called by `dispatch_and_collect` before dispatch.
-pub(crate) fn maybe_panic(name: &str, io: &mut Io) {
-    if name != PANIC_STR && name != PANIC_STRING && name != PANIC_ANY {
-        return;
+/// Test-only command lookup: every function has the canonical CmdFn shape.
+pub(crate) fn lookup(name: &str) -> Option<CmdFn> {
+    match name {
+        PANIC_STR => Some(panic_command::<0>),
+        PANIC_STRING => Some(panic_command::<1>),
+        PANIC_ANY => Some(panic_command::<2>),
+        _ => None,
     }
+}
+
+fn panic_command<const KIND: u8>(_args: &[OsString], io: &mut Io, _ctx: &Ctx) -> CmdResult {
     let _ = io.stdout.write_all(b"partial stdout\n");
     let _ = io.stderr.write_all(b"partial stderr\n");
     let mut sink = Vec::new();
     let _ = io.stdin.read_to_end(&mut sink);
-    match name {
-        PANIC_STR => panic!("test panic at the ABI boundary"),
-        PANIC_STRING => panic!("test panic after {} stdin bytes", sink.len()),
+    match KIND {
+        0 => panic!("test panic at the ABI boundary"),
+        1 => panic!("test panic after {} stdin bytes", sink.len()),
         _ => std::panic::panic_any(42u32),
     }
 }
@@ -175,7 +180,7 @@ fn assert_contained(status: i32, out: &CBuf, err: &CBuf) {
 fn panic_names_are_not_registry_commands() {
     for name in [PANIC_STR, PANIC_STRING, PANIC_ANY] {
         let c = CString::new(name).unwrap();
-        assert_eq!(winuxcmd_has_command(c.as_ptr()), 0, "{name}");
+        assert_eq!(unsafe { winuxcmd_has_command(c.as_ptr()) }, 0, "{name}");
     }
 }
 
