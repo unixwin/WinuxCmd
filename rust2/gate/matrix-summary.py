@@ -21,12 +21,17 @@ Guards (exit 1):
   * any shard reports missing-or-invalid-gnu-status (the oracle leg never
     came up — the #1632 vacuous-green class).
 
-Usage: matrix-summary.py <artifacts-dir> [--out FILE]
+Usage: matrix-summary.py <artifacts-dir> [--out FILE] [--require-product]
+
+--require-product rejects missing/not-run product evidence (used by CI).
+Legacy artifacts without faces.tsv are otherwise shown as product: not run.
 """
 
 import glob
 import os
 import sys
+
+from product_faces import GNU_MODES, summarize as summarize_product
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -140,6 +145,7 @@ def main(argv):
     out_path = None
     if "--out" in argv:
         out_path = argv[argv.index("--out") + 1]
+    require_product = "--require-product" in argv
 
     shards = []
     for entry in sorted(os.listdir(root)) if os.path.isdir(root) else []:
@@ -156,6 +162,8 @@ def main(argv):
             shards.append({"name": entry, "missing": True})
             continue
         rows = load_ledger(ledger)
+        product, product_errors = summarize_product(
+            os.path.join(sdir, "faces.tsv"), rows, required=require_product)
         counts = {}
         for r in rows:
             key = class_of(r) + ":" + verdict(r)
@@ -171,6 +179,7 @@ def main(argv):
             "counts": counts, "cmds": sorted({r["cmd"] for r in rows}),
             "timing_rows": trows, "ms": ms, "symlink": cap,
             "is_posix": os.path.basename(ledger) == "ledger-posix.tsv",
+            "product": product, "product_errors": product_errors,
         })
 
     lines = []
@@ -236,6 +245,21 @@ def main(argv):
                     total["skipped"], total["record"]))
     lines.append("")
 
+    # The old table remains the driver contract; show the product separately
+    # and fold its independently re-derived failures into the overall verdict.
+    lines.append("| shard | driver (GNU comparisons) | product (GNU comparisons) |")
+    lines.append("|---|---|---|")
+    for s in shards:
+        if s["missing"]:
+            lines.append(f"| {s['name']} | driver: not run | product: not run |")
+            continue
+        eligible = [r for r in s["rows"] if r["mode"] in GNU_MODES
+                    and verdict(r) != "skipped"]
+        green = sum(verdict(r) in {"ok", "posix-ok"} for r in eligible)
+        lines.append(f"| {s['name']} | driver: {green}/{len(eligible)} | {s['product']} |")
+        bad.extend(f"{s['name']}: {error}" for error in s["product_errors"])
+    lines.append("")
+
     # ---- coverage guard: every case table must be claimed by a shard ----
     regular = set()
     posix = set()
@@ -276,7 +300,7 @@ def main(argv):
                 fails.append("%s/%s(%s) r_rc=%s g_rc=%s c_rc=%s note=%s [%s]"
                              % (r["cmd"], r["id"], r["mode"], r["r_rc"],
                                 r["g_rc"], r["c_rc"], r["note"], s["name"]))
-    lines.append("FAIL rows (%d): %s" % (len(fails), "none" if not fails else ""))
+    lines.append("Driver FAIL rows (%d): %s" % (len(fails), "none" if not fails else ""))
     for f in fails:
         lines.append("- " + f)
     lines.append("")
