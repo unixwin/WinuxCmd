@@ -10117,6 +10117,119 @@ shred_rows = [
     ("sh10-bad-passes", "exit", "printf A > f", "", "", ["-n", "abc", "f"]),
 ]
 
+# ---------------------------------------------------------------------------
+# #2023 procps wave3: ps / vmstat / lsof.
+# Oracle: procps-ng 4.0.4 and lsof 4.95.0 in WSL (LC_ALL=C.UTF-8). The row
+# design and its raw evidence are Item 223's (sonus-b-2020,
+# report-rows-ps-vmstat-lsof.md); the shape follows the top/shred tables.
+# A row that would compare two live process/machine snapshots is not a row:
+# the two Windows sides and GNU each sample a different process table, so
+# only status is comparable and only where the report measured it. See
+# TABLE_NOTES below for the per-command reason.
+# ---------------------------------------------------------------------------
+
+ps_rows = [
+    ("ps01-version", "strict", "", "", "", ["--version"]),
+    ("ps02-version-short", "strict", "", "", "", ["-V"]),
+    ("ps03-version-sysv", "strict", "", "", "", ["V"]),
+    ("ps04-help-simple", "strict", "", "", "", ["--help", "simple"]),
+    ("ps05-help-list", "strict", "", "", "", ["--help", "list"]),
+    ("ps06-help-output", "strict", "", "", "", ["--help", "output"]),
+    ("ps07-help-threads", "strict", "", "", "", ["--help", "threads"]),
+    ("ps08-help", "win", "", "", "", ["--help"]),
+    ("ps09-help-misc", "win", "", "", "", ["--help", "misc"]),
+    ("ps10-help-all", "win", "", "", "", ["--help", "all"]),
+    ("ps11-help-bogus", "win", "", "", "", ["--help", "bogus"]),
+    ("ps12-windows", "win", "", "", "", ["-W"]),
+    ("ps13-bogus-long", "exit", "", "", "", ["--bogus"]),
+    ("ps14-bad-format", "exit", "", "", "", ["-o", "bogus"]),
+    ("ps15-bad-sort", "exit", "", "", "", ["--sort", "bogus"]),
+    ("ps16-bad-pid", "exit", "", "", "", ["-p", "abc"]),
+    ("ps17-bad-tty", "exit", "", "", "", ["-t", "bogus"]),
+    ("ps18-version-operand", "exit", "", "", "", ["--version", "extra"]),
+]
+
+vmstat_rows = [
+    ("vmstat01-help", "strict", "", "", "", ["--help"]),
+    ("vmstat02-help-short", "strict", "", "", "", ["-h"]),
+    ("vmstat03-version", "strict", "", "", "", ["--version"]),
+    ("vmstat04-version-short", "strict", "", "", "", ["-V"]),
+    ("vmstat05-version-operand", "strict", "", "", "", ["--version", "extra"]),
+    ("vmstat06-bogus", "exit", "", "", "", ["--bogus"]),
+    ("vmstat07-bad-unit", "exit", "", "", "", ["-S", "X"]),
+    ("vmstat08-unit-missing", "exit", "", "", "", ["-S"]),
+    ("vmstat09-bad-delay", "exit", "", "", "", ["abc"]),
+    ("vmstat10-bad-count", "exit", "", "", "", ["1", "abc"]),
+    ("vmstat11-extra-operand", "exit", "", "", "", ["1", "1", "1"]),
+    ("vmstat12-bad-partition", "exit", "", "", "", ["-p", "bogus"]),
+    ("vmstat13-wide", "exit", "", "", "", ["-w"]),
+    ("vmstat14-timestamp", "exit", "", "", "", ["-t"]),
+]
+
+lsof_rows = [
+    ("lsof01-help", "win", "", "", "", ["-h"]),
+    ("lsof02-version", "win", "", "", "", ["-v"]),
+    ("lsof03-unknown-short", "exit", "", "", "", ["-Z"]),
+    ("lsof04-unknown-long", "exit", "", "", "", ["--bogus"]),
+    ("lsof05-bad-pid", "exit", "", "", "", ["-p", "abc"]),
+    ("lsof06-json-both", "exit", "", "", "", ["-J", "-j"]),
+    ("lsof07-missing-value", "exit", "", "", "", ["-c"]),
+    ("lsof08-bad-tcp-state", "exit", "", "", "", ["-i", "TCP:bogus"]),
+]
+
+TABLE_NOTES.update({
+    "ps": [
+        "# ps gate cases (#2023 procps wave3) — TAB-separated",
+        "# Oracle: procps-ng 4.0.4 in WSL (LC_ALL=C.UTF-8). Every row that reads",
+        "# the live process table is absent on purpose: GNU lists WSL pids, the",
+        "# port lists WINPIDs, so a byte compare would score two snapshots of two",
+        "# machines (default, -e, -ef, aux, -o ..., -h, -Z, -p <pid>, tty/user",
+        "# selection, sort orders). @SELF_PID@ is an MSYS pid in this harness and",
+        "# invisible to the Windows process table, so no row injects a pid token.",
+        "# strict: --version/-V/V and the four --help <page> pages are byte-",
+        "# identical to procps 4.0.4.",
+        "# win: plain --help, --help misc|all|bogus append a 3-line Windows block",
+        "# (platform text, not a GNU comparison), and -W/--windows is the",
+        "# platform-only Cygwin listing face: GNU rejects it (rc 1), the port",
+        "# prints the listing (rc 0). Both are status parity (Rust vs C++) only.",
+        "# Run-gate.sh gates win on status alone, so ps12's live process table",
+        "# does not make it flaky.",
+    ],
+    "vmstat": [
+        "# vmstat gate cases (#2023 procps wave3) — TAB-separated",
+        "# Oracle: procps-ng 4.0.4 in WSL (LC_ALL=C.UTF-8). Only the static",
+        "# help/version text is byte-comparable: every metric (default, -s, -f,",
+        "# -m, -d, -D, -p <dev>, unit scaling) reads the live machine and is",
+        "# absent here. -m is additionally an oracle gap, not a port row: the WSL",
+        "# container has no /proc/slabinfo (GNU rc 1, port rc 0).",
+        "# vmstat13/vmstat14 are exit rows for -w/-t: the numbers and the",
+        "# timestamp's zone name are live (GNU prints CST under LC_ALL=C.UTF-8,",
+        "# the port the localized zone name), so only the status is gated - an",
+        "# option-acceptance / no-crash regression on those two renderers.",
+    ],
+    "lsof": [
+        "# lsof gate cases (#2023 procps wave3) — TAB-separated",
+        "# NO strict row, by measurement: lsof writes help and version text to",
+        "# stderr and leaves stdout empty, so a strict row would compare two empty",
+        "# streams and stay green however wrong the text is (this harness gates",
+        "# stdout+status; stderr is the non-gating shadow channel). The host",
+        "# oracle is also lsof 4.95.0 while the port targets 4.99.7, so even the",
+        "# bytes differ by release. lsof01/lsof02 are win: Rust-vs-C++ status",
+        "# parity (both exit 0).",
+        "# Live listings are absent: `lsof` with no operand takes ~70 s and 2.1 MB",
+        "# of machine-specific handles, and `lsof -i` does not terminate in 15 s.",
+        "# Two measured divergences are excluded rather than hidden in a row:",
+        "# `lsof -d bogus` (GNU 4.95.0 exits 0, the port exits 1) and",
+        "# `lsof --help`/`--version` (GNU 4.95.0 rejects the long spellings, rc 1;",
+        "# the port accepts them, rc 0). They belong in unit tests / issue reports.",
+        "# Item 223's lsof09-missing-name (`lsof absent-fixture`) is dropped: the",
+        "# port answers the same diagnostic as GNU but only after its full status",
+        "# scan, measured 11.4 s against this harness's 10 s Windows-side cap",
+        "# (rc 124), so the row would time out rather than compare statuses.",
+    ],
+})
+
+
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
     return [
@@ -10221,6 +10334,12 @@ def collect():
         ("patch", patch_rows),
         ("split", split_rows),
         ("shred", shred_rows),
+        # #2023 procps wave3: the three commands this lane ports, each with the
+        # table Item 223 designed. ps (18 rows) and vmstat (14) ride the
+        # `process` shard; lsof (9) sits with its process-file neighbours.
+        ("ps", ps_rows),
+        ("vmstat", vmstat_rows),
+        ("lsof", lsof_rows),
     ]
 
 

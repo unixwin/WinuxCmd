@@ -625,7 +625,15 @@ jobs:
             commands: "b2sum base32 base64 basenc cksum cpio hmac256 md5sum sha1sum sha224sum sha256sum sha384sum sha512sum sum"
           - runner: windows-latest
             shard: process
-            commands: "nice nohup pidof pldd renice shred sleep stdbuf tee time timeout top watch xargs"
+            # ps and vmstat ride here: they are this wave's process-table
+            # commands, they join top/watch (already in this shard), and their
+            # rows are fixture-free static-text/status rows. lsof joins them
+            # because its neighbours are pidof and pldd - programs that inspect
+            # a live process - not the path-walk tables in fs-meta: its data
+            # source is the process table's open descriptors, and its rows are
+            # the same status-only shape. Inserted alphabetically; no existing
+            # token moved or removed.
+            commands: "lsof nice nohup pidof pldd ps renice shred sleep stdbuf tee time timeout top vmstat watch xargs"
           - runner: windows-latest
             shard: system-id
             # more rides here: it is the util-linux applet alongside the
