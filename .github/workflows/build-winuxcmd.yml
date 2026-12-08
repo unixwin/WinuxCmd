@@ -463,20 +463,22 @@ jobs:
       # external crates, and the registry path never exists. The toolchain
       # cache above is the only cache this job needs.
 
-      # The verified set only: `cargo test -p winux-cmds` (529 tests on
-      # X299, #1597) plus `-p winuxcmd-ffi` (the C ABI boundary suites:
-      # tests.rs, stream_tests.rs, boundary_tests.rs). The workspace's other
-      # crates are not run here until their suites are verified green the
-      # same way. The differential
-      # gate (run-gate.sh) is wired in separately, in the rust2-gate-shards
-      # matrix below (#1616); the `bash -n` parse check above stays as the
-      # build-leg syntax guard.
+      # Check every target: FFI signature drift can hide in cfg(test) even
+      # when the product library builds (#1998).
+      - name: Check Rust workspace including test targets
+        shell: cmd
+        working-directory: rust2
+        run: |
+          "%USERPROFILE%\.cargo\bin\cargo.exe" check --locked --workspace --all-targets
+
+      # Commands plus the canonical host and C-shell contracts (#1998).
+      # The differential gate runs separately in rust2-gate-shards below.
       # --no-fail-fast so a red run reports the full failure name-set.
       - name: Run Rust unit tests (cargo test)
         shell: cmd
         working-directory: rust2
         run: |
-          "%USERPROFILE%\.cargo\bin\cargo.exe" test --locked --no-fail-fast -p winux-cmds -p winuxcmd-ffi
+          "%USERPROFILE%\.cargo\bin\cargo.exe" test --locked --no-fail-fast -p winux-cmds -p winux-core -p winuxcmd-ffi
 
   # Differential gate execution, full corpus (#1616, WP-N): no workflow ever
   # ran rust2/gate/run-gate.sh, so the gate TSV rows 闂?notably the
@@ -589,7 +591,7 @@ jobs:
             commands: "chroot cygpath dd ln mkdir mktemp readlink realpath rm rmdir touch tree truncate unlink"
           - runner: windows-latest
             shard: fs-meta
-            commands: "basename df dirname du install ldd locate patch pathchk split stat updatedb"
+            commands: "basename df dirname du getfacl install ldd locate patch pathchk split stat updatedb"
           - runner: windows-latest
             shard: fs-owner
             commands: "chattr chcon chgrp chmod chown lsattr mkfifo mknod runcon"

@@ -279,10 +279,10 @@ fn display_file_interactive(
 }
 
 pub fn more_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    more_with_meta(args, io, ctx, &StdioMeta::pipe())
+    more_with_meta(args, io, ctx, &ctx.host.stdio())
 }
 
-pub fn more_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) -> CmdResult {
+fn more_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) -> CmdResult {
     let norm = normalize_num_args(args);
     let parsed = match argopt::parse("more", &norm, OPTS, io, ctx, 1) {
         Ok(p) => p,
