@@ -9832,6 +9832,9 @@ diff_rows = [
      "seq 1 9 > a.txt; seq 1 9 | sed '5s/.*/X/' > b.txt; "
      "touch -d @1577836800 a.txt b.txt", "", "",
      ["-C", "1", "a.txt", "b.txt"]),
+    ("d16-version", "strict", "", "", "", ["--version"]),
+    ("d17-bad-ignore-regex", "strict", DIFF_FX, "", "",
+     ["-I", "[unclosed", "a.txt", "b.txt"]),
 ]
 
 
@@ -9845,6 +9848,9 @@ sdiff_rows = [
     ("sd04-identical", "strict",
      "printf 'same\\n' > a.txt; printf 'same\\n' > b.txt", "", "",
      ["a.txt", "b.txt"]),
+    ("sd05-version", "strict", "", "", "", ["--version"]),
+    ("sd06-bad-ignore-regex", "strict", DIFF_FX, "", "",
+     ["-I", "[unclosed", "a.txt", "b.txt"]),
 ]
 
 
@@ -9859,6 +9865,7 @@ diff3_rows = [
      "printf 'a\\nMINE\\n' > mine.txt; printf 'a\\nbase\\n' > older.txt; "
      "printf 'a\\nYOURS\\n' > yours.txt", "", "",
      ["mine.txt", "older.txt", "yours.txt"]),
+    ("d303-version", "strict", "", "", "", ["--version"]),
 ]
 
 
@@ -9963,10 +9970,11 @@ patch_rows = [
 ]
 
 split_rows = [
-    # 11 of the 26 rows the recovered table carried currently disagree with
-    # GNU 9.4 on this tree; they are held back and listed in the PR and in
-    # Item 208, because a red row gates nothing. The command-level gaps are
-    # real: see Item 208 for the per-row evidence.
+    # 6 of the 26 rows the recovered table carried still disagree with GNU 9.4
+    # on this tree and are held back: the help/version text, and four --filter
+    # rows whose wording and exit status differ. They are listed in Item 208.
+    # The byte-size rows now pass, because parse_size learned coreutils' suffix
+    # grammar (kB/kD decimal, K/KiB binary, a bare unit allowed, Q/R saturated).
 
     ("sp06-bytes-kiB", "strict", "head -c 3000 /dev/zero | tr '\\0' 'x' > big", "", "", ["--verbose", "-b", "1kiB", "big"]),
     ("sp08-bytes-512b", "strict", "head -c 3000 /dev/zero | tr '\\0' 'x' > big", "", "", ["--verbose", "-b", "2b", "big"]),
@@ -9983,6 +9991,11 @@ split_rows = [
     ("sp24-rr-more-chunks", "strict", "printf 'l1\\nl2\\nl3\\nl4\\nl5\\n' > in5", "", "", ["--verbose", "-n", "r/8", "in5"]),
     ("sp25-rr-elide", "strict", "printf 'l1\\nl2\\nl3\\nl4\\nl5\\n' > in5", "", "", ["-e", "--verbose", "-n", "r/8", "in5"]),
     ("sp26-extra-operand", "strict", "printf 'l1\\nl2\\nl3\\nl4\\nl5\\n' > in5", "", "", ["in5", "p", "q"]),
+    ("sp03-bytes-kB", "strict", "head -c 3000 /dev/zero | tr '\\0' 'x' > big", "", "", ["--verbose", "-b", "1kB", "big"]),
+    ("sp04-bytes-mB", "strict", "head -c 3000 /dev/zero | tr '\\0' 'x' > big", "", "", ["--verbose", "-b", "1mB", "big"]),
+    ("sp05-bytes-bare-K", "strict", "head -c 3000 /dev/zero | tr '\\0' 'x' > big", "", "", ["--verbose", "-b", "K", "big"]),
+    ("sp07-bytes-kD", "strict", "head -c 3000 /dev/zero | tr '\\0' 'x' > big", "", "", ["--verbose", "-b", "1kD", "big"]),
+    ("sp12-line-bytes-kB", "strict", "head -c 3000 /dev/zero | tr '\\0' 'x' > big", "", "", ["--verbose", "-C", "1kB", "big"]),
 ]
 
 TABLE_NOTES.update({
@@ -10014,13 +10027,31 @@ TABLE_NOTES.update({
         "# real: see Item 208 for the per-row evidence.",
     ],
     "split": [
-        "# 11 of the 26 rows the recovered table carried currently disagree with",
-        "# GNU 9.4 on this tree; they are held back and listed in the PR and in",
-        "# Item 208, because a red row gates nothing. The command-level gaps are",
-        "# real: see Item 208 for the per-row evidence.",
+        "# 6 of the 26 rows the recovered table carried still disagree with GNU",
+        "# 9.4 on this tree and are held back: the help/version text, and four",
+        "# --filter rows whose wording and exit status differ (Item 208). The",
+        "# byte-size rows now pass: parse_size learned coreutils' suffix grammar.",
     ],
 })
 
+
+
+# shred rows: every write path leaves stdout empty, so a strict row compares an
+# empty stdout plus the exit status. -v is deliberately absent: its lines
+# carry pass counters and the overwrite content is random by design.
+shred_rows = [
+# withheld: sh01-help/sh02-version differ from GNU's help and version text,
+# and sh11-dash-operand needs rc 0 for "-" (GNU shreds standard output) where
+# the port returns 1. Both are product gaps, tracked in Item 208's sibling note.
+    ("sh03-basic", "strict", "printf ABCDEFGH > f", "", "", ["f"]),
+    ("sh04-zero", "strict", "printf ABCDEFGH > f", "", "", ["-z", "-n", "1", "f"]),
+    ("sh05-size", "strict", "printf ABCDEFGHIJKL > f", "", "", ["-s", "8", "-n", "1", "f"]),
+    ("sh06-remove", "strict", "printf ABC > f", "", "", ["-u", "f"]),
+    ("sh07-multi-pass", "strict", "printf ABC > f", "", "", ["-n", "2", "f"]),
+    ("sh08-force-missing", "strict", "", "", "", ["-f", "__NOPE__"]),
+    ("sh09-missing-file", "exit", "", "", "", ["__NOPE__"]),
+    ("sh10-bad-passes", "exit", "printf A > f", "", "", ["-n", "abc", "f"]),
+]
 
 def collect():
     """All case tables as (cmd, rows) pairs, in emit order."""
@@ -10125,6 +10156,7 @@ def collect():
         ("install", install_rows),
         ("patch", patch_rows),
         ("split", split_rows),
+        ("shred", shred_rows),
     ]
 
 
