@@ -1914,6 +1914,14 @@ auto scope_layers(const fs::path& primary_in) -> ScopeLayers {
   fs::path primary = fs::absolute(primary_in, ec);
   if (ec) primary = primary_in;
   primary = primary.lexically_normal();
+  // lexically_normal keeps a trailing separator (an empty final
+  // element), and parent_path() of such a path drops only that empty
+  // element — the root itself, not its parent. Strip trailing
+  // separators explicitly so the parent computed below is the install
+  // root for every spelling of the same directory.
+  while (primary.filename().empty() && primary.has_parent_path() &&
+         primary.parent_path() != primary)
+    primary = primary.parent_path();
   ScopeLayers layers;
   layers.primary = primary;
   layers.user = primary;
@@ -5794,10 +5802,20 @@ auto apply_update(std::span<const std::string_view> args) -> int {
     restored = restored && image_restored;
     std::vector<std::string> stale_after;
     finish_update(root, &stale_after);
-    if (restored && stale_after.empty()) {
+    if (restored) {
       safeErrorPrintLn(wpm_text(
           "command.wpm.status.update_rollback_restored",
           "wpm: the previous installation has been restored"));
+      // Links that still cannot move (their files are held open) do
+      // not undo the restore; they are the same retry-later caveat the
+      // abort message above already announced.
+      if (!stale_after.empty())
+        safeErrorPrintLn(wpm_text(
+            "command.wpm.status.update_rollback_links_pending",
+            "wpm: note: {} command link(s) could not be relinked yet; "
+            "run 'wpm links rebuild --force' after closing all niu "
+            "sessions",
+            stale_after.size()));
     } else {
       safeErrorPrintLn(wpm_text(
           "command.wpm.error.update_rollback_failed",
