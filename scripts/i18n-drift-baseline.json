@@ -32,6 +32,9 @@
         "command.stdbuf.option.error",
         "command.stdbuf.option.input",
         "command.stdbuf.option.output",
+        "command.wpm.error.no_machine_scope",
+        "command.wpm.error.scope_requires_elevation",
+        "command.wpm.option.scope",
         "main.error.update_positional",
         "main.update.help"
       ],
