@@ -52,10 +52,14 @@ pub fn run(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult;
   stdout (`set_stdout_times`), terminal geometry (`console_size`), and the
   host's manual pages (`page_source`) — is answered by `ctx.host`. Every method
   defaults to the captured-buffer answer (no terminal, pipe-class stdin,
-  untimable stdout, unknown geometry, no pages), so the C shell keeps the
-  stream defaults, forwards ABI3's optional page callbacks, and the driver's
-  `ProcessHost` answers from its process handles. No command has a second,
-  metadata-taking entry point (#1998).
+  untimable stdout, unknown geometry, no pages). The C shell's v1/v2
+  entries keep those defaults, but since ABI 4 (#2127) the C++ bridge
+  calls `winuxcmd_run_v4` for every run and fills the `HostV4` facts
+  table from its real std handles (tty classes, console geometry,
+  stdin class/follow path, optional live write callbacks for the
+  pager), so shipped commands see the same facts the driver's
+  `ProcessHost` answers from its process handles. No command has a
+  second, metadata-taking entry point (#1998).
 * **No process-global mutable state.** No statics, no thread-locals, no
   CRT fd assumptions. Everything a command needs arrives via arguments.
 * **No `exit()`.** The function returns `Ok(status)` (`0` success, `1`
