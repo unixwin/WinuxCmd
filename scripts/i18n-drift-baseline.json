@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-08T23:45:53.987625+00:00",
+  "recorded_at": "2026-12-09T02:17:13.835294+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here. Source-string drift (a rewritten English sentence behind an unchanged key) is recorded separately in scripts/i18n-source-hashes.json.",
   "locales": {
     "zh-CN": {
@@ -32,7 +32,6 @@
         "command.stdbuf.option.error",
         "command.stdbuf.option.input",
         "command.stdbuf.option.output",
-        "command.wpm.error.no_machine_scope",
         "command.wpm.error.scope_requires_elevation",
         "command.wpm.option.scope",
         "main.error.update_positional",
@@ -257,6 +256,17 @@
         "command.vmstat.usage",
         "command.whereis.option.help",
         "command.whereis.option.version",
+        "command.wpm.error.core_machine_scope_required",
+        "command.wpm.error.core_update_not_in_batch",
+        "command.wpm.error.machine_lock_timeout",
+        "command.wpm.error.uninstall_machine_only",
+        "command.wpm.error.update_aborted_in_use",
+        "command.wpm.error.update_aborted_retry",
+        "command.wpm.error.update_rollback_failed",
+        "command.wpm.error.user_root_unavailable",
+        "command.wpm.status.links_user_skipped",
+        "command.wpm.status.update_rollback_links_pending",
+        "command.wpm.status.update_rollback_restored",
         "legacy.006e5a24bf841aad",
         "legacy.00f38da4b38c6d9f",
         "legacy.01864130924b67ef",

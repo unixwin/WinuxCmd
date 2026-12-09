@@ -10,6 +10,7 @@ repository release tags.
 
 ### Fixed
 
+- **Regex engine: multibyte empty-match advance, cross-width `-i` backrefs (#2128, closes #1907, #1909, #1910)**: the shared `winux-regex` engine and `sed` no longer stall or mis-split on multibyte text — empty matches advance by a whole character instead of a byte, case-insensitive backreferences match across byte-width differences (the `s`/`ſ` class of folds), and the gate pins for the cluster are recorded.
 - **Console-aware commands receive real host facts (#2130, closes #2127)**: the host now plumbs stream facts across the bridge ABI (v3 to v4) — tty bits, console geometry, stdin kind, and live stdout/stderr callbacks — instead of letting each command guess. `less` and `more` page properly on a real console through a dedicated pager entry (previously they could hang waiting on the wrong stream), and the audit that came with it also fixed `grep --color=auto` (was hardwired off), `test -t`, `tty`, `nohup`, `mv -i` / `rm` confirmation prompts, `tree -C`, `which`, and `tail -f` following. Commands probed and confirmed unaffected: `ls`, `stty`, `top`, `infocmp`, `stat`, `wc`, `shred`, `cp`, `column`, and the env helpers.
 
 ### Added
