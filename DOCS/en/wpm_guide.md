@@ -352,7 +352,7 @@ These options apply to all subcommands:
 | Option | Short | Description |
 |---|---|---|
 | `--root <dir>` | `-r` | Manage a specific WinuxCmd root directory instead of the default. |
-| `--scope <user\|machine>` | | Install scope (see *Install scopes* below). Default `user`. No short form on purpose: `-s` is `--source`. |
+| `--scope <user\|machine>` | | Install scope (see *Install scopes* below), honoured by `install`, `restore`, `update`, `uninstall`, `installed`, `outdated` and `links rebuild`. Default `user`. No short form on purpose: `-s` is `--source`. |
 | `--source <name>` | `-s` | Use a specific index source for this operation. |
 | `--all` | `-a` | Show index-only (placeholder) packages in `list` output. |
 | `--force` | `-f` | Overwrite existing files when safe to do so. |
