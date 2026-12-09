@@ -4369,9 +4369,89 @@ TEST(wpm, wpm_scope_rejects_unknown_value) {
   EXPECT_CONTAINS(r.stderr_text, "invalid --scope 'galaxy'");
 }
 
+namespace {
+
+/// Writes the Inno Setup registration niubash's installer would write
+/// (design-1144-final.md §2.1): the uninstall key for the shared AppId,
+/// with "Inno Setup: App Path" naming the install root. Mode detection
+/// in wpm reads exactly this, so the scope tests register their staged
+/// trees instead of relying on environment overrides. The key is
+/// removed again on destruction; a pre-existing registration that names
+/// a different tree is left untouched and reports inactive, so a real
+/// install on the test machine is never clobbered.
+struct InnoRegistration {
+  HKEY hive;
+  std::wstring subkey =
+      L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
+      L"{7D8B7341-8F4D-4C56-91F0-4AD220D41DB1}_is1";
+  bool owns = false;
+
+  InnoRegistration(HKEY hive_, const std::filesystem::path& app_path)
+      : hive(hive_) {
+    const std::wstring wanted = app_path.wstring();
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(hive, subkey.c_str(), 0,
+                      KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+                      &key) == ERROR_SUCCESS) {
+      wchar_t buffer[MAX_PATH];
+      DWORD size = sizeof(buffer);
+      DWORD kind = 0;
+      const bool present =
+          RegQueryValueExW(key, L"Inno Setup: App Path", nullptr, &kind,
+                           reinterpret_cast<LPBYTE>(buffer),
+                           &size) == ERROR_SUCCESS;
+      const std::wstring existing = present ? buffer : L"";
+      RegCloseKey(key);
+      if (present && existing != wanted) return;  // someone else's install
+      owns = present;  // leftover from an interrupted run of these tests
+    }
+    if (RegCreateKeyExW(hive, subkey.c_str(), 0, nullptr, 0, KEY_SET_VALUE,
+                        nullptr, &key, nullptr) != ERROR_SUCCESS)
+      return;
+    owns = RegSetValueExW(key, L"Inno Setup: App Path", 0, REG_SZ,
+                          reinterpret_cast<const BYTE*>(wanted.c_str()),
+                          static_cast<DWORD>((wanted.size() + 1) *
+                                              sizeof(wchar_t))) == ERROR_SUCCESS;
+    RegCloseKey(key);
+  }
+
+  ~InnoRegistration() {
+    if (owns) RegDeleteKeyExW(hive, subkey.c_str(), KEY_WOW64_64KEY, 0);
+  }
+
+  [[nodiscard]] auto active() const -> bool { return owns; }
+};
+
+/// A staged dual-layer installation: `install` plays the niubash {app}
+/// directory (registered AllUsers in HKLM), install/winuxcmd is the
+/// machine root wpm operates on, and the user layer lives under the fake
+/// profile at profile/Niubash/root, reached via LOCALAPPDATA.
+struct DualLayerInstall {
+  TempDir install;
+  TempDir profile;
+  InnoRegistration registration;
+
+  DualLayerInstall() : registration(HKEY_LOCAL_MACHINE, install.path) {
+    std::filesystem::create_directories(machine_root());
+    std::filesystem::create_directories(user_root());
+  }
+
+  [[nodiscard]] auto machine_root() const -> std::filesystem::path {
+    return install.path / L"winuxcmd";
+  }
+  [[nodiscard]] auto user_root() const -> std::filesystem::path {
+    return profile.path / L"Niubash" / L"root";
+  }
+  void env_into(Pipeline& p) const {
+    p.set_env(L"LOCALAPPDATA", profile.wpath());
+  }
+};
+
+}  // namespace
+
 TEST(wpm, wpm_scope_installs_land_in_their_layers) {
-  TempDir machine;
-  TempDir user;
+  DualLayerInstall dual;
+  ASSERT_TRUE(dual.registration.active());
   TempDir store;
   const auto artifact_path = store.path / L"source" / L"jq.exe";
   const auto index_path = store.path / L"fixture-install-index.json";
@@ -4381,82 +4461,84 @@ TEST(wpm, wpm_scope_installs_land_in_their_layers) {
 
   // Each layer carries the fixture source in its own config, the way each
   // root keeps its own .wpm/config.json on a real installation.
-  for (const auto& root : {machine.wpath(), user.wpath()}) {
+  for (const auto& root : {dual.machine_root(), dual.user_root()}) {
     Pipeline add;
     add.add(L"winuxcmd.exe", {L"wpm", L"source", L"add", L"fixture",
                               widen_ascii(file_url(index_path)), L"--root",
-                              root});
+                              root.wstring()});
     EXPECT_EQ(add.run().exit_code, 0);
     Pipeline use;
     use.add(L"winuxcmd.exe",
-            {L"wpm", L"source", L"use", L"fixture", L"--root", root});
+            {L"wpm", L"source", L"use", L"fixture", L"--root", root.wstring()});
     EXPECT_EQ(use.run().exit_code, 0);
   }
 
   Pipeline install_user;
-  install_user.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
-  install_user.set_env(L"WPM_USER_ROOT", user.wpath());
-  install_user.add(L"winuxcmd.exe",
-                   {L"wpm", L"install", L"jq", L"--root", machine.wpath()});
+  dual.env_into(install_user);
+  install_user.add(L"winuxcmd.exe", {L"wpm", L"install", L"jq", L"--root",
+                                     dual.machine_root().wstring()});
   auto user_result = install_user.run();
   EXPECT_EQ(user_result.exit_code, 0);
-  EXPECT_TRUE(std::filesystem::exists(user.path / L"usr" / L"bin" / L"jq.exe"));
-  EXPECT_FALSE(
-      std::filesystem::exists(machine.path / L"usr" / L"bin" / L"jq.exe"));
+  EXPECT_TRUE(std::filesystem::exists(dual.user_root() / L"usr" / L"bin" /
+                                      L"jq.exe"));
+  EXPECT_FALSE(std::filesystem::exists(dual.machine_root() / L"usr" / L"bin" /
+                                       L"jq.exe"));
 
   Pipeline install_machine;
-  install_machine.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
-  install_machine.set_env(L"WPM_USER_ROOT", user.wpath());
-  install_machine.add(L"winuxcmd.exe", {L"wpm", L"install", L"jq", L"--scope",
-                                        L"machine", L"--root",
-                                        machine.wpath()});
+  dual.env_into(install_machine);
+  install_machine.add(L"winuxcmd.exe",
+                      {L"wpm", L"install", L"jq", L"--scope", L"machine",
+                       L"--root", dual.machine_root().wstring()});
   auto machine_result = install_machine.run();
   EXPECT_EQ(machine_result.exit_code, 0);
-  EXPECT_TRUE(
-      std::filesystem::exists(machine.path / L"usr" / L"bin" / L"jq.exe"));
+  EXPECT_TRUE(std::filesystem::exists(dual.machine_root() / L"usr" / L"bin" /
+                                      L"jq.exe"));
 }
 
 TEST(wpm, wpm_scope_installed_merges_three_sources) {
-  TempDir machine;
-  TempDir user;
-  machine.write(".wpm/indexes/official.json", catalog_fixture_index_json());
-  user.write(".wpm/indexes/official.json", catalog_fixture_index_json());
+  DualLayerInstall dual;
+  ASSERT_TRUE(dual.registration.active());
+  dual.install.write("winuxcmd/.wpm/indexes/official.json",
+                     catalog_fixture_index_json());
+  dual.profile.write("Niubash/root/.wpm/indexes/official.json",
+                     catalog_fixture_index_json());
   // Preinstalled payload in the machine layer: files, but no wpm receipt.
-  machine.write("usr/bin/jq.exe", "preinstalled jq\n");
+  dual.install.write("winuxcmd/usr/bin/jq.exe", "preinstalled jq\n");
   // Explicitly installed into the machine layer: files plus a receipt.
-  machine.write("usr/bin/rg.exe", "shared rg\n");
-  machine.write(".wpm/installed/ripgrep.json",
-                install_receipt_json(machine.path, "ripgrep", "15.2.0",
-                                     "present"));
+  dual.install.write("winuxcmd/usr/bin/rg.exe", "shared rg\n");
+  dual.install.write("winuxcmd/.wpm/installed/ripgrep.json",
+                     install_receipt_json(dual.machine_root(), "ripgrep",
+                                          "15.2.0", "present"));
   // User-layer package.
-  user.write("usr/bin/fd.exe", "user fd\n");
+  dual.profile.write("Niubash/root/usr/bin/fd.exe", "user fd\n");
 
   Pipeline p;
-  p.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
-  p.set_env(L"WPM_USER_ROOT", user.wpath());
-  p.add(L"winuxcmd.exe", {L"wpm", L"installed", L"--root", machine.wpath()});
+  dual.env_into(p);
+  p.add(L"winuxcmd.exe",
+        {L"wpm", L"installed", L"--root", dual.machine_root().wstring()});
   auto r = p.run();
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_CONTAINS(r.stdout_text, "[system] jq 1.8.2");
   EXPECT_CONTAINS(r.stdout_text, "[shared] ripgrep 15.2.0");
-  EXPECT_CONTAINS(r.stdout_text, "[installed] fd 10.4.2");
+  // User-layer entries carry no tag (§6.3(d)).
+  EXPECT_CONTAINS(r.stdout_text, "fd 10.4.2");
+  EXPECT_TRUE(r.stdout_text.find("[installed] fd") == std::string::npos);
 
   Pipeline only_user;
-  only_user.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
-  only_user.set_env(L"WPM_USER_ROOT", user.wpath());
+  dual.env_into(only_user);
   only_user.add(L"winuxcmd.exe", {L"wpm", L"installed", L"--scope", L"user",
-                                  L"--root", machine.wpath()});
+                                  L"--root", dual.machine_root().wstring()});
   auto user_result = only_user.run();
   EXPECT_EQ(user_result.exit_code, 0);
-  EXPECT_CONTAINS(user_result.stdout_text, "[installed] fd 10.4.2");
+  EXPECT_CONTAINS(user_result.stdout_text, "fd 10.4.2");
   EXPECT_TRUE(user_result.stdout_text.find("jq") == std::string::npos);
   EXPECT_TRUE(user_result.stdout_text.find("ripgrep") == std::string::npos);
 
   Pipeline only_machine;
-  only_machine.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
-  only_machine.set_env(L"WPM_USER_ROOT", user.wpath());
-  only_machine.add(L"winuxcmd.exe", {L"wpm", L"installed", L"--scope",
-                                     L"machine", L"--root", machine.wpath()});
+  dual.env_into(only_machine);
+  only_machine.add(L"winuxcmd.exe",
+                   {L"wpm", L"installed", L"--scope", L"machine", L"--root",
+                    dual.machine_root().wstring()});
   auto machine_result = only_machine.run();
   EXPECT_EQ(machine_result.exit_code, 0);
   EXPECT_CONTAINS(machine_result.stdout_text, "[system] jq 1.8.2");
@@ -4464,84 +4546,96 @@ TEST(wpm, wpm_scope_installed_merges_three_sources) {
   EXPECT_TRUE(machine_result.stdout_text.find("fd") == std::string::npos);
 }
 
-TEST(wpm, wpm_scope_installed_priority_flips_shadow_order) {
-  TempDir machine;
-  TempDir user;
-  machine.write(".wpm/indexes/official.json", catalog_fixture_index_json());
-  user.write(".wpm/indexes/official.json", catalog_fixture_index_json());
-  machine.write("usr/bin/jq.exe", "machine jq\n");
-  user.write("usr/bin/jq.exe", "user jq\n");
+TEST(wpm, wpm_scope_priority_does_not_change_reporting) {
+  DualLayerInstall dual;
+  ASSERT_TRUE(dual.registration.active());
+  dual.install.write("winuxcmd/.wpm/indexes/official.json",
+                     catalog_fixture_index_json());
+  dual.profile.write("Niubash/root/.wpm/indexes/official.json",
+                     catalog_fixture_index_json());
+  // jq in both layers: the user copy (1.0.0) shadows the machine copy
+  // (2.0.0). Reporting must show exactly that, with or without
+  // WPM_SCOPE_PRIORITY (§4.3: resolution order only).
+  dual.install.write("winuxcmd/usr/bin/jq.exe", "machine jq\n");
+  dual.install.write("winuxcmd/.wpm/installed/jq.json",
+                     install_receipt_json(dual.machine_root(), "jq", "2.0.0",
+                                          "present"));
+  dual.profile.write("Niubash/root/usr/bin/jq.exe", "user jq\n");
+  dual.profile.write("Niubash/root/.wpm/installed/jq.json",
+                     install_receipt_json(dual.user_root(), "jq", "1.0.0",
+                                          "present"));
 
-  Pipeline by_default;
-  by_default.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
-  by_default.set_env(L"WPM_USER_ROOT", user.wpath());
-  by_default.add(L"winuxcmd.exe",
-                 {L"wpm", L"installed", L"--root", machine.wpath()});
-  auto default_result = by_default.run();
-  EXPECT_EQ(default_result.exit_code, 0);
-  const auto user_pos = default_result.stdout_text.find("[installed] jq");
-  const auto machine_pos = default_result.stdout_text.find("[system] jq");
-  EXPECT_TRUE(user_pos != std::string::npos);
-  EXPECT_TRUE(machine_pos != std::string::npos);
-  EXPECT_TRUE(user_pos < machine_pos);
-
-  Pipeline machine_first;
-  machine_first.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
-  machine_first.set_env(L"WPM_USER_ROOT", user.wpath());
-  machine_first.set_env(L"WPM_SCOPE_PRIORITY", L"machine");
-  machine_first.add(L"winuxcmd.exe",
-                    {L"wpm", L"installed", L"--root", machine.wpath()});
-  auto machine_result = machine_first.run();
-  EXPECT_EQ(machine_result.exit_code, 0);
-  EXPECT_TRUE(machine_result.stdout_text.find("[system] jq") <
-              machine_result.stdout_text.find("[installed] jq"));
+  auto run_installed = [&](bool priority) {
+    Pipeline p;
+    dual.env_into(p);
+    if (priority) p.set_env(L"WPM_SCOPE_PRIORITY", L"machine");
+    p.add(L"winuxcmd.exe",
+          {L"wpm", L"installed", L"--root", dual.machine_root().wstring()});
+    return p.run();
+  };
+  auto plain = run_installed(false);
+  auto flipped = run_installed(true);
+  EXPECT_EQ(plain.exit_code, 0);
+  EXPECT_EQ(flipped.exit_code, 0);
+  EXPECT_EQ(plain.stdout_text, flipped.stdout_text);
+  EXPECT_CONTAINS(plain.stdout_text, "jq 1.0.0");
+  EXPECT_CONTAINS(plain.stdout_text, "(shadows machine 2.0.0)");
+  EXPECT_TRUE(plain.stdout_text.find("[installed]") == std::string::npos);
 }
 
 TEST(wpm, wpm_scope_uninstall_user_copy_falls_back_to_machine) {
-  TempDir machine;
-  TempDir user;
-  machine.write(".wpm/indexes/official.json", catalog_fixture_index_json());
-  user.write(".wpm/indexes/official.json", catalog_fixture_index_json());
-  machine.write("usr/bin/jq.exe", "machine jq\n");
-  machine.write(".wpm/installed/jq.json",
-                install_receipt_json(machine.path, "jq", "1.8.2", "present"));
-  user.write("usr/bin/jq.exe", "user jq\n");
-  user.write(".wpm/installed/jq.json",
-             install_receipt_json(user.path, "jq", "1.8.2", "present"));
+  DualLayerInstall dual;
+  ASSERT_TRUE(dual.registration.active());
+  dual.install.write("winuxcmd/.wpm/indexes/official.json",
+                     catalog_fixture_index_json());
+  dual.profile.write("Niubash/root/.wpm/indexes/official.json",
+                     catalog_fixture_index_json());
+  dual.install.write("winuxcmd/usr/bin/jq.exe", "machine jq\n");
+  dual.install.write("winuxcmd/.wpm/installed/jq.json",
+                     install_receipt_json(dual.machine_root(), "jq", "1.8.2",
+                                          "present"));
+  dual.profile.write("Niubash/root/usr/bin/jq.exe", "user jq\n");
+  dual.profile.write("Niubash/root/.wpm/installed/jq.json",
+                     install_receipt_json(dual.user_root(), "jq", "1.8.2",
+                                          "present"));
   // A machine-only package the default uninstall must refuse.
-  machine.write("usr/bin/sd.exe", "machine sd\n");
-  machine.write(".wpm/installed/sd.json",
-                install_receipt_json(machine.path, "sd", "1.1.0", "present"));
+  dual.install.write("winuxcmd/usr/bin/sd.exe", "machine sd\n");
+  dual.install.write("winuxcmd/.wpm/installed/sd.json",
+                     install_receipt_json(dual.machine_root(), "sd", "1.1.0",
+                                          "present"));
 
   Pipeline p;
-  p.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
-  p.set_env(L"WPM_USER_ROOT", user.wpath());
+  dual.env_into(p);
   p.add(L"winuxcmd.exe", {L"wpm", L"uninstall", L"jq", L"-y", L"--root",
-                          machine.wpath()});
+                          dual.machine_root().wstring()});
   auto r = p.run();
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_CONTAINS(r.stdout_text, "uninstalled jq");
   EXPECT_CONTAINS(r.stdout_text, "now falls back to the machine scope version");
-  EXPECT_FALSE(std::filesystem::exists(user.path / L"usr" / L"bin" / L"jq.exe"));
-  EXPECT_TRUE(
-      std::filesystem::exists(machine.path / L"usr" / L"bin" / L"jq.exe"));
+  EXPECT_FALSE(
+      std::filesystem::exists(dual.user_root() / L"usr" / L"bin" / L"jq.exe"));
+  EXPECT_TRUE(std::filesystem::exists(dual.machine_root() / L"usr" / L"bin" /
+                                      L"jq.exe"));
 
   Pipeline refuse;
-  refuse.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
-  refuse.set_env(L"WPM_USER_ROOT", user.wpath());
+  dual.env_into(refuse);
   refuse.add(L"winuxcmd.exe", {L"wpm", L"uninstall", L"sd", L"-y", L"--root",
-                               machine.wpath()});
+                               dual.machine_root().wstring()});
   auto refuse_result = refuse.run();
   EXPECT_EQ(refuse_result.exit_code, 1);
-  EXPECT_CONTAINS(refuse_result.stderr_text, "provided by the installation");
-  EXPECT_CONTAINS(refuse_result.stderr_text, "--scope machine");
+  EXPECT_CONTAINS(refuse_result.stderr_text,
+                  "is provided by the machine-wide installation");
+  EXPECT_CONTAINS(refuse_result.stderr_text,
+                  "use 'wpm uninstall sd --scope machine' in an elevated "
+                  "shell");
   EXPECT_TRUE(
-      std::filesystem::exists(machine.path / L"usr" / L"bin" / L"sd.exe"));
+      std::filesystem::exists(dual.machine_root() / L"usr" / L"bin" /
+                              L"sd.exe"));
 }
 
 TEST(wpm, wpm_scope_outdated_reports_user_copy_behind_machine) {
-  TempDir machine;
-  TempDir user;
+  DualLayerInstall dual;
+  ASSERT_TRUE(dual.registration.active());
   TempDir store;
   auto index_for = [](const std::string& version) {
     return "{\n"
@@ -4558,37 +4652,127 @@ TEST(wpm, wpm_scope_outdated_reports_user_copy_behind_machine) {
            current_arch_key() +
            "\":{\"type\":\"exe\",\"sha256\":\"present\","
            "\"urls\":[\"https://example.invalid/jq.exe\"],"
-           "\"files\":[{\"from\":\"jq.exe\"}]}}}\n"
+           "\"files\":[{\"from\":\"jq.exe\"}]}}\n"
            "  ]\n"
            "}\n";
   };
-  user.write(".wpm/indexes/official.json", index_for("1.0.0"));
-  machine.write(".wpm/indexes/official.json", index_for("2.0.0"));
+  dual.profile.write("Niubash/root/.wpm/indexes/official.json",
+                     index_for("1.0.0"));
+  dual.install.write("winuxcmd/.wpm/indexes/official.json",
+                     index_for("2.0.0"));
   store.write("remote-index.json", index_for("2.0.0"));
-  user.write("usr/bin/jq.exe", "user jq 1.0.0\n");
-  user.write(".wpm/installed/jq.json",
-             install_receipt_json(user.path, "jq", "1.0.0", "present"));
-  machine.write("usr/bin/jq.exe", "machine jq 2.0.0\n");
-  machine.write(".wpm/installed/jq.json",
-                install_receipt_json(machine.path, "jq", "2.0.0", "present"));
+  dual.profile.write("Niubash/root/usr/bin/jq.exe", "user jq 1.0.0\n");
+  dual.profile.write("Niubash/root/.wpm/installed/jq.json",
+                     install_receipt_json(dual.user_root(), "jq", "1.0.0",
+                                          "present"));
+  dual.install.write("winuxcmd/usr/bin/jq.exe", "machine jq 2.0.0\n");
+  dual.install.write("winuxcmd/.wpm/installed/jq.json",
+                     install_receipt_json(dual.machine_root(), "jq", "2.0.0",
+                                          "present"));
 
   const auto remote_path = store.path / L"remote-index.json";
   Pipeline add;
   add.add(L"winuxcmd.exe",
           {L"wpm", L"source", L"add", L"remote",
-           widen_ascii(file_url(remote_path)), L"--root", machine.wpath()});
+           widen_ascii(file_url(remote_path)), L"--root",
+           dual.machine_root().wstring()});
   EXPECT_EQ(add.run().exit_code, 0);
   Pipeline use;
   use.add(L"winuxcmd.exe",
-          {L"wpm", L"source", L"use", L"remote", L"--root", machine.wpath()});
+          {L"wpm", L"source", L"use", L"remote", L"--root",
+           dual.machine_root().wstring()});
   EXPECT_EQ(use.run().exit_code, 0);
 
-  Pipeline outdated;
-  outdated.set_env(L"WPM_MACHINE_ROOT", machine.wpath());
-  outdated.set_env(L"WPM_USER_ROOT", user.wpath());
-  outdated.add(L"winuxcmd.exe",
-               {L"wpm", L"outdated", L"--root", machine.wpath()});
-  auto r = outdated.run();
-  EXPECT_EQ(r.exit_code, 0);
-  EXPECT_CONTAINS(r.stdout_text, "jq 1.0.0 [user] (machine has 2.0.0)");
+  auto run_outdated = [&](bool priority) {
+    Pipeline outdated;
+    dual.env_into(outdated);
+    if (priority) outdated.set_env(L"WPM_SCOPE_PRIORITY", L"machine");
+    outdated.add(L"winuxcmd.exe", {L"wpm", L"outdated", L"--root",
+                                   dual.machine_root().wstring()});
+    return outdated.run();
+  };
+  auto plain = run_outdated(false);
+  EXPECT_EQ(plain.exit_code, 0);
+  EXPECT_CONTAINS(plain.stdout_text, "jq 1.0.0 [user] (machine has 2.0.0)");
+  // WPM_SCOPE_PRIORITY must not change outdated's effective-layer
+  // reporting either (§4.3).
+  auto flipped = run_outdated(true);
+  EXPECT_EQ(flipped.exit_code, 0);
+  EXPECT_EQ(plain.stdout_text, flipped.stdout_text);
+}
+
+TEST(wpm, wpm_scope_machine_lock_blocks_concurrent_writer) {
+  DualLayerInstall dual;
+  ASSERT_TRUE(dual.registration.active());
+  TempDir store;
+  const auto artifact_path = store.path / L"source" / L"jq.exe";
+  const auto index_path = store.path / L"fixture-install-index.json";
+  store.write("source/jq.exe", "external exe\n");
+  store.write("fixture-install-index.json",
+              install_fixture_index_json(artifact_path));
+  Pipeline add;
+  add.add(L"winuxcmd.exe", {L"wpm", L"source", L"add", L"fixture",
+                            widen_ascii(file_url(index_path)), L"--root",
+                            dual.machine_root().wstring()});
+  EXPECT_EQ(add.run().exit_code, 0);
+  Pipeline use;
+  use.add(L"winuxcmd.exe", {L"wpm", L"source", L"use", L"fixture", L"--root",
+                            dual.machine_root().wstring()});
+  EXPECT_EQ(use.run().exit_code, 0);
+
+  // Another elevated writer is mid-operation: its lock file exists and
+  // must never be stolen (§6.4). The contender waits, then fails.
+  dual.install.write("winuxcmd/.wpm/lock", "held by another wpm\n");
+  Pipeline install;
+  dual.env_into(install);
+  install.add(L"winuxcmd.exe", {L"wpm", L"install", L"jq", L"--scope",
+                                L"machine", L"--root",
+                                dual.machine_root().wstring()});
+  auto result = install.run();
+  EXPECT_EQ(result.exit_code, 1);
+  EXPECT_CONTAINS(result.stderr_text, "machine scope lock");
+  EXPECT_FALSE(std::filesystem::exists(dual.machine_root() / L"usr" / L"bin" /
+                                       L"jq.exe"));
+  EXPECT_TRUE(
+      std::filesystem::exists(dual.machine_root() / L".wpm" / L"lock"));
+}
+
+TEST(wpm, wpm_apply_update_machine_scope_aborts_and_rolls_back) {
+  TempDir tmp;
+  const auto root_exe = canonical_exe(tmp.path, L"winuxcmd.exe");
+  std::filesystem::create_directories(root_exe.parent_path());
+  tmp.write("usr/bin/winuxcmd.exe", "old image\n");
+
+  // A second session holds the `yes` link name so it cannot be replaced
+  // (opened without FILE_SHARE_DELETE). The link points at a previous
+  // image copy — its own inode, so the canonical image swap itself is
+  // not blocked, only the relink is.
+  tmp.write("previous-image.exe", "previous winuxcmd image\n");
+  const auto previous = tmp.path / L"previous-image.exe";
+  const auto yes = tmp.path / L"usr" / L"bin" / L"yes.exe";
+  ASSERT_TRUE(CreateHardLinkW(yes.wstring().c_str(), previous.wstring().c_str(),
+                              nullptr) != 0);
+  HANDLE hold = CreateFileW(yes.wstring().c_str(), GENERIC_READ,
+                            FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL, nullptr);
+  ASSERT_TRUE(hold != INVALID_HANDLE_VALUE);
+  if (hold == INVALID_HANDLE_VALUE) return;
+
+  // The parent took the machine lock before staging (§6.4); the helper
+  // owns it and must remove it on the way out.
+  tmp.write(".wpm/lock", "held by parent wpm\n");
+
+  auto result = run_command(
+      build_winuxcmd_path().wstring(),
+      {L"wpm", L"--", L"__apply-update", L"--root", tmp.wpath(), L"--payload",
+       build_winuxcmd_path().wstring(), L"--parent", L"0", L"--machine-lock",
+       L"1"});
+  CloseHandle(hold);
+
+  // Acceptance A8: explicit abort, old consistent root left in place.
+  EXPECT_NE(result.exit_code, 0);
+  EXPECT_CONTAINS(result.stderr_text, "update aborted");
+  EXPECT_CONTAINS(result.stderr_text, "close all niu sessions");
+  EXPECT_EQ(tmp.read("usr/bin/winuxcmd.exe"), "old image\n");
+  EXPECT_FALSE(std::filesystem::exists(tmp.path / L".wpm" / L"lock"));
 }
