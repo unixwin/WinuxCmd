@@ -1,7 +1,7 @@
 {
   "format": 1,
   "hash": "sha256-16",
-  "recorded_at": "2026-12-09T02:17:13.836019+00:00",
+  "recorded_at": "2026-12-09T16:48:59.263415+00:00",
   "note": "sha256-16 of every extracted English source string, recorded when the drift baseline was written. The source_changed bucket fails the run when a recorded key's current source hashes differently, and when a key in the source has no record here at all; the locale buckets in i18n-drift-baseline.json are structural and cannot see a rewritten sentence whose placeholders did not change. Re-running scripts/check_i18n_drift.py --update-baseline accepts the new hashes deliberately and makes the change visible in review - growth in this file is deliberate; do not record it without the catalogs it affects.",
   "keys": {
     "command.[.description": "ae59a841ae93cfd8",
@@ -1548,6 +1548,7 @@
     "command.less.pager.eof": "0448cdd2469e2d82",
     "command.less.pager.hint": "a99279c662d5cff1",
     "command.less.pager.lines": "d9cbd98c088e6666",
+    "command.less.pager.pattern_not_found": "8124c4963d318212",
     "command.less.synopsis": "36a1943ec5dc07c4",
     "command.ln.description": "003db9ee57ce3954",
     "command.ln.option.F": "7c8135445dda1425",
