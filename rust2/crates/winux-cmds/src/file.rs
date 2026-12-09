@@ -194,7 +194,7 @@ fn classify_by_magic(h: &[u8]) -> Option<Classification> {
     None
 }
 
-fn classify_by_shebang(data: &[u8]) -> Option<Classification> {
+fn classify_by_shebang(data: &[u8], excl_encoding: bool) -> Option<Classification> {
     if !data.starts_with(b"#!") {
         return None;
     }
@@ -218,37 +218,53 @@ fn classify_by_shebang(data: &[u8]) -> Option<Classification> {
         }
         prog = basename(tokens.get(idx)?);
     }
-    match prog {
-        "sh" => Some(Classification::plain(
+    let mut cls = match prog {
+        "sh" => Classification::plain(
             "POSIX shell script, ASCII text executable",
             "text/x-shellscript; charset=us-ascii",
-        )),
-        "bash" => Some(Classification::plain(
+        ),
+        "bash" => Classification::plain(
             "Bourne-Again shell script, ASCII text executable",
             "text/x-shellscript; charset=us-ascii",
-        )),
-        "zsh" => Some(Classification::plain(
+        ),
+        "zsh" => Classification::plain(
             "Paul Falstad's zsh script, ASCII text executable",
             "text/x-shellscript; charset=us-ascii",
-        )),
-        p if p.starts_with("python") => Some(Classification::plain(
+        ),
+        p if p.starts_with("python") => Classification::plain(
             "Python script, ASCII text executable",
             "text/x-script.python; charset=us-ascii",
-        )),
-        p if p.starts_with("perl") => Some(Classification::plain(
+        ),
+        p if p.starts_with("perl") => Classification::plain(
             "Perl script text executable",
             "text/x-perl; charset=us-ascii",
-        )),
-        p if p.starts_with("ruby") => Some(Classification::plain(
+        ),
+        p if p.starts_with("ruby") => Classification::plain(
             "Ruby script, ASCII text executable",
             "text/x-ruby; charset=us-ascii",
-        )),
-        "node" | "nodejs" => Some(Classification::plain(
+        ),
+        "node" | "nodejs" => Classification::plain(
             "Node.js script executable, ASCII text",
             "text/javascript; charset=us-ascii",
-        )),
-        _ => None,
+        ),
+        _ => return None,
+    };
+    if excl_encoding {
+        cls.description = cls
+            .description
+            .replace(", ASCII text executable", " executable (binary data)")
+            .replace(", ASCII text", " (binary data)")
+            .replace(" text executable", " executable (binary data)");
+        cls.mime = match cls.mime {
+            "text/x-shellscript; charset=us-ascii" => "text/x-shellscript; charset=binary",
+            "text/x-script.python; charset=us-ascii" => "text/x-script.python; charset=binary",
+            "text/x-perl; charset=us-ascii" => "text/x-perl; charset=binary",
+            "text/x-ruby; charset=us-ascii" => "text/x-ruby; charset=binary",
+            "text/javascript; charset=us-ascii" => "text/javascript; charset=binary",
+            other => other,
+        };
     }
+    Some(cls)
 }
 
 fn looks_like_json(data: &[u8]) -> bool {
@@ -398,7 +414,7 @@ fn classify_content(path: &Path, excl: &Exclusions) -> Classification {
         }
     }
     if !excl.ascmagic {
-        if let Some(c) = classify_by_shebang(&data) {
+        if let Some(c) = classify_by_shebang(&data, excl.encoding) {
             return c;
         }
     }
@@ -647,6 +663,10 @@ mod tests {
         let (rc, out, _) = run(&sc, &["-b", "-e", "ascmagic", "script.sh"]);
         assert_eq!(rc, 0);
         assert_eq!(out, "ASCII text\n");
+
+        let (rc_enc, out_enc, _) = run(&sc, &["-b", "-e", "encoding", "script.sh"]);
+        assert_eq!(rc_enc, 0);
+        assert_eq!(out_enc, "POSIX shell script executable (binary data)\n");
 
         let (rc_bad, _, err_bad) = run(&sc, &["-e", "bogus_test", "script.sh"]);
         assert_eq!(rc_bad, 1);
