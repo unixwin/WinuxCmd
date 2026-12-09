@@ -128,9 +128,75 @@ impl Read for StreamReader {
     }
 }
 
+/// Host-side "write these bytes now" callback (the C form is
+/// `long long (*)(void* user_data, const unsigned char* buf, size_t len)`).
+///
+/// This is the live-output twin of [`StreamReadFn`]: a host that owns a
+/// real stream (the product's console) registers it and the ABI boundary
+/// wraps it as a [`std::io::Write`], so an interactive command (the
+/// pager's screen) reaches the terminal *during* the run instead of after
+/// it. Return: bytes written (`>= 0`, `<= len`; partial writes are legal
+/// and the wrapper retries the tail), or a negative value on host write
+/// failure, which surfaces as an `io::Error` to the command — the same
+/// shape a failed `write(2)` takes, so the command's own close-stdout /
+/// write-error contract applies unchanged.
+pub type StreamWriteFn =
+    unsafe extern "C" fn(user_data: *mut c_void, buf: *const u8, len: usize) -> i64;
+
+/// Callback return: host write failure. Any other negative is reserved
+/// and treated the same.
+pub const STREAM_WRITE_ERROR: i64 = -1;
+
+/// Wrap a host [`StreamWriteFn`] + opaque `user_data` as [`Write`].
+///
+/// Same lifetime and threading rules as [`StreamReader`]: valid only
+/// inside one run, callbacks synchronous on the caller's thread, and the
+/// raw pointer keeps the wrapper `!Send + !Sync`.
+pub struct StreamWriter {
+    write_fn: StreamWriteFn,
+    user_data: *mut c_void,
+}
+
+impl StreamWriter {
+    /// The caller guarantees `write_fn` stays valid for every call made
+    /// through this writer.
+    pub fn new(write_fn: StreamWriteFn, user_data: *mut c_void) -> Self {
+        StreamWriter {
+            write_fn,
+            user_data,
+        }
+    }
+}
+
+impl io::Write for StreamWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let n = unsafe { (self.write_fn)(self.user_data, buf.as_ptr(), buf.len()) };
+        if n >= 0 {
+            // Out-of-contract n > len is clamped defensively, as on the
+            // read side.
+            Ok(n.min(buf.len() as i64) as usize)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Other,
+                "winuxcmd stream: host write error",
+            ))
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        // The callback is unbuffered by contract: bytes handed to the
+        // host are already on its stream.
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write as _;
 
     static BYTE: u8 = b'x';
 
@@ -201,6 +267,29 @@ mod tests {
         assert_eq!(r.status_for(&Outcome::Status(0)), STREAM_TIMEOUT_STATUS);
         assert_eq!(r.status_for(&broken()), STREAM_TIMEOUT_STATUS);
         assert_eq!(r.status_for(&Outcome::Panic), ABI_FAILURE_STATUS);
+    }
+
+    unsafe extern "C" fn write_two(_ud: *mut c_void, _buf: *const u8, _len: usize) -> i64 {
+        2
+    }
+
+    unsafe extern "C" fn write_fail(_ud: *mut c_void, _buf: *const u8, _len: usize) -> i64 {
+        STREAM_WRITE_ERROR
+    }
+
+    #[test]
+    fn writer_retries_partial_writes() {
+        let mut w = StreamWriter::new(write_two, std::ptr::null_mut());
+        // write_all loops over the 2-byte partial writes.
+        w.write_all(b"abcdef").unwrap();
+        assert_eq!(w.write(b"").unwrap(), 0);
+    }
+
+    #[test]
+    fn writer_maps_failure_to_error() {
+        let mut w = StreamWriter::new(write_fail, std::ptr::null_mut());
+        let e = w.write(b"data").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Other);
     }
 
     // Single-threaded model, structural note: StreamReader holds a raw

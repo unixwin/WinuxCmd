@@ -129,11 +129,12 @@ fn run_canonical(
 }
 
 #[test]
-fn abi_version_is_three() {
-    // 3 since winuxcmd_run_stream gained the man page-source parameters
-    // (#1488 man lane); v1/v2 symbols and semantics stay, so the surface is
-    // still additive.
-    assert_eq!(winuxcmd_abi_version(), 3);
+fn abi_version_is_four() {
+    // 4 since the additive winuxcmd_run_v4 entry and HostV4 facts table
+    // (#2127); v1/v2/v3 symbols and semantics stay, so the surface is
+    // still additive — the bridge adopts the new entry and bumps with
+    // the library.
+    assert_eq!(winuxcmd_abi_version(), 4);
 }
 
 #[test]
