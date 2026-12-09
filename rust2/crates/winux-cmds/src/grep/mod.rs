@@ -42,16 +42,16 @@
 //!
 //! # Windows subset (documented deviations)
 //!
-//! * `--color=auto` never colors (the library sees injected handles, not
-//!   a terminal; GNU checks isatty).
+//! * `--color=auto` colors exactly when the host reports fd 1 as a
+//!   terminal (GNU's isatty check, via `ctx.host.stdio()`; #2127).
 //! * `-T` on stdin pads to the 19-digit width GNU uses for inputs without
 //!   a usable size (a pipe); GNU uses the size of a redirected file.
 //! * "input file is also the output" and the /dev/null-output shortcut
 //!   need fstat identity of the injected stdout; not detected.
 //! * stdin is not drained/re-seeked after an early stop (`-m`, `-l`,
 //!   `-q`): the library reads only what it needs (the streaming goal).
-//! * Case folding (`-i`) is ASCII (winux-regex rule); GNU also folds
-//!   non-ASCII letters in a UTF-8 locale.
+//! * Case folding (`-i`) folds Unicode characters via `winux-regex`
+//!   (`fold_char`) in UTF-8 locales and ASCII only in unibyte locales.
 //! * The egrep/fgrep wrappers print upstream grep 3.11's stderr warning
 //!   ("egrep: warning: egrep is obsolescent; using grep -E"); Ubuntu's
 //!   packaging of the same release drops it (the gate compares stdout and
@@ -817,7 +817,10 @@ fn run_inner(args: &[OsString], stdin: &mut dyn Read, ui: &mut Ui, ctx: &Ctx) ->
         return 1;
     }
 
-    let colors = if color_option == 1 {
+    // --color=auto (option 2) is GNU's isatty(1) gate: the host answers
+    // for the injected stdout (#2127 — the ABI default host reported
+    // "no terminal", which made auto never color in the shipped binary).
+    let colors = if color_option == 1 || (color_option == 2 && ctx.host.stdio().is_tty(1)) {
         let mut c = Colors {
             selected_match: "01;31".into(),
             context_match: "01;31".into(),
