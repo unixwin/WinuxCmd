@@ -37,6 +37,7 @@
         "command.stdbuf.option.output",
         "command.wpm.error.scope_requires_elevation",
         "command.wpm.option.scope",
+        "legacy.9f7f77b70b6da027",
         "main.error.update_positional",
         "main.update.help"
       ],
@@ -456,6 +457,7 @@
         "legacy.9d1df341558e0b2d",
         "legacy.9da902660e7d935e",
         "legacy.9f7e30c84b94c13b",
+        "legacy.9f7f77b70b6da027",
         "legacy.a37269b83760da5a",
         "legacy.a45ea0d1021aec29",
         "legacy.a4983ca7019a7e77",
