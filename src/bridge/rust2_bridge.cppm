@@ -558,6 +558,19 @@ struct PagerFeedState {
       apply_raw(handle, saved_mode, raw);
       return;
     }
+    // No console on either output stream means there is no terminal
+    // session at all (a harness or service driving the pager through
+    // pipes): the process can still own an attached console, so
+    // CONIN$ would open successfully and its ReadFile would block
+    // forever on a keyboard nobody types into — even `more
+    // missing.txt` hung before it could report the error. Leave
+    // key_handle null instead: key_source() then reports EOF, and
+    // the pager streams the document and exits, as it did before
+    // the two-phase feed.
+    if (!handle_is_console(GetStdHandle(STD_OUTPUT_HANDLE)) &&
+        !handle_is_console(GetStdHandle(STD_ERROR_HANDLE))) {
+      return;
+    }
     key_handle = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE,
                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                              OPEN_EXISTING, 0, nullptr);
