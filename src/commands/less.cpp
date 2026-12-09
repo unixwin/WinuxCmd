@@ -91,5 +91,7 @@ REGISTER_COMMAND(
     "  less -F file.txt          # Quit if fits on one screen\n"
     "  less -K file.txt          # Quit on Ctrl+C",
     "more(1), most(1)", "WinuxCmd", "Copyright © 2026 WinuxCmd", LESS_OPTIONS) {
-  return winux::rust2::run_command_with_stdin_streaming("less", ctx.raw_args);
+  // #2127: less is an interactive screen command — real console facts,
+  // live output and raw keys, not the buffered streaming entry.
+  return winux::rust2::run_command_pager("less", ctx.raw_args);
 }

@@ -426,3 +426,38 @@ fn utf8_locale_ranges_keep_character_semantics() {
     assert_all_engines(e, b"[\x80-\xff]", false, b"a\xE9", true);
     assert_all_engines(e, b"^a..$", false, "a中é".as_bytes(), true);
 }
+
+#[test]
+fn find_all_does_not_split_multibyte_char_on_empty_match() {
+    // After a zero-width match at '：' (3 bytes), advancing must step over
+    // the whole character rather than landing on a continuation byte.
+    let re = Regex::compile(Syntax::Basic, "[^：]*").unwrap();
+    let spans: Vec<(usize, usize)> = re
+        .find_all("开：x")
+        .into_iter()
+        .map(|m| (m.begin, m.end))
+        .collect();
+    assert_eq!(spans, vec![(0, 3), (3, 3), (6, 7), (7, 7)]);
+}
+
+#[test]
+fn ignore_case_backreference_matches_cross_width_fold_partners() {
+    for (pat, text, expected_end) in [
+        (r"\(s\)\1", "sſ", 3),
+        (r"\(s\)\1", "ſs", 3),
+        (r"\(k\)\1", "k\u{212A}", 4),
+        (r"\(ß\)\1", "ßẞ", 5),
+    ] {
+        let re = Regex::compile_ignore_case(Syntax::Basic, pat).unwrap();
+        let m = re
+            .find_at(text, 0)
+            .unwrap_or_else(|| panic!("{pat} must match {text} under -i"));
+        assert_eq!((m.begin, m.end), (0, expected_end), "{pat} on {text}");
+    }
+    // An ill-formed raw byte must still not match a 4-byte plane-16 PUA char.
+    let re = Regex::compile_ignore_case(Syntax::Basic, r"\(.\)\1").unwrap();
+    let pua = "\u{10FFE9}".as_bytes();
+    let mut mixed = vec![0xE9];
+    mixed.extend_from_slice(pua);
+    assert!(re.find_at_bytes(&mixed, 0).is_none());
+}
