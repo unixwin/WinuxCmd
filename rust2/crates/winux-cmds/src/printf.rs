@@ -699,6 +699,9 @@ fn parse_signed_arg(
         return cv;
     }
 
+    if arg.is_empty() {
+        return 0;
+    }
     let trimmed = arg.trim_start();
     if trimmed.is_empty() {
         warn_numeric(arg, NumericIssue::Expected, had_error, ctx, io);
@@ -714,6 +717,13 @@ fn parse_signed_arg(
     let (radix, digits_str) =
         if let Some(r) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
             (16u32, r)
+        } else if (rest.starts_with("0b") || rest.starts_with("0B"))
+            && rest
+                .as_bytes()
+                .get(2)
+                .is_some_and(|c| *c == b'0' || *c == b'1')
+        {
+            (2u32, &rest[2..])
         } else if rest.starts_with('0') && rest.len() > 1 && rest.as_bytes()[1].is_ascii_digit() {
             (8u32, &rest[1..])
         } else {
@@ -788,6 +798,9 @@ fn parse_unsigned_arg(
         return cv as u64;
     }
 
+    if arg.is_empty() {
+        return 0;
+    }
     let trimmed = arg.trim_start();
     if trimmed.is_empty() {
         warn_numeric(arg, NumericIssue::Expected, had_error, ctx, io);
@@ -803,6 +816,13 @@ fn parse_unsigned_arg(
     let (radix, digits_str) =
         if let Some(r) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
             (16u32, r)
+        } else if (rest.starts_with("0b") || rest.starts_with("0B"))
+            && rest
+                .as_bytes()
+                .get(2)
+                .is_some_and(|c| *c == b'0' || *c == b'1')
+        {
+            (2u32, &rest[2..])
         } else if rest.starts_with('0') && rest.len() > 1 && rest.as_bytes()[1].is_ascii_digit() {
             (8u32, &rest[1..])
         } else {
@@ -1779,6 +1799,9 @@ fn parse_ext80_arg(
     if let Some(cv) = consume_char_constant(arg, had_error, ctx, io) {
         return Ext80::from_i64(cv);
     }
+    if arg.is_empty() {
+        return Ext80::from_i64(0);
+    }
 
     let Some(parsed) = Ext80::parse(arg) else {
         warn_numeric(arg, NumericIssue::Expected, had_error, ctx, io);
@@ -2552,4 +2575,22 @@ mod tests {
         assert_eq!(rc, 0, "err={err}");
         assert_eq!(out, "0x0p+0\n-0x0p+0\n-0xcp-3\n0x00000000000000cp-3\n");
     }
+    #[test]
+    fn binary_prefix_and_empty_numeric_args_match_coreutils() {
+        let (rc, out, err) = run(&["%d|%u|%x|%d", "0b101", "0B11", "-0b101", ""]);
+        assert_eq!(rc, 0, "err={err}");
+        assert!(err.is_empty(), "err={err}");
+        assert_eq!(out, "5|3|-5|0");
+
+        let (rc_f, out_f, err_f) = run(&["%.2f", ""]);
+        assert_eq!(rc_f, 0, "err={err_f}");
+        assert!(err_f.is_empty(), "err={err_f}");
+        assert_eq!(out_f, "0.00");
+
+        let (rc_ws, out_ws, err_ws) = run(&["%d", "   "]);
+        assert_eq!(rc_ws, 1);
+        assert_eq!(out_ws, "0");
+        assert!(err_ws.contains("expected a numeric value"));
+    }
+
 }

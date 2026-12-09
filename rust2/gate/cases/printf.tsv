@@ -161,6 +161,10 @@ pf125-star-width-over-int	strict				%*d	2147483648	1
 pf126-star-width-over-int-neg	strict				%*d	-2147483649	1
 pf127-star-precision-over-int	strict				%.*f	2147483648	1.5
 pf128-literal-width-cap	note				%9223372036854775807d	1
+pf129-binary-prefix-d	strict				%d	0b101
+pf130-binary-prefix-u-x	strict				%u|%x	0B11	0b101
+pf131-empty-numeric-arg	strict				%d	@EMPTY@
+pf132-empty-float-arg	strict				%.2f	@EMPTY@
 pf97-leading-v-extension	win				-v	var	%s\n	x
 pf112-help	win				--help
 pf113-version	win				--version
