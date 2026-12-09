@@ -819,7 +819,11 @@ impl Regex {
                 Some(m) => m,
                 None => break,
             };
-            cursor = if m.end > m.begin { m.end } else { m.begin + 1 };
+            cursor = if m.end > m.begin {
+                m.end
+            } else {
+                m.begin + unit_width(self.single_byte, text, m.begin).max(1)
+            };
             matches.push(m);
         }
         matches
@@ -1066,9 +1070,9 @@ impl Regex {
         if !capture.matched {
             return Vec::new();
         }
-        // Character-wise comparison (the capture and the text at the
-        // cursor must decode to the same characters with the same
-        // widths, so the consumed byte counts agree exactly).
+        // Character-wise comparison: under -i, fold partners of different
+        // UTF-8 widths (s/ſ, k/K, ß/ẞ) still match, while raw-byte
+        // stand-ins stay distinct from plane-16 PUA scalars.
         let span = &text[capture.begin..capture.end];
         let mut i = 0usize;
         let mut p = state.pos;
@@ -1078,7 +1082,10 @@ impl Regex {
             }
             let (a, wa) = decode_unit(self.single_byte, span, i);
             let (b, wb) = decode_unit(self.single_byte, text, p);
-            if wa != wb || !chars_equal(self.ignore_case, a, b) {
+            let raw_involved = raw_byte_of(a).is_some() || raw_byte_of(b).is_some();
+            if ((!self.ignore_case || raw_involved) && wa != wb)
+                || !chars_equal(self.ignore_case, a, b)
+            {
                 return Vec::new();
             }
             i += wa;

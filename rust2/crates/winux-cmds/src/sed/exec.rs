@@ -1358,7 +1358,11 @@ impl<'a> Exec<'a> {
             } else {
                 if matched == 0 {
                     if start < line_len {
-                        matched = 1;
+                        matched = if utf8 {
+                            super::compile::utf8_len(&self.line, start)
+                        } else {
+                            1
+                        };
                     } else {
                         break;
                     }

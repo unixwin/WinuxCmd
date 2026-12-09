@@ -26,10 +26,16 @@
 //! (v2) keeps the same red line: the host reads its own console/pipe and
 //! hands over plain byte buffers through the callback.
 //!
-//! The C ABI carries no host stream facts (terminal classes, stdin class,
-//! stdout retiming), so every run gets the default host — the honest
-//! description of captured buffers. The planned channel is the host_v4
-//! table (DOCS/2.0-abi-stdin-meta-design.md).
+//! The v1/v2 entries carry no host stream facts (terminal classes,
+//! stdin class, console size), so runs through them get the default
+//! host — the honest description of captured buffers. The v4 entry
+//! ([`winuxcmd_run_v4`], #2127) adds the [`HostV4`] table: the host
+//! answers for the streams it injected (tty class of fd 0/1/2, console
+//! geometry, the `fstat(0)` class and follow path of stdin) and may
+//! register live write callbacks so an interactive command's output
+//! reaches its terminal during the run instead of after it. The design
+//! record is DOCS/2.0-abi-stdin-meta-design.md; stdout retiming
+//! (`touch -`) is not part of the table and keeps the default answer.
 //!
 //! Status contract: the command's status; 125
 //! ([`winux_core::ABI_FAILURE_STATUS`]) on panic, handle IO error, unknown
@@ -41,29 +47,63 @@
 //! use the same version; the canonical Rust API does not alter that ABI.
 
 use std::ffi::{c_char, c_int, c_void, CStr, OsString};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
+use winux_core::host::HostServices;
 use winux_core::page::{NameListFn, PageFn, PageSource};
-use winux_core::stream::{StreamReadFn, StreamReader};
-use winux_core::{Ctx, Io, MapEnv, Outcome, ABI_FAILURE_STATUS};
+use winux_core::stream::{StreamReadFn, StreamReader, StreamWriteFn, StreamWriter};
+use winux_core::{
+    ConsoleSize, Ctx, Io, MapEnv, Outcome, StdinKind, StdinMeta, StdioMeta, ABI_FAILURE_STATUS,
+};
 
-/// The `HostServices` the ABI hands a command: the host's page source for
-/// this one invocation, nothing else. Message lookup stays at the default
-/// (no catalog), which is the ABI's documented behaviour.
-struct DispatchHost {
+/// The `HostServices` one ABI run hands its command: the stream facts
+/// the host declared plus its page source for this invocation. Message
+/// lookup stays at the default (no catalog), which is the ABI's
+/// documented behaviour.
+struct RunHost {
+    stdio: StdioMeta,
+    console_size: ConsoleSize,
+    stdin_meta: StdinMeta,
     page_source: PageSource,
 }
 
-impl winux_core::host::HostServices for DispatchHost {
+impl RunHost {
+    /// The v1/v2/v3 host: captured buffers everywhere (no terminal,
+    /// pipe-class stdin), only the page source is the caller's.
+    fn captured(page_source: PageSource) -> Self {
+        RunHost {
+            stdio: StdioMeta::pipe(),
+            console_size: ConsoleSize::unknown(),
+            stdin_meta: StdinMeta::pipe_stream(),
+            page_source,
+        }
+    }
+}
+
+impl HostServices for RunHost {
     fn page_source(&self) -> PageSource {
         self.page_source
+    }
+
+    fn stdio(&self) -> StdioMeta {
+        self.stdio
+    }
+
+    fn console_size(&self) -> ConsoleSize {
+        self.console_size
+    }
+
+    fn stdin_meta(&self) -> StdinMeta {
+        self.stdin_meta.clone()
     }
 }
 
 #[cfg(test)]
 mod boundary_tests;
+#[cfg(test)]
+mod host_tests;
 #[cfg(test)]
 mod panic_tests;
 #[cfg(test)]
@@ -166,14 +206,17 @@ impl Call {
         })
     }
 
-    /// Run through the canonical API, retaining all captured bytes in Rust.
-    /// `None` = not a library command. C buffer publication is a separate step.
-    fn run(self, stdin: &mut dyn Read, page_source: PageSource) -> Option<Capture> {
-        let host = DispatchHost { page_source };
-        let ctx = Ctx::with_host(self.cwd, &self.env, &host);
-        let mut out: Vec<u8> = Vec::new();
-        let mut err: Vec<u8> = Vec::new();
-        let mut io = Io::new(stdin, &mut out, &mut err);
+    /// Dispatch through the canonical API into arbitrary sinks.
+    /// `None` = not a library command.
+    fn execute(
+        &self,
+        stdin: &mut dyn Read,
+        host: &dyn HostServices,
+        out: &mut dyn Write,
+        err: &mut dyn Write,
+    ) -> Option<Outcome> {
+        let ctx = Ctx::with_host(self.cwd.clone(), &self.env, host);
+        let mut io = Io::new(stdin, out, err);
         let run = winux_cmds::run;
         // Test commands use the same containment boundary as registry commands,
         // rather than panicking outside the canonical API under the outer guard.
@@ -184,7 +227,20 @@ impl Call {
                 Some(cmd) => Some(winux_core::run_contained(cmd, args, io, ctx)),
                 None => run(name, args, io, ctx),
             };
-        let outcome = run(&self.name, &self.args, &mut io, &ctx)?;
+        run(&self.name, &self.args, &mut io, &ctx)
+    }
+
+    /// Run through the canonical API, retaining all captured bytes in Rust.
+    /// `None` = not a library command. C buffer publication is a separate step.
+    fn run(self, stdin: &mut dyn Read, page_source: PageSource) -> Option<Capture> {
+        let mut out: Vec<u8> = Vec::new();
+        let mut err: Vec<u8> = Vec::new();
+        let outcome = self.execute(
+            stdin,
+            &RunHost::captured(page_source),
+            &mut out,
+            &mut err,
+        )?;
         Some(Capture {
             outcome,
             stdout: out,
@@ -245,10 +301,13 @@ unsafe fn host_env(envp: *const *const c_char) -> MapEnv {
 /// gained the `man` page-source parameters (`page`/`names`/`page_user_data`,
 /// #1488 man lane): the C++ mirror `src/shared/rust2_abi.h` changed in the
 /// same commit and the bridge refuses a mismatch, so an old header cannot
-/// call a new library with the wrong argument count.
+/// call a new library with the wrong argument count. 4 since the additive
+/// `winuxcmd_run_v4` entry and its `HostV4` facts table (#2127): the v1/v2
+/// symbols and semantics are unchanged, but the bridge adopts the new
+/// entry for every run, so header and library still bump together.
 #[no_mangle]
 pub extern "C" fn winuxcmd_abi_version() -> c_int {
-    3
+    4
 }
 
 /// Run command `name` with explicit argv/env/cwd and an explicit whole
@@ -372,6 +431,279 @@ pub unsafe extern "C" fn winuxcmd_run_stream(
                 // fires while the command reads.
                 call.run(&mut reader, page_source)
                     .map(|capture| reader.status_for(&capture.publish(stdout_buf, stderr_buf)))
+            }
+        };
+        status.map_or(FAILURE, |s| s as c_int)
+    })
+}
+
+/// `stdin_kind` values for [`HostV4`] (the C mirror is in rust2_abi.h).
+pub const STDIN_UNSPECIFIED: u32 = 0;
+pub const STDIN_PIPE: u32 = 1;
+pub const STDIN_DISK: u32 = 2;
+pub const STDIN_CONSOLE: u32 = 3;
+pub const STDIN_CHARDEV: u32 = 4;
+pub const STDIN_UNKNOWN: u32 = 5;
+
+/// The host-facts table for [`winuxcmd_run_v4`] (ABI v4, #2127).
+///
+/// One snapshot per run (GNU reads `isatty`/`fstat` once at startup):
+/// the tty class of the host's fd 0/1/2, the console geometry of its
+/// stdout, and what `fstat(0)` says about the stdin it injected. The
+/// host answers for the SAME streams it hands over (design doc H1): a
+/// DISK `stdin_path` must name the file `stdin_read`/the stdin buffer
+/// actually reads from, from offset 0 — a host that cannot promise that
+/// declines by passing PIPE (or a NULL table, which is all defaults).
+///
+/// `size` is `sizeof(HostV4)`; fields beyond `size` read as defaults,
+/// so a shorter (older) table still works. `stdout_write` /
+/// `stderr_write` are the live-output callbacks: when one is non-NULL,
+/// that stream's bytes go to the callback during the run and the
+/// corresponding capture buffer stays empty; NULL keeps the v1 capture
+/// shape for that stream.
+#[repr(C)]
+pub struct HostV4 {
+    pub size: usize,
+    /// Bit i (0, 1, 2) set when the host's fd i is a terminal.
+    pub stdio_tty: u32,
+    /// Console columns of the host's stdout (0 = unknown).
+    pub console_width: u32,
+    /// Console rows of the host's stdout (0 = unknown).
+    pub console_height: u32,
+    /// One of the `STDIN_*` constants.
+    pub stdin_kind: u32,
+    /// UTF-16 path of a DISK stdin (borrowed for the run; may be NULL).
+    pub stdin_path: *const u16,
+    /// Length of `stdin_path` in UTF-16 code units (no terminator).
+    pub stdin_path_len: usize,
+    pub stdout_write: Option<StreamWriteFn>,
+    pub stdout_user_data: *mut c_void,
+    pub stderr_write: Option<StreamWriteFn>,
+    pub stderr_user_data: *mut c_void,
+}
+
+/// Read the field at byte `offset` of the caller's table when the
+/// advertised `size` covers it in full; `None` — the field's default —
+/// otherwise. Every read goes through the raw base pointer: the caller
+/// may have allocated only the covered prefix, so no `&HostV4` is ever
+/// formed over the whole struct.
+///
+/// # Safety
+/// `base` points at a table laid out as `HostV4` whose first field is
+/// its own byte size; `offset` and `T` describe one of its fields.
+unsafe fn covered<T: Copy>(base: *const u8, size: usize, offset: usize) -> Option<T> {
+    (size >= offset + std::mem::size_of::<T>())
+        .then(|| unsafe { base.add(offset).cast::<T>().read_unaligned() })
+}
+
+/// The `size` field heading the caller's table (every table, prefix or
+/// not, starts with it).
+///
+/// # Safety
+/// `host` is non-NULL and readable for at least the `size` field.
+unsafe fn table_size(host: *const HostV4) -> usize {
+    unsafe { host.cast::<usize>().read_unaligned() }
+}
+
+/// Decode the facts table into the run's host. A NULL table is the
+/// all-defaults host of the v1/v2 entries.
+///
+/// # Safety
+/// A non-NULL `host` points at a `HostV4` (or a shorter prefix laid out
+/// the same way) that stays valid for the whole run; `stdin_path` (when
+/// non-NULL) holds `stdin_path_len` readable UTF-16 code units.
+unsafe fn decode_host(host: *const HostV4, page_source: PageSource) -> RunHost {
+    let mut run_host = RunHost::captured(page_source);
+    if host.is_null() {
+        return run_host;
+    }
+    let base = host.cast::<u8>();
+    let size = unsafe { table_size(host) };
+    if let Some(tty) =
+        unsafe { covered::<u32>(base, size, std::mem::offset_of!(HostV4, stdio_tty)) }
+    {
+        run_host.stdio = StdioMeta::with_tty([tty & 1 != 0, tty & 2 != 0, tty & 4 != 0]);
+    }
+    if let Some(height) =
+        unsafe { covered::<u32>(base, size, std::mem::offset_of!(HostV4, console_height)) }
+    {
+        // Width sits before height in the layout, so a table covering
+        // height covers width too; the fallback is only defensive.
+        let width =
+            unsafe { covered::<u32>(base, size, std::mem::offset_of!(HostV4, console_width)) }
+                .unwrap_or(0);
+        run_host.console_size = ConsoleSize::new(width as usize, height as usize);
+    }
+    if let Some(raw_kind) =
+        unsafe { covered::<u32>(base, size, std::mem::offset_of!(HostV4, stdin_kind)) }
+    {
+        let kind = match raw_kind {
+            STDIN_DISK => StdinKind::Disk,
+            STDIN_CONSOLE => StdinKind::Console,
+            STDIN_CHARDEV => StdinKind::CharDev,
+            STDIN_UNKNOWN => StdinKind::Unknown,
+            // UNSPECIFIED, PIPE, and any future value degrade to the
+            // pipe class: a finite stream that is never followed and
+            // never hangs (design doc §3.8).
+            _ => StdinKind::Pipe,
+        };
+        let follow_path = if kind == StdinKind::Disk {
+            let path = unsafe {
+                covered::<*const u16>(base, size, std::mem::offset_of!(HostV4, stdin_path))
+            };
+            let len = unsafe {
+                covered::<usize>(base, size, std::mem::offset_of!(HostV4, stdin_path_len))
+            };
+            match (path, len) {
+                (Some(path), Some(len)) if !path.is_null() && len > 0 => {
+                    let units = unsafe { std::slice::from_raw_parts(path, len) };
+                    Some(PathBuf::from(decode_utf16_path(units)))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        run_host.stdin_meta = StdinMeta { kind, follow_path };
+    }
+    run_host
+}
+
+/// The live writer for one stream of a v4 run. The callback and its
+/// user data are covered INDEPENDENTLY: a prefix that ends between
+/// them keeps the callback and passes NULL user data, exactly as the
+/// shorter-prefix contract promises.
+///
+/// # Safety
+/// The [`decode_host`] rules for `host`.
+unsafe fn live_writer(
+    host: *const HostV4,
+    write_off: usize,
+    data_off: usize,
+) -> Option<StreamWriter> {
+    if host.is_null() {
+        return None;
+    }
+    let base = host.cast::<u8>();
+    let size = unsafe { table_size(host) };
+    let write = unsafe { covered::<Option<StreamWriteFn>>(base, size, write_off) }??;
+    let user_data =
+        unsafe { covered::<*mut c_void>(base, size, data_off) }.unwrap_or(std::ptr::null_mut());
+    Some(StreamWriter::new(write, user_data))
+}
+
+/// A host-supplied UTF-16 path as an `OsString`, lossless on Windows
+/// (paths are not text; unpaired surrogates must survive the trip).
+#[cfg(windows)]
+fn decode_utf16_path(units: &[u16]) -> OsString {
+    std::os::windows::ffi::OsStringExt::from_wide(units)
+}
+
+#[cfg(not(windows))]
+fn decode_utf16_path(units: &[u16]) -> OsString {
+    OsString::from(String::from_utf16_lossy(units))
+}
+
+/// Run command `name` with the host-facts table (ABI v4, additive;
+/// #2127). Inputs combine the earlier entries: stdin is the whole
+/// buffer when `stdin_read` is NULL, else the pull callback (v2 rules,
+/// including the 124 status); the page-source seam is v3's. The facts
+/// in `host` (NULL = all defaults) describe the streams the host
+/// injected, and its live write callbacks, when present, replace the
+/// capture buffers stream-by-stream.
+///
+/// Status: as [`winuxcmd_run_stream`].
+///
+/// # Safety
+/// The [`winuxcmd_run`] and [`winuxcmd_run_stream`] pointer rules, plus
+/// the [`decode_host`] rules for `host`.
+#[no_mangle]
+pub unsafe extern "C" fn winuxcmd_run_v4(
+    name: *const c_char,
+    argc: c_int,
+    argv: *const *const c_char,
+    envp: *const *const c_char,
+    cwd: *const c_char,
+    stdin_buf: *const u8,
+    stdin_len: usize,
+    stdin_read: Option<StreamReadFn>,
+    stdin_user_data: *mut c_void,
+    host: *const HostV4,
+    stdout_buf: *mut CBuf,
+    stderr_buf: *mut CBuf,
+    page: Option<PageFn>,
+    names: Option<NameListFn>,
+    page_user_data: *mut c_void,
+) -> c_int {
+    contain(FAILURE, || {
+        let Some(call) = Call::decode(name, argc, argv, envp, cwd, stdout_buf, stderr_buf) else {
+            return FAILURE;
+        };
+        let page_source = match page {
+            Some(page) => PageSource::Host {
+                user_data: page_user_data,
+                page,
+                names,
+            },
+            None => PageSource::none(),
+        };
+        let run_host = decode_host(host, page_source);
+
+        let mut out_capture: Vec<u8> = Vec::new();
+        let mut err_capture: Vec<u8> = Vec::new();
+        let mut out_live = live_writer(
+            host,
+            std::mem::offset_of!(HostV4, stdout_write),
+            std::mem::offset_of!(HostV4, stdout_user_data),
+        );
+        let mut err_live = live_writer(
+            host,
+            std::mem::offset_of!(HostV4, stderr_write),
+            std::mem::offset_of!(HostV4, stderr_user_data),
+        );
+        let out_sink: &mut dyn Write = match out_live.as_mut() {
+            Some(w) => w,
+            None => &mut out_capture,
+        };
+        let err_sink: &mut dyn Write = match err_live.as_mut() {
+            Some(w) => w,
+            None => &mut err_capture,
+        };
+
+        // Live streams already delivered their bytes during the run;
+        // their capture vectors are empty, so publishing them below is
+        // a no-op for those streams.
+        let status = match stdin_read {
+            None => {
+                let input: Vec<u8> = if stdin_buf.is_null() || stdin_len == 0 {
+                    Vec::new()
+                } else {
+                    std::slice::from_raw_parts(stdin_buf, stdin_len).to_vec()
+                };
+                let mut reader = std::io::Cursor::new(input);
+                call.execute(&mut reader, &run_host, out_sink, err_sink)
+                    .map(|outcome| {
+                        Capture {
+                            outcome,
+                            stdout: out_capture,
+                            stderr: err_capture,
+                        }
+                        .publish(stdout_buf, stderr_buf)
+                        .status()
+                    })
+            }
+            Some(read_fn) => {
+                let mut reader = StreamReader::new(read_fn, stdin_user_data);
+                call.execute(&mut reader, &run_host, out_sink, err_sink)
+                    .map(|outcome| {
+                        let outcome = Capture {
+                            outcome,
+                            stdout: out_capture,
+                            stderr: err_capture,
+                        }
+                        .publish(stdout_buf, stderr_buf);
+                        reader.status_for(&outcome)
+                    })
             }
         };
         status.map_or(FAILURE, |s| s as c_int)
