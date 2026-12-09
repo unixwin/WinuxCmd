@@ -788,4 +788,26 @@ mod tests {
             "sed: -e expression #1, char 9: strings for `y' command are different lengths\n"
         );
     }
+
+    #[test]
+    fn multibyte_cluster_repros_1907_1909_1910() {
+        let run_utf8 = |args: &[&str], input: &str| {
+            let mut sc = ScratchCtx::new("sed-mb");
+            sc.env.set("LC_ALL", "C.UTF-8");
+            run_in(&sc, args, input)
+        };
+        // #1907: bracket classes and global/numbered zero-width advance on UTF-8.
+        assert_eq!(run_utf8(&["s/[^：]*/X/"], "开：x\n").1, "X：x\n");
+        assert_eq!(run_utf8(&["s/[^：]*/X/g"], "开：x\n").1, "X：X\n");
+        assert_eq!(run_utf8(&["s/[^：]*/X/2"], "开：x\n").1, "开：X\n");
+        assert_eq!(run_utf8(&["s/[^：]*/X/g"], "：：\n").1, "X：X：X\n");
+        assert_eq!(run_utf8(&["s/[：]*/X/g"], "开：x\n").1, "X开XxX\n");
+        assert_eq!(run_utf8(&["s/[一-龥]/X/g"], "a中b\n").1, "aXb\n");
+        // #1909: I flag on substitutions, addresses, and cross-width backrefs.
+        assert_eq!(run_utf8(&["s/é/X/I"], "aÉb\n").1, "aXb\n");
+        assert_eq!(run_utf8(&["-n", "/é/Ip"], "É\nx\n").1, "É\n");
+        assert_eq!(run_utf8(&[r"s/\(s\)\1/X/I"], "sſ\n").1, "X\n");
+        // #1910: quantifier after a multi-byte char.
+        assert_eq!(run_utf8(&["-E", "s/é+/X/"], "ééx\n").1, "Xx\n");
+    }
 }
