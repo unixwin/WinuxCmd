@@ -68,7 +68,7 @@ const OPTS: &[OptSpec] = &[
         takes_value: false,
     },
     OptSpec {
-        short: Some('O'),
+        short: None,
         long: "output-delimiter",
         takes_value: true,
     },
@@ -328,7 +328,7 @@ Mandatory arguments to long options are mandatory for short options too.
       --complement        complement the set of selected bytes, characters
                             or fields
   -s, --only-delimited    do not print lines not containing delimiters
-  -O, --output-delimiter=STRING  use STRING as the output delimiter
+      --output-delimiter=STRING  use STRING as the output delimiter
                             the default is to use the input delimiter
   -z, --zero-terminated   line delimiter is NUL, not newline
       --help        display this help and exit
@@ -815,7 +815,6 @@ mod tests {
         assert!(err.is_empty());
         assert!(out.starts_with("Usage: cut OPTION... [FILE]...\n"));
         assert!(out.contains("  -n                      (ignored)"));
-        assert!(out.contains("  -O, --output-delimiter=STRING"));
         assert!(out.ends_with("info '(coreutils) cut invocation'\n"));
         let (r, out, _) = run(&["--version"], "");
         assert_eq!(r, 0);
@@ -894,7 +893,6 @@ mod tests {
             run(&["-d", ":", "-f", "1-2", "--output-delimiter=XY"], "a:b\n").1,
             "aXYb\n"
         );
-        assert_eq!(run(&["-d", ":", "-f", "1-2", "-O", "XY"], "a:b\n").1, "aXYb\n");
         // no delimiter: whole line unless -s
         assert_eq!(run(&["-f", "2"], "abc\n").1, "abc\n");
         assert_eq!(run(&["-f", "2", "-s"], "abc\n").1, "");
