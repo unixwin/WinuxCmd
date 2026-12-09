@@ -482,11 +482,27 @@ pub struct HostV4 {
     pub stderr_user_data: *mut c_void,
 }
 
-impl HostV4 {
-    /// Whether the caller's table covers `field` (byte offset + width).
-    fn covers(&self, offset: usize, width: usize) -> bool {
-        self.size >= offset + width
-    }
+/// Read the field at byte `offset` of the caller's table when the
+/// advertised `size` covers it in full; `None` — the field's default —
+/// otherwise. Every read goes through the raw base pointer: the caller
+/// may have allocated only the covered prefix, so no `&HostV4` is ever
+/// formed over the whole struct.
+///
+/// # Safety
+/// `base` points at a table laid out as `HostV4` whose first field is
+/// its own byte size; `offset` and `T` describe one of its fields.
+unsafe fn covered<T: Copy>(base: *const u8, size: usize, offset: usize) -> Option<T> {
+    (size >= offset + std::mem::size_of::<T>())
+        .then(|| unsafe { base.add(offset).cast::<T>().read_unaligned() })
+}
+
+/// The `size` field heading the caller's table (every table, prefix or
+/// not, starts with it).
+///
+/// # Safety
+/// `host` is non-NULL and readable for at least the `size` field.
+unsafe fn table_size(host: *const HostV4) -> usize {
+    unsafe { host.cast::<usize>().read_unaligned() }
 }
 
 /// Decode the facts table into the run's host. A NULL table is the
@@ -498,24 +514,30 @@ impl HostV4 {
 /// non-NULL) holds `stdin_path_len` readable UTF-16 code units.
 unsafe fn decode_host(host: *const HostV4, page_source: PageSource) -> RunHost {
     let mut run_host = RunHost::captured(page_source);
-    let Some(h) = host.as_ref() else {
+    if host.is_null() {
         return run_host;
-    };
-    if h.covers(std::mem::offset_of!(HostV4, stdio_tty), 4) {
-        run_host.stdio = StdioMeta::with_tty([
-            h.stdio_tty & 1 != 0,
-            h.stdio_tty & 2 != 0,
-            h.stdio_tty & 4 != 0,
-        ]);
     }
-    if h.covers(std::mem::offset_of!(HostV4, console_height), 4) {
-        run_host.console_size = ConsoleSize::new(
-            h.console_width as usize,
-            h.console_height as usize,
-        );
+    let base = host.cast::<u8>();
+    let size = unsafe { table_size(host) };
+    if let Some(tty) =
+        unsafe { covered::<u32>(base, size, std::mem::offset_of!(HostV4, stdio_tty)) }
+    {
+        run_host.stdio = StdioMeta::with_tty([tty & 1 != 0, tty & 2 != 0, tty & 4 != 0]);
     }
-    if h.covers(std::mem::offset_of!(HostV4, stdin_kind), 4) {
-        let kind = match h.stdin_kind {
+    if let Some(height) =
+        unsafe { covered::<u32>(base, size, std::mem::offset_of!(HostV4, console_height)) }
+    {
+        // Width sits before height in the layout, so a table covering
+        // height covers width too; the fallback is only defensive.
+        let width =
+            unsafe { covered::<u32>(base, size, std::mem::offset_of!(HostV4, console_width)) }
+                .unwrap_or(0);
+        run_host.console_size = ConsoleSize::new(width as usize, height as usize);
+    }
+    if let Some(raw_kind) =
+        unsafe { covered::<u32>(base, size, std::mem::offset_of!(HostV4, stdin_kind)) }
+    {
+        let kind = match raw_kind {
             STDIN_DISK => StdinKind::Disk,
             STDIN_CONSOLE => StdinKind::Console,
             STDIN_CHARDEV => StdinKind::CharDev,
@@ -525,19 +547,49 @@ unsafe fn decode_host(host: *const HostV4, page_source: PageSource) -> RunHost {
             // never hangs (design doc §3.8).
             _ => StdinKind::Pipe,
         };
-        let follow_path = if kind == StdinKind::Disk
-            && h.covers(std::mem::offset_of!(HostV4, stdin_path_len), 8)
-            && !h.stdin_path.is_null()
-            && h.stdin_path_len > 0
-        {
-            let units = std::slice::from_raw_parts(h.stdin_path, h.stdin_path_len);
-            Some(PathBuf::from(decode_utf16_path(units)))
+        let follow_path = if kind == StdinKind::Disk {
+            let path = unsafe {
+                covered::<*const u16>(base, size, std::mem::offset_of!(HostV4, stdin_path))
+            };
+            let len = unsafe {
+                covered::<usize>(base, size, std::mem::offset_of!(HostV4, stdin_path_len))
+            };
+            match (path, len) {
+                (Some(path), Some(len)) if !path.is_null() && len > 0 => {
+                    let units = unsafe { std::slice::from_raw_parts(path, len) };
+                    Some(PathBuf::from(decode_utf16_path(units)))
+                }
+                _ => None,
+            }
         } else {
             None
         };
         run_host.stdin_meta = StdinMeta { kind, follow_path };
     }
     run_host
+}
+
+/// The live writer for one stream of a v4 run. The callback and its
+/// user data are covered INDEPENDENTLY: a prefix that ends between
+/// them keeps the callback and passes NULL user data, exactly as the
+/// shorter-prefix contract promises.
+///
+/// # Safety
+/// The [`decode_host`] rules for `host`.
+unsafe fn live_writer(
+    host: *const HostV4,
+    write_off: usize,
+    data_off: usize,
+) -> Option<StreamWriter> {
+    if host.is_null() {
+        return None;
+    }
+    let base = host.cast::<u8>();
+    let size = unsafe { table_size(host) };
+    let write = unsafe { covered::<Option<StreamWriteFn>>(base, size, write_off) }??;
+    let user_data =
+        unsafe { covered::<*mut c_void>(base, size, data_off) }.unwrap_or(std::ptr::null_mut());
+    Some(StreamWriter::new(write, user_data))
 }
 
 /// A host-supplied UTF-16 path as an `OsString`, lossless on Windows
@@ -599,16 +651,16 @@ pub unsafe extern "C" fn winuxcmd_run_v4(
 
         let mut out_capture: Vec<u8> = Vec::new();
         let mut err_capture: Vec<u8> = Vec::new();
-        let mut out_live = host.as_ref().and_then(|h| {
-            h.covers(std::mem::offset_of!(HostV4, stdout_write), 8)
-                .then(|| h.stdout_write.map(|f| StreamWriter::new(f, h.stdout_user_data)))
-                .flatten()
-        });
-        let mut err_live = host.as_ref().and_then(|h| {
-            h.covers(std::mem::offset_of!(HostV4, stderr_write), 8)
-                .then(|| h.stderr_write.map(|f| StreamWriter::new(f, h.stderr_user_data)))
-                .flatten()
-        });
+        let mut out_live = live_writer(
+            host,
+            std::mem::offset_of!(HostV4, stdout_write),
+            std::mem::offset_of!(HostV4, stdout_user_data),
+        );
+        let mut err_live = live_writer(
+            host,
+            std::mem::offset_of!(HostV4, stderr_write),
+            std::mem::offset_of!(HostV4, stderr_user_data),
+        );
         let out_sink: &mut dyn Write = match out_live.as_mut() {
             Some(w) => w,
             None => &mut out_capture,

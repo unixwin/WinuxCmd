@@ -152,6 +152,83 @@ unsafe extern "C" fn collect(user_data: *mut c_void, buf: *const u8, len: usize)
     len as i64
 }
 
+/// A byte image of `host` truncated to `prefix` bytes, with the size
+/// field rewritten to the prefix length — exactly what a host built
+/// against an older, shorter table hands over.
+fn prefix_image(host: &HostV4, prefix: usize) -> Vec<u8> {
+    let full = unsafe {
+        std::slice::from_raw_parts(
+            host as *const HostV4 as *const u8,
+            std::mem::size_of::<HostV4>(),
+        )
+    };
+    let mut img = full[..prefix].to_vec();
+    img[..std::mem::size_of::<usize>()].copy_from_slice(&prefix.to_ne_bytes());
+    img
+}
+
+#[test]
+fn prefix_ending_before_stdout_write_keeps_capture() {
+    // The prefix covers everything through stdin_path_len but stops
+    // before stdout_write: the callback must not be read, let alone
+    // called, and output stays on the capture path.
+    let prefix = std::mem::offset_of!(HostV4, stdout_write);
+    let mut live: Vec<u8> = Vec::new();
+    let mut host = facts(0b010);
+    host.stdout_write = Some(collect);
+    host.stdout_user_data = &mut live as *mut Vec<u8> as *mut c_void;
+    let img = prefix_image(&host, prefix);
+    let (status, out, _) = run_v4(
+        "grep",
+        &["--color=auto", "foo"],
+        b"foo bar\n",
+        img.as_ptr() as *const HostV4,
+    );
+    assert_eq!(status, 0);
+    assert!(live.is_empty(), "callback fired for an uncovered field");
+    assert!(
+        out.windows(1).any(|w| w == [0x1b]),
+        "expected colored capture: {out:?}"
+    );
+}
+
+static PREFIX_LIVE: std::sync::Mutex<(usize, Vec<u8>)> =
+    std::sync::Mutex::new((usize::MAX, Vec::new()));
+
+unsafe extern "C" fn collect_prefix(user_data: *mut c_void, buf: *const u8, len: usize) -> i64 {
+    let mut g = PREFIX_LIVE.lock().unwrap();
+    g.0 = user_data as usize;
+    g.1.extend_from_slice(unsafe { std::slice::from_raw_parts(buf, len) });
+    len as i64
+}
+
+#[test]
+fn prefix_ending_after_stdout_write_defaults_user_data_to_null() {
+    // The prefix covers stdout_write but ends before stdout_user_data:
+    // the callback survives, its user data reads as the NULL default,
+    // and the sentinel planted past the prefix never reaches it.
+    let prefix = std::mem::offset_of!(HostV4, stdout_user_data);
+    let mut host = facts(0b010);
+    host.stdout_write = Some(collect_prefix);
+    host.stdout_user_data = 0x5eedusize as *mut c_void;
+    let img = prefix_image(&host, prefix);
+    let (status, out, _) = run_v4(
+        "grep",
+        &["--color=auto", "foo"],
+        b"foo bar\n",
+        img.as_ptr() as *const HostV4,
+    );
+    assert_eq!(status, 0);
+    assert!(out.is_empty(), "live output leaked into capture: {out:?}");
+    let g = PREFIX_LIVE.lock().unwrap();
+    assert_eq!(g.0, 0, "uncovered user data must default to NULL");
+    assert!(
+        g.1.windows(3).any(|w| w == b"foo"),
+        "live bytes missing: {:?}",
+        g.1
+    );
+}
+
 #[test]
 fn less_pages_through_the_live_writer() {
     // A 40-line file in a 10-row console: the pager must emit only the

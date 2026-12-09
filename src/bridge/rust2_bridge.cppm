@@ -283,6 +283,17 @@ auto compute_host_facts() -> HostFactsState {
   }
   switch (GetFileType(hin)) {
     case FILE_TYPE_DISK: {
+      // The ABI promises DISK input starts at offset 0 (rust2_abi.h),
+      // and the reader never rewinds: an inherited handle can already
+      // be positioned elsewhere, so verify before classifying. A
+      // nonzero or unverifiable position degrades to PIPE.
+      LARGE_INTEGER zero{};
+      LARGE_INTEGER pos{};
+      if (!SetFilePointerEx(hin, zero, &pos, FILE_CURRENT) ||
+          pos.QuadPart != 0) {
+        state.facts.stdin_kind = WINUXCMD_STDIN_PIPE;
+        break;
+      }
       state.facts.stdin_kind = WINUXCMD_STDIN_DISK;
       // The follow path must name the file this very handle reads
       // (design doc H1): classify the handle, never a guessed path.
@@ -316,9 +327,11 @@ auto compute_host_facts() -> HostFactsState {
 
 // Live stream writer (ABI v4): bytes go straight to the process's real
 // output handle during the run — the pager's screen cannot wait for
-// the post-run drain.
+// the post-run drain. `failed` records a hard write failure so run_v4
+// can apply the buffered path's write-error status after the run.
 struct LiveWriteState {
   HANDLE handle;
+  bool failed = false;
 };
 
 auto live_stream_write(void* user_data, const unsigned char* buf,
@@ -328,10 +341,34 @@ auto live_stream_write(void* user_data, const unsigned char* buf,
       state->handle == INVALID_HANDLE_VALUE) {
     return -1;
   }
+  auto fail = [state]() -> long long {
+    state->failed = true;
+    return -1;
+  };
+  if (handle_is_console(state->handle)) {
+    // A console decodes WriteFile bytes with its output code page,
+    // which setupConsoleForUnicode deliberately leaves non-UTF-8 for
+    // consoles; take the safePrintRaw path instead: UTF-16 through
+    // WriteConsoleW.
+    const std::wstring wide = utf8_to_wstring(
+        std::string_view(reinterpret_cast<const char*>(buf), len));
+    size_t done = 0;
+    while (done < wide.size()) {
+      DWORD written = 0;
+      const DWORD want = static_cast<DWORD>(std::min<size_t>(
+          wide.size() - done, std::numeric_limits<DWORD>::max()));
+      if (!WriteConsoleW(state->handle, wide.data() + done, want, &written,
+                         nullptr)) {
+        return fail();
+      }
+      done += written;
+    }
+    return static_cast<long long>(len);
+  }
   DWORD written = 0;
   const DWORD want = static_cast<DWORD>(
       std::min<size_t>(len, std::numeric_limits<DWORD>::max()));
-  if (!WriteFile(state->handle, buf, want, &written, nullptr)) return -1;
+  if (!WriteFile(state->handle, buf, want, &written, nullptr)) return fail();
   return static_cast<long long>(written);
 }
 
@@ -342,7 +379,15 @@ struct RunShape {
   size_t stdin_len = 0;
   winuxcmd_stream_read_fn* stdin_read = nullptr;
   void* stdin_user_data = nullptr;
+  // Both streams live (the pager: screen and prompts ARE the run).
   bool live = false;
+  // Live stdout when the run follows a DISK stdin (tail -f -): a
+  // follow never returns, so captured output would never drain.
+  bool follow_live = false;
+  // Live stderr when the command can prompt synchronously on a
+  // console stdin (rm/mv confirmations): the prompt has to reach the
+  // user before the answer is read, not in the post-run drain.
+  bool prompt_live = false;
   winuxcmd_page_fn* page = nullptr;
   winuxcmd_names_fn* names = nullptr;
   void* page_user_data = nullptr;
@@ -357,23 +402,37 @@ auto run_v4(const char* name, std::span<std::string_view> args,
 
   HostCall call(args);
   HostFactsState facts_state = compute_host_facts();
+  const bool live_out =
+      shape.live || (shape.follow_live && facts_state.facts.stdin_kind ==
+                                              WINUXCMD_STDIN_DISK);
+  const bool live_err =
+      shape.live || (shape.prompt_live && (facts_state.facts.stdio_tty & 1u));
   LiveWriteState out_state{GetStdHandle(STD_OUTPUT_HANDLE)};
   LiveWriteState err_state{GetStdHandle(STD_ERROR_HANDLE)};
-  if (shape.live) {
+  if (live_out) {
     facts_state.facts.stdout_write = &live_stream_write;
     facts_state.facts.stdout_user_data = &out_state;
+  }
+  if (live_err) {
     facts_state.facts.stderr_write = &live_stream_write;
     facts_state.facts.stderr_user_data = &err_state;
   }
   winuxcmd_cbuf out{nullptr, 0, 0};
   winuxcmd_cbuf err{nullptr, 0, 0};
-  const int status = winuxcmd_run_v4(
+  int status = winuxcmd_run_v4(
       name, static_cast<int>(call.argv.size()),
       call.argv.empty() ? nullptr : call.argv.data(), call.envp.data(),
       call.cwd.c_str(), shape.stdin_buf, shape.stdin_len, shape.stdin_read,
       shape.stdin_user_data, &facts_state.facts, &out, &err, shape.page,
       shape.names, shape.page_user_data);
-  if (shape.live) {
+  // A failed live write is this path's close_stdout moment: when the
+  // run otherwise succeeded, surface the buffered path's write-error
+  // status rather than a silent 0. A run that attempted no output
+  // keeps its own status.
+  if (live_out && out_state.failed && status == 0) {
+    status = write_error_status(name);
+  }
+  if (live_out && live_err) {
     winuxcmd_free_buf(&out);
     winuxcmd_free_buf(&err);
     return status;
@@ -451,23 +510,79 @@ auto stdin_feed_read(void* user_data, unsigned char* buf, size_t cap)
 
 // ---- Pager stdin feed (#2127) ----
 //
-// less/more read single keys. The cooked console record path cannot
-// deliver a keypress before Enter, so the pager feed switches a real
-// console to raw mode for the duration of the run (restored by
-// run_command_pager) and reads key bytes as they arrive. A non-console
-// stdin keeps the normal record path.
+// less/more consume ONE stream in two phases: the document (when it
+// arrives on stdin) and then single keys. The phases need different
+// console treatment, so the feed tracks them explicitly:
+//
+// - Document phase: the cooked record path (file_io::read_stdin_
+//   record), whose VEOF contract (^D/^Z) is what ends typed input.
+//   Raw mode here would deliver those bytes as data and a document
+//   typed at the console could never finish.
+// - Key phase: single keys without Enter, so the console goes raw.
+//   With a console stdin that is the same handle switched over at
+//   document EOF; with a redirected stdin the document stays on the
+//   real handle and keys move to CONIN$ — the /dev/tty analogue —
+//   once the document is drained.
+//
+// The console mode is touched only when the key phase begins, and
+// run_command_pager restores it before returning.
 
 struct PagerFeedState {
-  HANDLE handle = nullptr;
+  HANDLE handle = nullptr;      // the run's real stdin (document source)
+  HANDLE key_handle = nullptr;  // CONIN$ when stdin is redirected
   DWORD saved_mode = 0;
+  DWORD saved_key_mode = 0;
   bool prepared = false;
-  bool raw = false;
+  bool console_stdin = false;
+  bool document = false;  // the document itself arrives on stdin
+  bool keys = false;      // key phase entered
+  bool raw = false;       // raw mode applied to `handle`
+  bool key_raw = false;   // raw mode applied to `key_handle`
+
+  void apply_raw(HANDLE h, DWORD& saved, bool& flag) noexcept {
+    DWORD mode = 0;
+    if (h == nullptr || h == INVALID_HANDLE_VALUE) return;
+    if (!GetConsoleMode(h, &mode)) return;
+    const DWORD raw_mode =
+        mode & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT |
+                 ENABLE_PROCESSED_INPUT);
+    if (SetConsoleMode(h, raw_mode)) {
+      saved = mode;
+      flag = true;
+    }
+  }
+
+  void enter_keys() noexcept {
+    keys = true;
+    if (console_stdin) {
+      apply_raw(handle, saved_mode, raw);
+      return;
+    }
+    key_handle = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                             OPEN_EXISTING, 0, nullptr);
+    if (key_handle == INVALID_HANDLE_VALUE) {
+      key_handle = nullptr;
+      return;
+    }
+    apply_raw(key_handle, saved_key_mode, key_raw);
+  }
+
+  auto key_source() const noexcept -> HANDLE {
+    return console_stdin ? handle : key_handle;
+  }
 
   void restore() noexcept {
     if (raw && handle != nullptr && handle != INVALID_HANDLE_VALUE) {
       SetConsoleMode(handle, saved_mode);
     }
     raw = false;
+    if (key_handle != nullptr && key_handle != INVALID_HANDLE_VALUE) {
+      if (key_raw) SetConsoleMode(key_handle, saved_key_mode);
+      CloseHandle(key_handle);
+    }
+    key_raw = false;
+    key_handle = nullptr;
   }
 };
 
@@ -480,27 +595,32 @@ auto pager_feed_read(void* user_data, unsigned char* buf, size_t cap)
     file_io::set_stdin_binary();
     state->handle = GetStdHandle(STD_INPUT_HANDLE);
     DWORD mode = 0;
-    if (state->handle != nullptr &&
-        state->handle != INVALID_HANDLE_VALUE &&
-        GetConsoleMode(state->handle, &mode)) {
-      const DWORD raw_mode =
-          mode & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT |
-                   ENABLE_PROCESSED_INPUT);
-      if (SetConsoleMode(state->handle, raw_mode)) {
-        state->saved_mode = mode;
-        state->raw = true;
-      }
-    }
+    state->console_stdin = state->handle != nullptr &&
+                           state->handle != INVALID_HANDLE_VALUE &&
+                           GetConsoleMode(state->handle, &mode) != 0;
+    if (!state->document) state->enter_keys();
   }
   DWORD got = 0;
   const DWORD want = static_cast<DWORD>(
       std::min<size_t>(cap, std::numeric_limits<DWORD>::max()));
-  const bool ok = state->raw
-                      ? ReadFile(state->handle, buf, want, &got, nullptr) != 0
-                      : file_io::read_stdin_record(
-                            state->handle, reinterpret_cast<char*>(buf), want,
-                            &got);
-  if (!ok) {
+  if (!state->keys) {
+    if (!file_io::read_stdin_record(state->handle,
+                                    reinterpret_cast<char*>(buf), want,
+                                    &got)) {
+      const DWORD err = GetLastError();
+      if (err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA ||
+          err == ERROR_HANDLE_EOF) {
+        state->enter_keys();
+        return 0;
+      }
+      return -2;
+    }
+    if (got == 0) state->enter_keys();
+    return static_cast<long long>(got);
+  }
+  const HANDLE src = state->key_source();
+  if (src == nullptr || src == INVALID_HANDLE_VALUE) return 0;
+  if (!ReadFile(src, buf, want, &got, nullptr)) {
     const DWORD err = GetLastError();
     if (err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA ||
         err == ERROR_HANDLE_EOF) {
@@ -524,6 +644,12 @@ auto run_with_stdin_source(const char* name, std::span<std::string_view> args,
   RunShape shape;
   shape.stdin_read = stdin_read;
   shape.stdin_user_data = stdin_user_data;
+  // Name-level wiring, same style as write_error_status: tail is the
+  // one streaming command that can follow its stdin, and rm/mv are
+  // the ones whose tty facts newly enable synchronous prompts.
+  const std::string_view view(name);
+  shape.follow_live = view == "tail";
+  shape.prompt_live = view == "rm" || view == "mv";
   return run_v4(name, args, shape);
 }
 
@@ -744,11 +870,29 @@ int run_command_with_stdin_streaming(
 
 /// Run an interactive screen command (less/more, #2127): real host
 /// facts, live stdout/stderr (the screen is written during the run),
-/// and the raw-key stdin feed. The console mode saved by the feed is
-/// restored before returning, whatever the run's status.
+/// and the two-phase stdin feed. The console modes saved by the feed
+/// are restored before returning, whatever the run's status.
 int run_command_pager(const char* name,
                       std::span<std::string_view> args) noexcept {
   PagerFeedState feed;
+  // The document arrives on stdin when an operand is "-" or there is
+  // no file operand at all; otherwise stdin carries keys only. (An
+  // option value passed as its own argument can disguise itself as
+  // an operand; the worst case is a first key read that waits for
+  // Enter — never a lost document, which always keeps the cooked
+  // phase until EOF.)
+  bool operands = false;
+  bool options_done = false;
+  for (const auto a : args) {
+    if (!options_done && a == "--") {
+      options_done = true;
+      continue;
+    }
+    if (!options_done && a.size() > 1 && a.front() == '-') continue;
+    operands = true;
+    if (a == "-") feed.document = true;
+  }
+  if (!operands) feed.document = true;
   RunShape shape;
   shape.stdin_read = &pager_feed_read;
   shape.stdin_user_data = &feed;
