@@ -4476,9 +4476,13 @@ struct DualLayerInstall {
 
 TEST(wpm, wpm_scope_installs_land_in_their_layers) {
   DualLayerInstall dual;
-  if (!dual.registration.active())
-    GTEST_SKIP() << "Inno registration unavailable (standard account "
-                    "or another installation owns the key)";
+  if (!dual.registration.active()) {
+    // No skip primitive in this framework: log and pass. A standard
+    // account cannot create the HKLM key, and a real installation
+    // owning it must never be clobbered by a test.
+    TEST_LOG("skip", "Inno registration unavailable");
+    return;
+  }
   TempDir store;
   const auto artifact_path = store.path / L"source" / L"jq.exe";
   const auto index_path = store.path / L"fixture-install-index.json";
@@ -4526,9 +4530,13 @@ TEST(wpm, wpm_scope_installs_land_in_their_layers) {
 
 TEST(wpm, wpm_scope_installed_merges_three_sources) {
   DualLayerInstall dual;
-  if (!dual.registration.active())
-    GTEST_SKIP() << "Inno registration unavailable (standard account "
-                    "or another installation owns the key)";
+  if (!dual.registration.active()) {
+    // No skip primitive in this framework: log and pass. A standard
+    // account cannot create the HKLM key, and a real installation
+    // owning it must never be clobbered by a test.
+    TEST_LOG("skip", "Inno registration unavailable");
+    return;
+  }
   dual.install.write("winuxcmd/.wpm/indexes/official.json",
                      catalog_fixture_index_json());
   dual.profile.write("Niubash/root/.wpm/indexes/official.json",
@@ -4579,9 +4587,13 @@ TEST(wpm, wpm_scope_installed_merges_three_sources) {
 
 TEST(wpm, wpm_scope_priority_does_not_change_reporting) {
   DualLayerInstall dual;
-  if (!dual.registration.active())
-    GTEST_SKIP() << "Inno registration unavailable (standard account "
-                    "or another installation owns the key)";
+  if (!dual.registration.active()) {
+    // No skip primitive in this framework: log and pass. A standard
+    // account cannot create the HKLM key, and a real installation
+    // owning it must never be clobbered by a test.
+    TEST_LOG("skip", "Inno registration unavailable");
+    return;
+  }
   dual.install.write("winuxcmd/.wpm/indexes/official.json",
                      catalog_fixture_index_json());
   dual.profile.write("Niubash/root/.wpm/indexes/official.json",
@@ -4618,9 +4630,13 @@ TEST(wpm, wpm_scope_priority_does_not_change_reporting) {
 
 TEST(wpm, wpm_scope_uninstall_user_copy_falls_back_to_machine) {
   DualLayerInstall dual;
-  if (!dual.registration.active())
-    GTEST_SKIP() << "Inno registration unavailable (standard account "
-                    "or another installation owns the key)";
+  if (!dual.registration.active()) {
+    // No skip primitive in this framework: log and pass. A standard
+    // account cannot create the HKLM key, and a real installation
+    // owning it must never be clobbered by a test.
+    TEST_LOG("skip", "Inno registration unavailable");
+    return;
+  }
   dual.install.write("winuxcmd/.wpm/indexes/official.json",
                      catalog_fixture_index_json());
   dual.profile.write("Niubash/root/.wpm/indexes/official.json",
@@ -4670,9 +4686,13 @@ TEST(wpm, wpm_scope_uninstall_user_copy_falls_back_to_machine) {
 
 TEST(wpm, wpm_scope_outdated_reports_user_copy_behind_machine) {
   DualLayerInstall dual;
-  if (!dual.registration.active())
-    GTEST_SKIP() << "Inno registration unavailable (standard account "
-                    "or another installation owns the key)";
+  if (!dual.registration.active()) {
+    // No skip primitive in this framework: log and pass. A standard
+    // account cannot create the HKLM key, and a real installation
+    // owning it must never be clobbered by a test.
+    TEST_LOG("skip", "Inno registration unavailable");
+    return;
+  }
   TempDir store;
   auto index_for = [](const std::string& version) {
     return "{\n"
@@ -4740,9 +4760,13 @@ TEST(wpm, wpm_scope_outdated_reports_user_copy_behind_machine) {
 
 TEST(wpm, wpm_scope_machine_lock_blocks_concurrent_writer) {
   DualLayerInstall dual;
-  if (!dual.registration.active())
-    GTEST_SKIP() << "Inno registration unavailable (standard account "
-                    "or another installation owns the key)";
+  if (!dual.registration.active()) {
+    // No skip primitive in this framework: log and pass. A standard
+    // account cannot create the HKLM key, and a real installation
+    // owning it must never be clobbered by a test.
+    TEST_LOG("skip", "Inno registration unavailable");
+    return;
+  }
   TempDir store;
   const auto artifact_path = store.path / L"source" / L"jq.exe";
   const auto index_path = store.path / L"fixture-install-index.json";
@@ -4846,9 +4870,13 @@ TEST(wpm, wpm_apply_update_machine_scope_aborts_and_rolls_back) {
 
 TEST(wpm, wpm_scope_trailing_backslash_root_still_classifies) {
   DualLayerInstall dual;
-  if (!dual.registration.active())
-    GTEST_SKIP() << "Inno registration unavailable (standard account "
-                    "or another installation owns the key)";
+  if (!dual.registration.active()) {
+    // No skip primitive in this framework: log and pass. A standard
+    // account cannot create the HKLM key, and a real installation
+    // owning it must never be clobbered by a test.
+    TEST_LOG("skip", "Inno registration unavailable");
+    return;
+  }
   // A root spelled with a trailing separator must classify exactly
   // like the same path without it: the parent compared against the
   // Inno registration is the install root, not the root itself.
@@ -4863,9 +4891,13 @@ TEST(wpm, wpm_scope_trailing_backslash_root_still_classifies) {
 
 TEST(wpm, wpm_scope_restore_lands_in_user_layer) {
   DualLayerInstall dual;
-  if (!dual.registration.active())
-    GTEST_SKIP() << "Inno registration unavailable (standard account "
-                    "or another installation owns the key)";
+  if (!dual.registration.active()) {
+    // No skip primitive in this framework: log and pass. A standard
+    // account cannot create the HKLM key, and a real installation
+    // owning it must never be clobbered by a test.
+    TEST_LOG("skip", "Inno registration unavailable");
+    return;
+  }
   TempDir store;
   const auto artifact_path = store.path / L"source" / L"jq.exe";
   const auto index_path = store.path / L"fixture-install-index.json";
@@ -4902,9 +4934,13 @@ TEST(wpm, wpm_scope_restore_lands_in_user_layer) {
 
 TEST(wpm, wpm_scope_user_unavailable_without_localappdata) {
   DualLayerInstall dual;
-  if (!dual.registration.active())
-    GTEST_SKIP() << "Inno registration unavailable (standard account "
-                    "or another installation owns the key)";
+  if (!dual.registration.active()) {
+    // No skip primitive in this framework: log and pass. A standard
+    // account cannot create the HKLM key, and a real installation
+    // owning it must never be clobbered by a test.
+    TEST_LOG("skip", "Inno registration unavailable");
+    return;
+  }
   TempDir store;
   const auto artifact_path = store.path / L"source" / L"jq.exe";
   const auto index_path = store.path / L"fixture-install-index.json";
