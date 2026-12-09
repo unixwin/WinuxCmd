@@ -50,8 +50,8 @@
 //!   need fstat identity of the injected stdout; not detected.
 //! * stdin is not drained/re-seeked after an early stop (`-m`, `-l`,
 //!   `-q`): the library reads only what it needs (the streaming goal).
-//! * Case folding (`-i`) is ASCII (winux-regex rule); GNU also folds
-//!   non-ASCII letters in a UTF-8 locale.
+//! * Case folding (`-i`) folds Unicode characters via `winux-regex`
+//!   (`fold_char`) in UTF-8 locales and ASCII only in unibyte locales.
 //! * The egrep/fgrep wrappers print upstream grep 3.11's stderr warning
 //!   ("egrep: warning: egrep is obsolescent; using grep -E"); Ubuntu's
 //!   packaging of the same release drops it (the gate compares stdout and

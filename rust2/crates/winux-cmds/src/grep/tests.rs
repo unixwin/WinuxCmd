@@ -668,3 +668,59 @@ fn byte_ranges_follow_the_locale() {
     );
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }
+
+#[test]
+fn multibyte_cluster_repros_1907_1909_1910() {
+    let utf8: &[(&str, &str)] = &[("LC_ALL", "C.UTF-8")];
+    // #1907: bracket classes operate on whole UTF-8 characters.
+    assert_eq!(
+        run_with(&["-o", "可[^：]*"], "可开=T\n".as_bytes(), utf8),
+        (0, "可开=T\n".as_bytes().to_vec(), String::new())
+    );
+    assert_eq!(
+        run_with(&["-c", "可[^：]*="], "可开=T\n".as_bytes(), utf8),
+        (0, b"1\n".to_vec(), String::new())
+    );
+    assert_eq!(
+        run_with(&["-c", "^[^x]$"], "开\n".as_bytes(), utf8),
+        (0, b"1\n".to_vec(), String::new())
+    );
+    assert_eq!(
+        run_with(&["-c", "^[^x][^x][^x]$"], "开\n".as_bytes(), utf8),
+        (1, b"0\n".to_vec(), String::new())
+    );
+    assert_eq!(
+        run_with(&["-o", "[：]"], "a：b\n".as_bytes(), utf8),
+        (0, "：\n".as_bytes().to_vec(), String::new())
+    );
+    // #1909: non-ASCII case folding across regex, -F, and cross-width backrefs.
+    assert_eq!(
+        run_with(&["-oi", "жук"], "ЖУК\n".as_bytes(), utf8),
+        (0, "ЖУК\n".as_bytes().to_vec(), String::new())
+    );
+    assert_eq!(
+        run_with(&["-ci", "Σ"], "ς\n".as_bytes(), utf8),
+        (0, b"1\n".to_vec(), String::new())
+    );
+    assert_eq!(
+        run_with(&["-ciF", "é"], "É\n".as_bytes(), utf8),
+        (0, b"1\n".to_vec(), String::new())
+    );
+    assert_eq!(
+        run_with(&["-ci", r"\(s\)\1"], "sſ\n".as_bytes(), utf8),
+        (0, b"1\n".to_vec(), String::new())
+    );
+    // #1910: quantifiers repeat whole multi-byte characters.
+    assert_eq!(
+        run_with(&["-oE", "é+"], "xééy\n".as_bytes(), utf8),
+        (0, "éé\n".as_bytes().to_vec(), String::new())
+    );
+    assert_eq!(
+        run_with(&["-c", r"é\{2\}"], "xééy\n".as_bytes(), utf8),
+        (0, b"1\n".to_vec(), String::new())
+    );
+    assert_eq!(
+        run_with(&["-aoE", "é+"], b"\xc3\xa9\xa9\n", utf8),
+        (0, b"\xc3\xa9\n".to_vec(), String::new())
+    );
+}

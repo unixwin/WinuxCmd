@@ -379,3 +379,11 @@ sd598-posix-alternation-pick	strict			abcd	-E	s/(a|ab)(c|bcd)(d*)/[\1][\2][\3]/
 sd599-follow-symlinks-missing	strict			x	--follow-symlinks	-e	p	nosuch
 sd600-q-n-exit-stdin	strict	printf 'one\ntwo\nthree\nfour\nfive\n' > f			-n	2q3	f
 sd601-v-too-new	strict			x	v9.0
+sd602-mb-neg-class	strict			开：x	s/[^：]*/X/
+sd603-mb-neg-class-g	strict			开：x	s/[^：]*/X/g
+sd604-mb-neg-class-nth	strict			开：x	s/[^：]*/X/2
+sd605-mb-neg-class-double	strict			：：	s/[^：]*/X/g
+sd606-mb-pos-class-g	strict			开：x	s/[：]*/X/g
+sd607-ic-nonascii-I	strict			aÉb	s/é/X/I
+sd608-ic-backref-longs	strict			sſ	s/\(s\)\1/X/I
+sd609-mb-quant-plus	strict			ééx	-E	s/é+/X/
