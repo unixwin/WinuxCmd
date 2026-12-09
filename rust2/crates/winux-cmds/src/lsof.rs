@@ -196,6 +196,15 @@ pub trait Collector {
     /// files are gathered.
     fn gather(&self, g: &Gather, want: &dyn Fn(&LProc) -> bool) -> Vec<LProc>;
     fn host_name(&self, ip: &IpAddr) -> Option<String>;
+    /// Resolve these addresses ahead of printing, so the per-address
+    /// lookups the print pass needs are warm. The print pass still calls
+    /// host_name for every address; a prefetch implementation may overlap
+    /// slow lookups, but each address's printed form is unchanged.
+    fn prefetch_hosts(&self, ips: &[IpAddr]) {
+        for ip in ips {
+            self.host_name(ip);
+        }
+    }
     fn service_name(&self, port: u16, tcp: bool) -> Option<String>;
     /// getservbyname(name, proto).
     fn service_port(&self, name: &str, proto: &str) -> Option<u16>;
@@ -3521,6 +3530,30 @@ pub fn lsof_run(args: &[OsString], io: &mut Io, ctx: &Ctx, c: &dyn Collector) ->
             }
             if !files.is_empty() {
                 listed.push((p, files));
+            }
+        }
+        if o.fhost {
+            // warm every printed address's reverse-DNS answer at once;
+            // the lookups overlap inside the collector.
+            let mut ips = Vec::new();
+            for (_, files) in &listed {
+                for f in files {
+                    if let Some(i) = &f.inet {
+                        if !i.laddr.is_unspecified() {
+                            ips.push(i.laddr);
+                        }
+                        if let Some((a, _)) = &i.remote {
+                            if !a.is_unspecified() {
+                                ips.push(*a);
+                            }
+                        }
+                    }
+                }
+            }
+            ips.sort();
+            ips.dedup();
+            if !ips.is_empty() {
+                namer.c.prefetch_hosts(&ips);
             }
         }
         print_listing(&o, &namer, &listed, &mut out);

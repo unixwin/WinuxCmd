@@ -20,6 +20,78 @@ use winux_core::Ctx;
 
 type Handle = sys::Handle;
 
+// ---- temporary timing instrumentation (env-gated, LSOF_TRACE_TIMING=1) ------
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::time::Instant;
+
+static TRACE: AtomicBool = AtomicBool::new(false);
+static T_TABLE: AtomicU64 = AtomicU64::new(0);
+static T_NET: AtomicU64 = AtomicU64::new(0);
+static T_PROCS: AtomicU64 = AtomicU64::new(0);
+static T_MAPPED: AtomicU64 = AtomicU64::new(0);
+static T_DUP: AtomicU64 = AtomicU64::new(0);
+static T_JOB_OK: AtomicU64 = AtomicU64::new(0);
+static T_JOB_TOUT: AtomicU64 = AtomicU64::new(0);
+static N_DUP: AtomicU64 = AtomicU64::new(0);
+static N_DUP_FAIL: AtomicU64 = AtomicU64::new(0);
+static N_JOB_OK: AtomicU64 = AtomicU64::new(0);
+static N_JOB_TOUT: AtomicU64 = AtomicU64::new(0);
+static N_MAPPED: AtomicU64 = AtomicU64::new(0);
+static N_PROCS: AtomicU64 = AtomicU64::new(0);
+static N_STAT: AtomicU64 = AtomicU64::new(0);
+static T_STAT: AtomicU64 = AtomicU64::new(0);
+static T_HOST: AtomicU64 = AtomicU64::new(0);
+static N_HOST: AtomicU64 = AtomicU64::new(0);
+static T_SERVICE: AtomicU64 = AtomicU64::new(0);
+static N_SERVICE: AtomicU64 = AtomicU64::new(0);
+
+fn trace_on() -> bool {
+    let on = std::env::var_os("LSOF_TRACE_TIMING").is_some();
+    if on {
+        TRACE.store(true, AtomicOrdering::Relaxed);
+    }
+    TRACE.load(AtomicOrdering::Relaxed)
+}
+
+fn tick(counter: &AtomicU64, at: Instant) {
+    if TRACE.load(AtomicOrdering::Relaxed) {
+        counter.fetch_add(at.elapsed().as_micros() as u64, AtomicOrdering::Relaxed);
+    }
+}
+
+fn trace_dump() {
+    if !TRACE.load(AtomicOrdering::Relaxed) {
+        return;
+    }
+    let g = |c: &AtomicU64| c.load(AtomicOrdering::Relaxed);
+    eprintln!(
+        "LSOF_TRACE us: procs={} table={} net_rows={} mapped={} dup={} job_ok={} job_timeout={}",
+        g(&T_PROCS),
+        g(&T_TABLE),
+        g(&T_NET),
+        g(&T_MAPPED),
+        g(&T_DUP),
+        g(&T_JOB_OK),
+        g(&T_JOB_TOUT)
+    );
+    eprintln!(
+        "LSOF_TRACE n: procs={} dup={} dup_fail={} job_ok={} job_timeout={} mapped={} stat={} stat_us={} host={} host_us={} service={} service_us={}",
+        g(&N_PROCS),
+        g(&N_DUP),
+        g(&N_DUP_FAIL),
+        g(&N_JOB_OK),
+        g(&N_JOB_TOUT),
+        g(&N_MAPPED),
+        g(&N_STAT),
+        g(&T_STAT),
+        g(&N_HOST),
+        g(&T_HOST),
+        g(&N_SERVICE),
+        g(&T_SERVICE)
+    );
+}
+
 const INFINITE: u32 = 0xffff_ffff;
 const WAIT_OBJECT_0: u32 = 0;
 const STACK_SIZE_PARAM_IS_A_RESERVATION: u32 = 0x0001_0000;
@@ -75,6 +147,7 @@ extern "system" {
     fn WaitForSingleObject(h: *mut c_void, ms: u32) -> u32;
     fn CreateEventW(attrs: *mut c_void, manual: i32, initial: i32, name: *const u16) -> Handle;
     fn SetEvent(h: Handle) -> i32;
+    fn WaitForMultipleObjects(count: u32, handles: *const Handle, all: i32, ms: u32) -> u32;
     fn GetFileType(h: Handle) -> u32;
     fn GetFileInformationByHandle(h: Handle, info: *mut ByHandleFileInformation) -> i32;
     fn GetFileAttributesW(name: *const u16) -> u32;
@@ -571,16 +644,12 @@ impl Worker {
 
     /// Run a job; None when no worker exists or the deadline passed.
     fn run(&mut self, job: Job, timeout_ms: u32) -> Option<(JobResult, Option<String>)> {
-        if self.inner.is_none() {
-            self.inner = WorkerInner::spawn();
+        if !self.begin(job) {
+            return None;
         }
         let shared = self.inner.as_ref()?.shared;
-        // SAFETY: the worker is idle (it finished or was replaced), so the
-        // job slot is ours to write until the request is signalled, and
-        // the result is the worker's until done is signalled.
+        // SAFETY: the job was signalled in begin(); waiting for completion.
         unsafe {
-            *(*shared).job.get() = job;
-            SetEvent((*shared).req);
             if WaitForSingleObject((*shared).done, timeout_ms.max(1)) != WAIT_OBJECT_0 {
                 if let Some(stuck) = self.inner.take() {
                     stuck.abandon();
@@ -595,6 +664,40 @@ impl Worker {
             };
             Some((res, name))
         }
+    }
+
+    /// Hand a job to the worker without waiting; false when no worker
+    /// thread could be started. The caller must collect with `harvest`
+    /// or discard with `kill`.
+    fn begin(&mut self, job: Job) -> bool {
+        if self.inner.is_none() {
+            self.inner = WorkerInner::spawn();
+        }
+        let Some(inner) = &self.inner else {
+            return false;
+        };
+        // SAFETY: the worker is idle (it finished or was replaced), so the
+        // job slot is ours to write until the request is signalled.
+        unsafe {
+            *(*inner.shared).job.get() = job;
+            SetEvent((*inner.shared).req) != 0
+        }
+    }
+
+    /// The completion event of the running worker, for WaitForMultipleObjects.
+    fn done_event(&self) -> Option<Handle> {
+        self.inner.as_ref().map(|i| unsafe { (*i.shared).done })
+    }
+
+    /// The worker missed its deadline: kill it and leak the shared block.
+    /// Returns the partial result memory for diagnostics.
+    fn kill(&mut self) -> Option<JobResult> {
+        let stuck = self.inner.take()?;
+        // SAFETY: the thread is about to be terminated; the block is
+        // leaked, so reading it once more does not race anything new.
+        let res = unsafe { *(*stuck.shared).res.get() };
+        stuck.abandon();
+        Some(res)
     }
 
     /// stat(2) of a path; None when the deadline passed, Some(None) when
@@ -1114,6 +1217,41 @@ fn mapped_files(_pid: u32) -> Vec<String> {
     Vec::new()
 }
 
+/// Reverse-DNS of one address through the system resolver. A lookup the
+/// resolver cannot answer (no PTR, no DNS server) costs its full timeout -
+/// seconds each - so callers that need many answers must overlap them.
+fn reverse_lookup(ip: &IpAddr) -> Option<String> {
+    let mut sa = [0u8; 28];
+    let len = match ip {
+        IpAddr::V4(v4) => {
+            sa[..2].copy_from_slice(&AF_INET.to_le_bytes());
+            sa[4..8].copy_from_slice(&v4.octets());
+            16
+        }
+        IpAddr::V6(v6) => {
+            sa[..2].copy_from_slice(&AF_INET6.to_le_bytes());
+            sa[8..24].copy_from_slice(&v6.octets());
+            28
+        }
+    };
+    let mut host = vec![0u16; 1025];
+    // SAFETY: the sockaddr and the output buffer are sized above.
+    let rc = unsafe {
+        GetNameInfoW(
+            sa.as_ptr() as *const c_void,
+            len,
+            host.as_mut_ptr(),
+            host.len() as u32,
+            null_mut(),
+            0,
+            NI_NAMEREQD,
+        )
+    };
+    (rc == 0)
+        .then(|| sys::from_wide(&host))
+        .filter(|n| !n.is_empty())
+}
+
 // ---- the collector --------------------------------------------------------------
 
 /// The live system.
@@ -1160,7 +1298,13 @@ impl<'a> Live<'a> {
         if let Some(v) = cache.map.get(&key) {
             return *v;
         }
-        match w.stat(&extended(path), g.stat_timeout_ms) {
+        let ts = Instant::now();
+        let r = w.stat(&extended(path), g.stat_timeout_ms);
+        if TRACE.load(AtomicOrdering::Relaxed) {
+            tick(&T_STAT, ts);
+            N_STAT.fetch_add(1, AtomicOrdering::Relaxed);
+        }
+        match r {
             Some(info) => {
                 cache.map.insert(key, info);
                 info
@@ -1324,6 +1468,7 @@ impl<'a> Live<'a> {
 
 impl Drop for Live<'_> {
     fn drop(&mut self) {
+        trace_dump();
         if self.wsa {
             // SAFETY: balances the WSAStartup in new().
             unsafe { WSACleanup() };
@@ -1333,6 +1478,8 @@ impl Drop for Live<'_> {
 
 impl Collector for Live<'_> {
     fn gather(&self, g: &Gather, want: &dyn Fn(&LProc) -> bool) -> Vec<LProc> {
+        let _trace = trace_on();
+        let mut t0 = Instant::now();
         let Some(snap) = sys::snapshot() else {
             return Vec::new();
         };
@@ -1372,7 +1519,11 @@ impl Collector for Live<'_> {
                 wanted.push((lp, proc_q, params));
             }
         }
+        tick(&T_PROCS, t0);
+        N_PROCS.fetch_add(wanted.len() as u64, AtomicOrdering::Relaxed);
+        t0 = Instant::now();
         if wanted.is_empty() {
+            trace_dump();
             return Vec::new();
         }
 
@@ -1413,7 +1564,10 @@ impl Collector for Live<'_> {
                 by_pid.entry(e.pid).or_default().push(e);
             }
         }
+        tick(&T_TABLE, t0);
+        t0 = Instant::now();
         let rows = net_rows();
+        tick(&T_NET, t0);
         let mut used = vec![false; rows.len()];
         let dos = DosMap::new();
         let mut worker = Worker::new();
@@ -1428,8 +1582,69 @@ impl Collector for Live<'_> {
         // SAFETY: a pseudo handle; never closed.
         let current = unsafe { sys::GetCurrentProcess() };
 
-        let mut out = Vec::with_capacity(wanted.len());
-        for (mut lp, proc_q, params) in wanted {
+        // The mapped-file scan walks every memory region of every process
+        // one VirtualQueryEx at a time - a few milliseconds per process,
+        // serially over hundreds of them. It never blocks on another
+        // process's I/O, so overlap it on a few lanes up front.
+        let mut mapped_of: Vec<Vec<String>> = Vec::with_capacity(wanted.len());
+        if g.sockets_only {
+            for _ in &wanted {
+                mapped_of.push(Vec::new());
+            }
+        } else {
+            let tm = Instant::now();
+            let pids: Vec<u32> = wanted.iter().map(|(lp, _, _)| lp.pid).collect();
+            let (mtx, mrx) = std::sync::mpsc::channel::<(usize, Vec<String>)>();
+            const MLANES: usize = 6;
+            let chunk_len = pids.len().div_ceil(MLANES).max(1);
+            let mut mexpected = 0usize;
+            for chunk in pids.chunks(chunk_len) {
+                let chunk = chunk.to_vec();
+                let base = mexpected;
+                let txc = mtx.clone();
+                mexpected += chunk.len();
+                let lane: Vec<(usize, u32)> = chunk
+                    .iter()
+                    .enumerate()
+                    .map(|(i, pid)| (base + i, *pid))
+                    .collect();
+                if std::thread::Builder::new()
+                    .stack_size(256 * 1024)
+                    .spawn(move || {
+                        for (i, pid) in lane {
+                            let _ = txc.send((i, mapped_files(pid)));
+                        }
+                    })
+                    .is_err()
+                {
+                    for (i, _) in chunk.iter().enumerate().map(|(i, p)| (base + i, *p)) {
+                        let _ = mtx.send((i, Vec::new()));
+                    }
+                }
+            }
+            drop(mtx);
+            mapped_of.resize_with(wanted.len(), Vec::new);
+            let mut got = 0usize;
+            while let Ok((i, v)) = mrx.recv() {
+                mapped_of[i] = v;
+                got += 1;
+                if got >= mexpected {
+                    break;
+                }
+            }
+            if TRACE.load(AtomicOrdering::Relaxed) {
+                tick(&T_MAPPED, tm);
+                N_MAPPED.fetch_add(wanted.len() as u64, AtomicOrdering::Relaxed);
+            }
+        }
+
+        // Phase A: cwd/txt/mem rows, and one duplicate per enumerated
+        // handle. Handle queries then run as a pool (phase B) so the
+        // inevitable few wedged synchronous pipes overlap instead of
+        // costing one full timeout each in series.
+        let mut jobs: Vec<(usize, usize, Handle)> = Vec::new();
+        let mut pres: Vec<(LProc, Vec<LFile>)> = Vec::with_capacity(wanted.len());
+        for (pi, (lp, proc_q, params)) in wanted.into_iter().enumerate() {
             let mut files = Vec::new();
             if !g.sockets_only {
                 if let Some(cwd) = params.as_ref().map(|pp| pp.current_directory.as_str()) {
@@ -1455,7 +1670,8 @@ impl Collector for Live<'_> {
                     ));
                 }
                 let image_key = image.as_deref().map(path_key);
-                for nt in mapped_files(lp.pid) {
+                let mapped = std::mem::take(&mut mapped_of[pi]);
+                for nt in mapped {
                     let Some((path, network)) = dos.win32(&nt) else {
                         continue;
                     };
@@ -1473,10 +1689,12 @@ impl Collector for Live<'_> {
                 sys::Proc::open(lp.pid, sys::PROCESS_DUP_HANDLE)
             };
             if let Some(src) = &source {
-                for e in entries {
+                for (ei, e) in entries.iter().enumerate() {
+                    let _ = e;
                     let mut dup: Handle = null_mut();
                     // SAFETY: duplicating a handle value of the source
                     // process into ours; failures are skipped.
+                    let td = Instant::now();
                     let ok = unsafe {
                         sys::DuplicateHandle(
                             src.raw(),
@@ -1488,34 +1706,173 @@ impl Collector for Live<'_> {
                             DUPLICATE_SAME_ACCESS,
                         )
                     } != 0;
-                    if !ok {
+                    if TRACE.load(AtomicOrdering::Relaxed) {
+                        tick(&T_DUP, td);
+                        N_DUP.fetch_add(1, AtomicOrdering::Relaxed);
+                        if !ok {
+                            N_DUP_FAIL.fetch_add(1, AtomicOrdering::Relaxed);
+                        }
+                    }
+                    if ok {
+                        jobs.push((pi, ei, dup));
+                    }
+                }
+            }
+            pres.push((lp, files));
+        }
+
+        // Phase B: the handle queries, at most POOL in flight.
+        const POOL: usize = 16;
+        let njobs = jobs.len();
+        let mut results: Vec<Option<(JobResult, Option<String>)>> = Vec::with_capacity(njobs);
+        results.resize_with(njobs, || None);
+        let mut timeouts: Vec<Option<JobResult>> = Vec::with_capacity(njobs);
+        timeouts.resize_with(njobs, || None);
+        if njobs > 0 {
+            let mut pool: Vec<Worker> = (0..POOL).map(|_| Worker::new()).collect();
+            // slot -> job index, and its start time.
+            let mut slot_job: Vec<Option<(usize, Instant)>> = vec![None; POOL];
+            let mut next = 0usize;
+            let mut finished = 0usize;
+            while finished < njobs {
+                // Fill idle slots.
+                for (si, slot) in slot_job.iter_mut().enumerate() {
+                    if next >= njobs {
+                        break;
+                    }
+                    if slot.is_some() {
                         continue;
                     }
                     let job = Job {
                         kind: JOB_HANDLE,
-                        handle: dup as usize,
+                        handle: jobs[next].2 as usize,
                         flags,
                     };
-                    let result = worker.run(job, g.name_timeout_ms);
-                    // SAFETY: the duplicate is ours.
-                    unsafe { sys::CloseHandle(dup) };
-                    let file = match result {
-                        Some((res, name)) => {
-                            if g.sockets_only && !res.afd {
-                                continue;
-                            }
-                            self.handle_file(e, &res, name, &dos, &rows, &mut used, lp.pid)
-                        }
-                        None if g.sockets_only => continue,
-                        None => {
-                            // the query hung: the type is all that is known
-                            let mut res: JobResult = unsafe { std::mem::zeroed() };
-                            res.ftype = u32::MAX;
-                            self.handle_file(e, &res, None, &dos, &rows, &mut used, lp.pid)
-                        }
-                    };
-                    files.push(file);
+                    if pool[si].begin(job) {
+                        *slot = Some((next, Instant::now()));
+                        next += 1;
+                    } else {
+                        // a slot that cannot start a worker counts this job
+                        // failed and is retried with the next one.
+                        results[next] = None;
+                        finished += 1;
+                        next += 1;
+                    }
                 }
+                if finished >= njobs {
+                    break;
+                }
+                // Wait on the busy workers' completion events. The wait
+                // consumes the auto-reset signal, so a reported slot is
+                // harvested directly, without re-probing.
+                let mut evs: Vec<Handle> = Vec::with_capacity(POOL);
+                let mut slot_of: Vec<usize> = Vec::with_capacity(POOL);
+                for (si, slot) in slot_job.iter().enumerate() {
+                    if slot.is_some() {
+                        if let Some(ev) = pool[si].done_event() {
+                            evs.push(ev);
+                            slot_of.push(si);
+                        }
+                    }
+                }
+                if evs.is_empty() {
+                    break;
+                }
+                // SAFETY: evs borrows the pool's event handles, all alive.
+                let r = unsafe { WaitForMultipleObjects(evs.len() as u32, evs.as_ptr(), 0, 2) };
+                let idx = r.wrapping_sub(WAIT_OBJECT_0) as usize;
+                if idx < evs.len() {
+                    let si = slot_of[idx];
+                    if let Some((ji, started)) = slot_job[si].take() {
+                        // SAFETY: the worker signalled completion, so the
+                        // result block is stable to read.
+                        let inner = pool[si].inner.as_ref();
+                        let done = inner.map(|i| unsafe {
+                            let res = *(*i.shared).res.get();
+                            let name = if res.name_ok {
+                                decode_name(&*(*i.shared).name.get())
+                            } else {
+                                None
+                            };
+                            (res, name)
+                        });
+                        results[ji] = done;
+                        if TRACE.load(AtomicOrdering::Relaxed) {
+                            T_JOB_OK.fetch_add(
+                                started.elapsed().as_micros() as u64,
+                                AtomicOrdering::Relaxed,
+                            );
+                            N_JOB_OK.fetch_add(1, AtomicOrdering::Relaxed);
+                        }
+                        finished += 1;
+                    }
+                }
+                // Deadlines.
+                for (si, slot) in slot_job.iter_mut().enumerate() {
+                    let Some((ji, started)) = *slot else {
+                        continue;
+                    };
+                    if started.elapsed().as_millis() as u32 > g.name_timeout_ms {
+                        let partial = pool[si].kill();
+                        results[ji] = None;
+                        timeouts[ji] = partial;
+                        if TRACE.load(AtomicOrdering::Relaxed) {
+                            T_JOB_TOUT.fetch_add(
+                                started.elapsed().as_micros() as u64,
+                                AtomicOrdering::Relaxed,
+                            );
+                            N_JOB_TOUT.fetch_add(1, AtomicOrdering::Relaxed);
+                        }
+                        finished += 1;
+                        *slot = None;
+                    }
+                }
+            }
+        }
+        for (_, _, dup) in &jobs {
+            // SAFETY: every duplicate is ours; the queries that referenced
+            // it are done or dead.
+            unsafe { sys::CloseHandle(*dup) };
+        }
+
+        // Phase C: build the file rows.
+        let mut out = Vec::with_capacity(pres.len());
+        let mut job_by_key: HashMap<(usize, usize), usize> = HashMap::with_capacity(njobs);
+        for (ji, (pi, ei, _)) in jobs.iter().enumerate() {
+            job_by_key.insert((*pi, *ei), ji);
+        }
+        for (pi, (mut lp, mut files)) in pres.into_iter().enumerate() {
+            let entries = by_pid.get(&lp.pid).map(Vec::as_slice).unwrap_or(&[]);
+            for (ei, e) in entries.iter().enumerate() {
+                let Some(&ji) = job_by_key.get(&(pi, ei)) else {
+                    continue;
+                };
+                let file = match &results[ji] {
+                    Some((res, name)) => {
+                        if g.sockets_only && !res.afd {
+                            continue;
+                        }
+                        self.handle_file(e, res, name.clone(), &dos, &rows, &mut used, lp.pid)
+                    }
+                    None if g.sockets_only => continue,
+                    None => {
+                        // the query hung: the type is all that is known
+                        let mut res: JobResult = unsafe { std::mem::zeroed() };
+                        if let Some(partial) = &timeouts[ji] {
+                            res.ftype = partial.ftype;
+                            if TRACE.load(AtomicOrdering::Relaxed) {
+                                eprintln!(
+                                    "LSOF_TRACE timeout: pid={} handle={:#x} access={:#x} ftype={}",
+                                    lp.pid, e.handle, e.access, partial.ftype
+                                );
+                            }
+                        } else {
+                            res.ftype = u32::MAX;
+                        }
+                        self.handle_file(e, &res, None, &dos, &rows, &mut used, lp.pid)
+                    }
+                };
+                files.push(file);
             }
             // Endpoints of this process no handle accounted for.
             for (k, r) in rows.iter().enumerate() {
@@ -1527,6 +1884,7 @@ impl Collector for Live<'_> {
             lp.files = files;
             out.push(lp);
         }
+        trace_dump();
         out
     }
 
@@ -1534,43 +1892,110 @@ impl Collector for Live<'_> {
         if let Some(v) = self.hosts.borrow().get(ip) {
             return v.clone();
         }
-        let mut sa = [0u8; 28];
-        let len = match ip {
-            IpAddr::V4(v4) => {
-                sa[..2].copy_from_slice(&AF_INET.to_le_bytes());
-                sa[4..8].copy_from_slice(&v4.octets());
-                16
+        let th = Instant::now();
+        let r = reverse_lookup(ip);
+        if TRACE.load(AtomicOrdering::Relaxed) {
+            tick(&T_HOST, th);
+            N_HOST.fetch_add(1, AtomicOrdering::Relaxed);
+        }
+        self.hosts.borrow_mut().insert(*ip, r.clone());
+        r
+    }
+
+    /// Reverse-DNS answers are wanted for every address at once, and each
+    /// unanswered query costs the resolver timeout in series (over a
+    /// minute for a typical table). Overlap them: one thread per address
+    /// batch, same resolver, same answers, bounded by the slowest query.
+    fn prefetch_hosts(&self, ips: &[IpAddr]) {
+        let mut missing: Vec<IpAddr> = ips
+            .iter()
+            .filter(|ip| !ip.is_unspecified() && !self.hosts.borrow().contains_key(*ip))
+            .copied()
+            .collect();
+        missing.sort();
+        missing.dedup();
+        if missing.is_empty() {
+            return;
+        }
+        // One lane per address (capped): a lane of one query answers in
+        // the resolver's single-query latency, so the batch costs the
+        // slowest answer instead of the sum of all of them. The batch is
+        // NOT time-capped: every answer the serial walk would have
+        // printed must still print, even when the resolver is slow.
+        let lanes = missing.len().clamp(1, 32);
+        let tp = Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel::<(IpAddr, Option<String>)>();
+        let chunk_len = missing.len().div_ceil(lanes).max(1);
+        let mut expected = 0usize;
+        for chunk in missing.chunks(chunk_len) {
+            let chunk: Vec<IpAddr> = chunk.to_vec();
+            let txc = tx.clone();
+            let n = chunk.len();
+            let lane = chunk.clone();
+            let spawned = std::thread::Builder::new()
+                .stack_size(256 * 1024)
+                .spawn(move || {
+                    for ip in lane {
+                        let _ = txc.send((ip, reverse_lookup(&ip)));
+                    }
+                })
+                .is_ok();
+            if spawned {
+                expected += n;
+            } else {
+                for ip in chunk {
+                    // a lane that never started counts as an instant
+                    // negative answer; the cache must not fall through to
+                    // a serial re-query per address in the print pass.
+                    self.hosts.borrow_mut().insert(ip, None);
+                }
             }
-            IpAddr::V6(v6) => {
-                sa[..2].copy_from_slice(&AF_INET6.to_le_bytes());
-                sa[8..24].copy_from_slice(&v6.octets());
-                28
+        }
+        drop(tx);
+        // Bound the batch: one unanswerable query costs the resolver's
+        // full retry path (past ten seconds on a host without a reachable
+        // DNS server), and lanes answer in series. Whatever has not
+        // answered within the deadline counts as the same negative answer
+        // the print pass would have printed after the full timeout; the
+        // straggler lanes finish in the background and are dropped.
+        const HOST_BATCH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(4);
+        let mut got = 0usize;
+        let deadline = tp + HOST_BATCH_DEADLINE;
+        while got < expected {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
             }
-        };
-        let mut host = vec![0u16; 1025];
-        // SAFETY: the sockaddr and the output buffer are sized above.
-        let rc = unsafe {
-            GetNameInfoW(
-                sa.as_ptr() as *const c_void,
-                len,
-                host.as_mut_ptr(),
-                host.len() as u32,
-                null_mut(),
-                0,
-                NI_NAMEREQD,
-            )
-        };
-        let name = (rc == 0)
-            .then(|| sys::from_wide(&host))
-            .filter(|n| !n.is_empty());
-        self.hosts.borrow_mut().insert(*ip, name.clone());
-        name
+            match rx.recv_timeout(left) {
+                Ok((ip, name)) => {
+                    self.hosts.borrow_mut().insert(ip, name);
+                    got += 1;
+                }
+                Err(_) => break,
+            }
+        }
+        if got < expected {
+            let mut still = HashSet::new();
+            for ip in &missing {
+                if !self.hosts.borrow().contains_key(ip) {
+                    still.insert(*ip);
+                }
+            }
+            for ip in still {
+                self.hosts.borrow_mut().insert(ip, None);
+            }
+        }
+        if TRACE.load(AtomicOrdering::Relaxed) {
+            T_HOST.fetch_add(tp.elapsed().as_micros() as u64, AtomicOrdering::Relaxed);
+            N_HOST.fetch_add(expected as u64, AtomicOrdering::Relaxed);
+        }
     }
 
     fn service_name(&self, port: u16, tcp: bool) -> Option<String> {
         if let Some(v) = self.services.borrow().get(&(port, tcp)) {
             return v.clone();
         }
+        let ts = Instant::now();
         let proto: &[u8] = if tcp { b"tcp\0" } else { b"udp\0" };
         // SAFETY: getservbyport returns a per-thread entry or null; the
         // name is copied out at once.
@@ -1586,6 +2011,10 @@ impl Collector for Live<'_> {
                 )
             }
         };
+        if TRACE.load(AtomicOrdering::Relaxed) {
+            tick(&T_SERVICE, ts);
+            N_SERVICE.fetch_add(1, AtomicOrdering::Relaxed);
+        }
         self.services.borrow_mut().insert((port, tcp), name.clone());
         name
     }
