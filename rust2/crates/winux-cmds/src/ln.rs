@@ -339,7 +339,7 @@ pub fn ln_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             Ok(if ok { 0 } else { 1 })
         }
         2 => {
-            if opts.no_target_dir || !is_existing_dir(ctx, &operands[1]) {
+            if opts.no_target_dir || !is_existing_dir(ctx, &operands[1], opts.no_dereference) {
                 let dst = &operands[1];
                 if !link_one(io, ctx, &opts, &operands[0], dst, false, &mut ok) {
                     ok = false;
@@ -374,7 +374,7 @@ pub fn ln_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 );
                 return Ok(1);
             }
-            if !is_existing_dir(ctx, last) {
+            if !is_existing_dir(ctx, last, false) {
                 let _ = writeln!(
                     io.stderr,
                     "ln: target '{last}': {}",
@@ -403,13 +403,14 @@ fn resolve(ctx: &Ctx, p: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(fs_win::api_path(ctx, p))
 }
 
-fn is_existing_dir(ctx: &Ctx, p: &str) -> bool {
+fn is_existing_dir(ctx: &Ctx, p: &str, no_dereference: bool) -> bool {
     let full = resolve(ctx, p);
     // symlink-to-dir counts as a directory destination only when not -n
     full.is_dir()
-        && !std::fs::symlink_metadata(&full)
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(false)
+        && !(no_dereference
+            && std::fs::symlink_metadata(&full)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false))
 }
 
 fn basename_of(p: &str) -> String {
@@ -487,12 +488,29 @@ fn make_backup(ctx: &Ctx, opts: &LnOpts, dst: &str) -> Option<String> {
             None
         }
         BackupKind::Existing => {
-            for n in 1..100u32 {
-                if resolve(ctx, &format!("{dst}.~{n}~")).exists() {
-                    let b = format!("{dst}.~{n}~");
-                    rename(ctx, dst, &b);
-                    return Some(b);
-                }
+            let dst_full = resolve(ctx, dst);
+            let max_n = dst_full
+                .parent()
+                .zip(dst_full.file_name().and_then(|s| s.to_str()))
+                .and_then(|(parent, base)| {
+                    let prefix = format!("{base}.~");
+                    std::fs::read_dir(parent).ok().map(|entries| {
+                        entries
+                            .flatten()
+                            .filter_map(|e| {
+                                let name = e.file_name();
+                                let s = name.to_str()?;
+                                let rest = s.strip_prefix(&prefix)?.strip_suffix('~')?;
+                                rest.parse::<u32>().ok()
+                            })
+                            .max()
+                    })
+                })
+                .flatten();
+            if let Some(n) = max_n {
+                let b = format!("{dst}.~{}~", n + 1);
+                rename(ctx, dst, &b);
+                return Some(b);
             }
             let b = format!("{dst}{}", opts.suffix);
             rename(ctx, dst, &b);
@@ -1407,5 +1425,37 @@ mod tests {
             std::fs::read_to_string(sc.path("sub2/other.txt")).unwrap(),
             "second"
         );
+    }
+
+    #[test]
+    fn backup_existing_uses_max_plus_one() {
+        let sc = setup("ln-backup-existing");
+        std::fs::write(sc.path("b.~1~"), b"one").unwrap();
+        std::fs::write(sc.path("b.~2~"), b"two").unwrap();
+        let (r, _, e) = run_sc(&sc, &["-f", "--backup=existing", "a", "b"], "");
+        assert_eq!(r, 0, "err={e}");
+        assert_eq!(std::fs::read_to_string(sc.path("b.~1~")).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(sc.path("b.~2~")).unwrap(), "two");
+        assert_eq!(std::fs::read_to_string(sc.path("b.~3~")).unwrap(), "bbb");
+        assert_eq!(std::fs::read_to_string(sc.path("b")).unwrap(), "aaa");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn no_dereference_controls_symlink_to_dir_target() {
+        let sc = setup("ln-noderef-dirlink");
+        std::fs::create_dir_all(sc.path("realdir")).unwrap();
+        let (r, _, e) = run_sc(&sc, &["-s", "realdir", "dlink"], "");
+        assert_eq!(r, 0, "err={e}");
+
+        // Without -n: dlink is followed as a directory -> creates realdir/a
+        let (r, _, e) = run_sc(&sc, &["a", "dlink"], "");
+        assert_eq!(r, 0, "err={e}");
+        assert!(sc.path("realdir/a").exists());
+
+        // With -n: dlink is treated as a file -> fails without -f
+        let (r, _, e) = run_sc(&sc, &["-n", "a", "dlink"], "");
+        assert_eq!(r, 1);
+        assert!(e.contains("File exists"), "err={e}");
     }
 }
