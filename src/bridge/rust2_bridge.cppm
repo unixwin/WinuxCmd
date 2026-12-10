@@ -522,7 +522,9 @@ auto stdin_feed_read(void* user_data, unsigned char* buf, size_t cap)
 //   With a console stdin that is the same handle switched over at
 //   document EOF; with a redirected stdin the document stays on the
 //   real handle and keys move to CONIN$ — the /dev/tty analogue —
-//   once the document is drained.
+//   once the document is drained. Keys are read as console key
+//   EVENTS (ReadConsoleInputW) and translated to bytes, because
+//   ReadFile never reports the non-character keys (PageDown & co.).
 //
 // The console mode is touched only when the key phase begins, and
 // run_command_pager restores it before returning.
@@ -538,6 +540,7 @@ struct PagerFeedState {
   bool keys = false;      // key phase entered
   bool raw = false;       // raw mode applied to `handle`
   bool key_raw = false;   // raw mode applied to `key_handle`
+  std::string key_bytes;  // translated key bytes not yet handed out
 
   void apply_raw(HANDLE h, DWORD& saved, bool& flag) noexcept {
     DWORD mode = 0;
@@ -631,17 +634,72 @@ auto pager_feed_read(void* user_data, unsigned char* buf, size_t cap)
     if (got == 0) state->enter_keys();
     return static_cast<long long>(got);
   }
+  // Key phase: translate console key EVENTS instead of reading bytes.
+  // ReadFile on a console only ever returns character keys — PageDown,
+  // PageUp, Home/End and the arrow keys generate no bytes at all, which
+  // left PageDown dead in the pager (interactive gate T4). ConPTY turns
+  // a terminal's VT key sequences into key events, and
+  // ReadConsoleInputW reports them: navigation keys map onto the byte
+  // commands the pager already speaks, ordinary characters pass
+  // through as UTF-8. Non-key and key-up events are skipped.
   const HANDLE src = state->key_source();
   if (src == nullptr || src == INVALID_HANDLE_VALUE) return 0;
-  if (!ReadFile(src, buf, want, &got, nullptr)) {
-    const DWORD err = GetLastError();
-    if (err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA ||
-        err == ERROR_HANDLE_EOF) {
-      return 0;
+  while (state->key_bytes.empty()) {
+    INPUT_RECORD rec{};
+    DWORD n = 0;
+    if (!ReadConsoleInputW(src, &rec, 1, &n) || n == 0) {
+      const DWORD err = GetLastError();
+      if (err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA ||
+          err == ERROR_HANDLE_EOF) {
+        return 0;
+      }
+      return -2;
     }
-    return -2;
+    if (rec.EventType != KEY_EVENT || !rec.Event.KeyEvent.bKeyDown) {
+      continue;
+    }
+    const auto& key = rec.Event.KeyEvent;
+    const unsigned reps = key.wRepeatCount == 0 ? 1u : key.wRepeatCount;
+    char mapped = '\0';
+    switch (key.wVirtualKeyCode) {
+      case VK_NEXT: mapped = ' '; break;   // PageDown: forward a window
+      case VK_PRIOR: mapped = 'b'; break;  // PageUp: back a window
+      case VK_UP: mapped = 'k'; break;
+      case VK_DOWN: mapped = 'j'; break;
+      case VK_HOME: mapped = 'g'; break;
+      case VK_END: mapped = 'G'; break;
+      default: break;
+    }
+    if (mapped != '\0') {
+      state->key_bytes.append(reps, mapped);
+      continue;
+    }
+    const wchar_t wc = key.uChar.UnicodeChar;
+    if (wc == L'\0') continue;  // bare modifier / unmapped function key
+    const unsigned cp = static_cast<unsigned>(wc);
+    if (cp >= 0xD800 && cp <= 0xDFFF) continue;  // surrogate half; the
+    // pager speaks bytes and a lone half cannot be encoded on its own.
+    char tmp[3];
+    size_t tn = 0;
+    if (cp < 0x80) {
+      tmp[0] = static_cast<char>(cp);
+      tn = 1;
+    } else if (cp < 0x800) {
+      tmp[0] = static_cast<char>(0xC0u | (cp >> 6));
+      tmp[1] = static_cast<char>(0x80u | (cp & 0x3Fu));
+      tn = 2;
+    } else {
+      tmp[0] = static_cast<char>(0xE0u | (cp >> 12));
+      tmp[1] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+      tmp[2] = static_cast<char>(0x80u | (cp & 0x3Fu));
+      tn = 3;
+    }
+    for (unsigned i = 0; i < reps; ++i) state->key_bytes.append(tmp, tn);
   }
-  return static_cast<long long>(got);
+  const size_t out = std::min(state->key_bytes.size(), cap);
+  std::memcpy(buf, state->key_bytes.data(), out);
+  state->key_bytes.erase(0, out);
+  return static_cast<long long>(out);
 }
 
 // Shared v2 body: same host-side setup and drain as v1, stdin through the

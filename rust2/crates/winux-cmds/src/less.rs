@@ -843,9 +843,16 @@ fn read_key(io: &mut Io) -> Option<u8> {
     }
 }
 
-/// Read a line of bytes for a prompt (search pattern, `:` command), stopping
-/// at CR/LF; `None` at end of stream before any delimiter.
-fn read_prompt_bytes(ctx: &Ctx, io: &mut Io) -> Option<Vec<u8>> {
+/// Read a line of bytes for a prompt (search pattern), stopping at CR/LF;
+/// `None` at end of stream before any delimiter, or when ESC aborts.
+///
+/// The pager owns its prompt echo (GNU less does the same): the host feeds
+/// keys with console echo off, so the prompt character and every typed
+/// byte are written to stdout here as they arrive — before this, typing a
+/// search produced no output at all and looked like a hang (#2150).
+/// Backspace/DEL erase one byte and echo BS-space-BS.
+fn read_prompt_bytes(ctx: &Ctx, io: &mut Io, prompt: u8) -> Option<Vec<u8>> {
+    let _ = io.stdout.write_all(&[prompt]);
     let mut out = Vec::new();
     let mut got_any = false;
     loop {
@@ -853,10 +860,19 @@ fn read_prompt_bytes(ctx: &Ctx, io: &mut Io) -> Option<Vec<u8>> {
         match io.stdin.read(&mut b) {
             Ok(1) => {
                 got_any = true;
-                if b[0] == b'\n' || b[0] == b'\r' {
-                    return Some(out);
+                match b[0] {
+                    b'\n' | b'\r' => return Some(out),
+                    0x1b => return None,
+                    0x08 | 0x7f => {
+                        if out.pop().is_some() {
+                            let _ = io.stdout.write_all(b"\x08 \x08");
+                        }
+                    }
+                    _ => {
+                        out.push(b[0]);
+                        let _ = io.stdout.write_all(&b);
+                    }
                 }
-                out.push(b[0]);
             }
             Ok(_) => return if got_any { Some(out) } else { None },
             Err(_) => {
@@ -872,7 +888,10 @@ fn read_prompt_bytes(ctx: &Ctx, io: &mut Io) -> Option<Vec<u8>> {
 }
 
 /// The colon prompt's command: `n`/`p` take the leading number just read.
+/// Echoes like the search prompt (#2150): `:` itself, then each typed
+/// byte; backspace erases.
 fn read_colon_command(io: &mut Io, number: usize) -> Option<PagerExit> {
+    let _ = io.stdout.write_all(b":");
     let mut text = Vec::new();
     loop {
         let b = read_key(io)?;
@@ -882,7 +901,14 @@ fn read_colon_command(io: &mut Io, number: usize) -> Option<PagerExit> {
         if b == 0x1b {
             return None;
         }
+        if b == 0x08 || b == 0x7f {
+            if text.pop().is_some() {
+                let _ = io.stdout.write_all(b"\x08 \x08");
+            }
+            continue;
+        }
         text.push(b);
+        let _ = io.stdout.write_all(&[b]);
     }
     let count = if number == 0 { 1 } else { number };
     match text.as_slice() {
@@ -932,6 +958,10 @@ fn run_pager(
     let mut last_match: Option<MatchLocation> = None;
     let mut marks: HashMap<u8, usize> = HashMap::new();
     let mut follow = false;
+    // One-shot status message appended to the next prompt draw (today only
+    // the search-miss notice, #2151): drawn once, then cleared, so it stays
+    // on screen until the next key — GNU's shape.
+    let mut status_msg: Option<String> = None;
 
     loop {
         if follow && name != "stdin" {
@@ -995,6 +1025,10 @@ fn run_pager(
             )
             .as_bytes(),
         );
+        if let Some(msg) = status_msg.take() {
+            prompt.extend_from_slice(b"  ");
+            prompt.extend_from_slice(msg.as_bytes());
+        }
         let _ = io.stdout.write_all(&prompt);
 
         if at_eof && cfg.quit_first_eof {
@@ -1145,15 +1179,22 @@ fn run_pager(
             }
             b'/' | b'?' => {
                 let forward = ch == b'/';
-                let Some(pat) = read_prompt_bytes(ctx, io) else {
+                let Some(pat) = read_prompt_bytes(ctx, io, ch) else {
                     continue;
                 };
                 if let Some(search) = compile_search(cfg, &pat, forward) {
-                    if let Some(m) =
-                        find_match(&lines, &search.needle, search.icase, top_line, forward)
-                    {
-                        top_line = top_for_match(m.line, max_top, page_size);
-                        last_match = Some(m);
+                    match find_match(&lines, &search.needle, search.icase, top_line, forward) {
+                        Some(m) => {
+                            top_line = top_for_match(m.line, max_top, page_size);
+                            last_match = Some(m);
+                        }
+                        None => {
+                            status_msg = Some(tr!(
+                                ctx,
+                                "command.less.pager.pattern_not_found",
+                                "Pattern not found"
+                            ));
+                        }
                     }
                     last_search = Some(search);
                 }
@@ -1167,11 +1208,18 @@ fn run_pager(
                         !search.forward
                     };
                     let anchor = last_match.map(|m| m.line).unwrap_or(top_line);
-                    if let Some(m) =
-                        find_match(&lines, &search.needle, search.icase, anchor, forward)
-                    {
-                        top_line = top_for_match(m.line, max_top, page_size);
-                        last_match = Some(m);
+                    match find_match(&lines, &search.needle, search.icase, anchor, forward) {
+                        Some(m) => {
+                            top_line = top_for_match(m.line, max_top, page_size);
+                            last_match = Some(m);
+                        }
+                        None => {
+                            status_msg = Some(tr!(
+                                ctx,
+                                "command.less.pager.pattern_not_found",
+                                "Pattern not found"
+                            ));
+                        }
                     }
                 }
                 eof_count = 0;
@@ -1706,6 +1754,40 @@ mod tests {
         // The first page shows aaa/bbb, so a wrap must re-draw with ddd's
         // neighbour visible: the prompt's line counter proves the jump.
         assert!(io.out().contains("/5"), "{:?}", io.out());
+    }
+
+    /// #2150/#2151: the prompt echoes (`/` plus the typed pattern, as GNU
+    /// less shows while typing), and a search miss reports
+    /// `Pattern not found` on the next prompt instead of silence.
+    #[test]
+    fn search_prompt_echoes_and_miss_is_reported() {
+        let sc = ScratchCtx::new("less_echo");
+        fs::write(sc.path("m.txt"), b"aaa\nbbb\nccc\n").unwrap();
+
+        // Hit: the echoed prompt line `/bbb` must appear in the output.
+        let mut io = MemIo::new("/bbb\rq");
+        less_with_console(
+            &osv(&["m.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 3),
+        )
+        .unwrap();
+        assert!(io.out().contains("/bbb"), "{:?}", io.out());
+
+        // Miss: `Pattern not found` is drawn with the following prompt.
+        let mut io = MemIo::new("/zzz\rq");
+        less_with_console(
+            &osv(&["m.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 3),
+        )
+        .unwrap();
+        assert!(io.out().contains("/zzz"), "{:?}", io.out());
+        assert!(io.out().contains("Pattern not found"), "{:?}", io.out());
     }
 
     /// R3(g): `:n` / `:p` walk the file list (the predecessor's NextFile /
