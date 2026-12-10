@@ -198,8 +198,15 @@ auto get_process_command_line(DWORD pid) -> std::wstring {
                 std::vector<wchar_t> wbuf(num_chars + 1);
                 if (ReadProcessMemory(h_process.get(), cmd_line.Buffer,
                                       wbuf.data(), cmd_line.Length, &read)) {
-                  wbuf[num_chars] = L'\0';
-                  return std::wstring(wbuf.data(), num_chars);
+                  size_t actual_chars =
+                      std::min(num_chars, read / sizeof(wchar_t));
+                  while (actual_chars > 0 && wbuf[actual_chars - 1] == L'\0') {
+                    --actual_chars;
+                  }
+                  for (size_t i = 0; i < actual_chars; ++i) {
+                    if (wbuf[i] == L'\0') wbuf[i] = L' ';
+                  }
+                  return std::wstring(wbuf.data(), actual_chars);
                 }
               }
             }
