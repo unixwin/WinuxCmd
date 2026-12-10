@@ -1319,29 +1319,35 @@ fn advance(mut state: State, by: usize) -> State {
     state
 }
 
-
 #[cfg(test)]
 mod tests {
-    use crate::{CompileOptions, Dialect, Regex};
+    use crate::{CompileOptions, Regex, Syntax};
 
     #[test]
     fn dot_does_not_swallow_invalid_utf8_sequences() {
-        let opts = CompileOptions {
+        let re = Regex::compile_bytes(Syntax::Basic, b"^.$").unwrap();
+        let mut cache = re.new_cache();
+        // Overlong 3-byte (E0 80 80), overlong 2-byte (C0 80), surrogate (ED A0 80), >U+10FFFF (F4 90 80 80), truncated (E2 82)
+        assert!(!re.is_match_with(&mut cache, b"\xE0\x80\x80"));
+        assert!(!re.is_match_with(&mut cache, b"\xC0\x80"));
+        assert!(!re.is_match_with(&mut cache, b"\xED\xA0\x80"));
+        assert!(!re.is_match_with(&mut cache, b"\xF4\x90\x80\x80"));
+        assert!(!re.is_match_with(&mut cache, b"\xE2\x82"));
+        // Valid multibyte UTF-8 still matches ^.$
+        assert!(re.is_match_with(&mut cache, "é".as_bytes()));
+        assert!(re.is_match_with(&mut cache, "中".as_bytes()));
+        // Three invalid bytes match ^...$ (one byte each) under default dot semantics
+        let re3 = Regex::compile_bytes(Syntax::Basic, b"^...$").unwrap();
+        let mut cache3 = re3.new_cache();
+        assert!(re3.is_match_with(&mut cache3, b"\xE0\x80\x80"));
+
+        // Under strict_utf8_dot, invalid UTF-8 bytes are rejected outright
+        let strict = CompileOptions {
             strict_utf8_dot: true,
             ..CompileOptions::default()
         };
-        let re = Regex::compile_bytes(b"^.$", Dialect::Bre, &opts).unwrap();
-        // Overlong 3-byte (E0 80 80), overlong 2-byte (C0 80), surrogate (ED A0 80), >U+10FFFF (F4 90 80 80), truncated (E2 82)
-        assert!(!re.is_match_bytes(b"\xE0\x80\x80"));
-        assert!(!re.is_match_bytes(b"\xC0\x80"));
-        assert!(!re.is_match_bytes(b"\xED\xA0\x80"));
-        assert!(!re.is_match_bytes(b"\xF4\x90\x80\x80"));
-        assert!(!re.is_match_bytes(b"\xE2\x82"));
-        // Valid multibyte UTF-8 still matches ^.$
-        assert!(re.is_match_bytes("é".as_bytes()));
-        assert!(re.is_match_bytes("中".as_bytes()));
-        // Three invalid bytes match ^...$ (one byte each)
-        let re3 = Regex::compile_bytes(b"^...$", Dialect::Bre, &opts).unwrap();
-        assert!(re3.is_match_bytes(b"\xE0\x80\x80"));
+        let re3_strict = Regex::compile_with(Syntax::Basic, b"^...$", strict).unwrap();
+        let mut cache3_strict = re3_strict.new_cache();
+        assert!(!re3_strict.is_match_with(&mut cache3_strict, b"\xE0\x80\x80"));
     }
 }
