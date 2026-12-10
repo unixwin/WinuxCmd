@@ -9883,6 +9883,18 @@ diff3_rows = [
      "printf 'a\\nYOURS\\n' > yours.txt", "", "",
      ["mine.txt", "older.txt", "yours.txt"]),
     ("d303-version", "strict", "", "", "", ["--version"]),
+    # #2000: a directory operand fails the first pair containing it
+    # (rc 2, empty stdout; the stderr line itself is unit-pinned in
+    # diff3.rs directory_operand_message_matches_gnu).
+    ("d304-dir-third", "strict",
+     "mkdir dirx; printf 'x\\n' > mine.txt; printf 'x\\n' > older.txt", "", "",
+     ["mine.txt", "older.txt", "dirx"]),
+    ("d305-dir-first", "strict",
+     "mkdir dirx; printf 'x\\n' > older.txt; printf 'y\\n' > yours.txt", "", "",
+     ["dirx", "older.txt", "yours.txt"]),
+    ("d306-three-dirs", "strict",
+     "mkdir d1; mkdir d2; mkdir d3", "", "",
+     ["d1", "d2", "d3"]),
 ]
 
 

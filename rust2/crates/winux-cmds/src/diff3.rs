@@ -932,17 +932,20 @@ pub fn diff3_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 .map(|m| m.is_dir())
                 .unwrap_or(false);
         if dir_a != dir_b {
-            let dir_arg = if dir_a { filea } else { fileb };
-            let other_arg = if dir_a { fileb } else { filea };
-            let suffix = if dir_b {
-                "is a directory"
-            } else {
-                "is a regular file"
-            };
+            // GNU (#2000): the subsidiary diff runs with
+            // ---no-directory and prints this line on its stdout;
+            // diff3's parser rejects it and relays it as
+            // `diff failed: <line>`. The line preserves pair order —
+            // each side is described by its own type (the predecessor
+            // transliteration always named the directory first and
+            // could call the regular file "a directory").
             let _ = writeln!(
                 io.stderr,
-                "diff3: diff failed: File {} is a directory while file {} {suffix}",
-                files[dir_arg], files[other_arg]
+                "diff3: diff failed: File {} is {} while file {} is {}",
+                files[filea],
+                if dir_a { "a directory" } else { "a regular file" },
+                files[fileb],
+                if dir_b { "a directory" } else { "a regular file" },
             );
             return false;
         }
@@ -951,6 +954,20 @@ pub fn diff3_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     if !check_pair(mapping[1], mapping[2], io) || !check_pair(mapping[0], mapping[2], io) {
         return Ok(2);
+    }
+
+    // Both pairs passed, so either no operand is a directory or all
+    // three are (a both-directories pair diffs empty upstream, and
+    // every operand appears in some pair). Three directories produce
+    // an empty, successful result (#2000).
+    let all_dirs = files.iter().all(|f| {
+        !de::operand_is_stdin(f)
+            && fs::metadata(fsutil::resolve(ctx, f))
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+    });
+    if all_dirs {
+        return Ok(0);
     }
 
     let mut inputs = Vec::with_capacity(3);
@@ -1114,5 +1131,59 @@ mod tests {
         let (rc, _, err) = run(&sc, &["-e", "-A", "a", "b", "c"]);
         assert_eq!(rc, 2);
         assert!(err.contains("incompatible options"));
+    }
+
+    #[test]
+    fn directory_operand_message_matches_gnu() {
+        // #2000, GNU diffutils 3.10 (oracle-probed): a directory in
+        // any position fails the first pair that contains it (pair
+        // order: (older, yours), then (mine, yours)) with the
+        // subsidiary's ---no-directory line relayed verbatim, rc 2.
+        let sc = ScratchCtx::new("diff3_dir");
+        fs::write(sc.path("mine"), b"x\n").unwrap();
+        fs::write(sc.path("old"), b"x\n").unwrap();
+        fs::write(sc.path("yours"), b"y\n").unwrap();
+        fs::create_dir(sc.path("dirx")).unwrap();
+
+        // Directory third: first pair is (old, dirx).
+        let (rc, out, err) = run(&sc, &["mine", "old", "dirx"]);
+        assert_eq!(rc, 2);
+        assert!(out.is_empty());
+        assert_eq!(
+            err,
+            "diff3: diff failed: File old is a regular file while file dirx is a directory\n"
+        );
+
+        // Directory first: pair (old, yours) is clean, (dirx, yours)
+        // fails with the directory named first.
+        let (rc, _, err) = run(&sc, &["dirx", "old", "yours"]);
+        assert_eq!(rc, 2);
+        assert_eq!(
+            err,
+            "diff3: diff failed: File dirx is a directory while file yours is a regular file\n"
+        );
+
+        // Directory second: first pair is (dirx, yours).
+        let (rc, _, err) = run(&sc, &["mine", "dirx", "yours"]);
+        assert_eq!(rc, 2);
+        assert_eq!(
+            err,
+            "diff3: diff failed: File dirx is a directory while file yours is a regular file\n"
+        );
+    }
+
+    #[test]
+    fn three_directories_are_an_empty_success() {
+        // #2000: upstream diff on a both-directories pair (with
+        // ---no-directory) yields an empty diff, so three directory
+        // operands merge silently with rc 0.
+        let sc = ScratchCtx::new("diff3_3dir");
+        fs::create_dir(sc.path("d1")).unwrap();
+        fs::create_dir(sc.path("d2")).unwrap();
+        fs::create_dir(sc.path("d3")).unwrap();
+        let (rc, out, err) = run(&sc, &["d1", "d2", "d3"]);
+        assert_eq!(rc, 0, "err={err}");
+        assert!(out.is_empty());
+        assert!(err.is_empty());
     }
 }
