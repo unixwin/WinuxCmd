@@ -104,6 +104,16 @@ pub(crate) fn utf8_char_width_at(text: &[u8], pos: usize) -> usize {
             return 1;
         }
     }
+    // Leading byte plus continuation bytes is necessary but not sufficient:
+    // an overlong form (E0 80 80), an encoded surrogate (ED A0 80), and an
+    // out-of-range scalar (F4 90 80 80 / F5..) all pass the byte-shape checks
+    // yet are not well-formed UTF-8. Validate with the same from_utf8 rule
+    // decode_char_at uses, so every single-atom consumer (`.`, word
+    // boundaries, the strict-UTF-8 dot) agrees: an ill-formed byte stays ONE
+    // unit instead of a phantom multi-byte character (WinuxCmd #2140).
+    if std::str::from_utf8(&text[pos..pos + need]).is_err() {
+        return 1;
+    }
     need
 }
 
