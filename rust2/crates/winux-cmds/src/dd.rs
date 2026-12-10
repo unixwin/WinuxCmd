@@ -1404,6 +1404,7 @@ fn run_copy(cfg: &Config, io: &mut Io, ctx: &Ctx, _args: &[OsString]) -> CmdResu
                 break;
             }
         }
+        drop(input);
         copy.finish(&mut writer);
         writer.finish();
         stats.w_full = writer.w_full;
