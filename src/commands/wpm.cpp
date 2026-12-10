@@ -29,6 +29,9 @@ auto constexpr WPM_OPTIONS = std::array{
     // [EXT] option
     OPTION("-r", "--root", "manage a specific WinuxCmd root", STRING_TYPE),
     // [EXT] option
+    OPTION("", "--scope", "install scope: user (default) or machine",
+           STRING_TYPE),
+    // [EXT] option
     OPTION("-s", "--source", "use a specific index source", STRING_TYPE),
     // [EXT] option
     OPTION("-a", "--all", "show index-only packages in list output"),
@@ -133,6 +136,7 @@ struct HttpResult {
 
 struct Options {
   fs::path root;
+  std::string scope;
   std::string source;
   std::string category;
   std::string proxy;
@@ -1751,6 +1755,375 @@ auto env_var_value(const char* name) -> std::optional<std::string> {
   value.resize(written);
   return value;
 }
+
+auto trim_ascii(std::string value) -> std::string;
+
+/// Dual-layer install scopes (unixwin/WinuxCmd#2018, consuming
+/// unixwin/niubash#1144). A per-machine installation has two roots:
+///
+///   machine layer: the install root itself ({commonpf}\Niubash\winuxcmd),
+///                  writable only from an elevated shell, readable by all;
+///   user layer:    %LOCALAPPDATA%\Niubash\root, writable by the current
+///                  user, and shadowing the machine layer command by
+///                  command because the host puts it first on PATH.
+///
+/// A per-user installation has no machine layer at all: its single root is
+/// the install root, installs keep landing in the install directory
+/// exactly as before, and `--scope machine` is an error.
+///
+/// Which mode an installation is in is decided by exactly one source of
+/// truth, shared with niubash (design-1144-final.md §2.1): the Inno Setup
+/// registration. Inno records each mode's install directory in that
+/// mode's uninstall key ("Inno Setup: App Path" under
+/// `Software\Microsoft\Windows\CurrentVersion\Uninstall\<AppId>_is1`,
+/// HKLM for all-users, HKCU for per-user), and classifying the install
+/// root (the parent of the winuxcmd root) against those two registrations
+/// is the whole test. There is no marker file, no Program Files path
+/// heuristic and no environment override, so wpm and niubash can never
+/// disagree. A tree neither registration names (Portable, Scoop, MSIX, a
+/// dev build) is single-root and has no machine scope.
+struct ScopeLayers {
+  fs::path primary;
+  fs::path user;
+  std::optional<fs::path> machine;
+  /// True when the installation is dual-layer but the user root cannot
+  /// be resolved because LOCALAPPDATA is unset or blank. The machine
+  /// classification stands in that case: user-scope writes are refused
+  /// instead of silently landing in the shared root.
+  bool user_unavailable = false;
+  auto dual() const -> bool { return machine.has_value(); }
+};
+
+auto env_path_value(const char* name) -> std::optional<fs::path> {
+  auto value = env_var_value(name);
+  if (!value || trim_ascii(*value).empty()) return std::nullopt;
+  return fs::path(trim_ascii(*value));
+}
+
+/// The installer's Inno Setup AppId, braces included. Must equal the
+/// AppId define in niubash's installer/niubash.iss and the INNO_APP_ID
+/// constant in niubash-runtime's install_scope module.
+constexpr std::string_view kInnoAppId =
+    "{7D8B7341-8F4D-4C56-91F0-4AD220D41DB1}";
+
+/// The uninstall-key value in which Inno Setup records the install
+/// directory of a registration.
+constexpr std::string_view kInnoAppPathValue = "Inno Setup: App Path";
+
+auto inno_uninstall_subkey() -> std::wstring {
+  return L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" +
+         utf8_to_wstring(std::string(kInnoAppId)) + L"_is1";
+}
+
+/// The install directory one Inno registration names, or nothing when
+/// that registration does not exist (or carries no usable string).
+auto read_inno_app_path(HKEY hive) -> std::optional<fs::path> {
+  const std::wstring subkey = inno_uninstall_subkey();
+  const std::wstring value_name =
+      utf8_to_wstring(std::string(kInnoAppPathValue));
+  HKEY key = nullptr;
+  // KEY_WOW64_64KEY: the installer runs in 64-bit install mode, so its
+  // all-users registration lives in the 64-bit registry view whatever
+  // this process's own bitness (the flag is ignored for the shared HKCU
+  // tree).
+  if (RegOpenKeyExW(hive, subkey.c_str(), 0,
+                    KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+                    &key) != ERROR_SUCCESS)
+    return std::nullopt;
+  DWORD kind = 0;
+  DWORD size = 0;
+  std::optional<fs::path> result;
+  if (RegQueryValueExW(key, value_name.c_str(), nullptr, &kind, nullptr,
+                       &size) == ERROR_SUCCESS &&
+      (kind == REG_SZ || kind == REG_EXPAND_SZ) && size > 0) {
+    // One spare unit so a value stored without its terminating NUL still
+    // decodes cleanly.
+    std::wstring buffer(size / sizeof(wchar_t) + 1, L'\0');
+    DWORD len = static_cast<DWORD>(buffer.size() * sizeof(wchar_t));
+    if (RegQueryValueExW(key, value_name.c_str(), nullptr, &kind,
+                         reinterpret_cast<LPBYTE>(buffer.data()),
+                         &len) == ERROR_SUCCESS) {
+      buffer.resize(len / sizeof(wchar_t));
+      std::wstring text = buffer.c_str();  // stops at the stored NUL
+      while (!text.empty() && (text.back() == L' ' || text.back() == L'\t'))
+        text.pop_back();
+      if (!text.empty()) result = fs::path(text);
+    }
+  }
+  RegCloseKey(key);
+  return result;
+}
+
+/// The install directories the two installer registrations name, when
+/// present.
+struct InnoRegistrations {
+  std::optional<fs::path> all_users;
+  std::optional<fs::path> current_user;
+
+  static auto read() -> InnoRegistrations {
+    return {read_inno_app_path(HKEY_LOCAL_MACHINE),
+            read_inno_app_path(HKEY_CURRENT_USER)};
+  }
+};
+
+/// Which installer registration owns an installation tree.
+enum class InstallScope { AllUsers, CurrentUser, Unregistered };
+
+/// Whether two spellings name the same install directory, with Windows
+/// path semantics (niubash's `same_install_dir` rule): the spelling
+/// compare first (case, separator style, trailing separators and the
+/// `\\?\` prefix are normalised by normalized_path_key), then a canonical
+/// compare so 8.3 short names and junctions still match.
+auto same_install_dir(const fs::path& a, const fs::path& b) -> bool {
+  if (same_path_name(a, b)) return true;
+  std::error_code ec_a;
+  std::error_code ec_b;
+  const fs::path ca = fs::canonical(a, ec_a);
+  const fs::path cb = fs::canonical(b, ec_b);
+  return !ec_a && !ec_b && same_path_name(ca, cb);
+}
+
+/// Classify the install tree at `root` against `registrations`. The
+/// all-users registration is checked first: should both ever name the
+/// same directory, that tree is administrator-owned and only an elevated,
+/// all-users run can replace it.
+auto classify_install_scope(const fs::path& root,
+                            const InnoRegistrations& registrations)
+    -> InstallScope {
+  if (registrations.all_users &&
+      same_install_dir(*registrations.all_users, root))
+    return InstallScope::AllUsers;
+  if (registrations.current_user &&
+      same_install_dir(*registrations.current_user, root))
+    return InstallScope::CurrentUser;
+  return InstallScope::Unregistered;
+}
+
+/// The scope of the installation tree at `root`, read from this machine's
+/// installer registrations.
+auto install_scope_of(const fs::path& root) -> InstallScope {
+  return classify_install_scope(root, InnoRegistrations::read());
+}
+
+auto scope_layers(const fs::path& primary_in) -> ScopeLayers {
+  // Normalise the root first (absolute, no trailing separator): a root
+  // spelled with a trailing backslash must classify exactly like the
+  // same path without it when its parent is compared against the Inno
+  // registration below.
+  std::error_code ec;
+  fs::path primary = fs::absolute(primary_in, ec);
+  if (ec) primary = primary_in;
+  primary = primary.lexically_normal();
+  // lexically_normal keeps a trailing separator (an empty final
+  // element), and parent_path() of such a path drops only that empty
+  // element — the root itself, not its parent. Strip trailing
+  // separators explicitly so the parent computed below is the install
+  // root for every spelling of the same directory.
+  while (primary.filename().empty() && primary.has_parent_path() &&
+         primary.parent_path() != primary)
+    primary = primary.parent_path();
+  ScopeLayers layers;
+  layers.primary = primary;
+  layers.user = primary;
+  // The registrations name the niubash install root {app}; the winuxcmd
+  // root wpm works on is its winuxcmd child. Only an AllUsers
+  // registration for that parent makes this root the machine layer of a
+  // dual-layer installation, with the fixed per-user layer beside it.
+  const fs::path install_root = primary.parent_path();
+  if (!install_root.empty() &&
+      install_scope_of(install_root) == InstallScope::AllUsers) {
+    layers.machine = primary;
+    if (auto local = env_path_value("LOCALAPPDATA")) {
+      layers.user = *local / "Niubash" / "root";
+    } else {
+      // No resolvable user root: keep the machine classification and
+      // refuse user-scope writes rather than collapsing both layers
+      // onto the shared root (which also dropped the machine lock and
+      // the explicit-scope checks that depend on dual()).
+      layers.user_unavailable = true;
+    }
+  }
+  if (layers.machine && !layers.user_unavailable &&
+      same_path_name(*layers.machine, layers.user))
+    layers.machine.reset();
+  return layers;
+}
+
+auto print_user_root_unavailable_error() -> void {
+  safeErrorPrintLn(wpm_text(
+      "command.wpm.error.user_root_unavailable",
+      "wpm: cannot resolve the user scope root (LOCALAPPDATA is not "
+      "set); use --scope machine in an elevated shell, or set "
+      "LOCALAPPDATA"));
+}
+
+/// Probe that a layer root is writable *before* any package state changes:
+/// a machine-scope write by a non-elevated shell must fail with the
+/// actionable message and no half-written root, never mid-install.
+auto scope_root_writable(const fs::path& root) -> bool {
+  std::error_code ec;
+  fs::create_directories(root / ".wpm", ec);
+  if (ec) return false;
+  const fs::path probe =
+      root / ".wpm" /
+      ("scope-probe-" + std::to_string(GetCurrentProcessId()) + ".tmp");
+  {
+    std::ofstream out(probe, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) return false;
+    out << "wpm scope probe\n";
+    out.flush();
+    if (!out) {
+      out.close();
+      fs::remove(probe, ec);
+      return false;
+    }
+  }
+  fs::remove(probe, ec);
+  return !ec;
+}
+
+auto print_no_machine_scope_error() -> void {
+  safeErrorPrintLn(winux::i18n::translate(
+      "command.wpm.error.no_machine_scope",
+      "wpm: this installation has no machine scope; reinstall per-machine "
+      "or use --scope user"));
+}
+
+auto print_scope_elevation_error() -> void {
+  safeErrorPrintLn(winux::i18n::translate(
+      "command.wpm.error.scope_requires_elevation",
+      "wpm: this scope requires an elevated shell; or install to your "
+      "user scope (default)"));
+}
+
+/// Resolve the machine layer for a mutating command: present and writable,
+/// or the caller returns 1 after the printed, actionable error. wpm never
+/// self-elevates (no UAC prompt, no gsudo spawn).
+auto require_writable_machine_layer(const ScopeLayers& layers)
+    -> std::optional<fs::path> {
+  if (!layers.machine) {
+    print_no_machine_scope_error();
+    return std::nullopt;
+  }
+  if (!scope_root_writable(*layers.machine)) {
+    print_scope_elevation_error();
+    return std::nullopt;
+  }
+  return layers.machine;
+}
+
+/// The machine-scope write lock (design-1144-final.md §6.4): an
+/// exclusive OS byte-range lock on the file `<machine>\.wpm\lock`,
+/// serialising concurrent elevated writers. The lock is never stolen: a
+/// contender waits a bounded time and then fails, and user-layer
+/// operations never touch it.
+///
+/// The lock state lives in the open handle, not in the file's
+/// existence: the file itself is a permanent, harmless rendezvous. A
+/// holder that exits or is killed releases the lock through the OS, so
+/// an interrupted writer can never strand later machine operations
+/// behind a stale file, and nobody deletes a file another process may
+/// be about to lock (which would let two writers hold "the" lock on
+/// two different files).
+struct MachineWriteLock {
+  fs::path path;
+  HANDLE handle = INVALID_HANDLE_VALUE;
+  bool held = false;
+
+  MachineWriteLock() = default;
+  MachineWriteLock(const MachineWriteLock&) = delete;
+  auto operator=(const MachineWriteLock&) -> MachineWriteLock& = delete;
+  MachineWriteLock(MachineWriteLock&& other) noexcept
+      : path(std::move(other.path)), handle(other.handle), held(other.held) {
+    other.handle = INVALID_HANDLE_VALUE;
+    other.held = false;
+  }
+  auto operator=(MachineWriteLock&& other) noexcept -> MachineWriteLock& {
+    if (this != &other) {
+      release();
+      path = std::move(other.path);
+      handle = other.handle;
+      held = other.held;
+      other.handle = INVALID_HANDLE_VALUE;
+      other.held = false;
+    }
+    return *this;
+  }
+  ~MachineWriteLock() { release(); }
+
+  auto release() -> void {
+    if (handle != INVALID_HANDLE_VALUE) {
+      if (held) {
+        OVERLAPPED ov{};
+        UnlockFileEx(handle, 0, MAXDWORD, MAXDWORD, &ov);
+      }
+      CloseHandle(handle);
+      handle = INVALID_HANDLE_VALUE;
+    }
+    held = false;
+  }
+};
+
+auto machine_lock_path(const fs::path& machine_root) -> fs::path {
+  return state_dir(machine_root) / "lock";
+}
+
+/// Take the machine-scope write lock, waiting at most `wait` for a
+/// current holder to finish. Prints the actionable error and returns
+/// nothing on timeout, unless `quiet` (opportunistic attempts that have
+/// their own skip reporting).
+auto acquire_machine_write_lock(const fs::path& machine_root,
+                                std::chrono::milliseconds wait,
+                                bool quiet = false)
+    -> std::optional<MachineWriteLock> {
+  const fs::path path = machine_lock_path(machine_root);
+  std::error_code ec;
+  fs::create_directories(path.parent_path(), ec);
+  HANDLE handle = CreateFileW(
+      path.wstring().c_str(), GENERIC_READ | GENERIC_WRITE,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) {
+    if (!quiet)
+      safeErrorPrintLn(wpm_text(
+          "command.wpm.error.machine_lock_timeout",
+          "wpm: timed out waiting for the machine scope lock ({}); "
+          "another machine-scope operation may still be running, retry "
+          "later",
+          path.string()));
+    return std::nullopt;
+  }
+  const auto deadline = std::chrono::steady_clock::now() + wait;
+  for (;;) {
+    OVERLAPPED ov{};
+    if (LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                   0, MAXDWORD, MAXDWORD, &ov)) {
+      const std::string note = "wpm machine scope lock, pid " +
+                               std::to_string(GetCurrentProcessId()) + "\n";
+      DWORD written = 0;
+      SetFilePointer(handle, 0, nullptr, FILE_BEGIN);
+      WriteFile(handle, note.data(), static_cast<DWORD>(note.size()),
+                &written, nullptr);
+      SetEndOfFile(handle);
+      MachineWriteLock lock;
+      lock.path = path;
+      lock.handle = handle;
+      lock.held = true;
+      return std::move(lock);
+    }
+    if (std::chrono::steady_clock::now() >= deadline) break;
+    Sleep(100);
+  }
+  CloseHandle(handle);
+  if (!quiet)
+    safeErrorPrintLn(wpm_text(
+        "command.wpm.error.machine_lock_timeout",
+        "wpm: timed out waiting for the machine scope lock ({}); another "
+        "machine-scope operation may still be running, retry later",
+        path.string()));
+  return std::nullopt;
+}
+
 
 auto trim_ascii(std::string value) -> std::string {
   auto is_space = [](unsigned char c) { return std::isspace(c) != 0; };
@@ -3654,6 +4027,17 @@ auto receipt_install_records(const fs::path& root)
   return installed;
 }
 
+/// The version one layer's receipt recorded for a package ("" when that
+/// layer has no receipt for it: not wpm-installed there).
+auto layer_receipt_version(const fs::path& root, std::string_view package)
+    -> std::string {
+  auto text = read_text(receipt_path(root, package));
+  if (!text) return "";
+  auto parsed = parse_json_text(*text);
+  if (!parsed) return "";
+  return receipt_version(*parsed);
+}
+
 auto write_install_receipt(const fs::path& root, const nlohmann::json& pkg,
                            const nlohmann::json& artifact) -> void {
   const std::string name = pkg.value("name", "");
@@ -4923,13 +5307,17 @@ void prune_update_logs(const fs::path& root, size_t keep) {
 
 auto launch_apply_update(const fs::path& staged_exe, const fs::path& root,
                          DWORD parent_pid,
-                         const std::optional<fs::path>& staged_forwarder)
+                         const std::optional<fs::path>& staged_forwarder,
+                         bool machine_lock)
     -> bool {
   std::wstring cmd = quote(staged_exe) + L" wpm -- __apply-update --root " +
                      quote(root) + L" --payload " + quote(staged_exe) +
                      L" --parent " + std::to_wstring(parent_pid);
   if (staged_forwarder)
     cmd += L" --forwarder " + quote(*staged_forwarder);
+  // A machine-scope update tells the helper to take the §6.4 write
+  // lock itself before it swaps anything (see apply_update).
+  if (machine_lock) cmd += L" --machine-lock 1";
 
   // Give the detached helper somewhere to speak: everything it prints - and
   // anything it fails at - goes to this log instead of nowhere.
@@ -4973,7 +5361,37 @@ auto launch_apply_update(const fs::path& staged_exe, const fs::path& root,
   return true;
 }
 
-auto update_winuxcmd(const Options& opts) -> int {
+/// Reclaim staging trees from core updates that finished long ago.
+/// The operation that owns a tree removes what it can when it ends;
+/// this sweep (by age, never by name alone) collects what an
+/// interrupted run left behind without touching a live helper's tree.
+auto prune_stale_update_staging(const fs::path& root) -> void {
+  std::error_code ec;
+  const auto dir = staging_dir(root);
+  const auto now = fs::file_time_type::clock::now();
+  for (const auto& entry : fs::directory_iterator(
+           dir, fs::directory_options::skip_permission_denied, ec)) {
+    const auto name = entry.path().filename().string();
+    if (name.rfind("winuxcmd-update-", 0) != 0) continue;
+    std::error_code time_ec;
+    const auto written = fs::last_write_time(entry.path(), time_ec);
+    if (time_ec || now - written < std::chrono::hours(24)) continue;
+    std::error_code remove_ec;
+    fs::remove_all(entry.path(), remove_ec);
+  }
+}
+
+/// `wpm update winuxcmd`. Downloads and stages the new image under an
+/// operation-specific staging directory, then hands the swap to the
+/// detached __apply-update helper. For a machine-scope update the caller
+/// passes the §6.4 write lock it holds; the lock is an OS lock, so it is
+/// released when this process exits, and the helper takes its own lock
+/// (see apply_update) before it touches the root. A payload too old to
+/// know the handoff flag therefore cannot strand the lock — it simply
+/// runs unlocked, exactly like a pre-§6.4 build — and every earlier
+/// failure leaves the lock with the caller, whose destructor releases
+/// it.
+auto update_winuxcmd(const Options& opts, MachineWriteLock* lock) -> int {
   if (!refresh_index_once(opts,
                           "checking for latest winuxcmd package metadata")) {
     return 1;
@@ -5003,14 +5421,32 @@ auto update_winuxcmd(const Options& opts) -> int {
       opts.verbose, user_forced_proxy(opts), opts.json);
   if (!downloaded) return 1;
 
-  fs::path extracted = staging_dir(opts.root) / "winuxcmd-update";
+  // Stage under an operation-specific directory (§6.4:
+  // `<root>\.wpm\staging\<op-id\>`) so concurrent or interrupted
+  // operations never share an extraction tree.
+  const std::string op_id =
+      "winuxcmd-update-" + std::to_string(GetCurrentProcessId()) + "-" +
+      std::to_string(std::chrono::steady_clock::now()
+                         .time_since_epoch()
+                         .count());
+  prune_stale_update_staging(opts.root);
+  fs::path extracted = staging_dir(opts.root) / op_id;
   std::error_code ec;
   fs::remove_all(extracted, ec);
   fs::create_directories(extracted, ec);
+  // Every failure before the helper launch reclaims this operation's
+  // staging tree; after a successful launch the helper owns it.
+  auto abandon_staging = [&]() {
+    std::error_code remove_ec;
+    fs::remove_all(extracted, remove_ec);
+  };
 
   std::string type = artifact->value("type", "zip");
   if (archive_artifact_type(type)) {
-    if (!extract_archive(*downloaded, extracted, type, opts.json)) return 1;
+    if (!extract_archive(*downloaded, extracted, type, opts.json)) {
+      abandon_staging();
+      return 1;
+    }
   } else if (type == "exe") {
     fs::copy_file(*downloaded, extracted / "winuxcmd.exe",
                   fs::copy_options::overwrite_existing, ec);
@@ -5018,11 +5454,13 @@ auto update_winuxcmd(const Options& opts) -> int {
       safeErrorPrintLn(wpm_text("command.wpm.error.stage_core",
                                 "wpm: failed to stage winuxcmd.exe: {}",
                                 ec.message()));
+      abandon_staging();
       return 1;
     }
   } else {
     safeErrorPrintLn(wpm_text("command.wpm.error.unsupported_type",
                               "wpm: unsupported artifact type: {}", type));
+    abandon_staging();
     return 1;
   }
 
@@ -5030,6 +5468,7 @@ auto update_winuxcmd(const Options& opts) -> int {
   if (!staged_exe) {
     safeErrorPrintLn(wpm_text("command.wpm.error.staged_missing",
                               "wpm: staged winuxcmd.exe not found"));
+    abandon_staging();
     return 1;
   }
 
@@ -5045,13 +5484,19 @@ auto update_winuxcmd(const Options& opts) -> int {
     safePrintLn(wpm_text("command.wpm.status.update_dry_run",
                          "wpm: dry-run: would apply update from {}",
                          staged_exe->string()));
+    abandon_staging();
     return 0;
   }
 
   if (!launch_apply_update(*staged_exe, opts.root, GetCurrentProcessId(),
-                           staged_forwarder)) {
+                           staged_forwarder, lock != nullptr)) {
+    abandon_staging();
     return 1;
   }
+  // The caller's lock (when any) stays held until this process exits;
+  // the helper takes its own OS lock before it starts swapping, so the
+  // two never write at once and no lock state outlives either process.
+
   safePrintLn(wpm_text("command.wpm.status.update_staged",
                        "wpm: update staged; helper will replace winuxcmd "
                        "after exit"));
@@ -5071,22 +5516,29 @@ auto parse_hidden_value(std::span<const std::string_view> args,
 /// every image it ever ran (unixwin/WinuxCmd#1208). The names carry a pid, not
 /// a timestamp, so order by write time.
 void prune_update_backups(const fs::path& root, size_t keep) {
-  std::error_code ec;
-  std::vector<std::pair<fs::file_time_type, fs::path>> backups;
-  for (const auto& entry : fs::directory_iterator(
-           backup_dir(root), fs::directory_options::skip_permission_denied, ec)) {
-    const auto name = entry.path().filename().string();
-    if (name.rfind("winuxcmd-before-update-", 0) != 0) continue;
-    std::error_code time_ec;
-    const auto written = fs::last_write_time(entry.path(), time_ec);
-    if (time_ec) continue;
-    backups.emplace_back(written, entry.path());
-  }
-  if (backups.size() <= keep) return;
-  std::sort(backups.begin(), backups.end());
-  for (size_t i = 0; i + keep < backups.size(); ++i) {
-    std::error_code remove_ec;
-    fs::remove(backups[i].second, remove_ec);  // best effort: a held image stays
+  // Both rollback copies an update writes: the image itself and the
+  // package-shim forwarder. Each family is pruned to `keep` newest.
+  for (const std::string_view prefix :
+       {"winuxcmd-before-update-", "winuxcmd-shim-before-update-"}) {
+    std::error_code ec;
+    std::vector<std::pair<fs::file_time_type, fs::path>> backups;
+    for (const auto& entry : fs::directory_iterator(
+             backup_dir(root), fs::directory_options::skip_permission_denied,
+             ec)) {
+      const auto name = entry.path().filename().string();
+      if (name.rfind(prefix, 0) != 0) continue;
+      std::error_code time_ec;
+      const auto written = fs::last_write_time(entry.path(), time_ec);
+      if (time_ec) continue;
+      backups.emplace_back(written, entry.path());
+    }
+    if (backups.size() <= keep) continue;
+    std::sort(backups.begin(), backups.end());
+    for (size_t i = 0; i + keep < backups.size(); ++i) {
+      std::error_code remove_ec;
+      fs::remove(backups[i].second,
+                 remove_ec);  // best effort: a held image stays
+    }
   }
 }
 
@@ -5107,16 +5559,21 @@ auto unique_update_backup_path(const fs::path& root) -> fs::path {
 /// that they all moved. A single name left behind runs the previous build
 /// forever, so the second attempt is deliberate and the residual names are
 /// reported (unixwin/WinuxCmd#1206). The output lands in the helper's log.
-auto finish_update(const fs::path& root) -> int {
+auto finish_update(const fs::path& root,
+                   std::vector<std::string>* stale_out) -> int {
   int rc = rebuild_links(root, true, false, false);
   auto stale = stale_command_links(root);
-  if (stale.empty()) return rc;
+  if (stale.empty()) {
+    if (stale_out) stale_out->clear();
+    return rc;
+  }
   safeErrorPrintLn(wpm_text("command.wpm.status.links_retry",
                             "wpm: {} command link(s) still point at the "
                             "previous winuxcmd.exe; relinking once more",
                             stale.size()));
   rebuild_links(root, true, false, true);
   stale = stale_command_links(root);
+  if (stale_out) *stale_out = stale;
   if (stale.empty()) return rc;
   safeErrorPrintLn(wpm_text("command.wpm.error.links_left_stale",
                             "wpm: update finished with {} command link(s) on "
@@ -5139,6 +5596,46 @@ auto apply_update(std::span<const std::string_view> args) -> int {
     return 1;
   }
 
+  // A machine-scope update (§6.4/§6.5) is marked with --machine-lock:
+  // this helper takes the §6.4 OS write lock itself before it touches
+  // the root and holds it to the end. The parent held the same lock
+  // while staging; it is released when the parent exits, which this
+  // helper's acquisition outlasts, so the swap stays serialised. A
+  // helper too old to take the lock simply runs unlocked — no lock
+  // state can be stranded either way, because the lock is released by
+  // the OS when its holder exits.
+  const bool machine_op = !parse_hidden_value(args, "--machine-lock").empty();
+  std::optional<MachineWriteLock> held_lock;
+  if (machine_op) {
+    held_lock =
+        acquire_machine_write_lock(root, std::chrono::seconds(120));
+    if (!held_lock) return 1;
+  }
+
+  // This helper runs out of the operation's private staging tree; on
+  // the way out, reclaim it. The running image itself cannot be
+  // deleted, so its file may survive until the next update's stale
+  // sweep — everything else goes now.
+  struct StagingCleanup {
+    fs::path dir;
+    ~StagingCleanup() {
+      if (dir.empty()) return;
+      std::error_code ec;
+      fs::remove_all(dir, ec);
+    }
+  };
+  StagingCleanup staging_cleanup;
+  {
+    fs::path dir = payload.parent_path();
+    while (!dir.empty() &&
+           dir.filename().string().rfind("winuxcmd-update-", 0) != 0 &&
+           dir.has_parent_path() && dir.parent_path() != dir)
+      dir = dir.parent_path();
+    if (!dir.empty() &&
+        dir.filename().string().rfind("winuxcmd-update-", 0) == 0)
+      staging_cleanup.dir = dir;
+  }
+
   DWORD parent_pid = static_cast<DWORD>(std::stoul(parent_text));
   HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, parent_pid);
   if (parent) {
@@ -5146,11 +5643,15 @@ auto apply_update(std::span<const std::string_view> args) -> int {
     CloseHandle(parent);
   }
 
-  // Land the staged package-shim forwarder in usr\bin before the links are
+  // Land the staged package-shim forwarder in usr\\bin before the links are
   // rebuilt: the rebuild is what points `layout: shim` commands at it, so the
   // image swap alone would leave every shim on the old dispatcher
   // (unixwin/WinuxCmd#1207). Best effort - a failure here is reported, but the
-  // image update itself still stands.
+  // image update itself still stands. A replaced forwarder is backed up
+  // first, so a §6.5 abort can put it back with the image it belongs to.
+  bool forwarder_replaced = false;
+  bool forwarder_had_previous = false;
+  fs::path forwarder_backup;
   auto install_forwarder = [&]() {
     std::error_code forwarder_ec;
     if (forwarder.empty() ||
@@ -5161,18 +5662,72 @@ auto apply_update(std::span<const std::string_view> args) -> int {
         files_equal(forwarder, destination))
       return;
     // The shim may be mid-run somewhere; unlink the name first, like the image
-    // swap does, instead of writing over it.
-    if (fs::exists(destination, forwarder_ec)) delete_file_name(destination);
+    // swap does, instead of writing over it. The rollback copy is made
+    // *before* the old name goes away: if the backup fails, the old
+    // forwarder stays exactly where it was.
+    if (fs::exists(destination, forwarder_ec)) {
+      forwarder_had_previous = true;
+      forwarder_backup =
+          backup_dir(root) / ("winuxcmd-shim-before-update-" +
+                              std::to_string(GetCurrentProcessId()) + ".exe");
+      std::error_code backup_ec;
+      fs::create_directories(backup_dir(root), backup_ec);
+      fs::copy_file(destination, forwarder_backup,
+                    fs::copy_options::overwrite_existing, backup_ec);
+      if (backup_ec) {
+        safeErrorPrintLn("wpm: failed to back up winuxcmd-shim.exe: " +
+                         backup_ec.message());
+        forwarder_had_previous = false;
+        return;
+      }
+      delete_file_name(destination);
+    }
     fs::create_directories(destination.parent_path(), forwarder_ec);
     fs::copy_file(forwarder, destination, fs::copy_options::overwrite_existing,
                   forwarder_ec);
     if (forwarder_ec) {
       safeErrorPrintLn("wpm: failed to install winuxcmd-shim.exe: " +
                        forwarder_ec.message());
+      // The old name is already gone; put the previous forwarder back
+      // rather than leaving the canonical name missing.
+      if (forwarder_had_previous) {
+        std::error_code restore_ec;
+        fs::copy_file(forwarder_backup, destination,
+                      fs::copy_options::overwrite_existing, restore_ec);
+        if (restore_ec)
+          safeErrorPrintLn("wpm: failed to restore winuxcmd-shim.exe: " +
+                           restore_ec.message());
+      }
       return;
     }
+    forwarder_replaced = true;
     safePrintLn("wpm: installed the package-shim forwarder " +
                 destination.string());
+  };
+
+  /// Put the previous forwarder back. Reports whether the canonical
+  /// name now holds the previous forwarder (or correctly holds nothing
+  /// when there was none). A missing rollback copy is *not* treated as
+  /// licence to delete the new file: the working new forwarder stays.
+  auto restore_forwarder = [&]() -> bool {
+    if (!forwarder_replaced) return true;
+    const fs::path destination = canonical_bin_dir(root) / "winuxcmd-shim.exe";
+    std::error_code ec;
+    if (forwarder_had_previous && !fs::exists(forwarder_backup, ec)) {
+      safeErrorPrintLn("wpm: no usable backup of winuxcmd-shim.exe; "
+                       "keeping the installed forwarder");
+      return false;
+    }
+    if (fs::exists(destination, ec)) delete_file_name(destination);
+    if (!forwarder_had_previous) return true;
+    fs::copy_file(forwarder_backup, destination,
+                  fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+      safeErrorPrintLn("wpm: failed to restore winuxcmd-shim.exe: " +
+                       ec.message());
+      return false;
+    }
+    return true;
   };
 
   std::error_code ec;
@@ -5191,6 +5746,85 @@ auto apply_update(std::span<const std::string_view> args) -> int {
       return 1;
     }
   }
+
+  // Finish the update, with the §6.5 occupancy rule for machine-scope
+  // updates: if a command link is still held by another session and
+  // cannot be swapped, the update aborts and rolls back — the previous
+  // image and forwarder go back and the links are rebuilt onto them —
+  // leaving the old, consistent root in place (acceptance A8). Other
+  // updates keep the report-and-continue behaviour of finish_update.
+  auto complete_update = [&]() -> int {
+    std::vector<std::string> stale;
+    const int rc = finish_update(root, &stale);
+    if (stale.empty() || !machine_op) return rc;
+    // §6.5 abort. Nothing here has been restored yet, so say only what
+    // is true so far; the restored claim is made after the rollback
+    // below actually succeeds.
+    safeErrorPrintLn(wpm_text(
+        "command.wpm.error.update_aborted_in_use",
+        "wpm: update aborted: {} command link(s) are still in use by "
+        "other sessions and could not be replaced",
+        stale.size()));
+    for (const auto& name : stale)
+      safeErrorPrintLn(
+          "  " + (canonical_bin_dir(root) / exe_suffix(name)).string());
+    safeErrorPrintLn(wpm_text(
+        "command.wpm.error.update_aborted_retry",
+        "wpm: close all niu sessions and retry 'wpm update winuxcmd "
+        "--scope machine'"));
+    bool restored = restore_forwarder();
+    // Rename-swap the previous image back over the target name, the same
+    // way the forward swap replaced it.
+    const fs::path staged_restore =
+        target.parent_path() /
+        (target.stem().wstring() + L".rollback-" +
+         std::to_wstring(GetCurrentProcessId()) + target.extension().wstring());
+    std::error_code copy_ec;
+    fs::copy_file(backup, staged_restore,
+                  fs::copy_options::overwrite_existing, copy_ec);
+    bool image_restored = false;
+    if (!copy_ec && delete_file_name(target)) {
+      std::error_code rename_ec;
+      fs::rename(staged_restore, target, rename_ec);
+      image_restored = !rename_ec;
+    }
+    if (!image_restored) {
+      std::error_code restore_ec;
+      fs::copy_file(backup, target, fs::copy_options::overwrite_existing,
+                    restore_ec);
+      image_restored = !restore_ec;
+      if (restore_ec)
+        safeErrorPrintLn("wpm: failed to restore backup winuxcmd.exe: " +
+                         restore_ec.message());
+      std::error_code cleanup_ec;
+      fs::remove(staged_restore, cleanup_ec);
+    }
+    restored = restored && image_restored;
+    std::vector<std::string> stale_after;
+    finish_update(root, &stale_after);
+    if (restored) {
+      safeErrorPrintLn(wpm_text(
+          "command.wpm.status.update_rollback_restored",
+          "wpm: the previous installation has been restored"));
+      // Links that still cannot move (their files are held open) do
+      // not undo the restore; they are the same retry-later caveat the
+      // abort message above already announced.
+      if (!stale_after.empty())
+        safeErrorPrintLn(wpm_text(
+            "command.wpm.status.update_rollback_links_pending",
+            "wpm: note: {} command link(s) could not be relinked yet; "
+            "run 'wpm links rebuild --force' after closing all niu "
+            "sessions",
+            stale_after.size()));
+    } else {
+      safeErrorPrintLn(wpm_text(
+          "command.wpm.error.update_rollback_failed",
+          "wpm: rollback could not fully restore the previous "
+          "installation; check the installation and run 'wpm links "
+          "rebuild --force'"));
+    }
+    return 1;
+  };
 
   // Swap the name instead of overwriting the image in place. usr\bin entries
   // are hardlinks of this one record, and a mapped executable refuses an
@@ -5214,7 +5848,7 @@ auto apply_update(std::span<const std::string_view> args) -> int {
     fs::rename(staged_target, target, rename_ec);
     if (!rename_ec) {
       install_forwarder();
-      return finish_update(root);
+      return complete_update();
     }
     safeErrorPrintLn("wpm: failed to move the updated winuxcmd.exe into place: " +
                      rename_ec.message());
@@ -5227,7 +5861,7 @@ auto apply_update(std::span<const std::string_view> args) -> int {
                        restore_ec.message());
     std::error_code cleanup_ec;
     fs::remove(staged_target, cleanup_ec);
-    finish_update(root);
+    finish_update(root, nullptr);
     return 1;
   } else {
     std::error_code cleanup_ec;
@@ -5250,11 +5884,11 @@ auto apply_update(std::span<const std::string_view> args) -> int {
                          restore_ec.message());
       }
     }
-    finish_update(root);
+    finish_update(root, nullptr);
     return 1;
   }
   install_forwarder();
-  return finish_update(root);
+  return complete_update();
 }
 
 auto try_fetch_index(const Options& opts, std::string& used_source)
@@ -5436,20 +6070,62 @@ auto package_is_installed(const fs::path& root, const nlohmann::json& pkg)
     -> bool;
 
 auto list_outdated(const Options& opts) -> int {
-  auto index = load_index(opts.root);
-  std::string used_source;
-  auto remote = try_fetch_index(opts, used_source);
-  if (!remote) {
-    safeErrorPrintLn(winux::i18n::translate(
-        "command.wpm.error.outdated_unreachable",
-        "wpm: unable to reach an index source; cannot check for updates"));
+  if (opts.scope == "machine" && !scope_layers(opts.root).dual()) {
+    print_no_machine_scope_error();
     return 1;
   }
-
+  auto index = load_index(opts.root);
+  const auto layers_pre = scope_layers(opts.root);
+  std::string used_source;
+  // The remote index is fetched with each layer's own source
+  // configuration: sources are per-root state, so a package installed
+  // from a source configured only in one layer must be checked against
+  // that layer's index, not the primary root's.
+  auto fetch_versions =
+      [&](const fs::path& root,
+          std::string& src) -> std::optional<std::map<std::string, std::string>> {
+    Options scoped = opts;
+    scoped.root = root;
+    auto remote = try_fetch_index(scoped, src);
+    if (!remote) return std::nullopt;
+    std::map<std::string, std::string> versions;
+    for (const auto& pkg : package_array(*remote)) {
+      std::string name = pkg.value("name", "");
+      if (!name.empty()) versions[name] = pkg.value("version", "");
+    }
+    return versions;
+  };
   std::map<std::string, std::string> remote_versions;
-  for (const auto& pkg : package_array(*remote)) {
-    std::string name = pkg.value("name", "");
-    if (!name.empty()) remote_versions[name] = pkg.value("version", "");
+  std::map<std::string, std::string> user_remote_versions;
+  std::map<std::string, std::string> machine_remote_versions;
+  if (!layers_pre.dual()) {
+    auto versions = fetch_versions(opts.root, used_source);
+    if (!versions) {
+      safeErrorPrintLn(winux::i18n::translate(
+          "command.wpm.error.outdated_unreachable",
+          "wpm: unable to reach an index source; cannot check for updates"));
+      return 1;
+    }
+    remote_versions = *versions;
+  } else {
+    std::string user_src, machine_src;
+    std::optional<std::map<std::string, std::string>> user_v, machine_v;
+    if (!layers_pre.user_unavailable && opts.scope != "machine")
+      user_v = fetch_versions(layers_pre.user, user_src);
+    if (opts.scope != "user")
+      machine_v = fetch_versions(*layers_pre.machine, machine_src);
+    if (!user_v && !machine_v) {
+      safeErrorPrintLn(winux::i18n::translate(
+          "command.wpm.error.outdated_unreachable",
+          "wpm: unable to reach an index source; cannot check for updates"));
+      return 1;
+    }
+    // A layer whose sources are unreachable borrows the other layer's
+    // index rather than reporting its packages up to date by omission.
+    user_remote_versions = user_v ? *user_v : *machine_v;
+    machine_remote_versions = machine_v ? *machine_v : *user_v;
+    used_source = opts.scope == "machine" ? machine_src : user_src;
+    if (used_source.empty()) used_source = machine_src;
   }
 
   // Installed versions come from receipts first (what wpm actually placed on
@@ -5457,6 +6133,7 @@ auto list_outdated(const Options& opts) -> int {
   // destinations all exist. Comparing the local index copy against the remote
   // one made `outdated` agree with a just-updated index instead of the disk
   // and report "all up to date" while old files were still installed (#1156).
+  const auto layers = scope_layers(opts.root);
   std::map<std::string, std::string> installed_versions =
       receipt_install_records(opts.root);
   for (const auto& pkg : package_array(index)) {
@@ -5467,12 +6144,69 @@ auto list_outdated(const Options& opts) -> int {
     installed_versions.emplace(name, pkg.value("version", ""));
   }
 
+  // Dual-layer installs (#2018): the effective installed version for
+  // reporting is the user layer's whenever a user copy exists — the user
+  // layer is what shadows. WPM_SCOPE_PRIORITY never changes this
+  // reporting (design-1144-final.md §4.3: the variable's only effect is
+  // command-resolution order inside the host session). A user copy that
+  // lags the machine layer is reported even when the index agrees with
+  // it, because the stale copy keeps shadowing the newer machine
+  // payload.
+  std::map<std::string, std::string> machine_versions;
+  if (layers.dual()) {
+    machine_versions = receipt_install_records(*layers.machine);
+    auto machine_index = load_index(*layers.machine);
+    for (const auto& pkg : package_array(machine_index)) {
+      const std::string name = pkg.value("name", "");
+      if (name.empty() || name == "winuxcmd") continue;
+      if (machine_versions.contains(name)) continue;
+      if (!package_is_installed(*layers.machine, pkg)) continue;
+      machine_versions.emplace(name, pkg.value("version", ""));
+    }
+  }
+  std::map<std::string, std::string> user_versions;
+  if (layers.dual() && !layers.user_unavailable) {
+    user_versions = receipt_install_records(layers.user);
+    auto user_index = load_index(layers.user);
+    for (const auto& pkg : package_array(user_index)) {
+      const std::string name = pkg.value("name", "");
+      if (name.empty() || name == "winuxcmd") continue;
+      if (user_versions.contains(name)) continue;
+      if (!package_is_installed(layers.user, pkg)) continue;
+      user_versions.emplace(name, pkg.value("version", ""));
+    }
+  }
+  // Which layer each reported package effectively belongs to, so the
+  // loop below compares it against that layer's own fetched index.
+  std::map<std::string, std::string> installed_layer;
+  if (layers.dual()) {
+    installed_versions.clear();
+    if (opts.scope != "machine")
+      for (const auto& [name, version] : user_versions) {
+        installed_versions.emplace(name, version);
+        installed_layer[name] = "user";
+      }
+    if (opts.scope != "user")
+      for (const auto& [name, version] : machine_versions)
+        if (!installed_versions.contains(name)) {
+          installed_versions.emplace(name, version);
+          installed_layer[name] = "machine";
+        }
+    if (opts.scope == "machine") installed_versions = machine_versions;
+    if (opts.scope == "user") installed_versions = user_versions;
+  }
+
   int checked = 0;
   nlohmann::json outdated = nlohmann::json::array();
   for (const auto& [name, local_version] : installed_versions) {
     ++checked;
-    auto it = remote_versions.find(name);
-    if (it == remote_versions.end()) continue;
+    const auto& remote_for_layer =
+        layers.dual() ? (installed_layer[name] == "machine"
+                             ? machine_remote_versions
+                             : user_remote_versions)
+                      : remote_versions;
+    auto it = remote_for_layer.find(name);
+    if (it == remote_for_layer.end()) continue;
     if (it->second.empty() || it->second == local_version) continue;
     // A stale mirror can advertise an older version (or an older packaging
     // revision) than what is installed; only report an update when the remote
@@ -5488,6 +6222,35 @@ auto list_outdated(const Options& opts) -> int {
       safePrintLn(wpm_text("command.wpm.status.outdated_available",
                            "wpm: update available: {} {} -> {}", name,
                            local_version, it->second));
+  }
+
+  // A user-layer copy behind the machine layer is outdated in place: the
+  // fix is `wpm update <pkg>` (refresh the user copy) or removing it so
+  // the machine version shows through.
+  if (layers.dual() && opts.scope != "machine") {
+    for (const auto& [name, user_version] : user_versions) {
+      auto it = machine_versions.find(name);
+      if (it == machine_versions.end() || it->second.empty() ||
+          it->second == user_version)
+        continue;
+      if (auto order = compare_versions(it->second, user_version);
+          order && *order <= 0)
+        continue;
+      bool already = false;
+      for (const auto& entry : outdated)
+        if (entry.value("name", "") == name) already = true;
+      if (!already) {
+        outdated.push_back({{"name", name},
+                            {"version", user_version},
+                            {"available", it->second},
+                            {"scope", "user"},
+                            {"machine_version", it->second}});
+      }
+      if (!opts.json)
+        safePrintLn(wpm_text("command.wpm.status.outdated_shadowed",
+                             "wpm: {} {} [user] (machine has {})", name,
+                             user_version, it->second));
+    }
   }
 
   if (opts.json) {
@@ -5782,15 +6545,15 @@ auto print_installed_package_summary(const nlohmann::json& pkg) -> void {
 }
 
 /// `installed` is a read-only listing of one root's local index. It honours
-/// --root (which root to read), --json (machine-readable rows) and --dry-run
-/// (do not create the root layout while listing); every other global wpm
-/// option would parse and leave the listing byte-identical. A flag that is
-/// accepted and does nothing is worse than a rejected one here: scripts read
-/// this command's answer as "is it really installed", and a flag that looks
-/// like it refines the listing but does not makes that answer untrustworthy
-/// (#219). The `-r` in the report is the --root spelling - a bare `-r` is
-/// already a parser error, and no version of wpm gave it a listing meaning.
-/// Returns the long spelling of the first inert option, or "" when none.
+/// --root (which root to read), --scope (layer filter), --json (machine-readable
+/// rows) and --dry-run (do not create the root layout while listing); every
+/// other global wpm option would parse and leave the listing byte-identical. A
+/// flag that is accepted and does nothing is worse than a rejected one here:
+/// scripts read this command's answer as "is it really installed", and a flag
+/// that looks like it refines the listing but does not makes that answer
+/// untrustworthy (#219). The `-r` in the report is the --root spelling - a bare
+/// `-r` is already a parser error, and no version of wpm gave it a listing
+/// meaning. Returns the long spelling of the first inert option, or "" when none.
 auto unusable_installed_option(const Options& opts) -> std::string {
   if (opts.all) return "--all";
   if (opts.plain) return "--plain";
@@ -5806,6 +6569,121 @@ auto unusable_installed_option(const Options& opts) -> std::string {
   return {};
 }
 
+auto print_layered_package_summary(const nlohmann::json& pkg,
+                                   std::string_view marker,
+                                   const std::string& version_override,
+                                   const std::string& suffix) -> void;
+
+/// Merged `installed` for a dual-layer installation (#2018): preinstalled
+/// machine payloads report as [system], packages wpm explicitly installed
+/// into the machine layer as [shared], and user-layer packages carry no
+/// tag at all (design-1144-final.md §6.3(d)/C4). A user copy that shadows
+/// a machine copy is annotated `(shadows machine <ver>)` in place, and
+/// --scope filters to one layer. The output never depends on
+/// WPM_SCOPE_PRIORITY (§4.3: that variable affects command resolution
+/// order only).
+auto list_installed_packages_layered(const Options& opts,
+                                     const ScopeLayers& layers) -> int {
+  // Union of both layers' indexes — but each layer is tested and
+  // described against its *own* index entry. Merging the entries first
+  // (user wins) and testing both layers against the merged entry would
+  // report a layer as installed when only the other layer's entry has
+  // all its files in place.
+  std::map<std::string, nlohmann::json> machine_by_name, user_by_name;
+  for (const auto& pkg : package_array(load_index(*layers.machine)))
+    machine_by_name[pkg.value("name", "")] = pkg;
+  if (!layers.user_unavailable)
+    for (const auto& pkg : package_array(load_index(layers.user)))
+      user_by_name[pkg.value("name", "")] = pkg;
+  std::set<std::string> names;
+  for (const auto& [name, pkg] : machine_by_name) names.insert(name);
+  for (const auto& [name, pkg] : user_by_name) names.insert(name);
+
+  int matched = 0;
+  nlohmann::json json_packages = nlohmann::json::array();
+  auto emit = [&](const nlohmann::json& pkg, const fs::path& root,
+                  std::string_view marker, std::string_view scope_name,
+                  const std::string& suffix) {
+    auto entry = package_summary_json(root, pkg);
+    entry["scope"] = std::string(scope_name);
+    const std::string version = layer_receipt_version(root, pkg.value("name", ""));
+    if (!version.empty()) entry["version"] = version;
+    if (opts.json) {
+      json_packages.push_back(std::move(entry));
+    } else {
+      print_layered_package_summary(pkg, marker, version, suffix);
+    }
+    ++matched;
+  };
+  for (const auto& name : names) {
+    if (name.empty() || name == "winuxcmd") continue;
+    const auto user_it = user_by_name.find(name);
+    const auto machine_it = machine_by_name.find(name);
+    const bool in_user =
+        opts.scope != "machine" && !layers.user_unavailable &&
+        user_it != user_by_name.end() &&
+        package_is_installed(layers.user, user_it->second);
+    const bool in_machine = opts.scope != "user" &&
+                            machine_it != machine_by_name.end() &&
+                            package_is_installed(*layers.machine,
+                                                 machine_it->second);
+    std::string shadow_suffix;
+    if (in_user && in_machine) {
+      const std::string machine_version =
+          layer_receipt_version(*layers.machine, name);
+      const std::string user_version = layer_receipt_version(layers.user, name);
+      const std::string effective_machine =
+          machine_version.empty() ? machine_it->second.value("version", "")
+                                  : machine_version;
+      if (!effective_machine.empty() && effective_machine != user_version &&
+          !user_version.empty())
+        shadow_suffix = " (shadows machine " + effective_machine + ")";
+    }
+    // Fixed order — user layer first, then machine layer — so the merged
+    // view is byte-identical whatever WPM_SCOPE_PRIORITY says.
+    if (in_user) emit(user_it->second, layers.user, "", "user", shadow_suffix);
+    if (in_machine)
+      emit(machine_it->second, *layers.machine,
+           package_has_receipt(*layers.machine, name) ? "shared" : "system",
+           package_has_receipt(*layers.machine, name) ? "shared" : "system",
+           "");
+  }
+
+  if (opts.json) {
+    nlohmann::json payload = {{"schema", 1},
+                              {"matched", matched},
+                              {"packages", std::move(json_packages)}};
+    safePrintLn(payload.dump(2));
+    return 0;
+  }
+  if (matched == 0) {
+    safePrintLn("wpm: no installed packages matched the local index");
+    safePrintLn(
+        "wpm: run 'wpm index update' if the index is missing packages you "
+        "installed");
+  }
+  return 0;
+}
+
+auto print_layered_package_summary(const nlohmann::json& pkg,
+                                   std::string_view marker,
+                                   const std::string& version_override,
+                                   const std::string& suffix) -> void {
+  std::string version =
+      version_override.empty() ? pkg.value("version", "") : version_override;
+  if (!version.empty()) version = " " + version;
+  std::string commands = join_json_string_array(pkg, "commands");
+  if (!commands.empty()) commands = " [" + commands + "]";
+  std::string category = pkg.value("category", "");
+  if (!category.empty()) category = " {" + category + "}";
+  // An empty marker prints no tag: user-layer entries are unmarked
+  // (§6.3(d)); only [system] and [shared] exist.
+  const std::string tag =
+      marker.empty() ? "" : "[" + std::string(marker) + "] ";
+  safePrintLn("  " + tag + pkg.value("name", "") + version + commands +
+              category + " - " + pkg.value("description", "") + suffix);
+}
+
 auto list_installed_packages(const Options& opts) -> int {
   if (auto unusable = unusable_installed_option(opts); !unusable.empty()) {
     safeErrorPrintLn(winux::i18n::format(
@@ -5815,6 +6693,12 @@ auto list_installed_packages(const Options& opts) -> int {
         "common.try_help", "Try '{} --help' for more information.", "wpm"));
     return 1;
   }
+  const auto layers = scope_layers(opts.root);
+  if (opts.scope == "machine" && !layers.dual()) {
+    print_no_machine_scope_error();
+    return 1;
+  }
+  if (layers.dual()) return list_installed_packages_layered(opts, layers);
   auto index = load_index(opts.root);
   int matched = 0;
   nlohmann::json json_packages = nlohmann::json::array();
@@ -6066,12 +6950,34 @@ auto uninstall_package(const Options& opts, const nlohmann::json& pkg)
           {"dry_run", opts.dry_run}};
 }
 
+/// A per-name refusal produced by a caller wrapper (e.g. the scoped
+/// uninstall's machine-only refusal) before the inner uninstall ever
+/// sees the name. Merged into the results so --json consumers learn the
+/// refusal from the payload, not by scraping stderr.
+struct UninstallExtraResult {
+  std::string name;
+  std::string status;
+  std::string error;
+};
+
 auto uninstall_packages(const Options& opts,
-                        std::span<const std::string_view> names) -> int {
+                        std::span<const std::string_view> names,
+                        const std::vector<UninstallExtraResult>& extra = {})
+    -> int {
   auto index = load_index(opts.root);
   nlohmann::json results = nlohmann::json::array();
   int failed = 0;
   int removed_count = 0;
+  for (const auto& refusal : extra) {
+    nlohmann::json errors = nlohmann::json::array();
+    if (!refusal.error.empty()) errors.push_back(refusal.error);
+    results.push_back({{"name", refusal.name},
+                       {"status", refusal.status},
+                       {"removed", nlohmann::json::array()},
+                       {"errors", std::move(errors)},
+                       {"dry_run", opts.dry_run}});
+    ++failed;
+  }
 
   // Interactive confirmation. Skipped for --yes, --dry-run, and --json
   // (non-interactive consumers). Only packages that are actually installed
@@ -6765,6 +7671,127 @@ auto show_info(const Options& opts, std::string_view name) -> int {
   return 0;
 }
 
+/// Whether one layer holds this package: a wpm receipt, or (pre-receipt
+/// installs) every artifact destination present in that layer.
+auto layer_has_package(const fs::path& root, const nlohmann::json& index,
+                       std::string_view name) -> bool {
+  if (package_has_receipt(root, name)) return true;
+  auto pkg = find_package(index, name);
+  return pkg && package_is_installed(root, *pkg);
+}
+
+/// Uninstall with scope semantics (#2018). In a dual-layer installation a
+/// default (user-scope) uninstall removes only the user copy — the command
+/// then falls back to the machine-layer version, which the output states —
+/// and refuses a machine-only package with the elevated command to run.
+auto uninstall_packages_scoped(const Options& opts,
+                               std::span<const std::string_view> names)
+    -> int {
+  const auto layers = scope_layers(opts.root);
+  if (opts.scope == "machine") {
+    auto machine = require_writable_machine_layer(layers);
+    if (!machine) return 1;
+    auto lock = acquire_machine_write_lock(*machine, std::chrono::seconds(10));
+    if (!lock) return 1;
+    Options scoped = opts;
+    scoped.root = *machine;
+    return uninstall_packages(scoped, names);
+  }
+  if (!layers.dual()) return uninstall_packages(opts, names);
+
+  if (layers.user_unavailable) {
+    // Every non-machine name is a user-scope request; without a user
+    // root there is nothing to route.
+    print_user_root_unavailable_error();
+    return 1;
+  }
+  auto user_index = load_index(layers.user);
+  auto machine_index = load_index(*layers.machine);
+  Options user_opts = opts;
+  user_opts.root = layers.user;
+  std::vector<std::string_view> user_names;
+  std::vector<std::string> fallback_names;
+  std::vector<UninstallExtraResult> refusals;
+  for (const auto name : names) {
+    // Presence is per layer: a package known only to the user layer's
+    // index must not be misread as machine-only because the user index
+    // happened to be empty and the machine one was loaded instead.
+    const bool in_user = layer_has_package(layers.user, user_index, name);
+    const bool in_machine =
+        layer_has_package(*layers.machine, machine_index, name);
+    if (!in_user && in_machine) {
+      const std::string message = wpm_text(
+          "command.wpm.error.uninstall_machine_only",
+          "wpm: '{}' is provided by the machine-wide installation; use "
+          "'wpm uninstall {} --scope machine' in an elevated shell",
+          std::string(name), std::string(name));
+      safeErrorPrintLn(message);
+      refusals.push_back({std::string(name), "scope_machine_only", message});
+      continue;
+    }
+    user_names.push_back(name);
+    if (in_user && in_machine) fallback_names.push_back(std::string(name));
+  }
+  int rc = refusals.empty() ? 0 : 1;
+  if (opts.json && user_names.empty() && !refusals.empty()) {
+    // Nothing for the inner uninstall to do, but the refusals are still
+    // owed to the JSON consumer as a payload.
+    return uninstall_packages(user_opts, {}, refusals);
+  }
+  if (!user_names.empty() &&
+      uninstall_packages(user_opts, user_names, refusals) != 0)
+    rc = 1;
+  if (!opts.json) {
+    for (const auto& name : fallback_names) {
+      // Only claim the fallback when the user copy actually went away.
+      if (layer_has_package(layers.user, user_index, name)) continue;
+      safePrintLn(wpm_text(
+          "command.wpm.status.uninstall_fallback",
+          "wpm: note: '{}' now falls back to the machine scope version",
+          name));
+    }
+  }
+  return rc;
+}
+
+/// `wpm update <package>...`: refresh a package in the selected layer.
+/// Default (user scope) writes the user layer, shadowing any machine-layer
+/// copy; --scope machine updates the shared layer for every user.
+auto update_packages_scoped(const Options& opts,
+                            std::span<const std::string_view> names) -> int {
+  for (const auto name : names) {
+    // The core image never goes through the package path, wherever it
+    // sits in the batch.
+    if (name == "winuxcmd" || name == "coreutils") {
+      safeErrorPrintLn(wpm_text(
+          "command.wpm.error.core_update_not_in_batch",
+          "wpm: 'winuxcmd' cannot be updated as part of a package batch; "
+          "run 'wpm update winuxcmd' on its own (add --scope machine on "
+          "a per-machine installation)"));
+      return 1;
+    }
+  }
+  const auto layers = scope_layers(opts.root);
+  Options scoped = opts;
+  std::optional<MachineWriteLock> lock;
+  if (opts.scope == "machine") {
+    auto machine = require_writable_machine_layer(layers);
+    if (!machine) return 1;
+    lock = acquire_machine_write_lock(*machine, std::chrono::seconds(10));
+    if (!lock) return 1;
+    scoped.root = *machine;
+  } else {
+    if (layers.user_unavailable) {
+      print_user_root_unavailable_error();
+      return 1;
+    }
+    scoped.root = layers.user;
+  }
+  scoped.force = true;
+  if (!scoped.dry_run) (void)ensure_install_layout(scoped.root);
+  return install_packages(scoped, names);
+}
+
 auto print_usage() -> int {
   const std::string help =
       "Winux Package Manager {}\n"
@@ -6788,16 +7815,34 @@ auto print_usage() -> int {
       "  install <package>...                  install one or more packages; "
       "use\n"
       "                                        --force to reinstall or "
-      "overwrite\n"
-      "  installed                             list packages present in this "
-      "root\n"
+      "overwrite;\n"
+      "                                        installs go to the user scope "
+      "by\n"
+      "                                        default, --scope machine "
+      "writes the\n"
+      "                                        shared machine layer "
+      "(elevated)\n"
+      "  installed [--scope user|machine]      list installed packages; "
+      "merged\n"
+      "                                        across scopes by default: "
+      "[system]\n"
+      "                                        preinstalled, [shared] "
+      "machine scope,\n"
+      "                                        user scope entries "
+      "unmarked\n"
       "  export [--plain]                      print installed package names "
       "for profiles\n"
       "  restore <file>                        install packages from a plain "
       "list\n"
       "  outdated                              list installed packages with "
       "updates\n"
-      "  uninstall|remove|erase <package>...   uninstall one or more packages\n"
+      "  uninstall|remove|erase <package>...   uninstall one or more packages; "
+      "with both\n"
+      "                                        scopes present only the user "
+      "copy is\n"
+      "                                        removed and the command falls "
+      "back to the\n"
+      "                                        machine scope version\n"
       "  expose <package>...                   create bin\\ command links for "
       "an\n"
       "                                        installed package\n"
@@ -6806,10 +7851,18 @@ auto print_usage() -> int {
       "                                        links without uninstalling\n"
       "  update|upgrade winuxcmd               update WinuxCmd from local "
       "index\n"
+      "  update|upgrade <package>...           update packages in the "
+      "selected scope\n"
       "\n"
       "Options:\n"
       "  -r, --root <dir>                      manage a specific WinuxCmd "
       "root\n"
+      "      --scope user|machine              install scope (default user); "
+      "machine\n"
+      "                                        writes the shared layer and "
+      "needs an\n"
+      "                                        elevated shell; wpm never "
+      "elevates itself\n"
       "  -s, --source <name>                   use a specific index source\n"
       "  -a, --all                             show index-only packages in "
       "list "
@@ -6856,6 +7909,7 @@ auto build_options(const CommandContext<WPM_OPTIONS.size()>& ctx) -> Options {
   // inference: a caller that passes `usr\bin` gets the owning root instead of
   // a nested `usr\bin\usr\bin` link farm (see fold_bin_dir).
   opts.root = root.empty() ? default_root() : fold_bin_dir(fs::path(root));
+  opts.scope = lower_ascii(ctx.get<std::string>("--scope", ""));
   opts.source = ctx.get<std::string>("--source", "");
   if (opts.source.empty()) opts.source = ctx.get<std::string>("-s", "");
   opts.all = ctx.get<bool>("--all", false) || ctx.get<bool>("-a", false);
@@ -6876,9 +7930,37 @@ auto build_options(const CommandContext<WPM_OPTIONS.size()>& ctx) -> Options {
   return opts;
 }
 
+/// `wpm clean` with a backup selection also deletes rollback images
+/// (clean_state prunes the backup directory for its root). On a
+/// dual-layer installation whose primary root is the machine layer,
+/// that deletion is a machine write: it takes the §6.4 lock so it
+/// cannot remove the rollback image of an update still in flight. The
+/// returned lock lives for the clean; std::nullopt means "not acquired"
+/// and the caller must not proceed.
+auto clean_with_backup_lock(const Options& opts, std::string_view selection)
+    -> int {
+  const auto layers = scope_layers(opts.root);
+  std::optional<MachineWriteLock> lock;
+  if (layers.dual() &&
+      (selection.empty() || selection == "all" || selection == "backup")) {
+    lock = acquire_machine_write_lock(*layers.machine,
+                                      std::chrono::seconds(10));
+    if (!lock) return 1;
+  }
+  return clean_state(opts, selection);
+}
+
 auto dispatch(const Options& opts, std::span<const std::string_view> args)
     -> int {
   if (args.empty()) return print_usage();
+
+  if (!opts.scope.empty() && opts.scope != "user" && opts.scope != "machine") {
+    safeErrorPrintLn(wpm_text("command.wpm.error.invalid_scope",
+                              "wpm: invalid --scope '{}': expected user or "
+                              "machine",
+                              opts.scope));
+    return 1;
+  }
 
   if (!opts.proxy.empty() && !user_forced_proxy(opts)) {
     safeErrorPrintLn(wpm_text("command.wpm.error.invalid_proxy",
@@ -6894,8 +7976,58 @@ auto dispatch(const Options& opts, std::span<const std::string_view> args)
   if (args[0] == "links") {
     if (args.size() == 1 || args[1] == "list") return list_links(opts);
     if (args[1] == "rebuild") {
-      const int rc =
-          rebuild_links(opts.root, opts.force, opts.dry_run, opts.verbose);
+      // Links are rebuilt per root (#2018): the user layer into its own
+      // bin, the machine layer into its own (which needs elevation; a
+      // non-elevated run rebuilds the user layer and says so).
+      const auto layers = scope_layers(opts.root);
+      std::vector<fs::path> targets;
+      std::optional<MachineWriteLock> lock;
+      if (opts.scope == "machine") {
+        auto machine = require_writable_machine_layer(layers);
+        if (!machine) return 1;
+        lock = acquire_machine_write_lock(*machine, std::chrono::seconds(10));
+        if (!lock) return 1;
+        targets.push_back(*machine);
+      } else if (layers.dual()) {
+        if (!layers.user_unavailable) {
+          targets.push_back(layers.user);
+        } else if (!opts.json) {
+          safePrintLn(wpm_text(
+              "command.wpm.status.links_user_skipped",
+              "wpm: note: user scope links not rebuilt (LOCALAPPDATA is "
+              "not set)"));
+        }
+        // An explicit --scope user rebuilds the user layer only. The
+        // machine layer is rebuilt opportunistically, and only for an
+        // unscoped rebuild, when this shell may write it; the lock
+        // attempt does not wait, so an unprivileged or busy machine
+        // layer is skipped with a note instead.
+        if (opts.scope.empty()) {
+          const bool machine_writable = scope_root_writable(*layers.machine);
+          if (machine_writable)
+            lock = acquire_machine_write_lock(*layers.machine,
+                                              std::chrono::milliseconds(0),
+                                              /*quiet=*/true);
+          if (lock) {
+            targets.push_back(*layers.machine);
+          } else if (!opts.json && !machine_writable) {
+            safePrintLn(wpm_text(
+                "command.wpm.status.links_machine_skipped",
+                "wpm: note: machine scope links not rebuilt (requires an "
+                "elevated shell)"));
+          }
+        }
+      } else {
+        targets.push_back(opts.root);
+      }
+      int rc = 0;
+      for (const auto& target : targets) {
+        Options scoped = opts;
+        scoped.root = target;
+        if (rebuild_links(scoped.root, scoped.force, scoped.dry_run,
+                          scoped.verbose) != 0)
+          rc = 1;
+      }
       if (rc == 0) {
         // #2013 consent gate: the niubash installer's [Run] step invokes
         // exactly this command line, and a user who declined the
@@ -6906,15 +8038,19 @@ auto dispatch(const Options& opts, std::span<const std::string_view> args)
         // [Run] line for users who did consent; the installer's own PATH
         // code covers the rest. __apply-update reaches rebuild_links
         // directly, never through here, so updates stay PATH-free too.
+        Options path_opts = opts;
+        if (layers.dual() && opts.scope != "machine" &&
+            !layers.user_unavailable)
+          path_opts.root = layers.user;
         auto outcome =
-            ensure_user_path_entry(opts, opts.path && !opts.no_path);
+            ensure_user_path_entry(path_opts, opts.path && !opts.no_path);
         outcome.hint = !opts.path && !opts.no_path;
         if (opts.json) {
           nlohmann::json payload = {{"schema", 1}};
-          report_user_path(opts, outcome, &payload);
+          report_user_path(path_opts, outcome, &payload);
           safePrintLn(payload.dump(2));
         } else {
-          report_user_path(opts, outcome, nullptr);
+          report_user_path(path_opts, outcome, nullptr);
         }
       }
       return rc;
@@ -6930,11 +8066,13 @@ auto dispatch(const Options& opts, std::span<const std::string_view> args)
   }
 
   if (args[0] == "clean") {
-    return clean_state(opts, args.size() >= 2 ? args[1] : std::string_view{});
+    return clean_with_backup_lock(
+        opts, args.size() >= 2 ? args[1] : std::string_view{});
   }
   if (args[0] == "cache") {
     if (args.size() >= 2 && args[1] == "clean")
-      return clean_state(opts, args.size() >= 3 ? args[2] : std::string_view{});
+      return clean_with_backup_lock(
+          opts, args.size() >= 3 ? args[2] : std::string_view{});
     safeErrorPrintLn(winux::i18n::translate(
         "command.wpm.error.usage.cache",
         "wpm: usage: wpm cache clean [cache|staging|all]"));
@@ -6978,7 +8116,7 @@ auto dispatch(const Options& opts, std::span<const std::string_view> args)
       std::vector<std::string_view> packages;
       packages.reserve(args.size() - 1);
       for (size_t i = 1; i < args.size(); ++i) packages.push_back(args[i]);
-      return uninstall_packages(opts, packages);
+      return uninstall_packages_scoped(opts, packages);
     }
     safeErrorPrintLn(winux::i18n::translate(
         "command.wpm.error.usage.uninstall",
@@ -6995,8 +8133,30 @@ auto dispatch(const Options& opts, std::span<const std::string_view> args)
     return 1;
   }
   if (args[0] == "restore") {
-    if (args.size() == 2)
-      return restore_packages(opts, fs::path(std::string(args[1])));
+    if (args.size() == 2) {
+      // Restore installs a profile's packages, so it selects its layer
+      // exactly like install (#2018): the user layer by default — never
+      // silently into the shared machine root — and the machine layer
+      // only with --scope machine, elevation and the §6.4 lock.
+      const auto layers = scope_layers(opts.root);
+      Options scoped = opts;
+      std::optional<MachineWriteLock> lock;
+      if (opts.scope == "machine") {
+        auto machine = require_writable_machine_layer(layers);
+        if (!machine) return 1;
+        lock = acquire_machine_write_lock(*machine, std::chrono::seconds(10));
+        if (!lock) return 1;
+        scoped.root = *machine;
+      } else {
+        if (layers.user_unavailable) {
+          print_user_root_unavailable_error();
+          return 1;
+        }
+        scoped.root = layers.user;
+      }
+      if (!scoped.dry_run) (void)ensure_install_layout(scoped.root);
+      return restore_packages(scoped, fs::path(std::string(args[1])));
+    }
     safeErrorPrintLn(winux::i18n::translate("command.wpm.error.usage.restore",
                                             "wpm: usage: wpm restore <file>"));
     return 1;
@@ -7013,6 +8173,26 @@ auto dispatch(const Options& opts, std::span<const std::string_view> args)
     std::vector<std::string_view> packages;
     packages.reserve(args.size() - 1);
     for (size_t i = 1; i < args.size(); ++i) packages.push_back(args[i]);
+    // Default installs land in the user layer (#2018); --scope machine
+    // writes the shared layer and requires an elevated, writable root,
+    // serialised against other elevated writers by the §6.4 lock.
+    const auto layers = scope_layers(opts.root);
+    Options scoped = opts;
+    std::optional<MachineWriteLock> lock;
+    if (opts.scope == "machine") {
+      auto machine = require_writable_machine_layer(layers);
+      if (!machine) return 1;
+      lock = acquire_machine_write_lock(*machine, std::chrono::seconds(10));
+      if (!lock) return 1;
+      scoped.root = *machine;
+    } else {
+      if (layers.user_unavailable) {
+        print_user_root_unavailable_error();
+        return 1;
+      }
+      scoped.root = layers.user;
+    }
+    if (!scoped.dry_run) (void)ensure_install_layout(scoped.root);
     if (!opts.from.empty()) {
       if (!packages.empty()) {
         safeErrorPrintLn(winux::i18n::translate(
@@ -7020,9 +8200,9 @@ auto dispatch(const Options& opts, std::span<const std::string_view> args)
             "wpm: --from cannot be combined with package arguments"));
         return 1;
       }
-      return install_from_manifest(opts, opts.from);
+      return install_from_manifest(scoped, opts.from);
     }
-    if (!packages.empty()) return install_packages(opts, packages);
+    if (!packages.empty()) return install_packages(scoped, packages);
     safeErrorPrintLn(
         winux::i18n::translate("command.wpm.error.usage.install",
                                "wpm: usage: wpm install <package>... "
@@ -7045,8 +8225,50 @@ auto dispatch(const Options& opts, std::span<const std::string_view> args)
     return 1;
   }
   if (args[0] == "update" || args[0] == "upgrade") {
-    if (args.size() >= 2 && (args[1] == "winuxcmd" || args[1] == "coreutils")) {
-      return update_winuxcmd(opts);
+    // The dedicated core path is only for updating the core alone. A
+    // batch that merely *contains* the core name falls through to
+    // update_packages_scoped, which refuses it before anything is
+    // written (previously `wpm update winuxcmd jq` silently ignored
+    // jq, and `wpm update jq winuxcmd` treated the core as a package).
+    if (args.size() == 2 && (args[1] == "winuxcmd" || args[1] == "coreutils")) {
+      // Updating the core under a per-machine installation is a
+      // machine-scope write (#2018, design-1144-final.md §9.2): without
+      // an explicit --scope machine it is refused — for every user,
+      // elevated or not — so the core image is never copied into the
+      // user layer and never half-applied. With --scope machine it
+      // follows the §6.4/§6.5 path: lock, staging, occupancy check.
+      const auto layers = scope_layers(opts.root);
+      if (layers.dual()) {
+        if (opts.scope != "machine") {
+          safeErrorPrintLn(wpm_text(
+              "command.wpm.error.core_machine_scope_required",
+              "wpm: winuxcmd is part of the machine-wide installation "
+              "({}); run 'wpm update winuxcmd --scope machine' from an "
+              "elevated shell, or update the whole installation with "
+              "'niu --self-update'",
+              layers.machine->string()));
+          return 1;
+        }
+        auto machine = require_writable_machine_layer(layers);
+        if (!machine) return 1;
+        auto lock =
+            acquire_machine_write_lock(*machine, std::chrono::seconds(10));
+        if (!lock) return 1;
+        Options scoped = opts;
+        scoped.root = *machine;
+        return update_winuxcmd(scoped, &*lock);
+      }
+      if (opts.scope == "machine") {
+        print_no_machine_scope_error();
+        return 1;
+      }
+      return update_winuxcmd(opts, nullptr);
+    }
+    if (args.size() >= 2) {
+      std::vector<std::string_view> packages;
+      packages.reserve(args.size() - 1);
+      for (size_t i = 1; i < args.size(); ++i) packages.push_back(args[i]);
+      return update_packages_scoped(opts, packages);
     }
     safeErrorPrintLn(
         winux::i18n::translate("command.wpm.error.usage.update",
@@ -7077,6 +8299,7 @@ REGISTER_COMMAND(
     "  wpm source region auto|global|cn\n"
     "  wpm outdated\n"
     "  wpm uninstall <package>\n"
+    "  wpm install <package> --scope machine\n"
     "  wpm expose <package>\n"
     "  wpm unexpose <package>\n"
     "  wpm update winuxcmd",
