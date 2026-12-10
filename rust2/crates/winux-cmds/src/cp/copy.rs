@@ -1019,8 +1019,18 @@ impl<'a, 'b, 'c> Copier<'a, 'b, 'c> {
         if sparse {
             // A trailing skipped run leaves the file pointer past the last
             // written byte but the length short: restore the exact length
-            // (the unwritten span reads back as zeros).
-            let _ = outfile.set_len(total);
+            // (the unwritten span reads back as zeros). For a regular
+            // destination a failed restoration is a failed copy: the file
+            // would otherwise stay truncated while cp reports success.
+            // A character-device destination (a synthesized device, or
+            // /dev/null and the DOS device names folded onto a device
+            // handle) has no length to restore — set_len fails on such
+            // handles — so its result stays ignored.
+            if winux_core::path::is_character_device(dst) {
+                let _ = outfile.set_len(total);
+            } else {
+                outfile.set_len(total).map_err(|_| CopyError::Write)?;
+            }
         }
         Ok(())
     }
