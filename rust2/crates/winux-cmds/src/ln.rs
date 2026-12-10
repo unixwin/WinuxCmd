@@ -339,7 +339,7 @@ pub fn ln_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             Ok(if ok { 0 } else { 1 })
         }
         2 => {
-            if opts.no_target_dir || !is_existing_dir(ctx, &operands[1], opts.no_dereference) {
+            if opts.no_target_dir || !is_existing_dir(ctx, &operands[1], opts.no_dereference || opts.junction) {
                 let dst = &operands[1];
                 if !link_one(io, ctx, &opts, &operands[0], dst, false, &mut ok) {
                     ok = false;
