@@ -1526,7 +1526,15 @@ fn remove_tree(
     };
 
     let mut aggregate = Outcome::Ok;
-    for entry in entries.flatten() {
+    for entry_res in entries {
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(e) => {
+                cannot_remove(io, ctx, name, io_reason(&e));
+                aggregate.merge(Outcome::Error);
+                continue;
+            }
+        };
         let entry_name = entry.file_name().to_string_lossy().into_owned();
         let disp = format!("{join_base}/{entry_name}");
         let eapi = entry.path();
