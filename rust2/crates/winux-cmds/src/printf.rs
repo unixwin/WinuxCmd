@@ -2577,10 +2577,10 @@ mod tests {
     }
     #[test]
     fn binary_prefix_and_empty_numeric_args_match_coreutils() {
-        let (rc, out, err) = run(&["%d|%u|%x|%d", "0b101", "0B11", "-0b101", ""]);
+        let (rc, out, err) = run(&["%d|%u|%x|%d|%d", "0b101", "0B11", "-0b101", "-0b101", ""]);
         assert_eq!(rc, 0, "err={err}");
         assert!(err.is_empty(), "err={err}");
-        assert_eq!(out, "5|3|-5|0");
+        assert_eq!(out, "5|3|fffffffffffffffb|-5|0");
 
         let (rc_f, out_f, err_f) = run(&["%.2f", ""]);
         assert_eq!(rc_f, 0, "err={err_f}");
