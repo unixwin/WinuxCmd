@@ -724,3 +724,32 @@ fn help_and_version() {
     assert_eq!(r, 0);
     assert!(out.starts_with("Usage: rm"));
 }
+
+#[test]
+fn clear_readonly_does_not_follow_symlinks() {
+    let sc = ScratchCtx::new("rm-2137-symlink");
+    file(&sc, "victim");
+    readonly(&sc, "victim");
+    let target = sc.path("victim");
+    let link = sc.path("link");
+    #[cfg(unix)]
+    let res = std::os::unix::fs::symlink(&target, &link);
+    #[cfg(windows)]
+    let res = std::os::windows::fs::symlink_file(&target, &link);
+    if res.is_err() {
+        // Unprivileged Windows runners without Developer Mode cannot create symlinks.
+        return;
+    }
+    clear_readonly(&link);
+    assert!(
+        std::fs::metadata(&target).unwrap().permissions().readonly(),
+        "clear_readonly must not strip readonly from symlink target"
+    );
+    let (r, _, err) = run(&sc, &["link"]);
+    assert_eq!(r, 0, "err={err}");
+    assert!(link.symlink_metadata().is_err());
+    assert!(
+        std::fs::metadata(&target).unwrap().permissions().readonly(),
+        "rm of symlink must preserve target readonly attribute"
+    );
+}
