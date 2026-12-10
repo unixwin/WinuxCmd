@@ -577,6 +577,9 @@ fn link_one(
     // symbolic link may dangle — GNU creates it without touching SOURCE
     // (probed: `ln -s missing sl` succeeds silently, rc 0)
     if opts.junction && is_unc_operand(ctx, src) {
+        // [EXTENSION] a junction's reparse point can only name a local
+        // volume; mklink /j refuses network targets the same way
+        // ("Local volumes are required to complete the operation.").
         let _ = writeln!(
             io.stderr,
             "ln: failed to create junction '{dst}': local path required (UNC paths are not supported)"
@@ -585,20 +588,30 @@ fn link_one(
         return false;
     }
     let src_resolved = resolve(ctx, src);
-    let src_meta = std::fs::symlink_metadata(&src_resolved);
-    if src_meta.is_err() {
-        if opts.symbolic || opts.junction {
-            // dangling symlink or junction: fall through to creation (mklink /j parity)
-        } else {
-            let _ = writeln!(
-                io.stderr,
-                "ln: failed to access '{src}': No such file or directory"
-            );
-            *ok = false;
-            return false;
+    // [EXTENSION] -j never probes its target: mklink /j validates
+    // nothing about it, so a missing target, a file, or a symlink to a
+    // directory all produce a junction (issue #2080). Only the lexical
+    // resolution above (relative targets are stored absolute) and the
+    // UNC rejection apply. Hard links still stat the source (GNU:
+    // failed to access), and -s stats it only for the dir flag.
+    let src_is_dir = if opts.junction {
+        false
+    } else {
+        let src_meta = std::fs::symlink_metadata(&src_resolved);
+        if src_meta.is_err() {
+            if opts.symbolic {
+                // dangling symlink: fall through to creation
+            } else {
+                let _ = writeln!(
+                    io.stderr,
+                    "ln: failed to access '{src}': No such file or directory"
+                );
+                *ok = false;
+                return false;
+            }
         }
-    }
-    let src_is_dir = src_meta.map(|m| m.is_dir()).unwrap_or(false);
+        src_meta.map(|m| m.is_dir()).unwrap_or(false)
+    };
     if opts.symbolic && src_is_dir {
         // -s to a directory operand: the symlink points at the directory
     }
@@ -1259,9 +1272,88 @@ mod tests {
         assert_eq!(r, 1);
         assert!(e.contains("cannot do --relative with --junction"));
 
+        // UNC targets stay refused (junctions name local volumes only),
+        // with the mklink-shaped local-path wording (issue #2080)
         let (r, _, e) = run_sc(&sc, &["-j", r"\\server\share\dir", "j4"], "");
         assert_eq!(r, 1);
-        assert!(e.contains("local path required"));
+        assert!(e.contains("local path"), "err={e}");
+        assert!(sc.path("j4").symlink_metadata().is_err());
+        let (r, _, e) = run_sc(&sc, &["-j", r"\\?\UNC\server\share\dir", "j5"], "");
+        assert_eq!(r, 1);
+        assert!(e.contains("local path"), "err={e}");
+        assert!(sc.path("j5").symlink_metadata().is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_target_is_not_validated() {
+        // Issue #2080: like mklink /j, -j creates the junction whatever
+        // the target is — missing, a file, or a symlink to a directory.
+        let sc = setup("ln-junction-dangling");
+        // dangling target, and -jv prints exactly one line with the
+        // operand spelled as given (no "target does not exist" warning)
+        let (r, out, e) = run_sc(&sc, &["-jv", "nowhere", "jlink"], "");
+        assert_eq!(r, 0, "err={e}");
+        assert_eq!(out, "'jlink' -> 'nowhere'\n");
+        assert!(sc.path("jlink").symlink_metadata().is_ok());
+
+        // once the target appears later, the junction resolves into it
+        std::fs::create_dir(sc.path("nowhere")).unwrap();
+        std::fs::write(sc.path("nowhere/late.txt"), b"late").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(sc.path("jlink/late.txt")).unwrap(),
+            "late"
+        );
+
+        // file target: no type check either
+        let (r, _, e) = run_sc(&sc, &["-j", "a", "jfile"], "");
+        assert_eq!(r, 0, "err={e}");
+        assert!(sc.path("jfile").symlink_metadata().is_ok());
+
+        // directory operand still receives the link, as with -s
+        let (r, _, e) = run_sc(&sc, &["-j", "nowhere", "dd"], "");
+        assert_eq!(r, 0, "err={e}");
+        assert!(sc.path("dd/nowhere").symlink_metadata().is_ok());
+
+        // rm -r on a dangling junction removes only the link itself
+        let mut rm_io = MemIo::new("");
+        let rm_args: Vec<OsString> = vec![OsString::from("-r"), OsString::from("jlink")];
+        let rm_rc = crate::rm::rm_cmd(&rm_args, &mut rm_io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rm_rc, 0, "rm -r stderr={}", rm_io.err());
+        assert!(sc.path("jlink").symlink_metadata().is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_to_directory_symlink_and_file_target_rm_r() {
+        // A junction whose target is a symlink to a directory is fine
+        // (symlink_metadata().is_dir() used to reject it, issue #2080).
+        // Creating the directory symlink needs Developer Mode; skip
+        // softly where the privilege is absent, like symlink_mode.
+        let sc = setup("ln-junction-symlink-target");
+        std::fs::create_dir_all(sc.path("realdir")).unwrap();
+        std::fs::write(sc.path("realdir/inside.txt"), b"via-link").unwrap();
+        let (r, _, _) = run_sc(&sc, &["-s", "realdir", "dirlink"], "");
+        if r != 0 || sc.path("dirlink").symlink_metadata().is_err() {
+            return;
+        }
+        let (r, _, e) = run_sc(&sc, &["-j", "dirlink", "jdir"], "");
+        assert_eq!(r, 0, "err={e}");
+        assert_eq!(
+            std::fs::read_to_string(sc.path("jdir/inside.txt")).unwrap(),
+            "via-link"
+        );
+
+        // rm -r on a junction pointing at a FILE removes only the
+        // junction; the file target is untouched (issue #2080 regression)
+        let (r, _, e) = run_sc(&sc, &["-j", "a", "jfile"], "");
+        assert_eq!(r, 0, "err={e}");
+        let mut rm_io = MemIo::new("");
+        let rm_args: Vec<OsString> = vec![OsString::from("-r"), OsString::from("jfile")];
+        let rm_rc = crate::rm::rm_cmd(&rm_args, &mut rm_io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rm_rc, 0, "rm -r stderr={}", rm_io.err());
+        assert!(sc.path("jfile").symlink_metadata().is_err());
+        assert_eq!(std::fs::read_to_string(sc.path("a")).unwrap(), "aaa");
 
         #[cfg(windows)]
         {
