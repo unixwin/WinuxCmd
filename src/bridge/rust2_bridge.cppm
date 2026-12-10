@@ -660,18 +660,22 @@ auto pager_feed_read(void* user_data, unsigned char* buf, size_t cap)
     }
     const auto& key = rec.Event.KeyEvent;
     const unsigned reps = key.wRepeatCount == 0 ? 1u : key.wRepeatCount;
-    char mapped = '\0';
+    // Preserve special-key identity across the input boundary using a
+    // NUL-prefixed 2-byte tag (ordinary characters never emit NUL here).
+    // Pager command vs prompt-mode handling then happens in Rust (#2153).
+    char nav = '\0';
     switch (key.wVirtualKeyCode) {
-      case VK_NEXT: mapped = ' '; break;   // PageDown: forward a window
-      case VK_PRIOR: mapped = 'b'; break;  // PageUp: back a window
-      case VK_UP: mapped = 'k'; break;
-      case VK_DOWN: mapped = 'j'; break;
-      case VK_HOME: mapped = 'g'; break;
-      case VK_END: mapped = 'G'; break;
+      case VK_NEXT: nav = 'N'; break;   // PageDown
+      case VK_PRIOR: nav = 'P'; break;  // PageUp
+      case VK_UP: nav = 'U'; break;     // Up
+      case VK_DOWN: nav = 'D'; break;   // Down
+      case VK_HOME: nav = 'H'; break;   // Home
+      case VK_END: nav = 'E'; break;    // End
       default: break;
     }
-    if (mapped != '\0') {
-      state->key_bytes.append(reps, mapped);
+    if (nav != '\0') {
+      const char seq[2] = {'\0', nav};
+      for (unsigned i = 0; i < reps; ++i) state->key_bytes.append(seq, 2);
       continue;
     }
     const wchar_t wc = key.uChar.UnicodeChar;
