@@ -4049,6 +4049,16 @@ fn hyperlink_wrap(display: &str, full_path: &str) -> String {
 // get_file_index_string / get_link_count; fs_win::file_accounts).
 // ======================================================================
 
+#[cfg(windows)]
+fn resolve_group_display(gname: String, gid: String, numeric: bool) -> String {
+    let numeric_gid = if gid.is_empty() { "0".into() } else { gid };
+    if numeric || gname.is_empty() || gname.eq_ignore_ascii_case("None") {
+        numeric_gid
+    } else {
+        gname
+    }
+}
+
 fn owner_group(ctx: &Ctx, path: &str, numeric: bool) -> (String, String) {
     #[cfg(windows)]
     {
@@ -4057,25 +4067,15 @@ fn owner_group(ctx: &Ctx, path: &str, numeric: bool) -> (String, String) {
         // operand first (the ".." entry in ls -la probes the parent).
         let normalized = lex_collapse(&abs_probe_path(ctx, path));
         let ((oid, oname), (gid, gname)) = fs_win::imp::file_accounts(ctx, &normalized);
-        if numeric {
-            (
-                if oid.is_empty() { "0".into() } else { oid },
-                if gid.is_empty() { "0".into() } else { gid },
-            )
+        let owner = if numeric {
+            if oid.is_empty() { "0".into() } else { oid }
+        } else if oname.is_empty() {
+            "UNKNOWN".into()
         } else {
-            (
-                if oname.is_empty() {
-                    "UNKNOWN".into()
-                } else {
-                    oname
-                },
-                if gname.is_empty() {
-                    "UNKNOWN".into()
-                } else {
-                    gname
-                },
-            )
-        }
+            oname
+        };
+        let group = resolve_group_display(gname, gid, numeric);
+        (owner, group)
     }
     #[cfg(not(windows))]
     {
@@ -6118,6 +6118,32 @@ mod tests {
         assert_eq!(
             io.err(),
             "ls: cannot access 'plain.txt/child': Not a directory\n"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn group_none_or_empty_falls_back_to_numeric_gid() {
+        use super::resolve_group_display;
+        assert_eq!(
+            resolve_group_display("None".into(), "197121".into(), false),
+            "197121"
+        );
+        assert_eq!(
+            resolve_group_display("none".into(), "197121".into(), false),
+            "197121"
+        );
+        assert_eq!(
+            resolve_group_display(String::new(), "197121".into(), false),
+            "197121"
+        );
+        assert_eq!(
+            resolve_group_display("Users".into(), "545".into(), false),
+            "Users"
+        );
+        assert_eq!(
+            resolve_group_display("Users".into(), "545".into(), true),
+            "545"
         );
     }
 }
