@@ -21,20 +21,26 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{Read, Write};
 
-use crate::argopt;
+use crate::argopt::{self, OptSpec};
 use crate::fsutil::resolve;
 use winux_core::{CmdResult, Ctx, Io};
 
+const OPTS: &[OptSpec] = &[OptSpec {
+    short: Some('w'),
+    long: "",
+    takes_value: false,
+}];
+
 pub fn tsort_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    // GNU tsort main() parses argv with getopt_long against an EMPTY option
-    // table plus the virtual help/version entries (probed WSL coreutils
-    // 9.4): `--` ends option processing and is never an operand (`tsort --
-    // ` reads stdin rc 0; `tsort -- --` opens the file `--`), operands
-    // permute after options (`tsort a --help` prints usage rc 0), an
-    // unregistered short option gets `invalid option -- 'w'` + try-help
-    // rc 1 (the 1.x C++ exe silently accepted -w; that divergence is not
-    // inherited). usage_status is 1 (tsort.c: usage(EXIT_TSOPT_FAILURE)).
-    let p = match argopt::parse("tsort", args, &[], io, ctx, 1) {
+    // GNU tsort main() parses argv with getopt_long against an option table
+    // whose only real spelling is the undocumented, ignored -w (GNU 9.8+),
+    // plus the virtual help/version entries: `--` ends option processing
+    // and is never an operand (`tsort --` reads stdin rc 0; `tsort -- --`
+    // opens the file `--`), operands permute after options (`tsort a --help`
+    // prints usage rc 0), and an unregistered short option gets the GNU
+    // invalid-option diagnostic. usage_status is 1 (tsort.c:
+    // usage(EXIT_TSOPT_FAILURE)).
+    let p = match argopt::parse("tsort", args, OPTS, io, ctx, 1) {
         Ok(p) => p,
         Err(s) => return Ok(s),
     };
@@ -241,6 +247,13 @@ mod tests {
         assert_eq!((r, out.as_str()), (0, "a\nb\nc\n"));
         let (r, out, _) = run(&[], "");
         assert_eq!((r, out.as_str()), (0, ""));
+    }
+
+    #[test]
+    fn short_w_is_accepted_and_ignored() {
+        let (r, out, err) = run(&["-w"], "a b\nb c\n");
+        assert_eq!((r, out.as_str()), (0, "a\nb\nc\n"));
+        assert!(err.is_empty());
     }
 
     #[test]

@@ -49,7 +49,7 @@ const OPTS: &[OptSpec] = &[
         takes_value: false,
     },
     OptSpec {
-        short: None,
+        short: Some('A'),
         long: "apparent-size",
         takes_value: false,
     },
@@ -173,7 +173,7 @@ Summarize device usage of the set of FILEs, recursively for directories.
 Mandatory arguments to long options are mandatory for short options too.
   -0, --null            end each output line with NUL, not newline
   -a, --all             write counts for all files, not just directories
-      --apparent-size   print apparent sizes rather than device usage; although
+  -A, --apparent-size   print apparent sizes rather than device usage; although
                           the apparent size is usually smaller, it may be
                           larger due to holes in ('sparse') files, internal
                           fragmentation, indirect blocks, and the like
@@ -1892,6 +1892,16 @@ mod tests {
     }
 
     #[test]
+    fn short_apparent_size_alias_is_accepted() {
+        let sc = ScratchCtx::new("du-short-apparent");
+        fixture(&sc);
+        let (r, out, err) = run_in(&sc, &["-A", "f5"]);
+        assert_eq!(r, 0);
+        assert_eq!(out, "1\tf5\n");
+        assert!(err.is_empty());
+    }
+
+    #[test]
     fn default_blocks_match_cluster_allocation() {
         // probed d1: a 5-byte regular file answers one 4K unit -> "4"
         let sc = ScratchCtx::new("du-b");
@@ -2034,6 +2044,7 @@ mod tests {
         assert_eq!(r, 0);
         assert!(err.is_empty());
         assert!(out.starts_with("Usage: du [OPTION]... [FILE]...\n"));
+        assert!(out.contains("  -A, --apparent-size"));
         assert!(out
             .contains("  -b, --bytes           equivalent to '--apparent-size --block-size=1'\n"));
         assert!(out.contains("Binary prefixes can be used, too: KiB=K, MiB=M, and so on."));
