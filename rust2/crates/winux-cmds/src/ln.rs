@@ -339,7 +339,7 @@ pub fn ln_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             Ok(if ok { 0 } else { 1 })
         }
         2 => {
-            if opts.no_target_dir || !is_existing_dir(ctx, &operands[1]) {
+            if opts.no_target_dir || !is_existing_dir(ctx, &operands[1], opts.no_dereference) {
                 let dst = &operands[1];
                 if !link_one(io, ctx, &opts, &operands[0], dst, false, &mut ok) {
                     ok = false;
@@ -374,7 +374,7 @@ pub fn ln_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 );
                 return Ok(1);
             }
-            if !is_existing_dir(ctx, last) {
+            if !is_existing_dir(ctx, last, opts.no_dereference) {
                 let _ = writeln!(
                     io.stderr,
                     "ln: target '{last}': {}",
@@ -403,13 +403,18 @@ fn resolve(ctx: &Ctx, p: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(fs_win::api_path(ctx, p))
 }
 
-fn is_existing_dir(ctx: &Ctx, p: &str) -> bool {
+fn is_existing_dir(ctx: &Ctx, p: &str, no_dereference: bool) -> bool {
     let full = resolve(ctx, p);
+    if !full.is_dir() {
+        return false;
+    }
     // symlink-to-dir counts as a directory destination only when not -n
-    full.is_dir()
-        && !std::fs::symlink_metadata(&full)
+    if no_dereference {
+        return !std::fs::symlink_metadata(&full)
             .map(|m| m.file_type().is_symlink())
-            .unwrap_or(false)
+            .unwrap_or(false);
+    }
+    true
 }
 
 fn basename_of(p: &str) -> String {
@@ -466,6 +471,39 @@ fn prompt_replace(io: &mut Io, dst: &str) -> std::io::Result<bool> {
         .unwrap_or(false))
 }
 
+fn max_numbered_backup(ctx: &Ctx, dst: &str) -> usize {
+    let resolved = resolve(ctx, dst);
+    let dir = match resolved.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => std::path::Path::new("."),
+    };
+    let Some(base_os) = resolved.file_name() else {
+        return 0;
+    };
+    let base = base_os.to_string_lossy();
+    let prefix = format!("{base}.~");
+    let mut max_ver = 0usize;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(&prefix)
+            || name.len() <= prefix.len() + 1
+            || !name.ends_with('~')
+        {
+            continue;
+        }
+        let digits = &name[prefix.len()..name.len() - 1];
+        if digits.bytes().all(|b| b.is_ascii_digit()) {
+            if let Ok(v) = digits.parse::<usize>() {
+                max_ver = max_ver.max(v);
+            }
+        }
+    }
+    max_ver
+}
+
 /// Make the backup of an existing dst; returns the backup path made.
 fn make_backup(ctx: &Ctx, opts: &LnOpts, dst: &str) -> Option<String> {
     let kind = backup_kind(opts);
@@ -477,24 +515,17 @@ fn make_backup(ctx: &Ctx, opts: &LnOpts, dst: &str) -> Option<String> {
             Some(b)
         }
         BackupKind::Numbered => {
-            for n in 1..100u32 {
-                let b = format!("{dst}.~{n}~");
-                if !resolve(ctx, &b).exists() {
-                    rename(ctx, dst, &b);
-                    return Some(b);
-                }
-            }
-            None
+            let b = format!("{dst}.~{}~", max_numbered_backup(ctx, dst) + 1);
+            rename(ctx, dst, &b);
+            Some(b)
         }
         BackupKind::Existing => {
-            for n in 1..100u32 {
-                if resolve(ctx, &format!("{dst}.~{n}~")).exists() {
-                    let b = format!("{dst}.~{n}~");
-                    rename(ctx, dst, &b);
-                    return Some(b);
-                }
-            }
-            let b = format!("{dst}{}", opts.suffix);
+            let max_ver = max_numbered_backup(ctx, dst);
+            let b = if max_ver > 0 {
+                format!("{dst}.~{}~", max_ver + 1)
+            } else {
+                format!("{dst}{}", opts.suffix)
+            };
             rename(ctx, dst, &b);
             Some(b)
         }
@@ -1407,5 +1438,49 @@ mod tests {
             std::fs::read_to_string(sc.path("sub2/other.txt")).unwrap(),
             "second"
         );
+    }
+
+    #[test]
+    fn backup_existing_and_numbered_pick_next_version() {
+        let sc = setup("ln-2136-backup");
+        std::fs::write(sc.path("src"), b"new").unwrap();
+        std::fs::write(sc.path("dst"), b"v0").unwrap();
+        let (r, _, e) = run_sc(&sc, &["-f", "--backup=existing", "src", "dst"], "");
+        assert_eq!(r, 0, "err={e}");
+        assert_eq!(std::fs::read_to_string(sc.path("dst~")).unwrap(), "v0");
+
+        std::fs::write(sc.path("dst.~1~"), b"b1").unwrap();
+        std::fs::write(sc.path("dst.~2~"), b"b2").unwrap();
+        std::fs::remove_file(sc.path("dst")).unwrap();
+        std::fs::write(sc.path("dst"), b"v3").unwrap();
+        let (r, _, e) = run_sc(&sc, &["-f", "--backup=existing", "src", "dst"], "");
+        assert_eq!(r, 0, "err={e}");
+        assert_eq!(std::fs::read_to_string(sc.path("dst.~1~")).unwrap(), "b1");
+        assert_eq!(std::fs::read_to_string(sc.path("dst.~2~")).unwrap(), "b2");
+        assert_eq!(std::fs::read_to_string(sc.path("dst.~3~")).unwrap(), "v3");
+
+        std::fs::remove_file(sc.path("dst")).unwrap();
+        std::fs::write(sc.path("dst"), b"v4").unwrap();
+        let (r, _, e) = run_sc(&sc, &["-f", "--backup=numbered", "src", "dst"], "");
+        assert_eq!(r, 0, "err={e}");
+        assert_eq!(std::fs::read_to_string(sc.path("dst.~4~")).unwrap(), "v4");
+    }
+
+    #[test]
+    fn is_existing_dir_respects_no_dereference() {
+        let sc = setup("ln-2138-noderef");
+        std::fs::create_dir_all(sc.path("realdir")).unwrap();
+        let target = sc.path("realdir");
+        let link = sc.path("dirlink");
+        #[cfg(unix)]
+        let res = std::os::unix::fs::symlink(&target, &link);
+        #[cfg(windows)]
+        let res = std::os::windows::fs::symlink_dir(&target, &link);
+        if res.is_err() {
+            return;
+        }
+        let ctx = sc.ctx();
+        assert!(is_existing_dir(&ctx, "dirlink", false));
+        assert!(!is_existing_dir(&ctx, "dirlink", true));
     }
 }
