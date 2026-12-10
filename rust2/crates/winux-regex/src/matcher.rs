@@ -87,24 +87,20 @@ pub(crate) fn utf8_char_width_at(text: &[u8], pos: usize) -> usize {
     if lead < 0x80 {
         return 1;
     }
-    let need = if lead & 0xE0 == 0xC0 {
-        2
-    } else if lead & 0xF0 == 0xE0 {
-        3
-    } else if lead & 0xF8 == 0xF0 {
-        4
-    } else {
-        return 1; // invalid lead: treat as a single byte
+    let need = match lead {
+        0xC2..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF4 => 4,
+        _ => return 1, // invalid or overlong lead: treat as a single byte
     };
     if pos + need > text.len() {
         return 1;
     }
-    for i in 1..need {
-        if !utf8_continuation(text[pos + i]) {
-            return 1;
-        }
+    if std::str::from_utf8(&text[pos..pos + need]).is_ok() {
+        need
+    } else {
+        1
     }
-    need
 }
 
 fn utf8_prev_char_start(text: &[u8], pos: usize) -> usize {
@@ -1321,4 +1317,31 @@ struct RepeatFrame {
 fn advance(mut state: State, by: usize) -> State {
     state.pos += by;
     state
+}
+
+
+#[cfg(test)]
+mod tests {
+    use crate::{CompileOptions, Dialect, Regex};
+
+    #[test]
+    fn dot_does_not_swallow_invalid_utf8_sequences() {
+        let opts = CompileOptions {
+            strict_utf8_dot: true,
+            ..CompileOptions::default()
+        };
+        let re = Regex::compile_bytes(b"^.$", Dialect::Bre, &opts).unwrap();
+        // Overlong 3-byte (E0 80 80), overlong 2-byte (C0 80), surrogate (ED A0 80), >U+10FFFF (F4 90 80 80), truncated (E2 82)
+        assert!(!re.is_match_bytes(b"\xE0\x80\x80"));
+        assert!(!re.is_match_bytes(b"\xC0\x80"));
+        assert!(!re.is_match_bytes(b"\xED\xA0\x80"));
+        assert!(!re.is_match_bytes(b"\xF4\x90\x80\x80"));
+        assert!(!re.is_match_bytes(b"\xE2\x82"));
+        // Valid multibyte UTF-8 still matches ^.$
+        assert!(re.is_match_bytes("é".as_bytes()));
+        assert!(re.is_match_bytes("中".as_bytes()));
+        // Three invalid bytes match ^...$ (one byte each)
+        let re3 = Regex::compile_bytes(b"^...$", Dialect::Bre, &opts).unwrap();
+        assert!(re3.is_match_bytes(b"\xE0\x80\x80"));
+    }
 }
