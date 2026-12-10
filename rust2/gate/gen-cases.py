@@ -3919,6 +3919,31 @@ grep_rows = [
     ("gp142-w-x", "strict", GREP_T_SETUP, "", "", ["-w", "-x", "fox", "t.txt"]),
     ("gp143-bf-text-long", "strict", "printf 'fox\\n' > n.txt", "", "",
      ["--binary-files=text", "-c", "fox", "n.txt"]),
+    # #1907/#1909/#1910 multibyte regex cluster
+    ("gp144-mb-neg-class-o", "strict", "printf '可开=T\\n' > mb.txt", "", "",
+     ["-o", "可[^：]*", "mb.txt"]),
+    ("gp145-mb-neg-class-c", "strict", "printf '可开=T\\n' > mb.txt", "", "",
+     ["-c", "可[^：]*=", "mb.txt"]),
+    ("gp146-mb-neg-anchor-1", "strict", "printf '开\\n' > mb.txt", "", "",
+     ["-c", "^[^x]$", "mb.txt"]),
+    ("gp147-mb-neg-anchor-3", "strict", "printf '开\\n' > mb.txt", "", "",
+     ["-c", "^[^x][^x][^x]$", "mb.txt"]),
+    ("gp148-mb-pos-class-o", "strict", "printf 'a：b\\n' > mb.txt", "", "",
+     ["-o", "[：]", "mb.txt"]),
+    ("gp149-ic-cyrillic-oi", "strict", "printf 'ЖУК\\n' > mb.txt", "", "",
+     ["-oi", "жук", "mb.txt"]),
+    ("gp150-ic-sigma-ci", "strict", "printf 'ς\\n' > mb.txt", "", "",
+     ["-ci", "Σ", "mb.txt"]),
+    ("gp151-ic-fixed-ciF", "strict", "printf 'É\\n' > mb.txt", "", "",
+     ["-ciF", "é", "mb.txt"]),
+    ("gp152-ic-backref-longs", "strict", "printf 'sſ\\n' > mb.txt", "", "",
+     ["-ci", "\\(s\\)\\1", "mb.txt"]),
+    ("gp153-mb-quant-plus", "strict", "printf 'xééy\\n' > mb.txt", "", "",
+     ["-oE", "é+", "mb.txt"]),
+    ("gp154-mb-quant-interval", "strict", "printf 'xééy\\n' > mb.txt", "", "",
+     ["-c", "é\\{2\\}", "mb.txt"]),
+    ("gp155-mb-quant-lone-byte", "strict", "printf '\\xc3\\xa9\\xa9\\n' > mb.bin", "", "",
+     ["-aoE", "é+", "mb.bin"]),
 ]
 
 # `egrep` — Ubuntu's `exec grep -E "$@"` wrapper: help/version text says
@@ -6263,6 +6288,15 @@ sed_rows = [
     ('sd599-follow-symlinks-missing', 'strict', '', '', 'x', ['--follow-symlinks', '-e', 'p', 'nosuch']),
     ('sd600-q-n-exit-stdin', 'strict', "printf 'one\\ntwo\\nthree\\nfour\\nfive\\n' > f", '', '', ['-n', '2q3', 'f']),
     ('sd601-v-too-new', 'strict', '', '', 'x', ['v9.0']),
+    # #1907/#1909/#1910 multibyte regex cluster
+    ('sd602-mb-neg-class', 'strict', '', '', '开：x', ['s/[^：]*/X/']),
+    ('sd603-mb-neg-class-g', 'strict', '', '', '开：x', ['s/[^：]*/X/g']),
+    ('sd604-mb-neg-class-nth', 'strict', '', '', '开：x', ['s/[^：]*/X/2']),
+    ('sd605-mb-neg-class-double', 'strict', '', '', '：：', ['s/[^：]*/X/g']),
+    ('sd606-mb-pos-class-g', 'strict', '', '', '开：x', ['s/[：]*/X/g']),
+    ('sd607-ic-nonascii-I', 'strict', '', '', 'aÉb', ['s/é/X/I']),
+    ('sd608-ic-backref-longs', 'strict', '', '', 'sſ', ['s/\\(s\\)\\1/X/I']),
+    ('sd609-mb-quant-plus', 'strict', '', '', 'ééx', ['-E', 's/é+/X/']),
 ]
 
 

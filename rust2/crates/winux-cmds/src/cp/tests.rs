@@ -1116,3 +1116,58 @@ fn long_source_path_copies_through_the_verbatim_form() {
     assert_eq!(rc, 0, "{err}");
     assert_eq!(fs::read(sc.path("out")).unwrap(), b"LONG");
 }
+
+#[test]
+fn all_zero_file_keeps_its_length_with_default_options() {
+    // Regression: the default Sparse::Auto must not treat a plain file's
+    // zero runs as holes — a 512-byte all-zero file copied to 0 bytes
+    // while reporting success.
+    let sc = ScratchCtx::new("cp-zeros-default");
+    fs::write(sc.path("z"), vec![0u8; 512]).unwrap();
+    let (rc, _, err) = run(&sc, &["z", "d"]);
+    assert_eq!(rc, 0, "{err}");
+    assert_eq!(fs::read(sc.path("d")).unwrap(), vec![0u8; 512]);
+}
+
+#[test]
+fn trailing_zero_run_survives_sparse_always() {
+    // Regression: --sparse=always skipped the trailing all-zero chunk and
+    // never restored the length, truncating the copy.
+    let sc = ScratchCtx::new("cp-zeros-always");
+    let mut data = vec![b'A'; 256 * 1024];
+    data.extend_from_slice(&[0u8; 512]);
+    fs::write(sc.path("z"), &data).unwrap();
+    let (rc, _, err) = run(&sc, &["--sparse=always", "z", "d"]);
+    assert_eq!(rc, 0, "{err}");
+    assert_eq!(fs::read(sc.path("d")).unwrap(), data);
+}
+
+#[test]
+fn sparse_always_to_device_destinations_still_succeeds() {
+    // The post-loop length restoration must stay ignored for device
+    // destinations: their handles have no length to restore (set_len
+    // fails on NUL), so propagating it would fail every sparse copy
+    // onto a device. Covers a synthesized device, the /dev/null fold,
+    // and a bare DOS device name.
+    let sc = ScratchCtx::new("cp-zeros-device");
+    let mut data = vec![b'C'; 256 * 1024];
+    data.extend_from_slice(&[0u8; 512]);
+    fs::write(sc.path("z"), &data).unwrap();
+    for dst in ["/dev/zero", "/dev/null", "NUL"] {
+        let (rc, _, err) = run(&sc, &["--sparse=always", "z", dst]);
+        assert_eq!(rc, 0, "{dst}: {err}");
+    }
+}
+
+#[test]
+fn trailing_zero_run_survives_default_options() {
+    // Same shape through the default option set (one full data chunk
+    // followed by an aligned all-zero tail).
+    let sc = ScratchCtx::new("cp-zeros-tail");
+    let mut data = vec![b'B'; 256 * 1024];
+    data.extend_from_slice(&[0u8; 512]);
+    fs::write(sc.path("z"), &data).unwrap();
+    let (rc, _, err) = run(&sc, &["z", "d"]);
+    assert_eq!(rc, 0, "{err}");
+    assert_eq!(fs::read(sc.path("d")).unwrap(), data);
+}
