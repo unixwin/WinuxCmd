@@ -724,3 +724,24 @@ fn help_and_version() {
     assert_eq!(r, 0);
     assert!(out.starts_with("Usage: rm"));
 }
+
+#[test]
+fn removing_symlink_does_not_clear_target_readonly() {
+    let sc = ScratchCtx::new("rm-ro-link");
+    file(&sc, "victim");
+    readonly(&sc, "victim");
+    if !file_link(&sc, "victim", "link") {
+        println!("skipped: symlink creation unavailable");
+        return;
+    }
+    let (r, _, err) = run(&sc, &["link"]);
+    assert_eq!(r, 0, "{err}");
+    assert!(std::fs::symlink_metadata(sc.path("link")).is_err());
+    assert!(
+        std::fs::metadata(sc.path("victim"))
+            .unwrap()
+            .permissions()
+            .readonly(),
+        "victim's read-only attribute must stay intact after rm link"
+    );
+}

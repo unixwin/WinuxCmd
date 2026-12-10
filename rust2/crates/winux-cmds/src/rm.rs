@@ -964,12 +964,18 @@ fn nonexistent_code(code: u32) -> bool {
 /// what unlink(2)/rmdir(2) accept (unlink.rs's pre-clear, mirroring the
 /// 1.x clear_readonly).
 fn clear_readonly(api: &PathBuf) {
-    if let Ok(md) = std::fs::metadata(api) {
-        let mut perms = md.permissions();
-        if perms.readonly() {
-            perms.set_readonly(false);
-            let _ = std::fs::set_permissions(api, perms);
-        }
+    // Do not follow symlinks: clearing readonly on a link must never strip
+    // the read-only attribute from the link's target (#2137).
+    let Ok(md) = std::fs::symlink_metadata(api) else {
+        return;
+    };
+    if md.file_type().is_symlink() {
+        return;
+    }
+    let mut perms = md.permissions();
+    if perms.readonly() {
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(api, perms);
     }
 }
 
