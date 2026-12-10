@@ -142,3 +142,15 @@ gp140-inc-exc-order	strict	mkdir -p m; printf 'fox a\n' > m/a.log; printf 'fox b
 gp141-exc-inc-order	strict	mkdir -p m; printf 'fox a\n' > m/a.log			-r	--exclude=*.log	--include=*.log	fox	m
 gp142-w-x	strict	printf 'foo bar\nbaz\nfoofoo\n' > t.txt			-w	-x	fox	t.txt
 gp143-bf-text-long	strict	printf 'fox\n' > n.txt			--binary-files=text	-c	fox	n.txt
+gp144-mb-neg-class-o	strict	printf '可开=T\n' > mb.txt			-o	可[^：]*	mb.txt
+gp145-mb-neg-class-c	strict	printf '可开=T\n' > mb.txt			-c	可[^：]*=	mb.txt
+gp146-mb-neg-anchor-1	strict	printf '开\n' > mb.txt			-c	^[^x]$	mb.txt
+gp147-mb-neg-anchor-3	strict	printf '开\n' > mb.txt			-c	^[^x][^x][^x]$	mb.txt
+gp148-mb-pos-class-o	strict	printf 'a：b\n' > mb.txt			-o	[：]	mb.txt
+gp149-ic-cyrillic-oi	strict	printf 'ЖУК\n' > mb.txt			-oi	жук	mb.txt
+gp150-ic-sigma-ci	strict	printf 'ς\n' > mb.txt			-ci	Σ	mb.txt
+gp151-ic-fixed-ciF	strict	printf 'É\n' > mb.txt			-ciF	é	mb.txt
+gp152-ic-backref-longs	strict	printf 'sſ\n' > mb.txt			-ci	\(s\)\1	mb.txt
+gp153-mb-quant-plus	strict	printf 'xééy\n' > mb.txt			-oE	é+	mb.txt
+gp154-mb-quant-interval	strict	printf 'xééy\n' > mb.txt			-c	é\{2\}	mb.txt
+gp155-mb-quant-lone-byte	strict	printf '\xc3\xa9\xa9\n' > mb.bin			-aoE	é+	mb.bin

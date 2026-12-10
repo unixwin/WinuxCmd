@@ -1654,10 +1654,10 @@ fn parse_context_len(v: &str) -> Option<usize> {
 }
 
 pub fn diff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    diff_with_meta(args, io, ctx, &StdioMeta::pipe())
+    diff_with_meta(args, io, ctx, &ctx.host.stdio())
 }
 
-pub fn diff_with_meta(
+fn diff_with_meta(
     args: &[OsString],
     io: &mut Io,
     ctx: &Ctx,
@@ -1677,7 +1677,7 @@ pub fn diff_with_meta(
         let _ = write!(
             io.stdout,
             "{}",
-            gnuhelp::coreutils_version("diff", "WinuxCmd")
+            gnuhelp::diffutils_version("diff", "Paul Eggert, Mike Haertel, David Hayes,\nRichard Stallman, and Len Tower")
         );
         return Ok(0);
     }
@@ -1775,8 +1775,8 @@ pub fn diff_with_meta(
         .collect();
     let ignore_matching = match de::compile_ignore_matching_patterns(&ignore_texts) {
         Ok(p) => p,
-        Err(bad) => {
-            let _ = writeln!(io.stderr, "diff: invalid regular expression '{bad}'");
+        Err((bad, msg)) => {
+            let _ = writeln!(io.stderr, "diff: {bad}: {msg}");
             return Ok(2);
         }
     };
@@ -1784,8 +1784,19 @@ pub fn diff_with_meta(
     let func_re = if let Some(ft) = parsed.value_of("show-function-line") {
         match Regex::compile(ft) {
             Ok(r) => Some(r),
-            Err(_) => {
-                let _ = writeln!(io.stderr, "diff: invalid regular expression '{ft}'");
+            Err(msg) => {
+                // bre's messages are already glibc's regerror texts, except
+                // that its unterminated-bracket message also covers the
+                // bare `[` / `[^` shape, which glibc reports as REG_BADPAT
+                // (diffutils 3.10 oracle, 2026-12-07).
+                let msg = if msg == "Unmatched [, [^, [:, [., or [="
+                    && de::unterminated_bracket_is_bare(ft.as_bytes())
+                {
+                    "Invalid regular expression"
+                } else {
+                    msg.as_str()
+                };
+                let _ = writeln!(io.stderr, "diff: {ft}: {msg}");
                 return Ok(2);
             }
         }
@@ -2122,5 +2133,52 @@ mod tests {
         let (rc, out, _err) = run(&sc, &["-I", "^ab+", "a.txt", "b.txt"]);
         assert_eq!(rc, 1, "bare plus must stay literal: out={out}");
         assert!(out.contains("ab-1"), "expected the hunk to be reported: {out}");
+    }
+
+    // #2078 rework: the bad -I / -F diagnostic is glibc's regerror text for
+    // the failure class, not a constant. Probed against diffutils 3.10:
+    //   diff -I '['         -> "diff: [: Invalid regular expression"
+    //   diff -I '[unclosed' -> "diff: [unclosed: Unmatched [, [^, [:, [., or [="
+    // and the -F path prints the same texts.
+    #[test]
+    fn bad_regex_diagnostic_uses_the_regcomp_text() {
+        let sc = ScratchCtx::new("diff_bad_regex_diag");
+        fs::write(sc.path("a.txt"), b"x\n").unwrap();
+        fs::write(sc.path("b.txt"), b"y\n").unwrap();
+
+        for (flag, pat, want) in [
+            ("-I", "[", "diff: [: Invalid regular expression\n"),
+            (
+                "-I",
+                "[unclosed",
+                "diff: [unclosed: Unmatched [, [^, [:, [., or [=\n",
+            ),
+            ("-F", "[", "diff: [: Invalid regular expression\n"),
+            (
+                "-F",
+                "[unclosed",
+                "diff: [unclosed: Unmatched [, [^, [:, [., or [=\n",
+            ),
+        ] {
+            let (rc, _out, err) = run(&sc, &[flag, pat, "a.txt", "b.txt"]);
+            assert_eq!(rc, 2, "{flag} {pat}: err={err}");
+            assert_eq!(err, want, "{flag} {pat}");
+        }
+    }
+
+    // #2078 rework (R1-1): GNU diffutils 3.10 wraps diff's author line
+    // after "David Hayes,"; the one-line form diverges byte-wise.
+    #[test]
+    fn version_authors_wrap_like_gnu() {
+        let sc = ScratchCtx::new("diff_version_wrap");
+        let (rc, out, _err) = run(&sc, &["--version"]);
+        assert_eq!(rc, 0);
+        assert!(
+            out.ends_with(
+                "Written by Paul Eggert, Mike Haertel, David Hayes,\n\
+                 Richard Stallman, and Len Tower.\n"
+            ),
+            "out={out}"
+        );
     }
 }

@@ -83,9 +83,27 @@ fn enumerate_modules(pid: u32) -> Result<Vec<(String, String)>, String> {
         String::from_utf16_lossy(&buf[..len])
     }
 
-    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) };
+    const ERROR_BAD_LENGTH: i32 = 24;
+    let mut snap = INVALID_HANDLE_VALUE;
+    let mut last_err = None;
+    for attempt in 0..20 {
+        let handle =
+            unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) };
+        if handle != INVALID_HANDLE_VALUE && handle != 0 {
+            snap = handle;
+            break;
+        }
+        let err = std::io::Error::last_os_error();
+        let retryable = err.raw_os_error() == Some(ERROR_BAD_LENGTH);
+        last_err = Some(err);
+        if !retryable || attempt == 19 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     if snap == INVALID_HANDLE_VALUE || snap == 0 {
-        return Err(std::io::Error::last_os_error().to_string());
+        let err = last_err.unwrap_or_else(std::io::Error::last_os_error);
+        return Err(err.to_string());
     }
 
     let mut entry = ModuleEntry32W {

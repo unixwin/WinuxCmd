@@ -303,7 +303,7 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let _ = write!(
             io.stdout,
             "{}",
-            gnuhelp::coreutils_version("sdiff", "WinuxCmd")
+            gnuhelp::diffutils_version("sdiff", "Thomas Lord")
         );
         return Ok(0);
     }
@@ -370,8 +370,11 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         .collect();
     let ignore_matching = match de::compile_ignore_matching_patterns(&ignore_texts) {
         Ok(p) => p,
-        Err(bad) => {
-            let _ = writeln!(io.stderr, "diff: invalid regular expression '{bad}'");
+        Err((bad, msg)) => {
+            // GNU sdiff diagnoses through diff's error() call, which quotes
+            // the pattern: `diff: '<pat>': <regerror text>` (diffutils 3.10
+            // oracle, 2026-12-07).
+            let _ = writeln!(io.stderr, "diff: '{bad}': {msg}");
             return Ok(2);
         }
     };
@@ -655,5 +658,27 @@ mod tests {
 
         let (rc, _out, err) = run(&sc, &["-I", "^ab+", "a.txt", "b.txt"], "");
         assert_eq!(rc, 1, "bare plus must stay literal: err={err}");
+    }
+
+    // #2078 rework: sdiff's bad -I diagnostic uses diff's progname with the
+    // pattern single-quoted, and the regerror text follows the failure
+    // class (diffutils 3.10 oracle, 2026-12-07).
+    #[test]
+    fn bad_ignore_regex_diagnostic_is_quoted() {
+        let sc = ScratchCtx::new("sdiff_bad_regex_diag");
+        fs::write(sc.path("a.txt"), b"x\n").unwrap();
+        fs::write(sc.path("b.txt"), b"y\n").unwrap();
+
+        for (pat, want) in [
+            ("[", "diff: '[': Invalid regular expression\n"),
+            (
+                "[unclosed",
+                "diff: '[unclosed': Unmatched [, [^, [:, [., or [=\n",
+            ),
+        ] {
+            let (rc, _out, err) = run(&sc, &["-I", pat, "a.txt", "b.txt"], "");
+            assert_eq!(rc, 2, "{pat}: err={err}");
+            assert_eq!(err, want, "{pat}");
+        }
     }
 }

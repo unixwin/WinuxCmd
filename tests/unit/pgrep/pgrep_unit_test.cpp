@@ -2,6 +2,29 @@
 
 namespace {
 
+bool stdout_contains_pid(const std::string& text, DWORD pid) {
+  const std::string target = std::to_string(pid);
+  size_t pos = 0;
+  while (pos < text.size()) {
+    while (pos < text.size() &&
+           (text[pos] == '\r' || text[pos] == '\n' || text[pos] == ' ' ||
+            text[pos] == '\t')) {
+      ++pos;
+    }
+    if (pos >= text.size()) break;
+    size_t end = pos;
+    while (end < text.size() && text[end] != '\r' && text[end] != '\n' &&
+           text[end] != ' ' && text[end] != '\t') {
+      ++end;
+    }
+    if (text.compare(pos, end - pos, target) == 0) {
+      return true;
+    }
+    pos = end;
+  }
+  return false;
+}
+
 class ScopedProcess {
  public:
   ScopedProcess() = default;
@@ -87,8 +110,7 @@ TEST(pgrep, pgrep_full_command_line_finds_process) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find(std::to_string(child.pid())) !=
-              std::string::npos);
+  EXPECT_TRUE(stdout_contains_pid(r.stdout_text, child.pid()));
 }
 
 TEST(pgrep, pgrep_list_full_prints_command_line) {
@@ -226,6 +248,5 @@ TEST(pgrep, pgrep_inverse_excludes_matches) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find(std::to_string(child.pid())) ==
-              std::string::npos);
+  EXPECT_FALSE(stdout_contains_pid(r.stdout_text, child.pid()));
 }

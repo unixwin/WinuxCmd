@@ -84,14 +84,22 @@ enum BackupControl {
     Existing,
 }
 
-fn backup_type_error(ambiguous: bool, raw: &str) -> String {
+fn backup_type_error(ambiguous: bool, raw: &str, from_env: bool) -> String {
     let kind = if ambiguous {
         "ambiguous argument '"
     } else {
         "invalid argument '"
     };
+    // GNU names the source of the bad value: a value read from the
+    // environment is reported against '$VERSION_CONTROL', an option argument
+    // against 'backup type'.
+    let origin = if from_env {
+        "$VERSION_CONTROL"
+    } else {
+        "backup type"
+    };
     format!(
-        "{kind}{raw}' for 'backup type'\n\
+        "{kind}{raw}' for '{origin}'\n\
          Valid arguments are:\n\
          \x20 - 'none', 'off'\n\
          \x20 - 'simple', 'never'\n\
@@ -102,6 +110,14 @@ fn backup_type_error(ambiguous: bool, raw: &str) -> String {
 }
 
 fn parse_backup_control(raw: &str, ctx: &Ctx) -> Result<BackupControl, String> {
+    parse_backup_control_from(raw, ctx, false)
+}
+
+fn parse_backup_control_from(
+    raw: &str,
+    ctx: &Ctx,
+    from_env: bool,
+) -> Result<BackupControl, String> {
     const NAMES: &[(&str, BackupControl)] = &[
         ("none", BackupControl::None),
         ("off", BackupControl::None),
@@ -121,7 +137,7 @@ fn parse_backup_control(raw: &str, ctx: &Ctx) -> Result<BackupControl, String> {
         if let Some(env_val) = ctx.env.get("VERSION_CONTROL") {
             let s = env_val.to_string_lossy();
             if !s.is_empty() {
-                return parse_backup_control(&s, ctx);
+                return parse_backup_control_from(&s, ctx, true);
             }
         }
         return Ok(BackupControl::Existing);
@@ -137,7 +153,7 @@ fn parse_backup_control(raw: &str, ctx: &Ctx) -> Result<BackupControl, String> {
     if matches == 1 {
         Ok(matched)
     } else {
-        Err(backup_type_error(matches > 1, raw))
+        Err(backup_type_error(matches > 1, raw, from_env))
     }
 }
 
@@ -176,13 +192,15 @@ fn parse_install_mode(mode_text: &str) -> Result<ModeState, String> {
         return Ok(ModeState::default());
     }
 
-    if !mode_text.is_empty()
-        && mode_text.len() <= 6
-        && mode_text.bytes().all(|b| (b'0'..=b'7').contains(&b))
-    {
-        let mut mode = 0u32;
+    if !mode_text.is_empty() && mode_text.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        // GNU mode_compile accepts octal with leading zeros but rejects a
+        // value above 07777 (install -m 00644 is fine, -m 17777 is not).
+        let mut mode = 0u64;
         for b in mode_text.bytes() {
-            mode = (mode << 3) | u32::from(b - b'0');
+            mode = mode.saturating_mul(8).saturating_add(u64::from(b - b'0'));
+            if mode > 0o7777 {
+                return Err(format!("invalid mode {}", quote_mode_text(mode_text)));
+            }
         }
         return Ok(ModeState {
             owner_write: (mode & 0o200) != 0,
@@ -232,33 +250,19 @@ fn parse_install_mode(mode_text: &str) -> Result<ModeState, String> {
         i += 1;
 
         let mut perm_write = false;
-        let mut saw_perm = false;
         while i < bytes.len() {
             match bytes[i] {
-                b'r' | b'x' | b'X' | b's' | b't' => saw_perm = true,
-                b'w' => {
-                    saw_perm = true;
-                    perm_write = true;
-                }
-                b'u' => {
-                    saw_perm = true;
-                    perm_write = perm_write || state.owner_write;
-                }
-                b'g' => {
-                    saw_perm = true;
-                    perm_write = perm_write || state.group_write;
-                }
-                b'o' => {
-                    saw_perm = true;
-                    perm_write = perm_write || state.other_write;
-                }
+                b'r' | b'x' | b'X' | b's' | b't' => {}
+                b'w' => perm_write = true,
+                b'u' => perm_write = perm_write || state.owner_write,
+                b'g' => perm_write = perm_write || state.group_write,
+                b'o' => perm_write = perm_write || state.other_write,
                 _ => return Err(format!("invalid mode {}", quote_mode_text(mode_text))),
             }
             i += 1;
         }
-        if !saw_perm {
-            return Err(format!("invalid mode {}", quote_mode_text(mode_text)));
-        }
+        // An empty permission list is legal (`u=`, `a=`, `=`): GNU mode_compile
+        // clears the named bits, and `u+` with no permissions is a no-op.
 
         let apply_write = |cur: bool| -> bool {
             match op {
@@ -369,6 +373,72 @@ fn copy_stdin_to_dest(ctx: &Ctx, io: &mut Io, dest: &str) -> std::io::Result<()>
         out.write_all(&buf[..n])?;
     }
     Ok(())
+}
+
+/// GNU copy.c `same_name`: the operands name the same file when their
+/// canonicalized absolute spellings match. Canonicalizing resolves symlinks,
+/// so a source that reaches the destination through a link *is* the same
+/// name; hard links under different names are *not* (canonicalize resolves
+/// links, it does not merge distinct directory entries), which is why this
+/// compares paths rather than inodes. When either operand cannot be
+/// canonicalized (e.g. a not-yet-existing destination), fall back to the
+/// folded lexical spelling.
+fn same_name(ctx: &Ctx, source: &str, dest: &str) -> bool {
+    let resolved_source = fsutil::resolve(ctx, source);
+    let resolved_dest = fsutil::resolve(ctx, dest);
+    if let (Ok(canon_source), Ok(canon_dest)) = (
+        fs::canonicalize(&resolved_source),
+        fs::canonicalize(&resolved_dest),
+    ) {
+        return path_spellings_equal(&canon_source, &canon_dest);
+    }
+    path_spellings_equal(&resolved_source, &resolved_dest)
+}
+
+/// Component-wise comparison of two absolute paths, case-insensitive on
+/// Windows.
+fn path_spellings_equal(lhs_path: &std::path::Path, rhs_path: &std::path::Path) -> bool {
+    let mut lhs = lhs_path.components();
+    let mut rhs = rhs_path.components();
+    loop {
+        match (lhs.next(), rhs.next()) {
+            (None, None) => return true,
+            (Some(a), Some(b)) => {
+                let (a, b) = (a.as_os_str(), b.as_os_str());
+                let equal = if cfg!(windows) {
+                    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+                } else {
+                    a == b
+                };
+                if !equal {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// GNU install copies through an unlink of an existing destination (unlike a
+/// plain overwrite). That is what lets a read-only destination be replaced and
+/// what keeps a second hard link to the old inode intact. FILE_ATTRIBUTE_READONLY
+/// blocks DeleteFileW, so clear it first (POSIX directory permissions decide,
+/// not the file mode).
+fn remove_existing_destination(ctx: &Ctx, dest: &str) -> std::io::Result<()> {
+    let resolved = fsutil::resolve(ctx, dest);
+    let meta = fs::symlink_metadata(&resolved)?;
+    if meta.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "Is a directory",
+        ));
+    }
+    if meta.permissions().readonly() {
+        let mut perms = meta.permissions();
+        perms.set_readonly(false);
+        let _ = fs::set_permissions(&resolved, perms);
+    }
+    fs::remove_file(&resolved)
 }
 
 fn files_match(ctx: &Ctx, lhs: &str, rhs: &str) -> bool {
@@ -549,10 +619,8 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if has_backup_trigger {
         if parsed.has("backup") {
             if let Some(raw) = parsed.value_of("backup") {
-                if raw.is_empty() {
-                    let _ = writeln!(io.stderr, "install: {}", backup_type_error(true, ""));
-                    return Ok(1);
-                }
+                // An explicit empty argument (`--backup=`) behaves like the
+                // bare `--backup`: VERSION_CONTROL decides, default existing.
                 match parse_backup_control(raw, ctx) {
                     Ok(c) => backup_control = c,
                     Err(e) => {
@@ -811,6 +879,11 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if !target_is_dir && create_leading_dirs {
             let mut created = Vec::new();
             let _ = create_directories_gnu(ctx, &target, &mut created);
+            if verbose {
+                for comp in &created {
+                    let _ = writeln!(io.stdout, "install: creating directory '{comp}'");
+                }
+            }
             target_meta = fs::metadata(&resolved_target).ok();
             target_is_dir = target_meta.as_ref().is_some_and(|m| m.is_dir());
         }
@@ -852,7 +925,9 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 None => source.as_str(),
             };
             if !dest.is_empty() && !dest.ends_with('/') && !dest.ends_with('\\') {
-                dest.push(std::path::MAIN_SEPARATOR);
+                // GNU spells the joined destination with '/', never the
+                // platform separator: `-v s out` prints 's' -> 'out/s'.
+                dest.push('/');
             }
             dest.push_str(filename);
         }
@@ -916,6 +991,15 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
         }
 
+        if !src_is_stdin && same_name(ctx, source, &dest) {
+            let _ = writeln!(
+                io.stderr,
+                "install: '{source}' and '{dest}' are the same file"
+            );
+            had_failure = true;
+            continue;
+        }
+
         let mut made_backup_path = String::new();
         if backup_control != BackupControl::None && resolved_dest.exists() {
             let backup_path = select_backup_path(ctx, &dest, backup_control, &backup_suffix);
@@ -933,6 +1017,14 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 continue;
             }
             made_backup_path = backup_path;
+        }
+
+        // Replacing an existing destination unlinks it first, exactly like GNU.
+        // With a backup the rename above already moved it out of the way.
+        if made_backup_path.is_empty() && fs::symlink_metadata(&resolved_dest).is_ok() {
+            if remove_existing_destination(ctx, &dest).is_ok() && verbose {
+                let _ = writeln!(io.stdout, "removed '{dest}'");
+            }
         }
 
         if verbose {
@@ -1087,6 +1179,44 @@ mod tests {
     }
 
     #[test]
+    fn version_control_env_is_validated_and_numbered() {
+        let mut sc = ScratchCtx::new("install_env_backup");
+        fs::write(sc.path("s"), b"A").unwrap();
+        fs::write(sc.path("d"), b"B").unwrap();
+
+        // GNU validates the environment value and names its source.
+        sc.env.set("VERSION_CONTROL", "bogus");
+        let (rc, out, err) = run_in(&sc, &["-b", "s", "d"], "");
+        assert_eq!(rc, 1, "out={out} err={err}");
+        assert!(out.is_empty(), "out={out}");
+        assert!(
+            err.contains("invalid argument 'bogus' for '$VERSION_CONTROL'"),
+            "err={err}"
+        );
+
+        sc.env.set("VERSION_CONTROL", "n");
+        let (rc2, out2, err2) = run_in(&sc, &["--backup=", "s", "d"], "");
+        assert_eq!(rc2, 1, "out={out2} err={err2}");
+        assert!(out2.is_empty(), "out={out2}");
+        assert!(
+            err2.contains("ambiguous argument 'n' for '$VERSION_CONTROL'"),
+            "err={err2}"
+        );
+
+        // An option argument keeps GNU's other label.
+        let (rc3, _out3, err3) = run_in(&sc, &["--backup=bogus", "s", "d"], "");
+        assert_eq!(rc3, 1);
+        assert!(err3.contains("for 'backup type'"), "err={err3}");
+
+        // VERSION_CONTROL=numbered names the backup byte-for-byte like GNU.
+        sc.env.set("VERSION_CONTROL", "numbered");
+        let (rc4, out4, err4) = run_in(&sc, &["-v", "--backup=", "s", "d"], "");
+        assert_eq!(rc4, 0, "err={err4}");
+        assert_eq!(out4, "'s' -> 'd' (backup: 'd.~1~')\n");
+        assert_eq!(fs::read(sc.path("d.~1~")).unwrap(), b"B");
+    }
+
+    #[test]
     fn option_conflicts_fail() {
         let sc = ScratchCtx::new("install_conflicts");
         let (rc1, _, e1) = run_in(&sc, &["-C", "-p", "a", "b"], "");
@@ -1100,5 +1230,27 @@ mod tests {
         let (rc3, _, e3) = run_in(&sc, &["-t", "dir", "-T", "a"], "");
         assert_eq!(rc3, 1);
         assert!(e3.contains("cannot combine"));
+    }
+
+    fn make_symlink(orig: &str, link: &std::path::Path) {
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(orig, link).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(orig, link).unwrap();
+    }
+
+    #[test]
+    fn symlink_source_back_to_dest_is_same_file() {
+        // Regression: same_name was lexical-only, so a source reaching the
+        // destination through a symlink slipped past the check; install
+        // then unlinked the destination and failed copying through the
+        // dangling link, destroying the destination.
+        let sc = ScratchCtx::new("install_link_same");
+        fs::write(sc.path("f"), b"hi\n").unwrap();
+        make_symlink("f", &sc.path("s"));
+        let (rc, _out, err) = run_in(&sc, &["s", "f"], "");
+        assert_eq!(rc, 1, "err={err}");
+        assert!(err.contains("'s' and 'f' are the same file"), "err={err}");
+        assert_eq!(fs::read(sc.path("f")).unwrap(), b"hi\n");
     }
 }

@@ -9,53 +9,112 @@ use std::io::{self, Read, Write};
 use winux_core::{CmdResult, Ctx, Io};
 
 use crate::argopt::{self, OptSpec};
-use crate::{fsutil, glob, gnuhelp};
+use crate::{fsutil, glob};
 
 const OPTS: &[OptSpec] = &[
-    OptSpec { short: Some('b'), long: "", takes_value: false },
-    OptSpec { short: Some('c'), long: "", takes_value: false },
-    OptSpec { short: Some('C'), long: "", takes_value: false },
-    OptSpec { short: Some('d'), long: "", takes_value: false },
-    OptSpec { short: Some('o'), long: "", takes_value: false },
-    OptSpec { short: Some('x'), long: "", takes_value: false },
-    OptSpec { short: Some('e'), long: "", takes_value: true },
-    OptSpec { short: Some('f'), long: "", takes_value: true },
-    OptSpec { short: Some('n'), long: "", takes_value: true },
-    OptSpec { short: Some('s'), long: "", takes_value: true },
-    OptSpec { short: Some('v'), long: "", takes_value: false },
-    OptSpec { short: Some('L'), long: "color", takes_value: false },
-    OptSpec { short: Some('V'), long: "version", takes_value: false },
+    OptSpec {
+        short: Some('b'),
+        long: "one-byte-octal",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('c'),
+        long: "one-byte-char",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('C'),
+        long: "canonical",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('d'),
+        long: "two-bytes-decimal",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('o'),
+        long: "two-bytes-octal",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('x'),
+        long: "two-bytes-hex",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('e'),
+        long: "format",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('f'),
+        long: "format-file",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('n'),
+        long: "length",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('s'),
+        long: "skip",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('v'),
+        long: "no-squeezing",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('L'),
+        long: "color",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('V'),
+        long: "version",
+        takes_value: false,
+    },
 ];
 
-const HELP: &str = "\
-Usage: hexdump [OPTION]... [FILE]...
-Display file contents in hexadecimal, decimal, octal, or ascii.
+const HELP: &str = concat!(
+    "\n",
+    "Usage:\n",
+    " hexdump [options] <file>...\n",
+    "\n",
+    "Display file contents in hexadecimal, decimal, octal, or ascii.\n",
+    "\n",
+    "Options:\n",
+    " -b, --one-byte-octal      one-byte octal display\n",
+    " -c, --one-byte-char       one-byte character display\n",
+    " -C, --canonical           canonical hex+ASCII display\n",
+    " -d, --two-bytes-decimal   two-byte decimal display\n",
+    " -o, --two-bytes-octal     two-byte octal display\n",
+    " -x, --two-bytes-hex       two-byte hexadecimal display\n",
+    " -L, --color[=<mode>]      interpret color formatting specifiers\n",
+    "                             colors are enabled by default\n",
+    " -e, --format <format>     format string to be used for displaying data\n",
+    " -f, --format-file <file>  file that contains format strings\n",
+    " -n, --length <length>     interpret only length bytes of input\n",
+    " -s, --skip <offset>       skip offset bytes from the beginning\n",
+    " -v, --no-squeezing        output identical lines\n",
+    "\n",
+    " -h, --help                display this help\n",
+    " -V, --version             display version\n",
+    "\n",
+    "Arguments:\n",
+    " <length> and <offset> arguments may be followed by the suffixes for\n",
+    "   GiB, TiB, PiB, EiB, ZiB, and YiB (the \"iB\" is optional)\n",
+    "\n",
+    "For more details see hexdump(1).\n",
+);
 
-The hexdump utility is a filter which displays the specified files,
-or standard input, in a user-specified format.
-
-  -b               one-byte octal display
-  -c               one-byte character display
-  -C               canonical hex+ASCII display
-  -d               two-byte decimal display
-  -e FORMAT        format string
-  -f FORMAT_FILE   format file
-  -n LENGTH        interpret only LENGTH bytes of input
-  -o               two-byte octal display
-  -s OFFSET        skip OFFSET bytes from the beginning
-  -v               display all input, no squeeze
-  -x               two-byte hex display
-  -L, --color      interpret color formatting specifiers
-      --help       display this help and exit
-  -V, --version    output version information and exit
-
-Examples:
-  hexdump -C file.bin     canonical hex+ASCII display
-  hexdump -x file.bin     two-byte hex display
-  hexdump -c file.bin     one-byte character display
-  hexdump -n 16 file.bin  display first 16 bytes
-  hexdump -s 64 file.bin  skip first 64 bytes
-";
+/// `hexdump--version`, probed from util-linux 2.39.3 (Ubuntu 24.04); hexdump
+/// is a util-linux/bsdextrautils tool, so it prints that identity, not a
+/// coreutils one.
+const VERSION: &str = "hexdump from util-linux 2.39.3\n";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DisplayMode {
@@ -76,6 +135,11 @@ enum ConvKind {
     Addr,
     PrintOrDot,
     Escaped,
+    /// `%_u`: escaped-ASCII *name* table (util-linux prints "nul"/"soh"/...,
+    /// the byte itself when printable, hex for >= 0x80).
+    Name,
+    /// `%e`/`%E`/`%f`/`%F`/`%g`/`%G` floating-point display.
+    Float,
 }
 
 #[derive(Clone)]
@@ -85,6 +149,7 @@ struct FmtItem {
     kind: ConvKind,
     conv: char,
     flags: String,
+    color: Option<ColorSpec>,
 }
 
 #[derive(Clone)]
@@ -148,6 +213,7 @@ fn parse_format_body(body: &str) -> Result<Vec<FmtItem>, &'static str> {
                 kind: ConvKind::Int,
                 conv: '\0',
                 flags: String::new(),
+                color: None,
             });
         }
     };
@@ -187,67 +253,115 @@ fn parse_format_body(body: &str) -> Result<Vec<FmtItem>, &'static str> {
         if i >= bytes.len() {
             return Err("missing conversion character");
         }
+        let mut kind;
+        let mut conv;
         if bytes[i] == b'_' {
             if i + 1 >= bytes.len() {
                 return Err("bad %_ conversion");
             }
             let special = bytes[i + 1];
             match special {
-                b'A' => {
+                b'A' | b'a' => {
                     if i + 2 >= bytes.len() || !matches!(bytes[i + 2], b'd' | b'o' | b'x') {
                         return Err("bad %_A conversion");
                     }
-                    items.push(FmtItem {
-                        is_conversion: true,
-                        literal: String::new(),
-                        kind: ConvKind::Addr,
-                        conv: bytes[i + 2] as char,
-                        flags: spec,
-                    });
+                    kind = ConvKind::Addr;
+                    conv = bytes[i + 2] as char;
                     i += 3;
                 }
                 b'p' => {
-                    items.push(FmtItem {
-                        is_conversion: true,
-                        literal: String::new(),
-                        kind: ConvKind::PrintOrDot,
-                        conv: 'p',
-                        flags: spec,
-                    });
+                    kind = ConvKind::PrintOrDot;
+                    conv = 'p';
                     i += 2;
                 }
-                b'u' | b'c' => {
-                    items.push(FmtItem {
-                        is_conversion: true,
-                        literal: String::new(),
-                        kind: ConvKind::Escaped,
-                        conv: special as char,
-                        flags: spec,
-                    });
+                b'u' => {
+                    // util-linux %_u is the escaped-ASCII *name* table
+                    // (nul, soh, ... del), not the %_c octal form.
+                    kind = ConvKind::Name;
+                    conv = 'u';
+                    i += 2;
+                }
+                b'c' => {
+                    kind = ConvKind::Escaped;
+                    conv = 'c';
                     i += 2;
                 }
                 _ => return Err("bad %_ conversion"),
             }
         } else {
             let c = bytes[i] as char;
-            let kind = match c {
+            kind = match c {
                 'd' | 'i' | 'o' | 'u' | 'x' | 'X' => ConvKind::Int,
                 'c' => ConvKind::Char,
                 's' => ConvKind::Str,
+                'e' | 'E' | 'f' | 'F' | 'g' | 'G' => ConvKind::Float,
                 _ => return Err("bad conversion character"),
             };
-            items.push(FmtItem {
-                is_conversion: true,
-                literal: String::new(),
-                kind,
-                conv: c,
-                flags: spec,
-            });
+            conv = c;
             i += 1;
         }
+        // An optional `_L[spec]` unit suffix colors this conversion. The
+        // suffix is not printed; with color off the whole unit is dropped
+        // (probed util-linux 2.39.3: `--color=never` prints plain bytes).
+        let mut color = None;
+        if s[i..].starts_with("_L[") {
+            if let Some(end) = s[i..].find(']') {
+                let spec_text = &s[i + 3..i + end];
+                color = Some(parse_color_spec(spec_text)?);
+                i += end + 1;
+            }
+        }
+        items.push(FmtItem {
+            is_conversion: true,
+            literal: String::new(),
+            kind,
+            conv,
+            flags: spec,
+            color,
+        });
     }
     flush_lit(&mut literal, &mut items);
     Ok(items)
+}
+
+/// `_L[attr:value]` spec: a color name and an optional byte value the color
+/// applies to (util-linux prints the SGR around a conversion whose byte
+/// equals `value`, and plain otherwise).
+#[derive(Clone, Debug)]
+struct ColorSpec {
+    sgr: &'static str,
+    value: Option<u8>,
+}
+
+fn parse_color_spec(text: &str) -> Result<ColorSpec, &'static str> {
+    let (name, value) = match text.split_once(':') {
+        Some((n, v)) => (n, Some(v)),
+        None => (text, None),
+    };
+    let sgr = match name {
+        "black" => "30",
+        "red" => "31",
+        "green" => "32",
+        "yellow" => "33",
+        "blue" => "34",
+        "magenta" => "35",
+        "cyan" => "36",
+        "white" => "37",
+        _ => return Err("bad color name"),
+    };
+    let value = match value {
+        None => None,
+        Some(v) => {
+            let v = v.trim();
+            let parsed = if let Some(hex) = v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+                u32::from_str_radix(hex, 16).ok()
+            } else {
+                v.parse::<u32>().ok()
+            };
+            Some(parsed.ok_or("bad color value")? as u8)
+        }
+    };
+    Ok(ColorSpec { sgr, value })
 }
 
 fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), &'static str> {
@@ -402,7 +516,9 @@ fn parse_size_value(text: &str) -> Result<usize, &'static str> {
         let mut denom = 1u64;
         let mut any = false;
         while fpos < bytes.len() && bytes[fpos].is_ascii_digit() {
-            f = f.saturating_mul(10).saturating_add((bytes[fpos] - b'0') as u64);
+            f = f
+                .saturating_mul(10)
+                .saturating_add((bytes[fpos] - b'0') as u64);
             denom = denom.saturating_mul(10);
             fpos += 1;
             any = true;
@@ -610,38 +726,57 @@ fn line_char(data: &[u8], base_offset: usize, i: usize) -> String {
     line
 }
 
+/// Render one built-in display line for block `i` in `mode`.
+fn builtin_line(data: &[u8], base_offset: usize, i: usize, mode: DisplayMode) -> String {
+    match mode {
+        DisplayMode::Canonical => line_canonical(data, base_offset, i),
+        DisplayMode::DefaultHex2 => {
+            line_units2(data, base_offset, i, false, |v| format!("{v:04x}"))
+        }
+        DisplayMode::Hex2 => line_units2(data, base_offset, i, true, |v| format!("   {v:04x} ")),
+        DisplayMode::Octal2 => line_units2(data, base_offset, i, true, |v| format!(" {v:06o} ")),
+        DisplayMode::Decimal2 => line_units2(data, base_offset, i, true, |v| format!("  {v:05} ")),
+        DisplayMode::Octal1 => line_octal1(data, base_offset, i),
+        DisplayMode::Char => line_char(data, base_offset, i),
+    }
+}
+
 fn print_builtin(
     data: &[u8],
     base_offset: usize,
-    mode: DisplayMode,
+    modes: &[DisplayMode],
     no_squeeze: bool,
+    had_input: bool,
     io: &mut Io,
 ) {
-    match mode {
-        DisplayMode::Canonical => dump_lines(data, no_squeeze, io, |i| {
-            line_canonical(data, base_offset, i)
-        }),
-        DisplayMode::DefaultHex2 => dump_lines(data, no_squeeze, io, |i| {
-            line_units2(data, base_offset, i, false, |v| format!("{v:04x}"))
-        }),
-        DisplayMode::Hex2 => dump_lines(data, no_squeeze, io, |i| {
-            line_units2(data, base_offset, i, true, |v| format!("   {v:04x} "))
-        }),
-        DisplayMode::Octal2 => dump_lines(data, no_squeeze, io, |i| {
-            line_units2(data, base_offset, i, true, |v| format!(" {v:06o} "))
-        }),
-        DisplayMode::Decimal2 => dump_lines(data, no_squeeze, io, |i| {
-            line_units2(data, base_offset, i, true, |v| format!("  {v:05} "))
-        }),
-        DisplayMode::Octal1 => {
-            dump_lines(data, no_squeeze, io, |i| line_octal1(data, base_offset, i))
+    let mut previous: Vec<u8> = Vec::new();
+    let mut have_previous = false;
+    let mut star_printed = false;
+    let mut i = 0usize;
+    while i < data.len() {
+        let chunk_len = 16.min(data.len() - i);
+        let chunk = &data[i..i + chunk_len];
+        if !no_squeeze && have_previous && chunk_len == 16 && chunk == previous.as_slice() {
+            if !star_printed {
+                let _ = writeln!(io.stdout, "*");
+                star_printed = true;
+            }
+            i += 16;
+            continue;
         }
-        DisplayMode::Char => {
-            dump_lines(data, no_squeeze, io, |i| line_char(data, base_offset, i))
+        for mode in modes {
+            let _ = writeln!(io.stdout, "{}", builtin_line(data, base_offset, i, *mode));
         }
+        previous.clear();
+        previous.extend_from_slice(chunk);
+        have_previous = chunk_len == 16;
+        star_printed = false;
+        i += 16;
     }
-    if !data.is_empty() {
-        if mode == DisplayMode::Canonical {
+    if had_input {
+        // The trailing offset line takes its width from the last stacked mode.
+        let last = *modes.last().unwrap_or(&DisplayMode::DefaultHex2);
+        if last == DisplayMode::Canonical {
             let _ = writeln!(io.stdout, "{:08x}", base_offset + data.len());
         } else {
             let _ = writeln!(io.stdout, "{:07x}", base_offset + data.len());
@@ -654,7 +789,11 @@ fn unit_byte_count(unit: &FormatUnit, item: &FmtItem) -> usize {
         return unit.byte_count;
     }
     match item.kind {
-        ConvKind::Char | ConvKind::Str | ConvKind::PrintOrDot | ConvKind::Escaped => 1,
+        ConvKind::Char
+        | ConvKind::Str
+        | ConvKind::PrintOrDot
+        | ConvKind::Escaped
+        | ConvKind::Name => 1,
         _ => 4,
     }
 }
@@ -810,6 +949,81 @@ fn escaped_char(byte: u8) -> String {
     }
 }
 
+/// `%_u` name table, probed byte by byte from util-linux 2.39.3:
+/// the ASCII control mnemonics for 0..=31, the printable character for
+/// 32..=126, "del" for 127, and two-digit hex above that.
+fn escaped_name(byte: u8) -> String {
+    const NAMES: [&str; 32] = [
+        "nul", "soh", "stx", "etx", "eot", "enq", "ack", "bel", "bs", "ht", "lf", "vt", "ff", "cr",
+        "so", "si", "dle", "dc1", "dc2", "dc3", "dc4", "nak", "syn", "etb", "can", "em", "sub",
+        "esc", "fs", "gs", "rs", "us",
+    ];
+    if (byte as usize) < 32 {
+        return NAMES[byte as usize].to_string();
+    }
+    match byte {
+        32..=126 => (byte as char).to_string(),
+        127 => "del".to_string(),
+        _ => format!("{byte:02x}"),
+    }
+}
+
+/// C-style `%e`/`%f`/`%g` for the hexdump float conversions, matching
+/// glibc's default 6-digit precision (probed util-linux 2.39.3:
+/// `-e '1/4 "%e\n"'` on 1.0f prints "1.000000e+00").
+fn format_float(item: &FmtItem, value: f64) -> String {
+    let (left, plus, space, _, zero, width, prec) = parse_printf_spec(&item.flags);
+    let prec = prec.unwrap_or(6);
+    let mut body = match item.conv {
+        'e' | 'E' => {
+            let s = format!("{value:.prec$e}");
+            // Rust renders "1e0"/"1.5e-7"; C wants a signed, 2+ digit exponent.
+            match s.split_once('e') {
+                Some((mant, exp)) => {
+                    let exp: i32 = exp.parse().unwrap_or(0);
+                    let sign = if exp < 0 { '-' } else { '+' };
+                    format!("{mant}e{sign}{:02}", exp.abs())
+                }
+                None => s,
+            }
+        }
+        'f' | 'F' => format!("{value:.prec$}"),
+        _ => {
+            // %g: shortest of %e/%f form with trailing zeros stripped.
+            let s = format!("{value:.prec$}");
+            if s.contains('.') {
+                s.trim_end_matches('0').trim_end_matches('.').to_string()
+            } else {
+                s
+            }
+        }
+    };
+    if item.conv.is_ascii_uppercase() {
+        body = body.to_uppercase();
+    }
+    let sign = if value.is_sign_negative() || value == 0.0 && value.is_sign_negative() {
+        ""
+    } else if plus {
+        "+"
+    } else if space {
+        " "
+    } else {
+        ""
+    };
+    let total = sign.len() + body.len();
+    if width <= total {
+        return format!("{sign}{body}");
+    }
+    let pad = width - total;
+    if left {
+        format!("{sign}{body}{}", " ".repeat(pad))
+    } else if zero {
+        format!("{sign}{}{body}", "0".repeat(pad))
+    } else {
+        format!("{}{sign}{body}", " ".repeat(pad))
+    }
+}
+
 fn pad_field(text: String, item: &FmtItem) -> String {
     let (left, _, _, _, _, width, _) = parse_printf_spec(&item.flags);
     if width <= text.len() {
@@ -828,6 +1042,7 @@ fn apply_unit(
     data: &[u8],
     base_offset: usize,
     cursor: &mut usize,
+    color: bool,
     out: &mut String,
 ) -> bool {
     let mut local = *cursor;
@@ -841,7 +1056,12 @@ fn apply_unit(
         if item.kind == ConvKind::Addr {
             let offset = (base_offset + local) as u64;
             if item.conv == 'd' {
-                rendered.push_str(&format_int_like(&item.flags, 'd', offset, Some(offset as i64)));
+                rendered.push_str(&format_int_like(
+                    &item.flags,
+                    'd',
+                    offset,
+                    Some(offset as i64),
+                ));
             } else {
                 rendered.push_str(&format_int_like(&item.flags, item.conv, offset, None));
             }
@@ -857,20 +1077,21 @@ fn apply_unit(
         } else {
             bcnt.min(data.len() - local)
         };
+        let mut cell = String::new();
         match item.kind {
             ConvKind::Int => {
                 let mut bits = 0u64;
                 for k in 0..avail {
                     bits |= (data[local + k] as u64) << (8 * k);
                 }
-                rendered.push_str(&format_int_conversion(item, bits, bcnt));
+                cell.push_str(&format_int_conversion(item, bits, bcnt));
             }
             ConvKind::Char => {
                 let mut seg = String::new();
                 for k in 0..avail {
                     seg.push(data[local + k] as char);
                 }
-                rendered.push_str(&pad_field(seg, item));
+                cell.push_str(&pad_field(seg, item));
             }
             ConvKind::Str => {
                 let mut seg = String::new();
@@ -881,12 +1102,12 @@ fn apply_unit(
                     }
                     seg.push(b as char);
                 }
-                rendered.push_str(&pad_field(seg, item));
+                cell.push_str(&pad_field(seg, item));
             }
             ConvKind::PrintOrDot => {
                 if avail > 0 {
                     let b = data[local];
-                    rendered.push(if (32..=126).contains(&b) {
+                    cell.push(if (32..=126).contains(&b) {
                         b as char
                     } else {
                         '.'
@@ -895,10 +1116,44 @@ fn apply_unit(
             }
             ConvKind::Escaped => {
                 if avail > 0 {
-                    rendered.push_str(&pad_field(escaped_char(data[local]), item));
+                    cell.push_str(&pad_field(escaped_char(data[local]), item));
                 }
             }
+            ConvKind::Name => {
+                if avail > 0 {
+                    cell.push_str(&pad_field(escaped_name(data[local]), item));
+                }
+            }
+            ConvKind::Float => {
+                let mut bits = [0u8; 8];
+                let n = avail.min(8);
+                bits[..n].copy_from_slice(&data[local..local + n]);
+                let raw = u64::from_le_bytes(bits);
+                let v = if bcnt <= 4 {
+                    f32::from_bits(raw as u32) as f64
+                } else {
+                    f64::from_bits(raw)
+                };
+                cell.push_str(&format_float(item, v));
+            }
             ConvKind::Addr => {}
+        }
+        if let Some(spec) = &item.color {
+            let applies = match spec.value {
+                None => true,
+                Some(want) => avail > 0 && data[local] == want,
+            };
+            if color && applies {
+                rendered.push_str("\x1b[");
+                rendered.push_str(spec.sgr);
+                rendered.push('m');
+                rendered.push_str(&cell);
+                rendered.push_str("\x1b[0m");
+            } else {
+                rendered.push_str(&cell);
+            }
+        } else {
+            rendered.push_str(&cell);
         }
         local += avail;
     }
@@ -931,6 +1186,7 @@ fn render_string(
     block: &[u8],
     block_offset: usize,
     block_size: usize,
+    color: bool,
     out: &mut String,
 ) {
     let mut cursor = 0usize;
@@ -940,7 +1196,7 @@ fn render_string(
         if unit.count < 0 {
             while cursor < block.len() {
                 let before = cursor;
-                if !apply_unit(unit, block, block_offset, &mut cursor, out) {
+                if !apply_unit(unit, block, block_offset, &mut cursor, color, out) {
                     break;
                 }
                 if cursor == before {
@@ -955,15 +1211,34 @@ fn render_string(
             && string_consumption(units).unwrap_or(0) < block_size;
         let reps = unit.count;
         let mut rep = 0i64;
+        let mut rep_width = 0usize;
+        let unit_start = out.len();
         while rep < reps || (auto_repeat && cursor < block.len()) {
             let before = cursor;
-            if !apply_unit(unit, block, block_offset, &mut cursor, out) {
+            if !apply_unit(unit, block, block_offset, &mut cursor, color, out) {
                 break;
             }
             if cursor == before && !unit.consumes_input {
                 break;
             }
+            if rep == 0 {
+                rep_width = out.len() - unit_start;
+            }
             rep += 1;
+        }
+        // util-linux drops one trailing blank from a repeated unit's last
+        // repetition (probed 2.39.3: `2/1 "%02x "` on 2 bytes prints
+        // "61 62", while an un-repeated `1/1 "%02x "` on 1 byte keeps
+        // "61 "), then pads the repetitions a short final block could not
+        // fill with the width a full repetition would have printed
+        // (`4/1 "%2d"` on 5 bytes prints "27      ").
+        if reps > 1 && rep >= 1 && out.ends_with(' ') {
+            out.pop();
+        }
+        if reps > 1 && rep < reps && rep >= 1 {
+            for _ in rep..reps {
+                out.extend(std::iter::repeat_n(' ', rep_width));
+            }
         }
     }
 }
@@ -973,6 +1248,7 @@ fn print_formats(
     base_offset: usize,
     program: &FormatProgram,
     no_squeeze: bool,
+    color: bool,
     io: &mut Io,
 ) {
     let mut block_size = 0usize;
@@ -1011,7 +1287,14 @@ fn print_formats(
         }
         let mut rendered = String::new();
         for fs in &program.strings {
-            render_string(fs, block, base_offset + cursor, block_size, &mut rendered);
+            render_string(
+                fs,
+                block,
+                base_offset + cursor,
+                block_size,
+                color,
+                &mut rendered,
+            );
         }
         let _ = write!(io.stdout, "{rendered}");
         if block_len == block_size {
@@ -1025,45 +1308,61 @@ fn print_formats(
 }
 
 pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    let parsed = match argopt::parse("hexdump", args, OPTS, io, ctx, 1) {
+    // GNU getopt declares --color with optional_argument: `--color=always`
+    // carries a value, bare `--color`/`-L` never consumes the next token.
+    // The shared OptSpec cannot express value-optional, so strip the
+    // value-carrying spelling before parse (argopt's documented pattern for
+    // du --time / mkfifo --context).
+    let (color_events, args) = argopt::extract_optional_long_values(args, "color", "color");
+    let mut color_mode: Option<String> = None;
+    for (_, value) in &color_events {
+        match value.as_str() {
+            "" | "auto" | "always" | "never" => color_mode = Some(value.clone()),
+            other => {
+                let _ = writeln!(io.stderr, "hexdump: unsupported color mode: '{other}'");
+                return Ok(1);
+            }
+        }
+    }
+    let parsed = match argopt::parse("hexdump", &args, OPTS, io, ctx, 1) {
         Ok(p) => p,
         Err(rc) => return Ok(rc),
     };
-    if parsed.has("help") {
+    if parsed.has(argopt::HELP) {
         let _ = write!(io.stdout, "{HELP}");
         return Ok(0);
     }
-    if parsed.has("version") {
-        let _ = write!(
-            io.stdout,
-            "{}",
-            gnuhelp::coreutils_version("hexdump", "WinuxCmd")
-        );
+    if parsed.has(argopt::VERSION) {
+        let _ = write!(io.stdout, "{VERSION}");
         return Ok(0);
     }
 
-    let mode = if parsed.has("b") {
-        DisplayMode::Octal1
-    } else if parsed.has("c") {
-        DisplayMode::Char
-    } else if parsed.has("C") {
-        DisplayMode::Canonical
-    } else if parsed.has("d") {
-        DisplayMode::Decimal2
-    } else if parsed.has("o") {
-        DisplayMode::Octal2
-    } else if parsed.has("x") {
-        DisplayMode::Hex2
-    } else {
-        DisplayMode::DefaultHex2
-    };
+    // GNU stacks display modes: `-C -x` renders both formats for each block
+    // (probed util-linux 2.39.3), in argv order, and the trailing offset uses
+    // the LAST mode's address width.
+    let mut modes: Vec<DisplayMode> = Vec::new();
+    for ev in &parsed.events {
+        let m = match ev.key.as_str() {
+            "one-byte-octal" => DisplayMode::Octal1,
+            "one-byte-char" => DisplayMode::Char,
+            "canonical" => DisplayMode::Canonical,
+            "two-bytes-decimal" => DisplayMode::Decimal2,
+            "two-bytes-octal" => DisplayMode::Octal2,
+            "two-bytes-hex" => DisplayMode::Hex2,
+            _ => continue,
+        };
+        modes.push(m);
+    }
+    if modes.is_empty() {
+        modes.push(DisplayMode::DefaultHex2);
+    }
 
-    let no_squeeze = parsed.has("v");
+    let no_squeeze = parsed.has("no-squeezing");
     let mut has_formats = false;
     let mut program = FormatProgram::default();
 
     for ev in &parsed.events {
-        if ev.key == "f" {
+        if ev.key == "format-file" {
             has_formats = true;
             let path = ev.value.as_deref().unwrap_or("");
             let resolved = fsutil::resolve(ctx, path);
@@ -1084,7 +1383,7 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     return Ok(1);
                 }
             }
-        } else if ev.key == "e" {
+        } else if ev.key == "format" {
             has_formats = true;
             let val = ev.value.as_deref().unwrap_or("");
             if let Err(e) = parse_format_string(val, &mut program) {
@@ -1100,8 +1399,10 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             .iter()
             .any(|fs| fs.iter().any(|u| u.consumes_input));
         if !any_consumption {
-            let _ = writeln!(io.stderr, "hexdump: format string consumes no input");
-            return Ok(1);
+            // Probing util-linux 2.39.3: `-e "hello"` (a format with no
+            // data-consuming unit) is accepted, prints nothing and exits 0
+            // — it is not a diagnostic.
+            return Ok(0);
         }
     }
 
@@ -1109,19 +1410,22 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // An explicit `-n 0` means "dump nothing" (GNU exits 0 with no output);
     // only an ABSENT -n leaves the whole stream to be read.
     let mut length_given = false;
-    if let Some(len_opt) = parsed.value_of("n") {
+    if let Some(len_opt) = parsed.value_of("length") {
         length_given = true;
         match parse_size_value(len_opt) {
             Ok(v) => length = v,
             Err(e) => {
-                let _ = writeln!(io.stderr, "hexdump: failed to parse length: '{len_opt}': {e}");
+                let _ = writeln!(
+                    io.stderr,
+                    "hexdump: failed to parse length: '{len_opt}': {e}"
+                );
                 return Ok(1);
             }
         }
     }
 
     let mut skip = 0usize;
-    if let Some(skip_opt) = parsed.value_of("s") {
+    if let Some(skip_opt) = parsed.value_of("skip") {
         match parse_size_value(skip_opt) {
             Ok(v) => skip = v,
             Err(e) => {
@@ -1190,11 +1494,28 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         slurp_capped(&mut io.stdin, &mut data, read_cap)?;
     } else {
         for filename in &files {
-            if filename.is_empty() || filename == "-" {
-                slurp_capped(&mut io.stdin, &mut data, read_cap)?;
+            // GNU hexdump treats every operand as a path: "-" is a literal
+            // file name (probed util-linux 2.39.3: `hexdump -` reports
+            // "-: No such file or directory" and never reads stdin).
+            if filename.is_empty() {
+                files_attempted += 1;
+                files_failed += 1;
+                let _ = writeln!(io.stderr, "hexdump: {filename}: No such file or directory");
+                read_result = 1;
                 continue;
             }
             files_attempted += 1;
+            // A directory operand is NOT a failed file argument to GNU: it
+            // prints "Is a directory" and exits 0 (probed util-linux
+            // 2.39.3: `hexdump d` -> stderr "hexdump: d: Is a directory",
+            // no stdout, rc 0).
+            let resolved = fsutil::resolve(ctx, filename);
+            if let Ok(meta) = fs::metadata(&resolved) {
+                if meta.is_dir() {
+                    let _ = writeln!(io.stderr, "hexdump: {filename}: Is a directory");
+                    continue;
+                }
+            }
             // #1038 fifo bridge: a `!<fifo>` marker operand must rendezvous
             // through the named pipe, exactly like the 1.x hexdump.cpp
             // (file_io::open_binary_file) and the sibling od port. A plain
@@ -1205,10 +1526,7 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     let _ = slurp_capped(&mut *f, &mut data, read_cap);
                 }
                 Err(_) => {
-                    let _ = writeln!(
-                        io.stderr,
-                        "hexdump: {filename}: No such file or directory"
-                    );
+                    let _ = writeln!(io.stderr, "hexdump: {filename}: No such file or directory");
                     read_result = 1;
                     files_failed += 1;
                 }
@@ -1219,9 +1537,15 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
+    // GNU prints the trailing offset line whenever the input had any bytes,
+    // even when -s skipped all of them (probed util-linux 2.39.3: `-s 3` and
+    // `-s 100` on a 3-byte file both print "0000003"), and it clamps the
+    // address to the file's length, not to the requested skip.
+    let had_input = !data.is_empty();
+
     let mut base_offset = 0usize;
     if skip > 0 {
-        base_offset = skip;
+        base_offset = skip.min(data.len());
         if skip >= data.len() {
             data.clear();
         } else {
@@ -1233,9 +1557,12 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     if has_formats {
-        print_formats(&data, base_offset, &program, no_squeeze, io);
+        let color_on = matches!(color_mode.as_deref(), Some("always"))
+            || (parsed.has("color")
+                && !matches!(color_mode.as_deref(), Some("never") | Some("auto")));
+        print_formats(&data, base_offset, &program, no_squeeze, color_on, io);
     } else {
-        print_builtin(&data, base_offset, mode, no_squeeze, io);
+        print_builtin(&data, base_offset, &modes, no_squeeze, had_input, io);
     }
 
     Ok(read_result)
@@ -1261,7 +1588,10 @@ mod tests {
         let mut io2 = MemIo::new("AB");
         let args2 = vec![OsString::from("-e"), OsString::from(r#"2/1 "%02x ""#)];
         assert_eq!(hexdump_cmd(&args2, &mut io2.split(), &ctx).unwrap(), 0);
-        assert_eq!(io2.out(), "41 42 ");
+        // util-linux 2.39.3 drops the trailing blank of a repeated unit's
+        // last repetition: `printf AB | hexdump -e '2/1 "%02x "'` is
+        // b"41 42" (probed), not "41 42 ".
+        assert_eq!(io2.out(), "41 42");
     }
 
     #[test]
@@ -1302,6 +1632,92 @@ mod tests {
         assert_eq!(hexdump_cmd(&args, &mut io.split(), &ctx).unwrap(), 0);
         assert_eq!(io.out(), "");
         assert_eq!(io.err(), "");
+    }
+
+    #[test]
+    fn stacked_modes_and_long_options() {
+        // `-C -x` stacks both display formats per block, and the long
+        // aliases resolve to the same handlers (probed util-linux 2.39.3).
+        let sc = ScratchCtx::new("hexdump-stacked");
+        let ctx = sc.ctx();
+        let args = vec![OsString::from("--canonical"), OsString::from("-x")];
+        let mut io = MemIo::new("abc");
+        assert_eq!(hexdump_cmd(&args, &mut io.split(), &ctx).unwrap(), 0);
+        let out = io.out();
+        assert!(out.starts_with("00000000  61 62 63"), "{out}");
+        assert!(out.contains("0000000    6261    0063"), "{out}");
+        // The last mode's address width wins on the trailing offset line.
+        assert!(out.ends_with("0000003\n"), "{out}");
+    }
+
+    #[test]
+    fn escaped_name_float_and_color_units() {
+        // %_u prints the util-linux ASCII mnemonics, %e the C float form,
+        // and _L[...] colors one conversion (or one byte value) only when
+        // color is on (probed util-linux 2.39.3).
+        let sc = ScratchCtx::new("hexdump-formats2");
+        let ctx = sc.ctx();
+
+        let mut io1 = MemIo::new("");
+        let args1 = vec![
+            OsString::from("-e"),
+            OsString::from("5/1 \"%_u \" \"\\n\""),
+            OsString::from(sc.path("u5").to_string_lossy().to_string()),
+        ];
+        std::fs::write(sc.path("u5"), [0x80u8, 0xff, 0x00, 0x7f, 0x1b]).unwrap();
+        assert_eq!(hexdump_cmd(&args1, &mut io1.split(), &ctx).unwrap(), 0);
+        assert_eq!(io1.out(), "80 ff nul del esc\n");
+
+        std::fs::write(sc.path("f"), 1.0f32.to_le_bytes()).unwrap();
+        let fpath = sc.path("f").to_string_lossy().to_string();
+        let mut io2 = MemIo::new("");
+        let args2 = vec![
+            OsString::from("-e"),
+            OsString::from("1/4 \"%e\\n\""),
+            OsString::from(fpath),
+        ];
+        assert_eq!(hexdump_cmd(&args2, &mut io2.split(), &ctx).unwrap(), 0);
+        assert_eq!(io2.out(), "1.000000e+00\n");
+
+        let fmt = OsString::from("3/1 \"%02x_L[red:0x62] \" \"\\n\"");
+        let mut io3 = MemIo::new("abc");
+        let args3 = vec![
+            OsString::from("--color=always"),
+            OsString::from("-e"),
+            fmt.clone(),
+        ];
+        assert_eq!(hexdump_cmd(&args3, &mut io3.split(), &ctx).unwrap(), 0);
+        assert_eq!(io3.out(), "61 \x1b[31m62\x1b[0m 63\n");
+
+        let mut io4 = MemIo::new("abc");
+        let args4 = vec![OsString::from("--color=never"), OsString::from("-e"), fmt];
+        assert_eq!(hexdump_cmd(&args4, &mut io4.split(), &ctx).unwrap(), 0);
+        assert_eq!(io4.out(), "61 62 63\n");
+    }
+
+    #[test]
+    fn skip_past_end_and_dash_are_operands() {
+        // `-s` past EOF still prints the trailing offset line, and "-" is a
+        // literal file name (probed util-linux 2.39.3: it reports
+        // "-: No such file or directory", rc 1).
+        let sc = ScratchCtx::new("hexdump-skip-past");
+        let ctx = sc.ctx();
+        std::fs::write(sc.path("a3"), b"abc").unwrap();
+        let a3 = sc.path("a3").to_string_lossy().to_string();
+
+        let mut io1 = MemIo::new("");
+        let args1 = vec![
+            OsString::from("-s"),
+            OsString::from("100"),
+            OsString::from(a3.clone()),
+        ];
+        assert_eq!(hexdump_cmd(&args1, &mut io1.split(), &ctx).unwrap(), 0);
+        assert_eq!(io1.out(), "0000003\n");
+
+        let mut io2 = MemIo::new("abc");
+        let args2 = vec![OsString::from("-")];
+        assert_eq!(hexdump_cmd(&args2, &mut io2.split(), &ctx).unwrap(), 1);
+        assert_eq!(io2.out(), "");
     }
 
     #[test]
