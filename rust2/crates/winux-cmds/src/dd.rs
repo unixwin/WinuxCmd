@@ -1149,9 +1149,9 @@ fn run_copy(cfg: &Config, io: &mut Io, ctx: &Ctx, _args: &[OsString]) -> CmdResu
     };
 
     // ---- open input ------------------------------------------------------
-    // stdin is buffered into an owned vec so the `Io` borrow is released
-    // before the counting loop writes its summary.
-    let mut input: Box<dyn Read> = if let Some(ref name) = cfg.input {
+    // Stream directly from `io.stdin` so `count=N` / `count=0` never drains
+    // the whole stream into memory or steals bytes from later readers (#2161).
+    let mut input: Box<dyn Read + '_> = if let Some(ref name) = cfg.input {
         match crate::fsutil::open_read_operand(ctx, name) {
             Ok(r) => r,
             Err(e) => {
@@ -1171,9 +1171,7 @@ fn run_copy(cfg: &Config, io: &mut Io, ctx: &Ctx, _args: &[OsString]) -> CmdResu
             }
         }
     } else {
-        let mut buf = Vec::new();
-        let _ = io.stdin.read_to_end(&mut buf);
-        Box::new(io::Cursor::new(buf))
+        Box::new(&mut *io.stdin)
     };
 
     // ---- open output -----------------------------------------------------
@@ -2013,5 +2011,41 @@ mod tests {
         let _ = sc;
         assert_eq!(rc, 1);
         assert!(err.contains("No space left on device"), "{err}");
+    }
+
+    #[test]
+    fn count_n_and_count_zero_do_not_drain_stdin() {
+        let sc = ScratchCtx::new("dd-streaming-count");
+        let mut mem = MemIo::new("AAAABBBB");
+        let mut split = mem.split();
+        let rc = dd_cmd(
+            &[
+                OsString::from("bs=4"),
+                OsString::from("count=1"),
+                OsString::from("status=none"),
+            ],
+            &mut split,
+            &sc.ctx(),
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+        let mut rest = String::new();
+        let _ = split.stdin.read_to_string(&mut rest);
+        assert_eq!(rest, "BBBB");
+        assert_eq!(mem.out(), "AAAA");
+
+        let mut mem2 = MemIo::new("AAAABBBB");
+        let mut split2 = mem2.split();
+        let rc2 = dd_cmd(
+            &[OsString::from("count=0"), OsString::from("status=none")],
+            &mut split2,
+            &sc.ctx(),
+        )
+        .unwrap();
+        assert_eq!(rc2, 0);
+        let mut rest2 = String::new();
+        let _ = split2.stdin.read_to_string(&mut rest2);
+        assert_eq!(rest2, "AAAABBBB");
+        assert_eq!(mem2.out(), "");
     }
 }

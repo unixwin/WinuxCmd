@@ -65,9 +65,8 @@ REGISTER_COMMAND(
   // (rust2/crates/winux-cmds/src/dd.rs, dd_cmd).
   //
   // The one decision the C++ side keeps: dd reads fd 0 when no `if=` operand
-  // names a file. In that shape the stdin bytes must reach the library, so the
-  // slurping entry is used; with `if=FILE` fd 0 stays untouched and the
-  // pass-nothing entry keeps it live for any later pipeline stage.
+  // names a file. Use the streaming stdin entry so `count=N` / `count=0`
+  // stops reading immediately without slurping the entire stream (#2161).
   bool reads_stdin = true;
   for (std::string_view a : ctx.positionals) {
     if (a.starts_with("if=")) {
@@ -76,7 +75,7 @@ REGISTER_COMMAND(
     }
   }
   if (reads_stdin) {
-    return winux::rust2::run_command_with_stdin("dd", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("dd", ctx.raw_args);
   }
   return winux::rust2::run_command("dd", ctx.raw_args);
 }
