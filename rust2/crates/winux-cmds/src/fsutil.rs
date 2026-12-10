@@ -721,7 +721,8 @@ fn path_key(p: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_preserve_root_operand, normalize_lex};
+    use super::{is_preserve_root_operand, normalize_lex, reason};
+    use std::io;
     use std::path::{Path, PathBuf};
     use winux_core::test_support::ScratchCtx;
     use winux_core::{Ctx, MapEnv};
