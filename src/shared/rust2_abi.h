@@ -90,6 +90,63 @@ int winuxcmd_run_stream(const char* name, int argc, const char* const* argv,
                         winuxcmd_page_fn* page, winuxcmd_names_fn* names,
                         void* page_user_data);
 
+// Host-side "write these bytes now" callback (ABI v4, #2127; the Rust
+// mirror is winux_core::stream::StreamWriteFn). The boundary calls it
+// synchronously on the caller's thread whenever an interactive command
+// writes to a live stream. Returns bytes written (<= len; partial is
+// legal), or a negative value on host write failure.
+typedef long long winuxcmd_stream_write_fn(void* user_data,
+                                           const unsigned char* buf,
+                                           size_t len);
+
+// stdin classification for winuxcmd_host_v4 (values are stable; 0 is
+// "unspecified" and any unknown value degrades to the pipe class).
+#define WINUXCMD_STDIN_UNSPECIFIED 0u
+#define WINUXCMD_STDIN_PIPE 1u
+#define WINUXCMD_STDIN_DISK 2u
+#define WINUXCMD_STDIN_CONSOLE 3u
+#define WINUXCMD_STDIN_CHARDEV 4u
+#define WINUXCMD_STDIN_UNKNOWN 5u
+
+// Host stream facts for one run (ABI v4, #2127; the Rust mirror is
+// winuxcmd_ffi::HostV4). The host answers for the SAME streams it hands
+// over: stdio_tty bit i says fd i is a terminal, console_width/height
+// are the geometry of the host's stdout (0 = unknown), and for a DISK
+// stdin, stdin_path (UTF-16, stdin_path_len code units, no terminator
+// required) names the file the stdin bytes come from, from offset 0.
+// A host that cannot promise that passes PIPE instead. When
+// stdout_write/stderr_write are non-NULL, that stream's bytes go to
+// the callback during the run and its capture buffer stays empty;
+// NULL keeps the capture shape. `size` is sizeof(winuxcmd_host_v4);
+// fields beyond `size` read as defaults on the Rust side.
+struct winuxcmd_host_v4 {
+  size_t size;
+  unsigned stdio_tty;
+  unsigned console_width;
+  unsigned console_height;
+  unsigned stdin_kind;
+  const unsigned short* stdin_path;
+  size_t stdin_path_len;
+  winuxcmd_stream_write_fn* stdout_write;
+  void* stdout_user_data;
+  winuxcmd_stream_write_fn* stderr_write;
+  void* stderr_user_data;
+};
+
+// Like winuxcmd_run_stream, plus the host-facts table (ABI v4,
+// additive). stdin is the whole buffer when stdin_read is NULL, else
+// the pull callback (v2 rules, including the 124 status). `host` may
+// be NULL: every fact at its default (no terminal, pipe-class stdin,
+// captured output) — byte-identical to the v2 entry.
+int winuxcmd_run_v4(const char* name, int argc, const char* const* argv,
+                    const char* const* envp, const char* cwd,
+                    const unsigned char* stdin_buf, size_t stdin_len,
+                    winuxcmd_stream_read_fn* stdin_read,
+                    void* stdin_user_data, const winuxcmd_host_v4* host,
+                    winuxcmd_cbuf* stdout_buf, winuxcmd_cbuf* stderr_buf,
+                    winuxcmd_page_fn* page, winuxcmd_names_fn* names,
+                    void* page_user_data);
+
 // Release a buffer handed out by winuxcmd_run / winuxcmd_run_stream (safe
 // on an empty buffer).
 void winuxcmd_free_buf(winuxcmd_cbuf* buf);
@@ -121,4 +178,7 @@ int winuxcmd_grep_uses_perl(int argc, const char* const* argv,
 // 3 since winuxcmd_run_stream gained the man page-source parameters
 // (page/names/page_user_data, #1488 man lane): still additive, but the
 // signature changed, so the header must match the library.
-#define WINUXCMD_RUST2_ABI_VERSION 3
+// 4 since the additive winuxcmd_run_v4 entry and winuxcmd_host_v4
+// facts table (#2127): the bridge adopts the new entry for every run,
+// so the header must match the library.
+#define WINUXCMD_RUST2_ABI_VERSION 4

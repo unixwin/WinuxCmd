@@ -375,15 +375,31 @@ fn copy_stdin_to_dest(ctx: &Ctx, io: &mut Io, dest: &str) -> std::io::Result<()>
     Ok(())
 }
 
-/// GNU copy.c `same_name`: the operands name the same file when their folded
-/// absolute spellings match. Hard links under different names are *not* the
-/// same name (GNU copies over them after unlinking), which is why this compares
-/// paths rather than inodes.
+/// GNU copy.c `same_name`: the operands name the same file when their
+/// canonicalized absolute spellings match. Canonicalizing resolves symlinks,
+/// so a source that reaches the destination through a link *is* the same
+/// name; hard links under different names are *not* (canonicalize resolves
+/// links, it does not merge distinct directory entries), which is why this
+/// compares paths rather than inodes. When either operand cannot be
+/// canonicalized (e.g. a not-yet-existing destination), fall back to the
+/// folded lexical spelling.
 fn same_name(ctx: &Ctx, source: &str, dest: &str) -> bool {
     let resolved_source = fsutil::resolve(ctx, source);
     let resolved_dest = fsutil::resolve(ctx, dest);
-    let mut lhs = resolved_source.components();
-    let mut rhs = resolved_dest.components();
+    if let (Ok(canon_source), Ok(canon_dest)) = (
+        fs::canonicalize(&resolved_source),
+        fs::canonicalize(&resolved_dest),
+    ) {
+        return path_spellings_equal(&canon_source, &canon_dest);
+    }
+    path_spellings_equal(&resolved_source, &resolved_dest)
+}
+
+/// Component-wise comparison of two absolute paths, case-insensitive on
+/// Windows.
+fn path_spellings_equal(lhs_path: &std::path::Path, rhs_path: &std::path::Path) -> bool {
+    let mut lhs = lhs_path.components();
+    let mut rhs = rhs_path.components();
     loop {
         match (lhs.next(), rhs.next()) {
             (None, None) => return true,
@@ -1214,5 +1230,27 @@ mod tests {
         let (rc3, _, e3) = run_in(&sc, &["-t", "dir", "-T", "a"], "");
         assert_eq!(rc3, 1);
         assert!(e3.contains("cannot combine"));
+    }
+
+    fn make_symlink(orig: &str, link: &std::path::Path) {
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(orig, link).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(orig, link).unwrap();
+    }
+
+    #[test]
+    fn symlink_source_back_to_dest_is_same_file() {
+        // Regression: same_name was lexical-only, so a source reaching the
+        // destination through a symlink slipped past the check; install
+        // then unlinked the destination and failed copying through the
+        // dangling link, destroying the destination.
+        let sc = ScratchCtx::new("install_link_same");
+        fs::write(sc.path("f"), b"hi\n").unwrap();
+        make_symlink("f", &sc.path("s"));
+        let (rc, _out, err) = run_in(&sc, &["s", "f"], "");
+        assert_eq!(rc, 1, "err={err}");
+        assert!(err.contains("'s' and 'f' are the same file"), "err={err}");
+        assert_eq!(fs::read(sc.path("f")).unwrap(), b"hi\n");
     }
 }

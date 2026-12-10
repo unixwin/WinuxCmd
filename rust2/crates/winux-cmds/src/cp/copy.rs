@@ -42,8 +42,10 @@
 //! * `--reflink=always` reports GNU's `failed to clone ...: Operation not
 //!   supported` on non-ReFS volumes (probed on the ext4 oracle: same rc and
 //!   stdout); `auto` falls back to a byte copy;
-//! * `--sparse=always` marks the destination sparse and seeks over
-//!   all-zero 64 KiB blocks (NTFS allocation granularity).
+//! * `--sparse=always` seeks over all-zero blocks instead of writing
+//!   them (the destination length is restored afterwards, so a trailing
+//!   zero run survives as a hole that reads back as zeros); `--sparse=auto`
+//!   does so only for sources that are themselves sparse-marked.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -975,8 +977,24 @@ impl<'a, 'b, 'c> Copier<'a, 'b, 'c> {
             }
             Err(e) => return Err(CopyError::Create(e)),
         };
-        let sparse = self.opts.sparse != Sparse::Never;
+        // Zero-run skipping (copy.c sparse handling). Two safety rules:
+        // under Auto a plain file's zero runs are data, not holes — skip
+        // only when the source is itself sparse-marked (GNU likewise only
+        // preserves holes a sparse source already has); and a skipped
+        // trailing run must never shorten the copy, so the destination
+        // length is restored to the source length below.
+        let sparse = match self.opts.sparse {
+            Sparse::Never => false,
+            Sparse::Always => true,
+            Sparse::Auto => match &infile {
+                SrcIn::File(_) => winfs::meta_follow(self.ctx, &self.api_read(src))
+                    .map(|m| m.attrs & winfs::FILE_ATTRIBUTE_SPARSE_FILE != 0)
+                    .unwrap_or(false),
+                SrcIn::Dev(_) => false,
+            },
+        };
         let mut buf = vec![0u8; 256 * 1024];
+        let mut total: u64 = 0;
         loop {
             let n = match &mut infile {
                 SrcIn::File(f) => winfs::read_chunk(f, &mut buf).map_err(|_| CopyError::Read)?,
@@ -985,10 +1003,11 @@ impl<'a, 'b, 'c> Copier<'a, 'b, 'c> {
             if n == 0 {
                 break;
             }
+            total += n as u64;
             if sparse && n % 512 == 0 && buf[..n].iter().all(|&b| b == 0) {
-                // --sparse=always: skip all-zero runs (64 KiB NTFS holes).
-                // A plain seek leaves a hole when the file is sparse-marked;
-                // on volumes that refuse, the data is still correct.
+                // Skip an all-zero run: a seek leaves a hole, which reads
+                // back as zeros; the set_len below restores the length a
+                // trailing hole would otherwise lose.
                 use std::io::{Seek, SeekFrom};
                 let _ = outfile.seek(SeekFrom::Current(n as i64));
                 continue;
@@ -997,6 +1016,22 @@ impl<'a, 'b, 'c> Copier<'a, 'b, 'c> {
         }
         // Flush to surface buffered write errors (ENOSPC family).
         let _ = outfile.flush();
+        if sparse {
+            // A trailing skipped run leaves the file pointer past the last
+            // written byte but the length short: restore the exact length
+            // (the unwritten span reads back as zeros). For a regular
+            // destination a failed restoration is a failed copy: the file
+            // would otherwise stay truncated while cp reports success.
+            // A character-device destination (a synthesized device, or
+            // /dev/null and the DOS device names folded onto a device
+            // handle) has no length to restore — set_len fails on such
+            // handles — so its result stays ignored.
+            if winux_core::path::is_character_device(dst) {
+                let _ = outfile.set_len(total);
+            } else {
+                outfile.set_len(total).map_err(|_| CopyError::Write)?;
+            }
+        }
         Ok(())
     }
 
