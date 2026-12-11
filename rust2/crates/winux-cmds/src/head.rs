@@ -775,17 +775,27 @@ pub fn head_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
 
         if print_headers {
-            if first_header {
-                first_header = false;
-            } else {
-                let _ = write!(io.stdout, "\n");
+            let hdr_res = (|| -> std::io::Result<()> {
+                if first_header {
+                    first_header = false;
+                } else {
+                    write!(io.stdout, "\n")?;
+                }
+                let name = if file == "-" {
+                    "standard input"
+                } else {
+                    file.as_str()
+                };
+                writeln!(io.stdout, "==> {name} <==")
+            })();
+            if let Err(e) = hdr_res {
+                let _ = writeln!(
+                    io.stderr,
+                    "head: error writing 'standard output': {}",
+                    crate::fsutil::reason(&e)
+                );
+                return Ok(1);
             }
-            let name = if file == "-" {
-                "standard input"
-            } else {
-                file.as_str()
-            };
-            let _ = writeln!(io.stdout, "==> {name} <==");
         }
 
         // Read the operand as a stream and stop the moment the count is
@@ -832,6 +842,14 @@ pub fn head_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 return Ok(1);
             }
         }
+    }
+    if let Err(e) = io.stdout.flush() {
+        let _ = writeln!(
+            io.stderr,
+            "head: error writing 'standard output': {}",
+            crate::fsutil::reason(&e)
+        );
+        return Ok(1);
     }
     Ok(if failed { 1 } else { 0 })
 }
@@ -1238,5 +1256,36 @@ mod tests {
             2
         );
         assert_eq!(io.out().matches("txt <==").count(), 2);
+    }
+
+    #[test]
+    fn head_write_error_reports_and_exits_one() {
+        struct FullWriter;
+        impl std::io::Write for FullWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "No space left on device",
+                ))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sc = ScratchCtx::new("head-full");
+        std::fs::write(sc.path("src.txt"), b"hello\n").unwrap();
+        let mut stdin = std::io::empty();
+        let mut stdout = FullWriter;
+        let mut stderr = Vec::new();
+        let mut io = Io {
+            stdin: &mut stdin,
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        };
+        let args = vec![OsString::from("src.txt")];
+        let rc = head_cmd(&args, &mut io, &sc.ctx()).unwrap();
+        assert_eq!(rc, 1);
+        let err = String::from_utf8_lossy(&stderr);
+        assert!(err.contains("No space left on device"), "err={err}");
     }
 }
