@@ -26,8 +26,8 @@ REGISTER_COMMAND(tsort,
   // (rust2/crates/winux-cmds/src/tsort.rs, tsort_cmd); the C++ side keeps
   // only this registration — the token pair reader, the FIFO zero queue,
   // the loop-break DFS and the file/stdin slurp are deleted. stdin is
-  // forwarded by the bridge (kRust2StdinCommands declares tsort). The 1.x
+  // pulled lazily through the streaming entry. The 1.x
   // acceptance of -w that GNU 9.4 rejects is not inherited: the rust2
   // side follows GNU.
-  return winux::rust2::run_command("tsort", ctx.raw_args);
+  return winux::rust2::run_command_with_stdin_streaming("tsort", ctx.raw_args);
 }

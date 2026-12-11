@@ -50,6 +50,9 @@ use std::ffi::{c_char, c_int, c_void, CStr, OsString};
 use std::io::{Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::sync::Mutex;
+#[cfg(not(test))]
+use std::sync::Once;
 
 use winux_core::host::HostServices;
 use winux_core::page::{NameListFn, PageFn, PageSource};
@@ -144,9 +147,61 @@ impl CBuf {
     }
 }
 
+// S5: `contain` and `winux_core::run_contained` rely on catch_unwind. Under
+// panic = "abort" a panic kills the host and skips console-mode restoration.
+#[cfg(panic = "abort")]
+compile_error!("winuxcmd-ffi requires panic = \"unwind\"");
+
+/// Message of the most recent contained panic, for `winuxcmd_take_panic_note`.
+/// A process-global slot (not a thread-local: module rule), valid under the
+/// single-threaded host model.
+static PANIC_NOTE: Mutex<Option<String>> = Mutex::new(None);
+
+#[cfg_attr(test, allow(dead_code))]
+fn note_panic(text: String) {
+    if let Ok(mut slot) = PANIC_NOTE.lock() {
+        *slot = Some(text);
+    }
+}
+
+fn clear_panic_note() {
+    if let Ok(mut slot) = PANIC_NOTE.lock() {
+        *slot = None;
+    }
+}
+
+#[cfg(not(test))]
+static PANIC_HOOK: Once = Once::new();
+
+/// Replace the default hook (it writes to the process's real fd 2, bypassing
+/// capture and corrupting a raw-mode screen) with one that records the
+/// message. Not installed under `cargo test`, where the default hook is what
+/// reports test failures.
+#[cfg(not(test))]
+fn install_panic_hook() {
+    PANIC_HOOK.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            let payload = info.payload();
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".to_string());
+            note_panic(match info.location() {
+                Some(l) => format!("{msg} at {}:{}", l.file(), l.line()),
+                None => msg,
+            });
+        }));
+    });
+}
+
+#[cfg(test)]
+fn install_panic_hook() {}
+
 /// Run an export's body with every panic stopped here: the export returns
 /// `fallback` instead of unwinding into the C++ host.
 fn contain<T>(fallback: T, body: impl FnOnce() -> T) -> T {
+    install_panic_hook();
     catch_unwind(AssertUnwindSafe(body)).unwrap_or(fallback)
 }
 
@@ -648,6 +703,7 @@ pub unsafe extern "C" fn winuxcmd_run_v4(
             None => PageSource::none(),
         };
         let run_host = decode_host(host, page_source);
+        clear_panic_note();
 
         let mut out_capture: Vec<u8> = Vec::new();
         let mut err_capture: Vec<u8> = Vec::new();
@@ -725,6 +781,30 @@ pub unsafe extern "C" fn winuxcmd_free_buf(buf: *mut CBuf) {
             drop(Vec::from_raw_parts(b.ptr, b.len, b.cap));
         }
         *b = CBuf::empty();
+    })
+}
+
+/// Take (and clear) the message of the last contained panic as UTF-8 text
+/// (S5). Returns 1 and fills `out` when there is one, else 0. The host calls
+/// this after a run that returned 125 so it can say why; free the buffer with
+/// `winuxcmd_free_buf`. Additive export: no ABI version bump.
+///
+/// # Safety
+/// `out` is NULL or a writable `CBuf` slot.
+#[no_mangle]
+pub unsafe extern "C" fn winuxcmd_take_panic_note(out: *mut CBuf) -> c_int {
+    contain(0, || {
+        if out.is_null() {
+            return 0;
+        }
+        let note = PANIC_NOTE.lock().ok().and_then(|mut slot| slot.take());
+        match note {
+            Some(text) => {
+                *out = CBuf::from_vec(text.into_bytes());
+                1
+            }
+            None => 0,
+        }
     })
 }
 
