@@ -1408,7 +1408,7 @@ mod tests {
         // Overwrite existing junction with -jf
         std::fs::create_dir_all(sc.path("sub2")).unwrap();
         std::fs::write(sc.path("sub2/other.txt"), b"second").unwrap();
-        let (r, _, e) = run_sc(&sc, &["-jf", "sub2", "jdir"], "");
+        let (r, _, e) = run_sc(&sc, &["-jnf", "sub2", "jdir"], "");
         assert_eq!(r, 0, "err={e}");
         assert_eq!(
             std::fs::read_to_string(sc.path("jdir/other.txt")).unwrap(),
