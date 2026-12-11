@@ -4049,6 +4049,19 @@ fn hyperlink_wrap(display: &str, full_path: &str) -> String {
 // get_file_index_string / get_link_count; fs_win::file_accounts).
 // ======================================================================
 
+#[cfg(any(windows, test))]
+fn resolve_account_name(id: &str, name: &str) -> String {
+    if name.is_empty() || name.eq_ignore_ascii_case("None") {
+        if id.is_empty() {
+            "0".into()
+        } else {
+            id.into()
+        }
+    } else {
+        name.into()
+    }
+}
+
 fn owner_group(ctx: &Ctx, path: &str, numeric: bool) -> (String, String) {
     #[cfg(windows)]
     {
@@ -4064,16 +4077,8 @@ fn owner_group(ctx: &Ctx, path: &str, numeric: bool) -> (String, String) {
             )
         } else {
             (
-                if oname.is_empty() {
-                    "UNKNOWN".into()
-                } else {
-                    oname
-                },
-                if gname.is_empty() {
-                    "UNKNOWN".into()
-                } else {
-                    gname
-                },
+                resolve_account_name(&oid, &oname),
+                resolve_account_name(&gid, &gname),
             )
         }
     }
@@ -6119,5 +6124,15 @@ mod tests {
             io.err(),
             "ls: cannot access 'plain.txt/child': Not a directory\n"
         );
+    }
+
+    #[test]
+    fn resolve_account_name_falls_back_on_none_or_empty() {
+        assert_eq!(resolve_account_name("197121", "None"), "197121");
+        assert_eq!(resolve_account_name("197121", "none"), "197121");
+        assert_eq!(resolve_account_name("197121", ""), "197121");
+        assert_eq!(resolve_account_name("", "None"), "0");
+        assert_eq!(resolve_account_name("", ""), "0");
+        assert_eq!(resolve_account_name("197121", "Users"), "Users");
     }
 }
