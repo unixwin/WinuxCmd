@@ -1525,15 +1525,17 @@ struct Scanner {
     linepos: u64,
     in_word: bool,
     posixly_correct: bool,
+    utf8: bool,
 }
 
 impl Scanner {
-    fn new(posixly_correct: bool) -> Self {
+    fn new(posixly_correct: bool, utf8: bool) -> Self {
         Scanner {
             out: Counts::default(),
             linepos: 0,
             in_word: false,
             posixly_correct,
+            utf8,
         }
     }
 
@@ -1601,6 +1603,18 @@ impl Scanner {
     /// sequence is consumed one byte at a time, which is observationally
     /// identical to GNU dropping it at EOF.
     fn chunk(&mut self, data: &[u8], final_chunk: bool) -> usize {
+        if !self.utf8 {
+            // In single-byte C/POSIX locales (`MB_CUR_MAX == 1`), every byte
+            // counts as one character (`wc -m` == `wc -c`); bytes >= 0x80 are
+            // non-printable in the C locale.
+            for &b in data {
+                self.out.chars += 1;
+                if b < 0x80 {
+                    self.codepoint(u32::from(b));
+                }
+            }
+            return data.len();
+        }
         let mut i = 0usize;
         while i < data.len() {
             if data[i] < 0x80 {
@@ -1641,6 +1655,7 @@ fn count_reader(
     src: &mut dyn Read,
     request: Request,
     posixly_correct: bool,
+    utf8: bool,
 ) -> (Counts, Option<io::Error>) {
     let mut buf = vec![0u8; BUFFER_SIZE];
     let mut out = Counts::default();
@@ -1672,7 +1687,7 @@ fn count_reader(
         return (out, None);
     }
 
-    let mut scanner = Scanner::new(posixly_correct);
+    let mut scanner = Scanner::new(posixly_correct, utf8);
     // Bytes GNU's 16 KiB buffer carries into the next read: a well-formed
     // prefix of a multibyte sequence that the chunk ends inside of
     // (`mbrtowc` returning `(size_t) -2`). `wc.c` memmoves exactly these to
@@ -2167,6 +2182,7 @@ pub fn wc_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let posixly_correct = ctx.env.get("POSIXLY_CORRECT").is_some();
+    let utf8 = winux_core::locale::locale_is_utf8(ctx.env);
 
     // ---- the input name list -------------------------------------------
     //
@@ -2360,7 +2376,7 @@ pub fn wc_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     if implicit_stdin {
         note_debug(io, &mut debug_printed);
-        let (counts, err) = count_reader(&mut *io.stdin, request, posixly_correct);
+        let (counts, err) = count_reader(&mut *io.stdin, request, posixly_correct, utf8);
         if let Some(e) = err {
             let _ = writeln!(
                 io.stderr,
@@ -2376,7 +2392,7 @@ pub fn wc_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         for name in &names {
             let counts = if name == "-" {
                 note_debug(io, &mut debug_printed);
-                let (counts, err) = count_reader(&mut *io.stdin, request, posixly_correct);
+                let (counts, err) = count_reader(&mut *io.stdin, request, posixly_correct, utf8);
                 if let Some(e) = err {
                     let _ = writeln!(io.stderr, "wc: -: {}", crate::fsutil::reason(&e));
                     any_error = true;
@@ -2412,7 +2428,7 @@ pub fn wc_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     }
                     None => match crate::fsutil::open_read_operand(ctx, name) {
                         Ok(mut file) => {
-                            let (counts, err) = count_reader(&mut *file, request, posixly_correct);
+                            let (counts, err) = count_reader(&mut *file, request, posixly_correct, utf8);
                             if let Some(e) = err {
                                 let _ = writeln!(
                                     io.stderr,
@@ -2434,7 +2450,7 @@ pub fn wc_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 match crate::fsutil::open_read_operand(ctx, name) {
                     Ok(mut file) => {
                         note_debug(io, &mut debug_printed);
-                        let (counts, err) = count_reader(&mut *file, request, posixly_correct);
+                        let (counts, err) = count_reader(&mut *file, request, posixly_correct, utf8);
                         if let Some(e) = err {
                             let _ = writeln!(
                                 io.stderr,
@@ -3092,5 +3108,43 @@ mod tests {
                 assert_eq!(err.matches("hardware support").count(), 1, "{err:?}");
             }
         }
+    }
+
+    #[test]
+    fn chars_count_follows_lc_ctype_locale() {
+        let sample = "caf\u{e9} 中文\n"; // 12 bytes, 8 UTF-8 chars
+
+        let run_env = |envs: &[(&str, &str)]| -> (u32, String) {
+            let mut sc = ScratchCtx::new("wc-locale-chars");
+            for (k, v) in envs {
+                sc.env.set(k, v);
+            }
+            let (rc, out, err) = run(&sc, &["-l", "-m", "-c"], sample);
+            assert!(err.is_empty(), "{err}");
+            (rc, out)
+        };
+
+        // Default (unset) and explicit UTF-8 count decoded characters (8).
+        let (rc, out_default) = run_env(&[]);
+        assert_eq!(rc, 0);
+        assert_eq!(out_default, "      1       8      12\n");
+
+        let (rc, out_utf8) = run_env(&[("LC_ALL", "en_US.UTF-8")]);
+        assert_eq!(rc, 0);
+        assert_eq!(out_utf8, "      1       8      12\n");
+
+        // C / POSIX locale degrades -m to byte count (12).
+        let (rc, out_c) = run_env(&[("LC_ALL", "C")]);
+        assert_eq!(rc, 0);
+        assert_eq!(out_c, "      1      12      12\n");
+
+        let (rc, out_lc_ctype) = run_env(&[("LC_CTYPE", "POSIX")]);
+        assert_eq!(rc, 0);
+        assert_eq!(out_lc_ctype, "      1      12      12\n");
+
+        // LC_ALL overrides LC_CTYPE.
+        let (rc, out_override) = run_env(&[("LC_ALL", "C"), ("LC_CTYPE", "C.UTF-8")]);
+        assert_eq!(rc, 0);
+        assert_eq!(out_override, "      1      12      12\n");
     }
 }
