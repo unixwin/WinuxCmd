@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-09T16:48:59.263054+00:00",
+  "recorded_at": "2026-12-11T08:11:34.817105+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here. Source-string drift (a rewritten English sentence behind an unchanged key) is recorded separately in scripts/i18n-source-hashes.json.",
   "locales": {
     "zh-CN": {
@@ -424,6 +424,7 @@
         "legacy.913acac18736a0ea",
         "legacy.91a827bf35e50c60",
         "legacy.9211a61d4c5ccdc7",
+        "legacy.93514cd893f01e72",
         "legacy.93b335390b0f42f4",
         "legacy.93fa39daa94b0a68",
         "legacy.945f37020674a6ca",
