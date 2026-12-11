@@ -125,15 +125,11 @@ REGISTER_COMMAND(
   // grammar (-3, -3 -2, -a3, -30) that the generic parser cannot express,
   // which is why the dispatcher's obsolete-column rewrite hook is gone.
   //
-  // GNU pr.c reads stdin only when there is no FILE operand or a "-" operand;
-  // the whole-buffer v1 entry is called exactly there, so `pr FILE` never
-  // blocks on an interactive slurp.
-  const bool reads_stdin =
-      ctx.positionals.empty() ||
-      std::ranges::any_of(ctx.positionals,
-                          [](std::string_view a) { return a == "-"; });
-  if (reads_stdin) {
-    return winux::rust2::run_command_with_stdin("pr", ctx.raw_args);
-  }
-  return winux::rust2::run_command("pr", ctx.raw_args);
+  // GNU pr.c reads stdin only when there is no FILE operand or a "-" operand.
+  // Streaming entry unconditionally (S7): the old positional guard
+  // mistook the GNU "+page" operand (e.g. `pr -t -l 5 +2`, differential
+  // regressions/94) for a FILE, and the emptied stdin allowlist no longer
+  // masked the misjudgment with a rescue slurp. The library runs its own
+  // getopt and pulls stdin only when an input really is stdin.
+  return winux::rust2::run_command_with_stdin_streaming("pr", ctx.raw_args);
 }

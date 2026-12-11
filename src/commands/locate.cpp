@@ -91,6 +91,9 @@ REGISTER_COMMAND(locate, "locate", "locate [OPTION]... PATTERN...",
                  "updatedb(1)", "WinuxCmd", "Copyright © 2026 WinuxCmd",
                  LOCATE_OPTIONS) {
   // #1488 mechanical replacement: semantics live in rust2
-  // (rust2/crates/winux-cmds/src/locate.rs, locate_cmd).
-  return winux::rust2::run_command("locate", ctx.raw_args);
+  // (rust2/crates/winux-cmds/src/locate.rs, locate_cmd). stdin is pulled
+  // lazily through the streaming entry: locate reads it only when a
+  // database operand is "-" (S6, found by ci/check_stdin_wiring.py).
+  return winux::rust2::run_command_with_stdin_streaming("locate",
+                                                        ctx.raw_args);
 }

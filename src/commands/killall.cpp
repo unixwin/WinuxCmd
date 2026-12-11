@@ -51,6 +51,9 @@ REGISTER_COMMAND(killall, "killall", "killall [OPTION]... NAME...",
                  "kill(1), pkill(1), pgrep(1)", "WinuxCmd",
                  "Copyright © 2026 WinuxCmd", KILLALL_OPTIONS) {
   // #1488 mechanical replacement: semantics live in rust2
-  // (rust2/crates/winux-cmds/src/killall.rs, killall_cmd).
-  return winux::rust2::run_command("killall", ctx.raw_args);
+  // (rust2/crates/winux-cmds/src/killall.rs, killall_cmd). stdin is
+  // pulled lazily through the streaming entry: killall reads it only for
+  // -i prompt answers (S6, found by ci/check_stdin_wiring.py).
+  return winux::rust2::run_command_with_stdin_streaming("killall",
+                                                        ctx.raw_args);
 }

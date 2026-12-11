@@ -95,8 +95,10 @@ constexpr int kAbiFailureStatus = 125;
 // file operand (a "-" operand does NOT read stdin; probed), so that
 // condition lives in strings.cpp; the name is listed here only so the
 // bridge may hand the command its fd 0 bytes when it does ask for them.
-constexpr std::array<std::string_view, 7> kRust2StdinCommands{
-    "expand", "join", "numfmt", "pr", "strings", "tsort", "unexpand"};
+// S2: empty on purpose. Each stdin reader now picks its own entry in its
+// shim (streaming = pulled only when the command reads). Delete this seam
+// and rust2_reads_stdin once the comment block above is re-encoded.
+constexpr std::array<std::string_view, 0> kRust2StdinCommands{};
 
 auto rust2_reads_stdin(const char* name) -> bool {
   const std::string_view view(name);
@@ -334,8 +336,8 @@ struct LiveWriteState {
   bool failed = false;
 };
 
-auto live_stream_write(void* user_data, const unsigned char* buf,
-                       size_t len) -> long long {
+auto live_stream_write_impl(void* user_data, const unsigned char* buf,
+                            size_t len) -> long long {
   auto* state = static_cast<LiveWriteState*>(user_data);
   if (state == nullptr || state->handle == nullptr ||
       state->handle == INVALID_HANDLE_VALUE) {
@@ -370,6 +372,19 @@ auto live_stream_write(void* user_data, const unsigned char* buf,
       std::min<size_t>(len, std::numeric_limits<DWORD>::max()));
   if (!WriteFile(state->handle, buf, want, &written, nullptr)) return fail();
   return static_cast<long long>(written);
+}
+
+// S4: no C++ exception may unwind through the Rust frames above this call.
+auto live_stream_write(void* user_data, const unsigned char* buf,
+                       size_t len) noexcept -> long long {
+  try {
+    return live_stream_write_impl(user_data, buf, len);
+  } catch (...) {
+    if (auto* state = static_cast<LiveWriteState*>(user_data)) {
+      state->failed = true;
+    }
+    return -1;
+  }
 }
 
 // One v4 run shape: where stdin comes from, whether output is live,
@@ -425,6 +440,18 @@ auto run_v4(const char* name, std::span<std::string_view> args,
       call.cwd.c_str(), shape.stdin_buf, shape.stdin_len, shape.stdin_read,
       shape.stdin_user_data, &facts_state.facts, &out, &err, shape.page,
       shape.names, shape.page_user_data);
+  // S5: a contained Rust panic ends as 125 with both capture slots untouched.
+  // Say why, through the raw writer (the message is data, not catalog text).
+  if (status == kAbiFailureStatus) {
+    winuxcmd_cbuf note{nullptr, 0, 0};
+    if (winuxcmd_take_panic_note(&note) == 1 && note.ptr != nullptr) {
+      safeErrorPrintRaw(std::string(name) + ": internal error: " +
+                        std::string(reinterpret_cast<const char*>(note.ptr),
+                                    note.len) +
+                        "\n");
+    }
+    winuxcmd_free_buf(&note);
+  }
   // A failed live write is this path's close_stdout moment: when the
   // run otherwise succeeded, surface the buffered path's write-error
   // status rather than a silent 0. A run that attempted no output
@@ -484,7 +511,7 @@ struct StdinFeedState {
 // family (ERROR_BROKEN_PIPE / ERROR_NO_DATA / ERROR_HANDLE_EOF) is
 // end-of-stream (0); anything else is -2, the ABI v2 host read failure 闂?// the channel v1 lacked, so the command now reports the #973-family
 // closed/bad-stdin diagnostics in its own GNU wording.
-auto stdin_feed_read(void* user_data, unsigned char* buf, size_t cap)
+auto stdin_feed_read_impl(void* user_data, unsigned char* buf, size_t cap)
     -> long long {
   if (cap == 0) return 0;  // defensive; the boundary never asks for 0
   auto* state = static_cast<StdinFeedState*>(user_data);
@@ -506,6 +533,16 @@ auto stdin_feed_read(void* user_data, unsigned char* buf, size_t cap)
     return -2;
   }
   return static_cast<long long>(got);
+}
+
+// S4: exception barrier (see live_stream_write). -2 = host read failure.
+auto stdin_feed_read(void* user_data, unsigned char* buf,
+                     size_t cap) noexcept -> long long {
+  try {
+    return stdin_feed_read_impl(user_data, buf, cap);
+  } catch (...) {
+    return -2;
+  }
 }
 
 // ---- Pager stdin feed (#2127) ----
@@ -602,7 +639,7 @@ struct PagerFeedState {
   }
 };
 
-auto pager_feed_read(void* user_data, unsigned char* buf, size_t cap)
+auto pager_feed_read_impl(void* user_data, unsigned char* buf, size_t cap)
     -> long long {
   if (cap == 0) return 0;
   auto* state = static_cast<PagerFeedState*>(user_data);
@@ -702,6 +739,16 @@ auto pager_feed_read(void* user_data, unsigned char* buf, size_t cap)
   return static_cast<long long>(out);
 }
 
+// S4: exception barrier (see live_stream_write). -2 = host read failure.
+auto pager_feed_read(void* user_data, unsigned char* buf,
+                     size_t cap) noexcept -> long long {
+  try {
+    return pager_feed_read_impl(user_data, buf, cap);
+  } catch (...) {
+    return -2;
+  }
+}
+
 // Shared v2 body: same host-side setup and drain as v1, stdin through the
 // host pull callback. `stdin_read` may be NULL (empty stdin, same as
 // `stdin_buf == NULL` in v1). Status contract per the header: the command's
@@ -720,7 +767,8 @@ auto run_with_stdin_source(const char* name, std::span<std::string_view> args,
   // the ones whose tty facts newly enable synchronous prompts.
   const std::string_view view(name);
   shape.follow_live = view == "tail";
-  shape.prompt_live = view == "rm" || view == "mv";
+  shape.prompt_live =
+      view == "rm" || view == "mv" || view == "ln" || view == "killall";
   return run_v4(name, args, shape);
 }
 

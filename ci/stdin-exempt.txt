@@ -1,0 +1,3 @@
+# One command name per line plus a reason. Listed commands may reference
+# io.stdin in Rust while their shim uses only the null-stdin entry.
+# Empty on purpose: add entries only with a written justification.

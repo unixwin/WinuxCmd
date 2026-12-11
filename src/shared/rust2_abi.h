@@ -151,6 +151,11 @@ int winuxcmd_run_v4(const char* name, int argc, const char* const* argv,
 // on an empty buffer).
 void winuxcmd_free_buf(winuxcmd_cbuf* buf);
 
+// Take (and clear) the message of the last contained Rust panic as UTF-8
+// text (S5, #2167). Returns 1 and fills `out` when there is one, else 0;
+// free the buffer with winuxcmd_free_buf. Additive export: no ABI bump.
+int winuxcmd_take_panic_note(winuxcmd_cbuf* out);
+
 // 1 when `name` is in the rust2 registry, else 0.
 int winuxcmd_has_command(const char* name);
 

@@ -119,10 +119,11 @@ REGISTER_COMMAND(
   // create_symlink pipeline (with its ALLOW_UNPRIVILEGED_CREATE retry) is
   // deleted. ctx.raw_args passes the operands verbatim because GNU ln.c
   // parses its own getopt run. GNU ln reads stdin only to read
-  // -i/--interactive prompt answers (prompt(), ln.c), so the whole-buffer
-  // v1 entry is called exactly there.
+  // -i/--interactive prompt answers (prompt(), ln.c), so a stdin entry is
+  // used exactly there: the streaming one, because the whole-buffer slurp
+  // would block until EOF before the first prompt could be shown.
   if (ctx.has("-i") || ctx.has("--interactive")) {
-    return winux::rust2::run_command_with_stdin("ln", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("ln", ctx.raw_args);
   }
   return winux::rust2::run_command("ln", ctx.raw_args);
 }
