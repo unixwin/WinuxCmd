@@ -1791,9 +1791,30 @@ mod tests {
         assert!(e.contains("no file systems processed"), "{e}");
         let vols = local_volumes();
         if let Some(v) = vols.first() {
-            let (rt, outt, _) = run(&["-t", &v.fstype], &sc);
-            let (rf, outf, _) = run(&["-F", &v.fstype], &sc);
+            // The default table carries live Used/Available byte counts and the
+            // two invocations are separated by a real-time interval, so any
+            // background 4 KiB write between them changes the table and fails
+            // byte equality on an otherwise idle machine (Item 214). -F's
+            // contract is *selection* parity with -t, so compare a projection
+            // that has no moving numbers; the fstype column also pins that the
+            // filter really filtered instead of passing every row through.
+            let cols = "--output=source,fstype,target";
+            let (rt, outt, _) = run(&["-t", &v.fstype, cols], &sc);
+            let (rf, outf, _) = run(&["-F", &v.fstype, cols], &sc);
             assert_eq!(rf, rt, "-F must agree with -t on {}", v.fstype);
+            assert_eq!(rf, 0, "-t {} must select rows:\n{outt}", v.fstype);
+            assert!(
+                outt.lines().count() >= 2,
+                "-t {} must select rows:\n{outt}",
+                v.fstype
+            );
+            for row in outt.lines().skip(1) {
+                assert!(
+                    row.contains(v.fstype.as_str()),
+                    "-t {} listed a row of another type: {row}",
+                    v.fstype
+                );
+            }
             assert_eq!(outf, outt, "-F must list the same rows as -t");
         }
         // -x excluding the real fstype of the first volume also empties
