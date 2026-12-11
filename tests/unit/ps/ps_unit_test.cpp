@@ -399,3 +399,16 @@ TEST(ps, ps_windows_winpid_column_matches_pid) {
   const auto after = r.stdout_text.find(pid_text, pos + pid_text.size());
   EXPECT_TRUE(after != std::string::npos);
 }
+
+// [#2149] ps output must never contain embedded NUL bytes (which trigger
+// bash `ignored null byte in input` warnings under command substitution).
+TEST(ps, ps_ef_output_contains_no_nul_bytes) {
+  for (const auto& args : std::vector<std::vector<std::wstring>>{
+           {L"-ef"}, {L"-W"}, {L"aux"}}) {
+    Pipeline p;
+    p.add(L"ps.exe", args);
+    auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_EQ(r.stdout_text.find('\0'), std::string::npos);
+  }
+}

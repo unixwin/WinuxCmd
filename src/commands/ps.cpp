@@ -108,6 +108,23 @@ using unique_handle = std::unique_ptr<HANDLE, HandleCloser>;
 // Get user name and account-SID RID from process handle. The RID is the
 // uid Cygwin's ps prints for the same account (its uid derivation is the
 // SID's last sub-authority).
+// Strip trailing NULs and replace embedded NULs with spaces so command-line or
+// image strings read from PEB/Win32 APIs never emit raw NUL bytes to stdout.
+auto sanitize_nul(std::wstring s) -> std::wstring {
+  while (!s.empty() && s.back() == L'\0') {
+    s.pop_back();
+  }
+  for (wchar_t& ch : s) {
+    if (ch == L'\0') {
+      ch = L' ';
+    }
+  }
+  while (!s.empty() && s.back() == L' ') {
+    s.pop_back();
+  }
+  return s;
+}
+
 auto get_process_user(HANDLE h_process) -> std::pair<std::wstring, DWORD> {
   HANDLE h_token = nullptr;
 
@@ -147,7 +164,7 @@ auto get_process_user(HANDLE h_process) -> std::pair<std::wstring, DWORD> {
 
   if (LookupAccountSidW(nullptr, token_user->User.Sid, name, &name_len, domain,
                         &domain_len, &sid_type)) {
-    return {std::wstring(name), rid};
+    return {sanitize_nul(std::wstring(name)), rid};
   }
 
   return {L"UNKNOWN", rid};
@@ -199,7 +216,7 @@ auto get_process_command_line(DWORD pid) -> std::wstring {
                 if (ReadProcessMemory(h_process.get(), cmd_line.Buffer,
                                       wbuf.data(), cmd_line.Length, &read)) {
                   wbuf[num_chars] = L'\0';
-                  return std::wstring(wbuf.data(), num_chars);
+                  return sanitize_nul(std::wstring(wbuf.data(), num_chars));
                 }
               }
             }
@@ -219,7 +236,7 @@ auto get_process_path(HANDLE h_process) -> std::wstring {
   DWORD size = MAX_PATH * 2;
 
   if (QueryFullProcessImageNameW(h_process, 0, path, &size)) {
-    return std::wstring(path, size);
+    return sanitize_nul(std::wstring(path, size));
   }
   return L"";
 }
@@ -256,7 +273,7 @@ auto enumerate_processes() -> cp::Result<std::vector<ProcessInfo>> {
     ProcessInfo info = {};
     info.pid = pe.th32ProcessID;
     info.ppid = pe.th32ParentProcessID;
-    info.name = pe.szExeFile;
+    info.name = sanitize_nul(pe.szExeFile);
     info.priority = pe.pcPriClassBase;
     info.thread_count = pe.cntThreads;
 
