@@ -179,6 +179,7 @@ pub mod pidof;
 pub mod clear;
 pub mod reset;
 pub mod uptime;
+pub mod vmstat;
 pub mod toe;
 pub mod envsubst;
 pub mod install;
@@ -317,6 +318,7 @@ static REGISTRY: &[(&str, CmdFn)] = &[
     ("dir", dir::dir_cmd),
     ("dircolors", dircolors::dircolors_cmd),
     ("vdir", dir::vdir_cmd),
+    ("vmstat", vmstat::vmstat_cmd),
     ("regtool", regtool::regtool_cmd),
     ("cpio", cpio::cpio_cmd),
     ("basenc", basenc::basenc_cmd),
