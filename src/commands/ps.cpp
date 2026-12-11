@@ -108,6 +108,23 @@ using unique_handle = std::unique_ptr<HANDLE, HandleCloser>;
 // Get user name and account-SID RID from process handle. The RID is the
 // uid Cygwin's ps prints for the same account (its uid derivation is the
 // SID's last sub-authority).
+// Strip trailing NULs and replace embedded NULs with spaces so command-line or
+// image strings read from PEB/Win32 APIs never emit raw NUL bytes to stdout.
+auto sanitize_nul(std::wstring s) -> std::wstring {
+  while (!s.empty() && s.back() == L'\0') {
+    s.pop_back();
+  }
+  for (wchar_t& ch : s) {
+    if (ch == L'\0') {
+      ch = L' ';
+    }
+  }
+  while (!s.empty() && s.back() == L' ') {
+    s.pop_back();
+  }
+  return s;
+}
+
 auto get_process_user(HANDLE h_process) -> std::pair<std::wstring, DWORD> {
   HANDLE h_token = nullptr;
 
@@ -151,23 +168,6 @@ auto get_process_user(HANDLE h_process) -> std::pair<std::wstring, DWORD> {
   }
 
   return {L"UNKNOWN", rid};
-}
-
-// Strip trailing NULs and replace embedded NULs with spaces so command-line or
-// image strings read from PEB/Win32 APIs never emit raw NUL bytes to stdout.
-auto sanitize_nul(std::wstring s) -> std::wstring {
-  while (!s.empty() && s.back() == L'\0') {
-    s.pop_back();
-  }
-  for (wchar_t& ch : s) {
-    if (ch == L'\0') {
-      ch = L' ';
-    }
-  }
-  while (!s.empty() && s.back() == L' ') {
-    s.pop_back();
-  }
-  return s;
 }
 
 // Get process command line with safer approach
