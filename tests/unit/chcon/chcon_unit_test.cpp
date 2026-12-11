@@ -1,5 +1,71 @@
 #include "framework/winuxtest.h"
 
+TEST(chcon, chcon_refusal_diagnostics_never_report_success) {
+  TempDir tmp;
+  tmp.write("file.txt", "unchanged");
+  tmp.write("reference.txt", "reference");
+
+  struct Case {
+    std::vector<std::wstring> args;
+    std::string stdout_text;
+    std::string stderr_text;
+  };
+  const std::vector<Case> cases = {
+      {{L"system_u:object_r:user_home_t:s0", L"file.txt"},
+       "",
+       "chcon: file.txt: SELinux file contexts are not supported on Windows\n"},
+      {{L"-R", L"-v", L"system_u:object_r:user_home_t:s0", L"file.txt"},
+       "changing security context of 'file.txt'\n",
+       "chcon: file.txt: SELinux file contexts are not supported on Windows\n"},
+      {{L"--type=user_home_t", L"file.txt"},
+       "",
+       "chcon: can't apply partial context to unlabeled file 'file.txt'\n"},
+      {{L"--reference=reference.txt", L"file.txt"},
+       "",
+       "chcon: failed to get security context of 'reference.txt': No data "
+       "available\n"},
+  };
+  for (const auto &test_case : cases) {
+    Pipeline p;
+    p.set_env(L"WINUX_LANG", L"");
+    p.set_cwd(tmp.wpath());
+    p.add(L"chcon.exe", test_case.args);
+
+    const auto r = p.run();
+
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.stdout_text, test_case.stdout_text);
+    EXPECT_EQ(r.stderr_text, test_case.stderr_text);
+    EXPECT_EQ(tmp.read("file.txt"), "unchanged");
+    EXPECT_EQ(tmp.read("reference.txt"), "reference");
+  }
+}
+
+TEST(chcon, chcon_help_discloses_missing_selinux_file_contexts) {
+  Pipeline p;
+  p.set_env(L"WINUX_LANG", L"");
+  p.add(L"chcon.exe", {L"--help"});
+
+  const auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stderr_text.empty());
+  EXPECT_NE(r.stdout_text.find("Windows does not provide SELinux file contexts."),
+            std::string::npos);
+}
+
+TEST(chcon, chcon_version_remains_available) {
+  Pipeline p;
+  p.set_env(L"WINUX_LANG", L"");
+  p.add(L"chcon.exe", {L"--version"});
+
+  const auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stderr_text.empty());
+  EXPECT_NE(r.stdout_text.find("chcon (WinuxCmd)"), std::string::npos);
+}
+
 TEST(chcon, chcon_missing_operand_fails) {
   Pipeline p;
   p.add(L"chcon.exe", {});

@@ -48,6 +48,24 @@ TEST(chroot, chroot_existing_directory_reports_windows_limitation) {
   EXPECT_NE(r.stderr_text.find("not supported on Windows"), std::string::npos);
 }
 
+TEST(chroot, chroot_help_discloses_missing_root_filesystem) {
+  Pipeline p;
+  p.set_env(L"WINUX_LANG", L"");
+  p.add(L"chroot.exe", {L"--help"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stderr_text.empty());
+  EXPECT_NE(r.stdout_text.find(
+                "Windows does not provide a safe equivalent to POSIX chroot "
+                "semantics."),
+            std::string::npos);
+  EXPECT_NE(r.stdout_text.find("changing the root directory is not supported on "
+                               "Windows"),
+            std::string::npos);
+}
+
 TEST(chroot, chroot_option_surface_reports_windows_limitation) {
   TempDir tmp;
   std::filesystem::create_directories(tmp.path / "jail");
