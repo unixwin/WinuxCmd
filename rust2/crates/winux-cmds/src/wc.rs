@@ -3112,7 +3112,7 @@ mod tests {
 
     #[test]
     fn chars_count_follows_lc_ctype_locale() {
-        let sample = "caf\u{e9} 中文\n"; // 12 bytes, 8 UTF-8 chars
+        let sample = "caf\u{e9} 中文\n"; // 13 bytes, 8 UTF-8 chars
 
         let run_env = |envs: &[(&str, &str)]| -> (u32, String) {
             let mut sc = ScratchCtx::new("wc-locale-chars");
@@ -3127,24 +3127,24 @@ mod tests {
         // Default (unset) and explicit UTF-8 count decoded characters (8).
         let (rc, out_default) = run_env(&[]);
         assert_eq!(rc, 0);
-        assert_eq!(out_default, "      1       8      12\n");
+        assert_eq!(out_default, "      1       8      13\n");
 
         let (rc, out_utf8) = run_env(&[("LC_ALL", "en_US.UTF-8")]);
         assert_eq!(rc, 0);
-        assert_eq!(out_utf8, "      1       8      12\n");
+        assert_eq!(out_utf8, "      1       8      13\n");
 
-        // C / POSIX locale degrades -m to byte count (12).
+        // C / POSIX locale degrades -m to byte count (13).
         let (rc, out_c) = run_env(&[("LC_ALL", "C")]);
         assert_eq!(rc, 0);
-        assert_eq!(out_c, "      1      12      12\n");
+        assert_eq!(out_c, "      1      13      13\n");
 
         let (rc, out_lc_ctype) = run_env(&[("LC_CTYPE", "POSIX")]);
         assert_eq!(rc, 0);
-        assert_eq!(out_lc_ctype, "      1      12      12\n");
+        assert_eq!(out_lc_ctype, "      1      13      13\n");
 
         // LC_ALL overrides LC_CTYPE.
         let (rc, out_override) = run_env(&[("LC_ALL", "C"), ("LC_CTYPE", "C.UTF-8")]);
         assert_eq!(rc, 0);
-        assert_eq!(out_override, "      1      12      12\n");
+        assert_eq!(out_override, "      1      13      13\n");
     }
 }
