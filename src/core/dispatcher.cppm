@@ -1704,74 +1704,13 @@ class RegistryImpl {
     return result;
   }
 
-  // [verb form] `winuxcmd <cmd> ... --version` prints the top-level banner
-  // only when "--version" is one of <cmd>'s own option tokens under the
-  // rule run() applies: the per-command interception policy (nohup stops
-  // at the wrapped command, printf/test/[ honour it only as the sole
-  // argument) and the #1303 role classification (wrapper operands, value
-  // options and "--" are not options). Without this, `winuxcmd env echo
-  // --version` stole the child's --version -- which #1438 turns into a
-  // product-path defect, since the default edition reaches env/kill/...
-  // only through the verb form. One source of truth with run(), so
-  // main.cpp keeps no hand-copied table (WinuxCmd #1215).
-  // #1581: and only when it is the first terminating event in argv
-  // order: a --help before it means the command's help wins
-  // (mkdir --help --version), and an option error before it means the
-  // handler's diagnostic wins (mkdir --bogus --version).
-  bool verb_form_wants_version(std::string_view cmdName,
-                               std::span<std::string_view> args) {
-    if (is_literal_arg_command(cmdName)) return false;
-    auto it = registry_.find(cmdName);
-    if (it == registry_.end()) return false;
-    const CommandBehavior behavior = behavior_for(cmdName);
-    if (!behavior.standard_interception_enabled(args)) return false;
-    if (behavior.help_version_only_when_sole_argument) {
-      return args.size() == 1 && args[0] == "--version";
-    }
-    // #1581: the verb-form --version pre-scan obeys the same argv-order
-    // termination contract as run(): the first terminating event wins.
-    // A --help token (exact, or an unambiguous abbreviation of it)
-    // before --version means the command's help wins, not the top-level
-    // banner (mkdir --help --version); an ambiguous abbreviation
-    // (mkdir --v --version) or an option error before --version
-    // (mkdir --bogus --version) means the handler's diagnostic wins.
-    // The args here are raw -- run() has not expanded abbreviations
-    // yet -- so help/version abbreviations are recognised here, and
-    // the prefix before a --version token is judged with the real
-    // parser, exactly as run() judges it.
-    const std::vector<ArgRole> roles =
-        classify_args_for_dispatch(cmdName, args, it->second.options);
-    for (size_t i = 0; i < args.size(); ++i) {
-      if (roles[i] != ArgRole::Option) continue;
-      const std::string_view arg = args[i];
-      std::string_view name = arg;
-      bool has_inline_value = false;
-      if (auto eq = arg.find('='); eq != std::string_view::npos) {
-        name = arg.substr(0, eq);
-        has_inline_value = true;
-      }
-      // "--help=x" / "--version=x" is itself the first terminating
-      // event: the no-argument error, not the banner.
-      if (has_inline_value && (name == "--help" || name == "--version")) {
-        return false;
-      }
-      if (name == "--help" ||
-          is_unambiguous_abbreviation(name, "--help",
-                                      it->second.options)) {
-        return false;
-      }
-      if (name == "--version" ||
-          is_unambiguous_abbreviation(name, "--version",
-                                      it->second.options)) {
-        return !argv_prefix_has_parse_error(cmdName, args.first(i),
-                                            it->second.options);
-      }
-      if (is_ambiguous_abbreviation(name, it->second.options)) {
-        return false;
-      }
-    }
-    return false;
-  }
+  // The verb-form --version pre-scan that used to live here printed the
+  // top-level one-liner for `winuxcmd <cmd> --version` while direct
+  // execution (`<cmd>.exe --version`) and -V printed the GNU banner, so
+  // the same flag produced two different outputs depending on the
+  // invocation mode. main.cpp no longer pre-scans: run()'s interception
+  // above is the single decision for both invocation modes
+  // (fix/version-banner-232).
 };
 
 // Get singleton instance
@@ -1830,13 +1769,6 @@ export class CommandRegistry {
     auto all = getImpl().list();
     return std::ranges::any_of(
         all, [cmdName](const auto &item) { return item.first == cmdName; });
-  }
-
-  // Verb-form `--version` scan (main.cpp): true only when --version is the
-  // command's own option token under the dispatcher's interception rule.
-  static bool verbFormWantsVersion(std::string_view cmdName,
-                                   std::span<std::string_view> args) noexcept {
-    return getImpl().verb_form_wants_version(cmdName, args);
   }
 
   // Print man page for a command

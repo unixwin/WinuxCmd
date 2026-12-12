@@ -648,22 +648,13 @@ int wmain(int argc, wchar_t* wargv[]) noexcept {
 
                                                args.size() - 1);
 
-    // Check for --version in command arguments.  The decision is the
-    // dispatcher's (CommandRegistry::verbFormWantsVersion): literal-argument
-    // commands (echo, yes, test, [, true, false, printf, expr) never honor
-    // "--version" (WinuxCmd #1215 was this scan's hand-copied table missing
-    // "expr"), and wrapper commands own only the options before the wrapped
-    // command (`winuxcmd env echo --version` runs echo's --version, #1303
-    // roles) -- a product-path case once #1438 leaves env/kill/... reachable
-    // only through the verb form in the default edition.
-    const bool has_version =
-        CommandRegistry::verbFormWantsVersion(cmd_name, cmd_args);
-
-    if (has_version && CommandRegistry::hasCommand(cmd_name)) {
-      safePrintLn(L"WinuxCmd " + utf8_to_wstring(WinuxCmd::VERSION_STRING));
-      return 0;
-    }
-
+    // No verb-form --version pre-scan: the dispatcher's run() interception
+    // decides --help/--version with one rule for both invocation modes.
+    // The pre-scan printed the top-level one-liner ("WinuxCmd x.y.z") here
+    // while direct execution (`ls.exe --version`) and `-V` printed the GNU
+    // banner, so the same flag produced two different outputs depending on
+    // the invocation mode; GNU prints the banner for --version in every
+    // mode (fix/version-banner-232).
     if (!CommandRegistry::hasCommand(cmd_name)) {
       // Not a builtin: try forwarding to a shim-layout payload first.
       if (auto forwarded = forwardToOptPayload(cmd_name, /*via_verb=*/true)) {
