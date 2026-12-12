@@ -26,3 +26,5 @@ uq24-count-D-conflict	exit	printf 'a\n' > u20			-c	-D	u20
 uq25-argmatch-empty	exit				--group=
 uq26-help	win				--help
 uq27-version	win				--version
+uq28-dashdash-plus	exit	printf 'a\na\nb\n' > u21			--	+3	u21
+uq29-plus-second-operand	strict	printf 'xa\nxb\nxc\n' > u22			u22	+3
