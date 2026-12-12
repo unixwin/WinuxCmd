@@ -441,4 +441,43 @@ mod tests {
             io.err()
         );
     }
+
+    #[test]
+    fn cat_write_error_stops_infinite_stream_and_exits_one() {
+        struct FullWriter;
+        impl std::io::Write for FullWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "No space left on device",
+                ))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sc = ScratchCtx::new("cat-full");
+        let mut stdin = std::io::repeat(0);
+        let mut stdout = FullWriter;
+        let mut stderr = Vec::new();
+        let mut io = Io {
+            stdin: &mut stdin,
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        };
+        let rc = cat_cmd(&[], &mut io, &sc.ctx()).unwrap();
+        assert_eq!(rc, 1);
+        let err = String::from_utf8_lossy(&stderr);
+        assert!(err.contains("cat: write error: No space left on device"), "err={err}");
+    }
+
+    #[test]
+    fn cat_opens_dev_zero_by_path() {
+        let sc = ScratchCtx::new("cat-dev-zero");
+        let mut r = crate::fsutil::open_read_operand(&sc.ctx(), "/dev/zero").unwrap();
+        let mut buf = [1u8; 8];
+        let n = std::io::Read::read(&mut r, &mut buf).unwrap();
+        assert_eq!(n, 8);
+        assert_eq!(buf, [0u8; 8]);
+    }
 }
