@@ -17,9 +17,18 @@ developer shells.
 2. The directory contains `.exe` hardlinks for `winuxcmd.exe` and every
    command under `src/commands`.
 3. `scripts/activate-workspace.ps1` prepends that repo-local directory to the
-   current PowerShell process PATH only, sets `WINUXCMD_HOME`, and clears
-   common alias collisions for that session.
-4. `scripts/activate-workspace.cmd` does the same for CMD.
+   current PowerShell process PATH only, sets `WINUXCMD_HOME`, and points
+   conflicting aliases at the local executables for that session.
+4. `scripts/activate-workspace.cmd` does the same for CMD (without changing DOSKEY macros).
+5. `scripts/deactivate-workspace.ps1` or `scripts/deactivate-workspace.cmd`
+   restores the state saved by activation in that shell. Repeated activation is
+   a no-op; deactivation without activation is a successful no-op. The saved
+   PATH is restored verbatim, including if you edited PATH while active.
+   Unrelated variables and other shells are left alone. PowerShell also restores
+   aliases and encodings. No profile or registry changes are made; the shared
+   `.winuxcmd/bin` links are left available for other shells. The optional
+   profile hook is a separate opt-in that deactivation never edits; remove it
+   with `install-workspace-profile-hook.ps1 -Remove`.
 
 ## Workspace-local bin
 
@@ -35,18 +44,21 @@ PowerShell:
 .\scripts\activate-workspace.ps1
 man.exe ls
 winuxcmd.exe help
+.\scripts\deactivate-workspace.ps1
 ```
 
 Use `man.exe`, not bare `man`, when you want the WinuxCmd-provided helper in
-PowerShell. The activation script clears common alias collisions for the
-session, but the explicit `.exe` form is still the least ambiguous call.
+PowerShell. The activation script points common aliases at the local
+executables for the session, but the explicit `.exe` form is still the least
+ambiguous call.
 
 CMD:
 
 ```cmd
-scripts\activate-workspace.cmd
+call scripts\activate-workspace.cmd
 man.exe ls
 winuxcmd.exe help
+call scripts\deactivate-workspace.cmd
 ```
 
 ## Build with Visual Studio
@@ -81,8 +93,9 @@ Remove it with:
 
 ## Notes
 
-- PowerShell activation clears common alias collisions for the session, so
-  bare `ls`, `cp`, `mv`, `rm`, and similar commands resolve to WinuxCmd.
+- PowerShell activation points common aliases at the local executables for the
+  session, so bare `ls`, `cp`, `mv`, `rm`, and similar commands resolve to
+  WinuxCmd.
 - Use explicit `.exe` names when you want to stay unambiguous, especially
   `man.exe`.
 - The local bin can be removed with `scripts\setup-workspace-bin.ps1 -Remove`.

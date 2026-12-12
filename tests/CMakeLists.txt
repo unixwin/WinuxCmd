@@ -193,6 +193,33 @@ add_test(
 )
 set_tests_properties(winux_installer_root_discovery PROPERTIES LABELS "WinuxCmd;PowerShell")
 
+# Activation lifecycle: activate must leave the shell exactly as it was before,
+# deactivate must restore that state byte for byte (environment, aliases,
+# encodings, event subscribers) in pwsh, Windows PowerShell and CMD at both
+# /v:off and /v:on.  The real binary is passed in so the fixture links are
+# genuine WinuxCmd processes rather than renamed cmd.exe (#2035).
+add_test(
+    NAME winux_activation_lifecycle
+    COMMAND ${POWERSHELL_EXE} -NoProfile -ExecutionPolicy Bypass -File
+            "${CMAKE_CURRENT_SOURCE_DIR}/scripts/winux_activation_lifecycle_test.ps1"
+            -WinuxCmdPath "$<TARGET_FILE:winuxcmd>"
+)
+set_tests_properties(winux_activation_lifecycle PROPERTIES LABELS "WinuxCmd;PowerShell")
+
+# AutoRun ownership: --install must chain and preserve a foreign
+# HKCU\...\Command Processor\AutoRun (and its byte-identical restore on
+# --uninstall), must not self-chain on a second install, and must never
+# delete a value it did not write.  The test redirects the key through
+# WINUXCMD_AUTORUN_KEY and the generated script through
+# WINUXCMD_AUTORUN_SCRIPT, so it never touches the real shell.
+add_test(
+    NAME winux_autorun_ownership
+    COMMAND ${POWERSHELL_EXE} -NoProfile -ExecutionPolicy Bypass -File
+            "${CMAKE_CURRENT_SOURCE_DIR}/scripts/winux_autorun_ownership_test.ps1"
+            -WinuxCmdPath "$<TARGET_FILE:winuxcmd>"
+)
+set_tests_properties(winux_autorun_ownership PROPERTIES LABELS "WinuxCmd;PowerShell")
+
 # Also add dependency to test-all target
 if(TARGET test-all)
     add_dependencies(test-all create-test-links)

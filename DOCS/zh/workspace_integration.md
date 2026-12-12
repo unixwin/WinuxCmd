@@ -16,8 +16,15 @@
 2. 目录内放置 `winuxcmd.exe` 和 `src/commands` 下所有命令的 `.exe`
    hardlink。
 3. `scripts/activate-workspace.ps1` 只修改当前 PowerShell 进程的 PATH，
-   同时设置 `WINUXCMD_HOME`，并清理当前会话里常见的别名冲突。
-4. `scripts/activate-workspace.cmd` 对 CMD 也做同样处理。
+   同时设置 `WINUXCMD_HOME`，将冲突别名指向本地可执行文件。
+4. `scripts/activate-workspace.cmd` 对 CMD 也做同样处理，但不修改 DOSKEY 宏。
+5. `scripts/deactivate-workspace.ps1` 或 `scripts/deactivate-workspace.cmd`
+   恢复当前 shell 激活时保存的状态。重复激活不会重复添加 PATH；未激活时取消激活
+   只输出提示并成功返回。PATH 按保存值原样恢复，因此激活后的 PATH 编辑也会撤销。
+   不修改无关变量、其他 shell、profile 或注册表；PowerShell 还会恢复别名和编码。
+   共享的 `.winuxcmd/bin` 链接会保留，供其他 shell 使用。可选的 profile hook 是
+   单独的持久启用方式，取消激活不会改动它；请用
+   `install-workspace-profile-hook.ps1 -Remove` 移除。
 
 ## 仓库本地 bin
 
@@ -32,18 +39,20 @@ PowerShell:
 .\scripts\activate-workspace.ps1
 man.exe ls
 winuxcmd.exe help
+.\scripts\deactivate-workspace.ps1
 ```
 
 在 PowerShell 里想明确调用仓库附带的手册程序时，请直接用
-`man.exe`，不要依赖裸 `man`。激活脚本会清理当前会话里的常见别名，
-但显式写 `.exe` 仍然最稳妥。
+`man.exe`，不要依赖裸 `man`。激活脚本会把当前会话里的常见别名指向
+本地可执行文件，但显式写 `.exe` 仍然最稳妥。
 
 CMD:
 
 ```cmd
-scripts\activate-workspace.cmd
+call scripts\activate-workspace.cmd
 man.exe ls
 winuxcmd.exe help
+call scripts\deactivate-workspace.cmd
 ```
 
 ## 使用 Visual Studio 编译
@@ -75,7 +84,7 @@ PowerShell 7 profile 和 Windows PowerShell 5.1 profile，修改前会给每个
 
 ## 说明
 
-- PowerShell 激活后，`ls`、`cp`、`mv`、`rm` 这类常见命令会直接落到 WinuxCmd。
+- PowerShell 激活后，常见别名会在当前会话内指向本地可执行文件，`ls`、`cp`、`mv`、`rm` 这类命令会直接落到 WinuxCmd。
 - 如果你想保持绝对明确，仍然可以显式写 `.exe`，尤其是 `man.exe`。
 - 删除本地 bin：`scripts\setup-workspace-bin.ps1 -Remove`
 - hardlink 依赖 NTFS 风格文件系统。
