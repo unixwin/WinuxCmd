@@ -117,6 +117,7 @@
 
 #define BOOL_TYPE cmd::meta::OptionType::Bool
 #define INT_TYPE cmd::meta::OptionType::Int
+#define DOUBLE_TYPE cmd::meta::OptionType::Double
 #define STRING_TYPE cmd::meta::OptionType::String
 #define OPTIONAL_INT_TYPE cmd::meta::OptionType::OptionalInt
 #define UINT_TYPE cmd::meta::OptionType::UInt

@@ -37,7 +37,7 @@ auto constexpr FREE_OPTIONS = std::array{
     OPTION("-t", "--total", "display a line showing the totals", BOOL_TYPE),
     // [GNU]
     OPTION("-s", "--seconds",
-           "continuously display memory statistics with delay", INT_TYPE),
+           "continuously display memory statistics with delay", DOUBLE_TYPE),
     // [GNU]
     OPTION("-c", "--count", "repeat the display COUNT times", INT_TYPE),
     // [GNU]

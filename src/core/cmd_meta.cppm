@@ -21,6 +21,9 @@ namespace cmd::meta {
 export enum class OptionType {
   Bool,
   Int,
+  // A floating-point numeric argument whose semantic range is validated by
+  // the command implementation (procps free -s accepts fractional seconds).
+  Double,
   String,
   OptionalInt,
   OptionalString,
@@ -187,6 +190,7 @@ auto option_argument_suffix(const OptionMeta& opt) -> std::string_view {
     case OptionType::Bool:
       return "";
     case OptionType::Int:
+    case OptionType::Double:
     case OptionType::UInt:
     case OptionType::UIntClamp:
       return " NUM";

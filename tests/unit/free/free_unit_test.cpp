@@ -62,11 +62,24 @@ TEST(free, free_new_display_options) {
   for (const auto& args :
        {std::vector<std::wstring>{L"--mega"},
         std::vector<std::wstring>{L"--lohi"},
-        std::vector<std::wstring>{L"--seconds", L"0", L"--count", L"1"}}) {
+        std::vector<std::wstring>{L"--seconds", L"0.5", L"--count", L"1"}}) {
     Pipeline p;
     p.add(L"free.exe", args);
     auto r = p.run();
     EXPECT_EQ(r.exit_code, 0);
     EXPECT_TRUE(r.stderr_text.empty());
+  }
+}
+
+TEST(free, free_zero_interval_and_count_are_invalid) {
+  for (const auto& args :
+       {std::vector<std::wstring>{L"--seconds", L"0", L"--count", L"1"},
+        std::vector<std::wstring>{L"-s0", L"-c1"},
+        std::vector<std::wstring>{L"--count", L"0"}}) {
+    Pipeline p;
+    p.add(L"free.exe", args);
+    auto r = p.run();
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_FALSE(r.stderr_text.empty());
   }
 }
