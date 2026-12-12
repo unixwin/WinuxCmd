@@ -1,0 +1,940 @@
+//! `column` — columnate lists or format tables (`#1488`).
+//!
+//! Ported from `src/commands/column.cpp` (`std`-only, explicit `Io`/`Ctx`,
+//! zero process globals), aligned with util-linux `column.c`.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::Read;
+
+use winux_core::{CmdResult, Ctx, Io};
+
+use crate::argopt::{self, OptSpec};
+use crate::{fsutil, glob};
+
+const OPTS: &[OptSpec] = &[
+    OptSpec { short: Some('c'), long: "output-width", takes_value: true },
+    OptSpec { short: None, long: "columns", takes_value: true },
+    OptSpec { short: Some('x'), long: "fillrows", takes_value: false },
+    OptSpec { short: Some('t'), long: "table", takes_value: false },
+    OptSpec { short: Some('J'), long: "json", takes_value: false },
+    OptSpec { short: Some('L'), long: "keep-empty-lines", takes_value: false },
+    OptSpec { short: None, long: "table-empty-lines", takes_value: false },
+    OptSpec { short: Some('s'), long: "separator", takes_value: true },
+    OptSpec { short: Some('o'), long: "output-separator", takes_value: true },
+    OptSpec { short: Some('N'), long: "table-columns", takes_value: true },
+    OptSpec { short: Some('C'), long: "table-column", takes_value: true },
+    OptSpec { short: Some('l'), long: "table-columns-limit", takes_value: true },
+    OptSpec { short: Some('n'), long: "table-name", takes_value: true },
+    OptSpec { short: Some('O'), long: "table-order", takes_value: true },
+    OptSpec { short: Some('E'), long: "table-noextreme", takes_value: true },
+    OptSpec { short: Some('d'), long: "table-noheadings", takes_value: false },
+    OptSpec { short: Some('e'), long: "table-header-repeat", takes_value: false },
+    OptSpec { short: Some('m'), long: "table-maxout", takes_value: false },
+    OptSpec { short: Some('H'), long: "table-hide", takes_value: true },
+    OptSpec { short: Some('R'), long: "table-right", takes_value: true },
+    OptSpec { short: Some('T'), long: "table-truncate", takes_value: true },
+    OptSpec { short: Some('W'), long: "table-wrap", takes_value: true },
+    OptSpec { short: Some('r'), long: "tree", takes_value: true },
+    OptSpec { short: Some('i'), long: "tree-id", takes_value: true },
+    OptSpec { short: Some('p'), long: "tree-parent", takes_value: true },
+    OptSpec { short: Some('V'), long: "version", takes_value: false },
+];
+
+const USAGE: &str = concat!(
+    "Usage:\n",
+    " column [options] [<file>...]\n",
+    "\n",
+    "Columnate lists.\n",
+    "\n",
+    " -t, --table                      create a table\n",
+    " -n, --table-name <name>          table name for JSON output\n",
+    " -O, --table-order <columns>      specify order of output columns\n",
+    " -C, --table-column <properties>  define column\n",
+    " -N, --table-columns <names>      comma separated columns names\n",
+    " -l, --table-columns-limit <num>  maximal number of input columns\n",
+    " -E, --table-noextreme <columns>  don't count long text from the columns to column width\n",
+    " -d, --table-noheadings           don't print header\n",
+    " -m, --table-maxout               fill all available space\n",
+    " -e, --table-header-repeat        repeat header for each page\n",
+    " -H, --table-hide <columns>       don't print the columns\n",
+    " -R, --table-right <columns>      right align text in these columns\n",
+    " -T, --table-truncate <columns>   truncate text in the columns when necessary\n",
+    " -W, --table-wrap <columns>       wrap text in the columns when necessary\n",
+    " -L, --keep-empty-lines           don't ignore empty lines\n",
+    " -J, --json                       use JSON output format for table\n",
+    "\n",
+    " -r, --tree <column>              column to use tree-like output for the table\n",
+    " -i, --tree-id <column>           line ID to specify child-parent relation\n",
+    " -p, --tree-parent <column>       parent to specify child-parent relation\n",
+    "\n",
+    " -c, --output-width <width>       width of output in number of characters\n",
+    " -o, --output-separator <string>  columns separator for table output (default is two spaces)\n",
+    " -s, --separator <string>         possible table delimiters\n",
+    " -x, --fillrows                   fill rows before columns\n",
+    "\n",
+    " -h, --help                       display this help\n",
+    " -V, --version                    display version\n",
+);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    FillCols,
+    FillRows,
+    Table,
+    Simple,
+}
+
+#[derive(Default, Clone)]
+struct ColDef {
+    name: String,
+    hidden: bool,
+    right: bool,
+    trunc: bool,
+    wrap: bool,
+    noextreme: bool,
+}
+
+struct Config {
+    mode: Mode,
+    termwidth_given: bool,
+    termwidth: usize,
+    keep_empty_lines: bool,
+    json: bool,
+    noheadings: bool,
+    input_separator: String,
+    separator_given: bool,
+    output_separator: String,
+    table_name: String,
+    table_order: String,
+    coldefs: Vec<ColDef>,
+    maxncols: usize,
+    colhide: String,
+    colright: String,
+    coltrunc: String,
+    colwrap: String,
+    colnoextrem: String,
+    any_table_option: bool,
+    tree: String,
+    tree_id: String,
+    tree_parent: String,
+    files: Vec<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            mode: Mode::FillCols,
+            termwidth_given: false,
+            termwidth: 80,
+            keep_empty_lines: false,
+            json: false,
+            noheadings: false,
+            input_separator: String::new(),
+            separator_given: false,
+            output_separator: "  ".to_string(),
+            table_name: String::new(),
+            table_order: String::new(),
+            coldefs: Vec::new(),
+            maxncols: 0,
+            colhide: String::new(),
+            colright: String::new(),
+            coltrunc: String::new(),
+            colwrap: String::new(),
+            colnoextrem: String::new(),
+            any_table_option: false,
+            tree: String::new(),
+            tree_id: String::new(),
+            tree_parent: String::new(),
+            files: Vec::new(),
+        }
+    }
+}
+
+fn text_width(s: &str) -> usize {
+    let mut w = 0usize;
+    for b in s.bytes() {
+        if (0x20..0x7f).contains(&b) || b >= 0xc0 {
+            w += 1;
+        }
+    }
+    w
+}
+
+fn is_space_byte(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\x0b' | b'\x0c' | b'\r')
+}
+
+fn line_is_empty(line: &str) -> bool {
+    line.bytes().all(is_space_byte)
+}
+
+fn parse_u32(text: &str) -> Option<usize> {
+    let s = text.strip_prefix('+').unwrap_or(text);
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u32>().ok().map(|v| v as usize)
+}
+
+fn parse_coldef(props: &str) -> ColDef {
+    let mut def = ColDef::default();
+    for part in props.split(',') {
+        let Some((key, val)) = part.split_once('=') else {
+            continue;
+        };
+        let on = val == "1" || val == "true";
+        match key {
+            "name" => def.name = val.to_string(),
+            "right" => def.right = on,
+            "trunc" => def.trunc = on,
+            "wrap" => def.wrap = on,
+            "noextreme" | "noextremes" => def.noextreme = on,
+            "hidden" => def.hidden = on,
+            _ => {}
+        }
+    }
+    def
+}
+
+fn split_lines(content: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    while start < content.len() {
+        if let Some(rel) = content[start..].find('\n') {
+            lines.push(content[start..start + rel].to_string());
+            start += rel + 1;
+        } else {
+            lines.push(content[start..].to_string());
+            break;
+        }
+    }
+    lines
+}
+
+fn print_fill(io: &mut Io, cfg: &Config, ents: &[String], maxlength: usize) -> std::io::Result<()> {
+    let mut out = String::new();
+    let nents = ents.len();
+    if cfg.mode == Mode::Simple {
+        for e in ents {
+            out.push_str(e);
+            out.push('\n');
+        }
+        return io.stdout.write_all(out.as_bytes());
+    }
+    let pitch = (maxlength + 8) & !7usize;
+    let mut numcols = if pitch > 0 { cfg.termwidth / pitch } else { 0 };
+    if numcols == 0 {
+        numcols = 1;
+    }
+
+    if cfg.mode == Mode::FillCols {
+        let numrows = nents / numcols + usize::from(!nents.is_multiple_of(numcols));
+        for row in 0..numrows {
+            let mut endcol = pitch;
+            let mut chcnt = 0usize;
+            let mut base = row;
+            for _ in 0..numcols {
+                out.push_str(&ents[base]);
+                chcnt += text_width(&ents[base]);
+                base += numrows;
+                if base >= nents {
+                    break;
+                }
+                loop {
+                    let cnt = (chcnt + 8) & !7usize;
+                    if cnt > endcol {
+                        break;
+                    }
+                    out.push('\t');
+                    chcnt = cnt;
+                }
+                endcol += pitch;
+            }
+            out.push('\n');
+        }
+    } else {
+        let mut endcol = pitch;
+        let mut chcnt = 0usize;
+        let mut col = 0usize;
+        for (idx, ent) in ents.iter().enumerate() {
+            out.push_str(ent);
+            chcnt += text_width(ent);
+            if idx + 1 == nents {
+                break;
+            }
+            col += 1;
+            if col == numcols {
+                chcnt = 0;
+                col = 0;
+                endcol = pitch;
+                out.push('\n');
+            } else {
+                loop {
+                    let cnt = (chcnt + 8) & !7usize;
+                    if cnt > endcol {
+                        break;
+                    }
+                    out.push('\t');
+                    chcnt = cnt;
+                }
+                endcol += pitch;
+            }
+        }
+        if chcnt > 0 {
+            out.push('\n');
+        }
+    }
+    io.stdout.write_all(out.as_bytes())
+}
+
+fn split_cells(line: &str, cfg: &Config) -> Vec<String> {
+    let mut cells = Vec::new();
+    if !cfg.separator_given {
+        let bytes = line.as_bytes();
+        let mut pos = 0usize;
+        while pos < bytes.len() {
+            while pos < bytes.len() && (bytes[pos] == b' ' || bytes[pos] == b'\t') {
+                pos += 1;
+            }
+            if pos >= bytes.len() {
+                break;
+            }
+            if cfg.maxncols > 0 && cells.len() + 1 == cfg.maxncols {
+                cells.push(line[pos..].to_string());
+                return cells;
+            }
+            let mut end = pos;
+            while end < bytes.len() && bytes[end] != b' ' && bytes[end] != b'\t' {
+                end += 1;
+            }
+            cells.push(line[pos..end].to_string());
+            pos = end;
+        }
+        return cells;
+    }
+
+    let seps: Vec<char> = cfg.input_separator.chars().collect();
+    let mut start = 0usize;
+    loop {
+        if cfg.maxncols > 0 && cells.len() + 1 == cfg.maxncols {
+            cells.push(line[start..].to_string());
+            return cells;
+        }
+        let found = line[start..].find(|c: char| seps.contains(&c));
+        let Some(rel) = found else {
+            cells.push(line[start..].to_string());
+            break;
+        };
+        let end = start + rel;
+        cells.push(line[start..end].to_string());
+        let ch_len = line[end..].chars().next().map_or(1, char::len_utf8);
+        start = end + ch_len;
+        if start > line.len() {
+            break;
+        }
+        if start == line.len() {
+            cells.push(String::new());
+            break;
+        }
+    }
+    cells
+}
+
+fn resolve_columns(spec: &str, cols: &[ColDef]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for token in spec.split(',') {
+        if token.is_empty() {
+            continue;
+        }
+        if let Some((lhs, rhs)) = token.split_once('-') {
+            if !lhs.is_empty() {
+                if let (Some(lo), Some(hi)) = (parse_u32(lhs), parse_u32(rhs)) {
+                    if lo >= 1 && hi >= lo {
+                        for n in lo..=hi.min(cols.len()) {
+                            out.push(n - 1);
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(num) = parse_u32(token) {
+            if num >= 1 && num <= cols.len() {
+                out.push(num - 1);
+                continue;
+            }
+        }
+        for (i, col) in cols.iter().enumerate() {
+            if col.name == token {
+                out.push(i);
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\x08' => out.push_str("\\b"),
+            b'\t' => out.push_str("\\t"),
+            b'\n' => out.push_str("\\n"),
+            b'\x0c' => out.push_str("\\f"),
+            b'\r' => out.push_str("\\r"),
+            b if b < 0x20 => out.push_str(&format!("\\u{b:04x}")),
+            b => out.push(b as char),
+        }
+    }
+    out
+}
+
+fn render_table(
+    io: &mut Io,
+    cfg: &Config,
+    mut cols: Vec<ColDef>,
+    rows: &[Vec<String>],
+) -> std::io::Result<u32> {
+    for i in resolve_columns(&cfg.colhide, &cols) {
+        cols[i].hidden = true;
+    }
+    for i in resolve_columns(&cfg.colright, &cols) {
+        cols[i].right = true;
+    }
+    for i in resolve_columns(&cfg.coltrunc, &cols) {
+        cols[i].trunc = true;
+    }
+    for i in resolve_columns(&cfg.colwrap, &cols) {
+        cols[i].wrap = true;
+    }
+    for i in resolve_columns(&cfg.colnoextrem, &cols) {
+        cols[i].noextreme = true;
+    }
+
+    let order: Vec<usize> = if !cfg.table_order.is_empty() {
+        let wanted = resolve_columns(&cfg.table_order, &cols);
+        let mut used = vec![false; cols.len()];
+        let mut ord = Vec::with_capacity(cols.len());
+        for i in wanted {
+            if !used[i] {
+                ord.push(i);
+                used[i] = true;
+            }
+        }
+        for (i, u) in used.iter().enumerate() {
+            if !u {
+                ord.push(i);
+            }
+        }
+        ord
+    } else {
+        (0..cols.len()).collect()
+    };
+
+    let visible: Vec<usize> = order.into_iter().filter(|&i| !cols[i].hidden).collect();
+
+    if cfg.json {
+        let name = if cfg.table_name.is_empty() {
+            "table".to_string()
+        } else {
+            cfg.table_name.to_ascii_lowercase()
+        };
+        let mut out = format!("{{\n   \"{}\": [\n", json_escape(&name));
+        let mut first_row = true;
+        for row in rows {
+            if first_row {
+                out.push_str("      {\n");
+                first_row = false;
+            } else {
+                out.push_str(",{\n");
+            }
+            for (idx, &vi) in visible.iter().enumerate() {
+                if idx > 0 {
+                    out.push_str(",\n");
+                }
+                out.push_str(&format!(
+                    "         \"{}\": ",
+                    json_escape(&cols[vi].name.to_ascii_lowercase())
+                ));
+                match row.get(vi).filter(|s| !s.is_empty()) {
+                    Some(cell) => out.push_str(&format!("\"{}\"", json_escape(cell))),
+                    None => out.push_str("null"),
+                }
+            }
+            out.push_str("\n      }");
+        }
+        out.push_str("\n   ]\n}\n");
+        io.stdout.write_all(out.as_bytes())?;
+        return Ok(0);
+    }
+
+    let mut widths: Vec<usize> = cols.iter().map(|c| text_width(&c.name)).collect();
+    for row in rows {
+        for (i, cell) in row.iter().enumerate() {
+            if i < widths.len() {
+                widths[i] = widths[i].max(text_width(cell));
+            }
+        }
+    }
+
+    if cfg.termwidth > 0 {
+        loop {
+            let total: usize = visible
+                .iter()
+                .enumerate()
+                .map(|(k, &vi)| widths[vi] + if k > 0 { cfg.output_separator.len() } else { 0 })
+                .sum();
+            if total <= cfg.termwidth {
+                break;
+            }
+            let best = visible
+                .iter()
+                .copied()
+                .filter(|&vi| (cols[vi].trunc || cols[vi].noextreme) && widths[vi] > 1)
+                .max_by_key(|&vi| widths[vi]);
+            let Some(vi) = best else {
+                break;
+            };
+            widths[vi] -= 1;
+        }
+    }
+
+    let render_row = |cells: &[String], is_header: bool| -> Vec<String> {
+        let mut segments: Vec<Vec<String>> = vec![Vec::new(); visible.len()];
+        let mut lines_needed = 1usize;
+        for (k, &vi) in visible.iter().enumerate() {
+            let mut cell = cells.get(vi).cloned().unwrap_or_default();
+            let w = widths[vi];
+            if !is_header && (cols[vi].trunc || cols[vi].noextreme) && text_width(&cell) > w {
+                let mut cut = String::new();
+                let mut cw = 0usize;
+                for ch in cell.chars() {
+                    let b = ch as u32;
+                    let add = usize::from((0x20..0x7f).contains(&b) || b >= 0xc0);
+                    if cw + add > w {
+                        break;
+                    }
+                    cw += add;
+                    cut.push(ch);
+                }
+                cell = cut;
+            }
+            if !is_header && cols[vi].wrap && w > 0 && text_width(&cell) > w {
+                let bytes = cell.as_bytes();
+                let mut b = 0usize;
+                while b < bytes.len() {
+                    let end = (b + w).min(bytes.len());
+                    segments[k].push(String::from_utf8_lossy(&bytes[b..end]).into_owned());
+                    b = end;
+                }
+            } else {
+                segments[k].push(cell);
+            }
+            lines_needed = lines_needed.max(segments[k].len());
+        }
+
+        let mut out_lines = Vec::with_capacity(lines_needed);
+        for li in 0..lines_needed {
+            let mut line = String::new();
+            for (k, &vi) in visible.iter().enumerate() {
+                let cell = segments[k].get(li).map(String::as_str).unwrap_or("");
+                let w = widths[vi];
+                let cw = text_width(cell);
+                let last = k + 1 == visible.len();
+                if cols[vi].right {
+                    if cw < w {
+                        line.extend(std::iter::repeat_n(' ', w - cw));
+                    }
+                    line.push_str(cell);
+                } else {
+                    line.push_str(cell);
+                    if !last && cw < w {
+                        line.extend(std::iter::repeat_n(' ', w - cw));
+                    }
+                }
+                if !last {
+                    line.push_str(&cfg.output_separator);
+                }
+            }
+            out_lines.push(line);
+        }
+        out_lines
+    };
+
+    let mut out = String::new();
+    let any_named = visible.iter().any(|&vi| !cols[vi].name.is_empty());
+    if !cfg.noheadings && any_named {
+        let header: Vec<String> = cols.iter().map(|c| c.name.clone()).collect();
+        for l in render_row(&header, true) {
+            out.push_str(&l);
+            out.push('\n');
+        }
+    }
+    for row in rows {
+        if row.is_empty() {
+            out.push('\n');
+            continue;
+        }
+        for l in render_row(row, false) {
+            out.push_str(&l);
+            out.push('\n');
+        }
+    }
+    io.stdout.write_all(out.as_bytes())?;
+    Ok(0)
+}
+
+pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+    let parsed = match argopt::parse("column", args, OPTS, io, ctx, 1) {
+        Ok(p) => p,
+        Err(rc) => return Ok(rc),
+    };
+    if parsed.has("help") {
+        io.stdout.write_all(USAGE.as_bytes())?;
+        return Ok(0);
+    }
+    if parsed.has("version") {
+        writeln!(io.stdout, "column (WinuxCmd) 1.0")?;
+        return Ok(0);
+    }
+
+    let mut cfg = Config::default();
+    let mut seen_c = false;
+    let mut seen_n = false;
+    let mut seen_j = false;
+    let mut seen_x = false;
+    let mut seen_t = false;
+    let mut saw_table_opt = false;
+
+    for ev in &parsed.events {
+        match ev.key.as_str() {
+            "table-column" => {
+                if seen_n {
+                    writeln!(
+                        io.stderr,
+                        "column: mutually exclusive arguments: --table-column --table-columns"
+                    )?;
+                    return Ok(1);
+                }
+                seen_c = true;
+                saw_table_opt = true;
+                if let Some(v) = ev.value.as_deref() {
+                    cfg.coldefs.push(parse_coldef(v));
+                }
+            }
+            "table-columns" => {
+                if seen_c {
+                    writeln!(
+                        io.stderr,
+                        "column: mutually exclusive arguments: --table-column --table-columns"
+                    )?;
+                    return Ok(1);
+                }
+                seen_n = true;
+                saw_table_opt = true;
+                if let Some(v) = ev.value.as_deref() {
+                    for name in v.split(',') {
+                        cfg.coldefs.push(ColDef {
+                            name: name.to_string(),
+                            ..ColDef::default()
+                        });
+                    }
+                }
+            }
+            "json" => {
+                if seen_x {
+                    writeln!(
+                        io.stderr,
+                        "column: mutually exclusive arguments: --json --fillrows"
+                    )?;
+                    return Ok(1);
+                }
+                seen_j = true;
+                cfg.json = true;
+            }
+            "fillrows" => {
+                if seen_j {
+                    writeln!(
+                        io.stderr,
+                        "column: mutually exclusive arguments: --json --fillrows"
+                    )?;
+                    return Ok(1);
+                }
+                if seen_t {
+                    writeln!(
+                        io.stderr,
+                        "column: mutually exclusive arguments: --table --fillrows"
+                    )?;
+                    return Ok(1);
+                }
+                seen_x = true;
+                cfg.mode = Mode::FillRows;
+            }
+            "table" => {
+                if seen_x {
+                    writeln!(
+                        io.stderr,
+                        "column: mutually exclusive arguments: --table --fillrows"
+                    )?;
+                    return Ok(1);
+                }
+                seen_t = true;
+            }
+            "output-width" | "columns" => {
+                let v = ev.value.as_deref().unwrap_or("");
+                cfg.termwidth_given = true;
+                if v == "unlimited" {
+                    cfg.termwidth = 0;
+                } else if let Some(n) = parse_u32(v) {
+                    cfg.termwidth = n;
+                } else {
+                    writeln!(io.stderr, "column: invalid columns argument: '{v}'")?;
+                    return Ok(1);
+                }
+            }
+            "table-columns-limit" => {
+                let v = ev.value.as_deref().unwrap_or("");
+                let Some(n) = parse_u32(v) else {
+                    writeln!(io.stderr, "column: invalid columns limit argument: '{v}'")?;
+                    return Ok(1);
+                };
+                if n == 0 {
+                    writeln!(io.stderr, "column: columns limit must be greater than zero")?;
+                    return Ok(1);
+                }
+                cfg.maxncols = n;
+            }
+            "keep-empty-lines" | "table-empty-lines" => cfg.keep_empty_lines = true,
+            "table-noheadings" => cfg.noheadings = true,
+            "separator" => {
+                let v = ev.value.as_deref().unwrap_or("");
+                cfg.input_separator = v.to_string();
+                cfg.separator_given = !v.is_empty();
+            }
+            "output-separator" => {
+                if let Some(v) = ev.value.as_deref().filter(|s| !s.is_empty()) {
+                    cfg.output_separator = v.to_string();
+                }
+            }
+            "table-name" => {
+                saw_table_opt = true;
+                cfg.table_name = ev.value.clone().unwrap_or_default();
+            }
+            "table-order" => {
+                saw_table_opt = true;
+                cfg.table_order = ev.value.clone().unwrap_or_default();
+            }
+            "table-hide" => {
+                saw_table_opt = true;
+                cfg.colhide = ev.value.clone().unwrap_or_default();
+            }
+            "table-right" => {
+                saw_table_opt = true;
+                cfg.colright = ev.value.clone().unwrap_or_default();
+            }
+            "table-truncate" => {
+                saw_table_opt = true;
+                cfg.coltrunc = ev.value.clone().unwrap_or_default();
+            }
+            "table-wrap" => {
+                saw_table_opt = true;
+                cfg.colwrap = ev.value.clone().unwrap_or_default();
+            }
+            "table-noextreme" => {
+                saw_table_opt = true;
+                cfg.colnoextrem = ev.value.clone().unwrap_or_default();
+            }
+            "tree" => cfg.tree = ev.value.clone().unwrap_or_default(),
+            "tree-id" => cfg.tree_id = ev.value.clone().unwrap_or_default(),
+            "tree-parent" => cfg.tree_parent = ev.value.clone().unwrap_or_default(),
+            _ => {}
+        }
+    }
+
+    if seen_t || cfg.json || !cfg.tree.is_empty() {
+        cfg.mode = Mode::Table;
+    }
+    cfg.any_table_option = saw_table_opt;
+
+    if !cfg.termwidth_given {
+        if let Some(val) = winux_core::win32_env_get(ctx.env, "COLUMNS") {
+            let val = val.to_string_lossy();
+            if let Some(n) = parse_u32(&val) {
+                if n > 0 {
+                    cfg.termwidth = n;
+                }
+            }
+        }
+    }
+
+    if !cfg.tree.is_empty() && (cfg.tree_id.is_empty() || cfg.tree_parent.is_empty()) {
+        writeln!(
+            io.stderr,
+            "column: options --tree-id and --tree-parent are required for tree formatting"
+        )?;
+        return Ok(1);
+    }
+    if cfg.mode != Mode::Table && cfg.any_table_option {
+        writeln!(
+            io.stderr,
+            "column: option --table required for all --table-*"
+        )?;
+        return Ok(1);
+    }
+    if cfg.coldefs.is_empty() && cfg.json {
+        writeln!(
+            io.stderr,
+            "column: option --table-columns or --table-column required for --json"
+        )?;
+        return Ok(1);
+    }
+
+    for pos in &parsed.positionals {
+        let arg = pos.to_string_lossy().into_owned();
+        if glob::contains_wildcard(&arg) {
+            if let Some(expanded) = glob::glob_expand_in(ctx, &arg) {
+                cfg.files.extend(expanded);
+                continue;
+            }
+        }
+        cfg.files.push(arg);
+    }
+
+    let mut eval = 0usize;
+    let mut lines: Vec<String> = Vec::new();
+    if cfg.files.is_empty() {
+        let mut buf = Vec::new();
+        io.stdin.read_to_end(&mut buf)?;
+        let content = String::from_utf8_lossy(&buf);
+        lines.extend(split_lines(&content));
+    } else {
+        for file in &cfg.files {
+            if file.is_empty() {
+                continue;
+            }
+            let resolved = fsutil::resolve(ctx, file);
+            if fs::metadata(&resolved).is_ok_and(|m| m.is_dir()) {
+                writeln!(io.stderr, "column: read failed: Is a directory")?;
+                return Ok(1);
+            }
+            match fs::read(&resolved) {
+                Ok(bytes) => {
+                    let content = String::from_utf8_lossy(&bytes);
+                    lines.extend(split_lines(&content));
+                }
+                Err(_) => {
+                    writeln!(io.stderr, "column: {file}: No such file or directory")?;
+                    eval += 1;
+                }
+            }
+        }
+    }
+
+    if cfg.mode == Mode::Table {
+        let mut cols = cfg.coldefs.clone();
+        let hide_unnamed = cfg.colhide.split(',').any(|t| t == "-");
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        for line in &lines {
+            if line_is_empty(line) {
+                if cfg.keep_empty_lines {
+                    rows.push(Vec::new());
+                }
+                continue;
+            }
+            let cells = split_cells(line, &cfg);
+            for n in cols.len()..cells.len() {
+                if cfg.json && !hide_unnamed {
+                    writeln!(
+                        io.stderr,
+                        "column: line {}: for JSON the name of the column {} is required",
+                        rows.len() + 1,
+                        n + 1
+                    )?;
+                    return Ok(1);
+                }
+                cols.push(ColDef {
+                    hidden: hide_unnamed,
+                    ..ColDef::default()
+                });
+            }
+            rows.push(cells);
+        }
+        if rows.is_empty() {
+            return Ok(if eval > 0 { 1 } else { 0 });
+        }
+        let rc = render_table(io, &cfg, cols, &rows)?;
+        return Ok(if rc != 0 { rc } else if eval > 0 { 1 } else { 0 });
+    }
+
+    let mut ents = Vec::new();
+    let mut maxlength = 0usize;
+    for line in lines {
+        if line_is_empty(&line) {
+            if cfg.keep_empty_lines {
+                ents.push(String::new());
+            }
+            continue;
+        }
+        maxlength = maxlength.max(text_width(&line));
+        ents.push(line);
+    }
+    if ents.is_empty() {
+        return Ok(if eval > 0 { 1 } else { 0 });
+    }
+    if maxlength >= cfg.termwidth {
+        cfg.mode = Mode::Simple;
+    }
+    print_fill(io, &cfg, &ents, maxlength)?;
+    Ok(if eval > 0 { 1 } else { 0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winux_core::test_support::{MemIo, ScratchCtx};
+
+    fn run_in(sc: &ScratchCtx, stdin: &str, args: &[&str]) -> (u32, String, String) {
+        let owned: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let mut io = MemIo::new(stdin);
+        let rc = column_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
+        (rc, io.out(), io.err())
+    }
+
+    #[test]
+    fn table_and_json_and_fillrows() {
+        let sc = ScratchCtx::new("column-basic");
+        let (rc, out, err) = run_in(&sc, "a:1\nbbb:22\n", &["-t", "-s", ":", "-o", " | "]);
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "a   | 1\nbbb | 22\n");
+
+        let (rc_j, out_j, err_j) = run_in(
+            &sc,
+            "alice 10\nbob \n",
+            &["-t", "-J", "-N", "Name,Score", "-n", "Users"],
+        );
+        assert_eq!(rc_j, 0, "err_j={err_j}");
+        assert!(out_j.contains("\"users\": ["));
+        assert!(out_j.contains("\"name\": \"alice\""));
+        assert!(out_j.contains("\"score\": null"));
+
+        let (rc_x, out_x, _) = run_in(&sc, "a\nb\nc\nd\n", &["-x", "-c", "20"]);
+        assert_eq!(rc_x, 0);
+        assert_eq!(out_x, "a\tb\nc\td\n");
+    }
+
+    #[test]
+    fn validates_mutually_exclusive_and_table_opts() {
+        let sc = ScratchCtx::new("column-err");
+        let (rc1, _, err1) = run_in(&sc, "", &["-t", "-x"]);
+        assert_eq!(rc1, 1);
+        assert!(err1.contains("mutually exclusive arguments: --table --fillrows"));
+
+        let (rc2, _, err2) = run_in(&sc, "", &["-N", "A,B"]);
+        assert_eq!(rc2, 1);
+        assert!(err2.contains("option --table required for all --table-*"));
+    }
+}

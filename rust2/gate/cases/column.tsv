@@ -1,0 +1,11 @@
+# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+cl01-table-sep	strict			a:1\nbbb:22\n	-t	-s	:
+cl02-table-osep	strict			a:1\nbbb:22\n	-t	-s	:	-o	|
+cl03-table-json	strict			alice 10\nbob \n	-t	-J	-N	Name,Score	-n	Users
+cl04-fillrows	strict			a\nb\nc\nd\n	-x	-c	20
+cl05-table-right	strict			a:1\nbbb:22\n	-t	-s	:	-R	2
+cl06-table-hide	strict			a:1:x\nbbb:22:y\n	-t	-s	:	-H	2
+cl07-mutex-tx	exit				-t	-x
+cl08-table-opt-no-t	exit				-N	A,B
+cl09-version	win				-V
+cl10-help	win				--help
