@@ -644,7 +644,7 @@ jobs:
             # hostid, tty), and its 28 rows are milliseconds each. Appended
             # after tty; no existing token moved. (The review's R2 named this
             # shard for the util-linux family convention.)
-            commands: "arch free hostid hostname logname more nproc tty tzset uname uptime w whoami"
+            commands: "arch free hostid hostname logname more nproc tty tzset uname uptime vmstat w whoami"
           - runner: windows-latest
             shard: system-accounts
             commands: "date getconf groups id logger look mkgroup mkpasswd pinky sync users who"
