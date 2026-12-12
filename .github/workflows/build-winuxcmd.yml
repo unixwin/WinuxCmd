@@ -597,7 +597,7 @@ jobs:
             # too: they are the PATH lookup pair (locate is the index-based
             # member of the same family). Alphabetical insertion; no existing
             # token moved.
-            commands: "basename df dirname du getfacl install ldd locate namei patch pathchk split stat updatedb whereis which"
+            commands: "basename df dirname du file getfacl install ldd locate namei patch pathchk split stat updatedb whereis which"
           - runner: windows-latest
             shard: fs-owner
             commands: "chattr chcon chgrp chmod chown lsattr mkfifo mknod runcon"
