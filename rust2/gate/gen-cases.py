@@ -554,6 +554,15 @@ WIN_HELP_PREFIX = (
     "(echo.tsv ec29/ec30 precedent).")
 
 ROW_NOTES = {
+    'regtool': {
+        'rg03-help-short': [
+            "# [note] -h is help in the Rust body (rc 0) but the C++ dispatcher's",
+            "# option table does not know the short spelling and rejects it",
+            "# (rc 1, \"invalid option -- 'h'\"). Recorded, never gated: the",
+            "# divergence is on the legacy C++ side, so a win row would be red",
+            "# for a C++ quirk the Rust port already fixed.",
+        ],
+    },
     'arch': {
         'ar02-help': [
             WIN_HELP_BARE,
@@ -10307,6 +10316,47 @@ TABLE_NOTES.update({
         "# --filter rows whose wording and exit status differ (Item 208). The",
         "# byte-size rows now pass: parse_size learned coreutils' suffix grammar.",
     ],
+    "dircolors": [
+        "# dircolors gate cases (rust2 coverage backfill, #2020) - TAB-separated",
+        "# strict rows parse a database the row writes itself (dc01-dc27): that",
+        "# is the port's own code path and its output is version-stable, so WSL",
+        "# coreutils 9.4 is a real oracle. dc28/dc29 emit the COMPILED-IN default",
+        "# database, which is the 2026 coreutils text and prints extensions 9.4",
+        "# does not (.apk .crate .drpm .mpc ...), so their bytes are not 9.4's and",
+        "# they are win (status only). dc30/dc31 are win for the same reason every",
+        "# port's help/version rows are (branded text, dispatcher interception).",
+        "# No row pins TERM through the env column: the TERM filter is driven by",
+        "# database patterns instead ('TERM *' matches any TERM including the",
+        "# 'none' fallback, 'TERM __never__' matches none), so the rows behave the",
+        "# same whether the gate is hosted by Git Bash or by the distro's bash - a",
+        "# WSL-hosted run does not forward env-column assignments to the Windows",
+        "# binaries, which is what made the first version of dc11/dc12/dc24 red",
+        "# there. dc24/dc25 are the only env readers (SHELL, for the shell guess)",
+        "# and their setup appends SHELL to WSLENV, the same mechanism run-gate.sh",
+        "# uses for LC_ALL; it is a no-op under Git Bash.",
+    ],
+    "mpicalc": [
+        "# mpicalc gate cases (rust2 coverage backfill, #2020) - TAB-separated",
+        "# Every row is win: Ubuntu ships no mpicalc (it is the libgcrypt demo",
+        "# program), and the gate has no golden-output mode, so the only honest",
+        "# oracle is the C++ side. The rows gate reachability, argument errors and",
+        "# status parity; the ledger's r=c column records whether the arithmetic",
+        "# sessions also printed identical bytes. mpicalc.rs unit tests assert the",
+        "# values themselves (mpicalc_rpn_ops), which is where output is gated.",
+    ],
+    "regtool": [
+        "# regtool gate cases (rust2 coverage backfill, #2020) - TAB-separated",
+        "# Windows registry: no GNU oracle, so every row is win (Rust status vs",
+        "# the C++ body) except rg03, a note row recording that -h is help in the",
+        "# Rust body (rc 0) and an unknown short option to the C++ dispatcher",
+        "# (rc 1). All writes live under HKCU/Software/WinuxCmdGate2020; every",
+        "# row's setup deletes that key first, rg17 removes it through the tool,",
+        "# and rg18 (LAST) has a delete-only setup, so a completed run leaves no",
+        "# key behind whichever side runs last - including the GNU leg, which",
+        "# also executes the setup and on a WSL-hosted run can seed the key after",
+        "# the Windows sides are done. HKCU/Software is the only fixed key read,",
+        "# and both sides read the same machine, so a profile without it agrees.",
+    ],
     "getfacl": [
         "# Windows ACL utility with no GNU counterpart in the WSL oracle (Ubuntu",
         "# ships getfacl only in the optional `acl` package), so every row is",
@@ -10335,6 +10385,181 @@ shred_rows = [
     ("sh08-force-missing", "strict", "", "", "", ["-f", "__NOPE__"]),
     ("sh09-missing-file", "exit", "", "", "", ["__NOPE__"]),
     ("sh10-bad-passes", "exit", "printf A > f", "", "", ["-n", "abc", "f"]),
+]
+
+# dircolors rows: the parser runs against WSL coreutils 9.4 with a database the
+# row writes itself, which is the only way its output is byte-stable across
+# versions. The compiled-in default database is the 2026 coreutils text (it
+# carries extensions 9.4 does not print), so the rows that emit THAT database
+# (no operand, -p) are `win`: only the status is comparable.
+#
+# No row pins TERM through the env column. A gate run can be hosted by the
+# distro's bash, and a Windows binary launched from there does not inherit the
+# row's `K=V` prefix unless the name is listed in WSLENV - which silently turned
+# the TERM/SHELL rows red under that host while the GNU side (a Linux child of
+# the same shell) did see them. The TERM filter is therefore driven by the
+# database text instead, which is fully deterministic: `TERM *` matches any TERM
+# (including the "none" fallback), and `TERM __never__` matches nothing. Only the
+# two SHELL-guess rows read an env var; their setup appends SHELL to WSLENV, the
+# same mechanism run-gate.sh already uses for LC_ALL (and a no-op under Git Bash,
+# where the prefix reaches the child natively).
+DC_DB = "printf 'DIR 01;33\\n.rs 00;32\\n# a comment\\n' > db"
+DC_DB_SLACK = (
+    "printf 'TERM *\\nNORMAL 00\\nFILE 00\\nLINK 01;36\\nSETUID 37;41\\n"
+    "STICKY_OTHER_WRITABLE 30;42\\nLEFT 0\\nRIGHT 0\\nEND 0\\n"
+    "OPTIONS -F\\nCOLOR never\\nEIGHTBIT 1\\n' > db"
+)
+DC_DB_BOGUS_AFTER_TERM = "printf 'TERM *\\nBOGUS 01\\nDIR 01;33\\n' > db"
+DC_DB_BOGUS_BEFORE_TERM = "printf 'BOGUS 01\\nDIR 01;33\\n' > db"
+DC_DB_TERM_NEVER = "printf 'TERM __never__\\nDIR 01;33\\n' > db"
+DC_DB_COLON = "printf 'DIR 01;3:4\\n' > db"
+DC_SHELL_INTEROP = "export WSLENV=\"${WSLENV:+$WSLENV:}SHELL\""
+dircolors_rows = [
+    # The parser rows: -b/-c/--print-ls-colors over a file the row created.
+    ("dc01-sh-file", "strict", DC_DB, "", "", ["-b", "db"]),
+    ("dc02-sh-long-file", "strict", DC_DB, "", "", ["--sh", "db"]),
+    ("dc03-bourne-shell-long-file", "strict", DC_DB, "", "", ["--bourne-shell", "db"]),
+    ("dc04-csh-file", "strict", DC_DB, "", "", ["-c", "db"]),
+    ("dc05-csh-long-file", "strict", DC_DB, "", "", ["--csh", "db"]),
+    ("dc06-c-shell-long-file", "strict", DC_DB, "", "", ["--c-shell", "db"]),
+    # GNU keeps the last syntax option seen; both directions are gated.
+    ("dc07-syntax-last-wins-csh", "strict", DC_DB, "", "", ["-b", "-c", "db"]),
+    ("dc08-syntax-last-wins-sh", "strict", DC_DB, "", "", ["-c", "-b", "db"]),
+    ("dc09-print-ls-colors", "strict", DC_DB, "", "", ["--print-ls-colors", "db"]),
+    # Blank lines, a leading-space comment, an indented entry, and a suffix
+    # entry next to a Slack keyword: one row for the whole line grammar.
+    ("dc10-line-grammar", "strict",
+     "printf '# head\\n\\n  # indented comment\\n   RESET 0\\n*~ 00;90\\n.gz 01;31\\n' > db",
+     "", "", ["-b", "db"]),
+    ("dc11-slack-keywords", "strict", DC_DB_SLACK, "", "", ["-b", "db"]),
+    # A TERM match (`*`) followed by an unknown keyword is a reported (rc 1)
+    # parse failure in GNU, and no LS_COLORS is emitted.
+    ("dc12-unrecognized-keyword", "strict", DC_DB_BOGUS_AFTER_TERM, "", "", ["-b", "db"]),
+    # Same unknown keyword with no TERM line at all: the state machine is still
+    # in its global state, so GNU emits the entries and exits 0. This is the
+    # half of the rule that a "make it always an error" change would break, and
+    # it is what dc12 looked like when its env assignment never reached the
+    # Windows side (probed 9.4 and the port agree byte-for-byte).
+    ("dc13-unrecognized-before-term-filter", "strict", DC_DB_BOGUS_BEFORE_TERM, "", "",
+     ["-b", "db"]),
+    # TERM that matches nothing: every entry is filtered out, LS_COLORS=''.
+    ("dc14-term-no-match", "strict", DC_DB_TERM_NEVER, "", "", ["-b", "db"]),
+    ("dc15-missing-second-token", "strict", "printf 'DIR\\n' > db", "", "", ["-b", "db"]),
+    # Operand failures: stdout stays empty, the status is the whole verdict.
+    ("dc16-file-missing", "strict", "", "", "", ["__NOPE__"]),
+    ("dc17-directory-operand", "strict", "mkdir adir", "", "", ["adir"]),
+    # `-` reads stdin, in both the short and the long spelling.
+    ("dc18-stdin-dash", "strict", "", "", "@ESC@DIR 01;33\\n.gz 01;31\\n", ["-b", "-"]),
+    ("dc19-stdin-long-option", "strict", "", "", "@ESC@.rs 00;32\\n", ["--sh", "-"]),
+    # Usage failures: mutually exclusive output modes and the operand limit
+    # (file operands exist only for the shell-syntax forms).
+    ("dc20-print-db-and-shell", "strict", "", "", "", ["-p", "-b"]),
+    ("dc21-print-db-and-colors", "strict", "", "", "", ["-p", "--print-ls-colors"]),
+    ("dc22-extra-operand", "strict", DC_DB, "", "", ["-b", "db", "extra"]),
+    ("dc23-print-db-with-operand", "strict", "", "", "", ["-p", "db"]),
+    # Shell guess: no syntax option, so SHELL decides (csh vs sh). See the note
+    # above for why these two carry the WSLENV line in their setup; the database
+    # they parse is the same DC_DB, so a missing fixture cannot make them pass
+    # on an empty stdout.
+    ("dc24-shell-guess-csh", "strict", DC_DB + "; " + DC_SHELL_INTEROP,
+     "SHELL=/bin/csh", "", ["db"]),
+    ("dc25-shell-guess-sh", "strict", DC_DB + "; " + DC_SHELL_INTEROP,
+     "SHELL=/bin/sh", "", ["db"]),
+    # A colour string containing ':' exercises the shell-quoting face, which
+    # has to escape it inside LS_COLORS and not escape it for --print-ls-colors.
+    ("dc26-quote-colon", "strict", DC_DB_COLON, "", "", ["-b", "db"]),
+    ("dc27-quote-colon-ls-colors", "strict", DC_DB_COLON, "", "", ["--print-ls-colors", "db"]),
+    # The compiled-in database: not 9.4's text, so status-only (see the note).
+    ("dc28-default-database", "win", "", "", "", []),
+    ("dc29-print-database", "win", "", "", "", ["-p"]),
+    ("dc30-help", "win", "", "", "", ["--help"]),
+    ("dc31-version", "win", "", "", "", ["--version"]),
+]
+
+# mpicalc rows: there is NO GNU counterpart (it is the libgcrypt demo program,
+# not shipped by Ubuntu), and the gate has no golden-output mode, so every row
+# is `win`: it scores that the command is reachable through the dispatcher and
+# that Rust and the C++ bridge agree on the status. The arithmetic itself is
+# asserted by the unit tests in mpicalc.rs; the ledger's r=c column records
+# whether the two sides also printed identical bytes (evidence, not a gate).
+mpicalc_rows = [
+    ("mp01-help", "win", "", "", "", ["--help"]),
+    ("mp02-version", "win", "", "", "", ["--version"]),
+    ("mp03-print-config", "win", "", "", "", ["--print-config"]),
+    ("mp04-usage-positional", "win", "", "", "", ["extra"]),
+    ("mp05-unknown-option", "win", "", "", "", ["--bogus"]),
+    ("mp06-disable-hwf", "win", "", "", "", ["--disable-hwf", "aes"]),
+    # RPN sessions: hex literals, the four operators, p/f, comments, ?>help.
+    ("mp07-add-print", "win", "", "", "@ESC@0A 05 + p\\n", []),
+    ("mp08-hex-literals", "win", "", "", "@ESC@FF 01 * p 00 p\\n", []),
+    ("mp09-sub-negative", "win", "", "", "@ESC@05 0A - p\\n", []),
+    ("mp10-divmod", "win", "", "", "@ESC@0A 03 / p 0A 03 % p\\n", []),
+    ("mp11-modpow", "win", "", "", "@ESC@02 03 05 ^ p\\n", []),
+    ("mp12-mulmod", "win", "", "", "@ESC@03 04 05 m p\\n", []),
+    ("mp13-shift-nbits", "win", "", "", "@ESC@01 < < b p\\n", []),
+    ("mp14-gcd", "win", "", "", "@ESC@0C 12 G p\\n", []),
+    ("mp15-prime-check", "win", "", "", "@ESC@11 P p 0F P p\\n", []),
+    ("mp16-stack-print", "win", "", "", "@ESC@01 02 03 f\\n", []),
+    ("mp17-comment-line", "win", "", "", "@ESC@01 02 + # adds\\np\\n", []),
+    ("mp18-stack-underflow", "win", "", "", "@ESC@+ p\\n", []),
+    ("mp19-invalid-operator", "win", "", "", "@ESC@01 @ p\\n", []),
+    ("mp20-invalid-number", "win", "", "", "@ESC@0x1\\n", []),
+    ("mp21-help-token", "win", "", "", "@ESC@?\\n", []),
+    ("mp22-empty-stdin", "win", "", "", "", []),
+]
+
+# regtool rows: Windows registry, no GNU oracle, so every row is `win` (the C++
+# body is the oracle for the status) except rg03, a `note` row that records a
+# real Rust-vs-C++ divergence (-h). Fixtures live under one scratch key,
+# HKCU/Software/WinuxCmdGate2020 and nowhere else. The seed uses reg.exe, not
+# `regtool`, because a PATH `regtool` on this host is MSYS's unrelated utility
+# with a different key syntax; the write path is gated by rg12 itself.
+#
+# Cleanup is structural, not platform-guessed: every row's setup deletes the key
+# first, and the LAST row (rg18-remove-missing-key) has a delete-only setup, so
+# whichever side runs last leaves no key behind. That matters because the GNU leg
+# of a row also executes the setup - on a host where the Windows sides are hosted
+# by the distro's bash, that leg resolves reg.exe under /mnt/c and seeds the key
+# after the Windows sides have finished. An earlier `uname`-style guard tried to
+# skip the GNU leg and instead skipped the Windows sides on the same host
+# (uname is Linux there too), which is exactly what turned rg18 red: the key was
+# absent, and both binaries were right to report rc 1.
+RG_KEY = "HKCU/Software/WinuxCmdGate2020"
+RG_CLEAN = (
+    "reg.exe delete \"HKCU\\\\Software\\\\WinuxCmdGate2020\" /f >/dev/null 2>&1"
+)
+RG_SEED = RG_CLEAN + (
+    "; reg.exe add \"HKCU\\\\Software\\\\WinuxCmdGate2020\\\\Values\""
+    " /v GateValue /t REG_SZ /d gate /f >/dev/null 2>&1"
+)
+RG_SEED_DEFAULT = RG_SEED + (
+    "; reg.exe add \"HKCU\\\\Software\\\\WinuxCmdGate2020\""
+    " /ve /t REG_SZ /d default /f >/dev/null 2>&1"
+)
+regtool_rows = [
+    ("rg01-no-args", "win", RG_CLEAN, "", "", []),
+    ("rg02-help-long", "win", "", "", "", ["--help"]),
+    ("rg03-help-short", "note", "", "", "", ["-h"]),
+    ("rg04-version", "win", "", "", "", ["--version"]),
+    ("rg05-unknown-action", "win", RG_CLEAN, "", "", ["frobnicate", RG_KEY]),
+    ("rg06-unknown-root", "win", RG_CLEAN, "", "", ["list", "NOPE/Software"]),
+    ("rg07-root-only", "win", RG_CLEAN, "", "", ["list", "HKCU"]),
+    ("rg08-list-usage", "win", RG_CLEAN, "", "", ["list"]),
+    ("rg09-get-usage", "win", RG_CLEAN, "", "", ["get", RG_KEY, "a", "b"]),
+    ("rg10-list-existing-root", "win", RG_CLEAN, "", "", ["list", "HKCU/Software"]),
+    ("rg11-list-missing-key", "win", RG_CLEAN, "", "", ["list", RG_KEY]),
+    ("rg12-set-creates-key", "win", RG_CLEAN, "", "", ["set", RG_KEY + "/Values", "GateValue", "gate"]),
+    ("rg13-get-seeded-value", "win", RG_SEED, "", "", ["get", RG_KEY + "/Values", "GateValue"]),
+    ("rg14-get-missing-value", "win", RG_SEED, "", "", ["get", RG_KEY + "/Values", "NoSuchValue"]),
+    ("rg15-get-default-value", "win", RG_SEED_DEFAULT, "", "", ["get", RG_KEY]),
+    ("rg16-list-seeded-key", "win", RG_SEED, "", "", ["list", RG_KEY + "/Values"]),
+    # Creates the fixture in setup and removes the whole tree through the tool:
+    # this is the row that says `remove KEY` works on a key that exists.
+    ("rg17-remove-key", "win", RG_SEED, "", "", ["remove", RG_KEY]),
+    # Last on purpose, and the only row whose setup does NOT seed: its action
+    # expects the key to be absent, and its setup is the table's final sweep, so
+    # a completed run - on either harness - leaves nothing behind.
+    ("rg18-remove-missing-key", "win", RG_CLEAN, "", "", ["remove", RG_KEY + "/Absent"]),
 ]
 
 # getfacl rows (#1488 Windows ACL utility): win-only by construction. GNU
@@ -10492,6 +10717,12 @@ def collect():
         ("patch", patch_rows),
         ("split", split_rows),
         ("shred", shred_rows),
+        # coverage backfill (#2020): the three commands that had an exemption
+        # line and no table. dircolors rides fs-meta, mpicalc/regtool ride
+        # system-id - the shards that carry their families.
+        ("dircolors", dircolors_rows),
+        ("mpicalc", mpicalc_rows),
+        ("regtool", regtool_rows),
         ("getfacl", getfacl_rows),
         # sonus wave3: the process-table tools and the path lookup family
         ("pgrep", pgrep_rows),

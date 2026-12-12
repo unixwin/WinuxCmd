@@ -591,13 +591,18 @@ jobs:
             commands: "chroot cygpath dd ln mkdir mktemp readlink realpath rm rmdir touch tree truncate unlink"
           - runner: windows-latest
             shard: fs-meta
+            # dircolors rides here: it is metadata-to-terminal rendering (the
+            # LS_COLORS face of stat/ls), and its strict rows are database
+            # parses against a file the row writes, so it adds no fixture
+            # weight to the shard. Inserted alphabetically after df; no
+            # existing token moved.
             # namei joins here: it is the path-resolution utility of the same
             # filesystem-inspection family as pathchk and readlink, and its
             # rows are small relative-path fixtures. which/whereis ride here
             # too: they are the PATH lookup pair (locate is the index-based
             # member of the same family). Alphabetical insertion; no existing
             # token moved.
-            commands: "basename df dirname du getfacl install ldd locate namei patch pathchk split stat updatedb whereis which"
+            commands: "basename df dircolors dirname du getfacl install ldd locate namei patch pathchk split stat updatedb whereis which"
           - runner: windows-latest
             shard: fs-owner
             commands: "chattr chcon chgrp chmod chown lsattr mkfifo mknod runcon"
@@ -644,7 +649,12 @@ jobs:
             # hostid, tty), and its 28 rows are milliseconds each. Appended
             # after tty; no existing token moved. (The review's R2 named this
             # shard for the util-linux family convention.)
-            commands: "arch free hostid hostname logname more nproc tty tzset uname uptime w whoami"
+            # mpicalc and regtool join it with the #2020 coverage backfill:
+            # neither has a GNU counterpart (a libgcrypt demo calculator, and
+            # the Windows registry), so both tables are win-mode like cygpath,
+            # and this is the shard that already carries the Windows-only id
+            # family (hostid). Inserted alphabetically; no token moved.
+            commands: "arch free hostid hostname logname more mpicalc nproc regtool tty tzset uname uptime w whoami"
           - runner: windows-latest
             shard: system-accounts
             commands: "date getconf groups id logger look mkgroup mkpasswd pinky sync users who"
