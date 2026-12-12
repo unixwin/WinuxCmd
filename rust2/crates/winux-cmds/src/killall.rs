@@ -73,6 +73,15 @@ const OPTS: &[OptSpec] = &[
         long: "younger-than",
         takes_value: true,
     },
+    // GNU/psmisc spell the version flag -V/--version (optstring "…y:V").
+    // Registering the pair is what makes -V take the --version path: argopt
+    // records the canonical key "version" for either spelling, and psmisc
+    // documents no other meaning for -V.
+    OptSpec {
+        short: Some('V'),
+        long: "version",
+        takes_value: false,
+    },
 ];
 
 const SIGNALS: &[(&str, i32)] = &[
@@ -852,5 +861,27 @@ mod tests {
         assert_eq!(parse_age("10s"), Some(10.0));
         assert_eq!(parse_age("2m"), Some(120.0));
         assert_eq!(parse_age("1h"), Some(3600.0));
+    }
+
+    #[test]
+    fn version_short_flag_matches_long_flag() {
+        // psmisc documents -V; a script probing the short spelling must get
+        // the same stdout and status as --version (the version string itself
+        // is not pinned).
+        let sc_short = ScratchCtx::new("killall-version-short");
+        let mut short_io = MemIo::new("");
+        let short_args = [OsString::from("-V")];
+        let rc_short = killall_cmd(&short_args, &mut short_io.split(), &sc_short.ctx()).unwrap();
+
+        let sc_long = ScratchCtx::new("killall-version-long");
+        let mut long_io = MemIo::new("");
+        let long_args = [OsString::from("--version")];
+        let rc_long = killall_cmd(&long_args, &mut long_io.split(), &sc_long.ctx()).unwrap();
+
+        assert_eq!(rc_short, 0);
+        assert_eq!(rc_long, 0);
+        assert_eq!(short_io.out(), long_io.out());
+        assert!(short_io.err().is_empty());
+        assert!(long_io.err().is_empty());
     }
 }
