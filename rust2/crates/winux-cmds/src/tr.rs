@@ -812,33 +812,37 @@ pub fn tr_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         );
         return Ok(1);
     }
-    let mut out: Vec<u8> = Vec::with_capacity(input.len());
-    for &b in &input {
-        let nb = if delete {
-            if delete_map[b as usize] {
-                continue;
-            }
-            b
-        } else {
-            table[b as usize]
-        };
-        if squeeze_map[nb as usize] {
-            if let Some(&last) = out.last() {
-                if last == nb {
-                    continue;
-                }
-            }
+    // Each byte produces at most one byte. Reuse the input allocation and
+    // keep the single write after EOF: a late read error must emit no prefix.
+    if !delete && !squeeze {
+        for b in &mut input {
+            *b = table[*b as usize];
         }
-        out.push(nb);
+    } else {
+        // The translation table stays identity for deletion and squeeze-only.
+        // Compare after translation, skipping deleted bytes without changing last.
+        let mut last = None;
+        input.retain_mut(|b| {
+            if delete_map[*b as usize] {
+                return false;
+            }
+            *b = table[*b as usize];
+            if squeeze_map[*b as usize] && last == Some(*b) {
+                return false;
+            }
+            last = Some(*b);
+            true
+        });
     }
-    io.stdout.write_all(&out)?;
+    io.stdout.write_all(&input)?;
     Ok(0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winux_core::test_support::{MemIo, ScratchCtx};
+    use std::io::{self, Read};
+    use winux_core::test_support::{os, MemIo, ScratchCtx};
 
     fn run(args: &[&str], stdin: &str) -> (u32, String, String) {
         let mut io = MemIo::new(stdin);
@@ -847,6 +851,71 @@ mod tests {
         let owned: Vec<OsString> = args.iter().map(Into::into).collect();
         let r = tr_cmd(&owned, &mut io.split(), &ctx).unwrap();
         (r, io.out(), io.err())
+    }
+
+    #[test]
+    fn squeeze_uses_last_surviving_byte_across_short_reads() {
+        struct Chunks<'a> {
+            data: &'a [u8],
+            seed: u32,
+        }
+        impl Read for Chunks<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let n = buf.len().min(1 + (self.seed >> 24) as usize);
+                self.data.read(&mut buf[..n])
+            }
+        }
+        let sc = ScratchCtx::new("tr-chunks");
+        let mut data = vec![b'a'; 65536];
+        data.extend_from_slice(b"ba\0\xff\r\nbb");
+        for seed in [1, 7, 42] {
+            for (args, expected) in [
+                (["-ds", "b", "a"], &b"a\0\xff\r\n"[..]),
+                (["-s", "ab", "X"], &b"X\0\xff\r\nX"[..]),
+            ] {
+                let mut input = Chunks { data: &data, seed };
+                let mut out = Vec::new();
+                let mut err = Vec::new();
+                let mut io = Io::new(&mut input, &mut out, &mut err);
+                assert_eq!(tr_cmd(&os(&args), &mut io, &sc.ctx()).unwrap(), 0);
+                assert_eq!(out, expected);
+                assert!(err.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn late_read_error_does_not_publish_a_prefix() {
+        struct Failed;
+        impl Read for Failed {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::Other.into())
+            }
+        }
+        let sc = ScratchCtx::new("tr-read");
+        let mut input = b"abc".as_slice().chain(Failed);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut io = Io::new(&mut input, &mut out, &mut err);
+        assert_eq!(tr_cmd(&os(&["a-z", "A-Z"]), &mut io, &sc.ctx()).unwrap(), 1);
+        assert!(out.is_empty());
+        assert_eq!(err, b"tr: read error\n");
+    }
+
+    #[test]
+    fn partial_write_failure_is_contained_after_input_is_consumed() {
+        let sc = ScratchCtx::new("tr-write");
+        let mut input = b"abccc".as_slice();
+        let mut out = [0; 2];
+        let mut err = Vec::new();
+        let mut short = out.as_mut_slice();
+        let mut io = Io::new(&mut input, &mut short, &mut err);
+        let result = winux_core::run_contained(tr_cmd, &os(&["a-z", "A-Z"]), &mut io, &sc.ctx());
+        assert_eq!(result.status(), winux_core::ABI_FAILURE_STATUS);
+        assert_eq!(&out, b"AB");
+        assert!(input.is_empty());
+        assert!(err.is_empty());
     }
 
     #[test]
