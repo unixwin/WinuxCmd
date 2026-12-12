@@ -361,6 +361,36 @@ pub fn chmod_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             ap.failed = true;
             continue;
         }
+        // A dangling command-line symlink carries its own GNU
+        // diagnostic (#2007, oracle-probed): `cannot operate on
+        // dangling symlink 'X'` on stderr, plus `'X' could not be
+        // accessed` on stdout under -v only (-c does not print it).
+        // -f silences both lines; the run still fails. Links found
+        // during -R traversal are a different shape — silently
+        // skipped (walk_chmod).
+        let dangling = std::fs::symlink_metadata(&path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+            && !path.exists();
+        if dangling {
+            if !quiet {
+                let _ = writeln!(
+                    ap.io.stderr,
+                    "chmod: {}",
+                    tr!(
+                        ap.ctx,
+                        "command.chmod.error.cannot_operate_dangling_symlink",
+                        "cannot operate on dangling symlink {file}",
+                        file = winux_core::quoteaf(name)
+                    )
+                );
+                if verbose {
+                    let _ = writeln!(ap.io.stdout, "'{name}' could not be accessed");
+                }
+            }
+            ap.failed = true;
+            continue;
+        }
         if !path.exists() {
             if !quiet {
                 let _ = writeln!(
@@ -859,5 +889,46 @@ mod tests {
         let (r, out, _) = run(&["-R", "700", "dir"], &sc);
         assert_eq!(r, 0);
         assert!(!out.contains("neither symbolic link"), "{out}");
+    }
+
+    #[test]
+    fn dangling_symlink_operand_is_its_own_diagnostic() {
+        // #2007, GNU coreutils 9.4 (oracle-probed): a dangling
+        // command-line symlink is not "cannot access" — stderr gets
+        // `cannot operate on dangling symlink 'X'`, -v adds
+        // `'X' could not be accessed` on stdout (-c does not), -f
+        // silences both, and the run fails in every case.
+        let sc = ScratchCtx::new("chmod-dangle");
+        #[cfg(windows)]
+        {
+            if std::os::windows::fs::symlink_file(sc.path("gone"), sc.path("dangling")).is_err() {
+                return;
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            std::os::unix::fs::symlink(sc.path("gone"), sc.path("dangling")).unwrap();
+        }
+        let (r, out, err) = run(&["755", "dangling"], &sc);
+        assert_eq!(r, 1);
+        assert!(
+            err.contains("chmod: cannot operate on dangling symlink 'dangling'"),
+            "{err}"
+        );
+        assert!(out.is_empty(), "{out}");
+        let (r, out, err) = run(&["-v", "755", "dangling"], &sc);
+        assert_eq!(r, 1);
+        assert!(
+            err.contains("chmod: cannot operate on dangling symlink 'dangling'"),
+            "{err}"
+        );
+        assert!(out.contains("'dangling' could not be accessed"), "{out}");
+        let (r, out, _) = run(&["-c", "755", "dangling"], &sc);
+        assert_eq!(r, 1);
+        assert!(out.is_empty(), "{out}");
+        let (r, out, err) = run(&["-f", "755", "dangling"], &sc);
+        assert_eq!(r, 1);
+        assert!(out.is_empty(), "{out}");
+        assert!(err.is_empty(), "{err}");
     }
 }

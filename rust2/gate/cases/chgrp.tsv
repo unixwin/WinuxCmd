@@ -29,3 +29,6 @@ cg28-preserve-flag	exit	mkdir d			-R	--preserve-root	0	d
 cg29-preserve-last-wins	exit	mkdir d			-R	--preserve-root	--no-preserve-root	0	d
 cg32-dot-spec	strict	printf x > f			1.2	f
 cg34-v-retained	note	printf x > f			-v	0	f
+cg35-dangling-deref	exit	ln -s gone dangling			0	dangling
+cg36-dangling-h	exit	ln -s gone dangling			-h	0	dangling
+cg37-recursive-dangling	exit	ln -s gone dangling			-R	0	dangling
