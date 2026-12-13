@@ -52,8 +52,22 @@ struct Config {
     wide: bool,
     line: bool,
     committed: bool,
-    interval: i64,
+    interval: f64,
     count: i64,
+}
+
+// procps-ng src/free.c:272-286: -s is a positive floating-point number of
+// seconds, while -c is a positive integer count. Zero is invalid for both.
+fn parse_seconds_argument(value: &str) -> Option<f64> {
+    let parsed = value.parse::<f64>().ok()?;
+    (parsed.is_finite() && parsed > 0.0).then_some(parsed)
+}
+
+fn parse_count_argument(value: &str) -> Option<i64> {
+    match value.parse::<i64>() {
+        Ok(parsed) if parsed > 0 => Some(parsed),
+        _ => None,
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -153,7 +167,10 @@ fn take_snapshot() -> MemSnapshot {
         for line in text.lines() {
             let mut parts = line.split_whitespace();
             let key = parts.next().unwrap_or("");
-            let val = parts.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            let val = parts
+                .next()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0);
             match key {
                 "MemTotal:" => snap.total = val,
                 "MemFree:" => mem_free = val,
@@ -430,9 +447,9 @@ pub fn free_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         return Ok(1);
                     }
                     let val = args[i].to_string_lossy();
-                    cfg.interval = match val.parse::<i64>() {
-                        Ok(v) if v >= 0 => v,
-                        _ => {
+                    cfg.interval = match parse_seconds_argument(&val) {
+                        Some(v) => v,
+                        None => {
                             writeln!(io.stderr, "free: invalid interval")?;
                             return Ok(1);
                         }
@@ -450,9 +467,9 @@ pub fn free_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         return Ok(1);
                     }
                     let val = args[i].to_string_lossy();
-                    cfg.count = match val.parse::<i64>() {
-                        Ok(v) if v >= 0 => v,
-                        _ => {
+                    cfg.count = match parse_count_argument(&val) {
+                        Some(v) => v,
+                        None => {
                             writeln!(io.stderr, "free: invalid count")?;
                             return Ok(1);
                         }
@@ -460,23 +477,24 @@ pub fn free_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
                 other => {
                     if let Some(val) = other.strip_prefix("--seconds=") {
-                        cfg.interval = match val.parse::<i64>() {
-                            Ok(v) if v >= 0 => v,
-                            _ => {
+                        cfg.interval = match parse_seconds_argument(val) {
+                            Some(v) => v,
+                            None => {
                                 writeln!(io.stderr, "free: invalid interval")?;
                                 return Ok(1);
                             }
                         };
                     } else if let Some(val) = other.strip_prefix("--count=") {
-                        cfg.count = match val.parse::<i64>() {
-                            Ok(v) if v >= 0 => v,
-                            _ => {
+                        cfg.count = match parse_count_argument(val) {
+                            Some(v) => v,
+                            None => {
                                 writeln!(io.stderr, "free: invalid count")?;
                                 return Ok(1);
                             }
                         };
                     } else {
-                        let _ = usage_error(ctx, io, "free", &argopt::unrecognized_option(ctx, other));
+                        let _ =
+                            usage_error(ctx, io, "free", &argopt::unrecognized_option(ctx, other));
                         return Ok(1);
                     }
                 }
@@ -535,9 +553,9 @@ pub fn free_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             }
                             args[i].to_string_lossy().into_owned()
                         };
-                        cfg.interval = match val.parse::<i64>() {
-                            Ok(v) if v >= 0 => v,
-                            _ => {
+                        cfg.interval = match parse_seconds_argument(&val) {
+                            Some(v) => v,
+                            None => {
                                 writeln!(io.stderr, "free: invalid interval")?;
                                 return Ok(1);
                             }
@@ -560,9 +578,9 @@ pub fn free_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             }
                             args[i].to_string_lossy().into_owned()
                         };
-                        cfg.count = match val.parse::<i64>() {
-                            Ok(v) if v >= 0 => v,
-                            _ => {
+                        cfg.count = match parse_count_argument(&val) {
+                            Some(v) => v,
+                            None => {
                                 writeln!(io.stderr, "free: invalid count")?;
                                 return Ok(1);
                             }
@@ -597,8 +615,12 @@ pub fn free_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(1);
     }
 
-    let looping = cfg.interval > 0 || cfg.count > 0;
-    let interval = if cfg.interval > 0 { cfg.interval } else { 1 };
+    let looping = cfg.interval > 0.0 || cfg.count > 0;
+    let interval = if cfg.interval > 0.0 {
+        cfg.interval
+    } else {
+        1.0
+    };
     let max_count = if looping {
         if cfg.count > 0 {
             cfg.count
@@ -612,7 +634,7 @@ pub fn free_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut iter = 0i64;
     while max_count < 0 || iter < max_count {
         if iter > 0 {
-            thread::sleep(Duration::from_secs(interval as u64));
+            thread::sleep(Duration::from_secs_f64(interval));
         }
         print_once(io, &cfg)?;
         iter += 1;
@@ -666,8 +688,22 @@ mod tests {
         assert_eq!(rc, 1);
         assert!(err.contains("extra operand 'extra'"));
 
-        let (rc, out, _) = run_free(&["--seconds", "0", "--count", "1"]);
-        assert_eq!(rc, 0);
+        for args in [
+            &["--seconds", "0", "--count", "1"][..],
+            &["-s0", "-c1"][..],
+            &["--count", "0"][..],
+        ] {
+            let (rc, _, err) = run_free(args);
+            assert_eq!(rc, 1, "{args:?}");
+            assert!(err.contains("invalid"), "{args:?}: {err}");
+        }
+
+        let (rc, out, err) = run_free(&["--seconds", "0.5", "--count", "1"]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(out.contains("Mem:"));
+
+        let (rc, out, err) = run_free(&["-s0.5", "-c1"]);
+        assert_eq!(rc, 0, "{err}");
         assert!(out.contains("Mem:"));
     }
 }

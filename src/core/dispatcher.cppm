@@ -1034,6 +1034,7 @@ auto classify_args_for_dispatch(
                                  bool has_inline_value) {
     switch (meta->type) {
       case cmd::meta::OptionType::Int:
+      case cmd::meta::OptionType::Double:
       case cmd::meta::OptionType::UInt:
       case cmd::meta::OptionType::UIntClamp:
       case cmd::meta::OptionType::String:
@@ -1141,6 +1142,8 @@ auto classify_args_for_dispatch(
                      policy.allow_optional_short_attached_values) ||
                     (m.type == cmd::meta::OptionType::Int &&
                      policy.allow_short_attached_values) ||
+                    (m.type == cmd::meta::OptionType::Double &&
+                     policy.allow_short_attached_values) ||
                     (m.type == cmd::meta::OptionType::UInt &&
                      policy.allow_short_attached_values) ||
                     (m.type == cmd::meta::OptionType::UIntClamp &&
@@ -1193,6 +1196,7 @@ auto classify_args_for_dispatch(
           case cmd::meta::OptionType::Bool:
             break;
           case cmd::meta::OptionType::Int:
+          case cmd::meta::OptionType::Double:
           case cmd::meta::OptionType::UInt:
           case cmd::meta::OptionType::UIntClamp:
           case cmd::meta::OptionType::String:

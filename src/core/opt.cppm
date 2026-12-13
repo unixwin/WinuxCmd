@@ -26,7 +26,7 @@ import :cmd_meta;
 // non-negative signed store, get<std::int64_t>/get<int> saturate an
 // unsigned store.
 export using OptionValue =
-    std::variant<bool, std::int64_t, std::uint64_t, std::string>;
+    std::variant<bool, std::int64_t, std::uint64_t, double, std::string>;
 
 export struct OptionOccurrence {
   size_t index = 0;
@@ -392,6 +392,19 @@ export ParseResultRuntime parse_command_runtime(
     return false;
   };
 
+  auto parse_double_value = [&](std::string_view option, std::string_view value,
+                                OptionValue& out) -> bool {
+    std::string str(value);
+    char* end = nullptr;
+    const double parsed = std::strtod(str.c_str(), &end);
+    if (end != str.c_str() && end == str.c_str() + str.size()) {
+      out = parsed;
+      return true;
+    }
+    set_invalid_argument(option, value);
+    return false;
+  };
+
   auto is_decimal_digits = [](std::string_view value) -> bool {
     return !value.empty() && std::ranges::all_of(value, [](char ch) {
       return std::isdigit(static_cast<unsigned char>(ch)) != 0;
@@ -489,6 +502,7 @@ export ParseResultRuntime parse_command_runtime(
           break;
 
         case OptionType::Int:
+        case OptionType::Double:
         case OptionType::UInt:
         case OptionType::UIntClamp: {
           std::string str;
@@ -509,7 +523,9 @@ export ParseResultRuntime parse_command_runtime(
           }
 
           OptionValue v;
-          if (!parse_int_value(name, str, meta->type, v)) {
+          if (meta->type == OptionType::Double
+                  ? !parse_double_value(name, str, v)
+                  : !parse_int_value(name, str, meta->type, v)) {
             return result;
           }
 
@@ -602,6 +618,7 @@ export ParseResultRuntime parse_command_runtime(
             result.options.set(idx, true);
             break;
           case OptionType::Int:
+          case OptionType::Double:
           case OptionType::UInt:
           case OptionType::UIntClamp: {
             std::string str;
@@ -618,7 +635,9 @@ export ParseResultRuntime parse_command_runtime(
             }
 
             OptionValue v;
-            if (!parse_int_value(exact_name, str, exact_meta->type, v)) {
+            if (exact_meta->type == OptionType::Double
+                    ? !parse_double_value(exact_name, str, v)
+                    : !parse_int_value(exact_name, str, exact_meta->type, v)) {
               return result;
             }
 
@@ -696,6 +715,8 @@ export ParseResultRuntime parse_command_runtime(
                     (m.type == OptionType::OptionalString &&
                      policy.allow_optional_short_attached_values) ||
                     (m.type == OptionType::Int &&
+                     policy.allow_short_attached_values) ||
+                    (m.type == OptionType::Double &&
                      policy.allow_short_attached_values) ||
                     (m.type == OptionType::UInt &&
                      policy.allow_short_attached_values) ||
@@ -827,6 +848,7 @@ export ParseResultRuntime parse_command_runtime(
 
           // ----- value option -----
           case OptionType::Int:
+          case OptionType::Double:
           case OptionType::UInt:
           case OptionType::UIntClamp:
           case OptionType::String: {
@@ -844,12 +866,17 @@ export ParseResultRuntime parse_command_runtime(
             }
 
             if (meta->type == OptionType::Int ||
+                meta->type == OptionType::Double ||
                 meta->type == OptionType::UInt ||
                 meta->type == OptionType::UIntClamp) {
               std::array<char, 3> short_name = {'-', ch, '\0'};
               OptionValue v;
-              if (!parse_int_value(std::string_view(short_name.data(), 2),
-                                   str, meta->type, v)) {
+              if (meta->type == OptionType::Double
+                      ? !parse_double_value(
+                            std::string_view(short_name.data(), 2), str, v)
+                      : !parse_int_value(
+                            std::string_view(short_name.data(), 2), str,
+                            meta->type, v)) {
                 return result;
               }
 
