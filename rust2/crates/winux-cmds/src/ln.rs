@@ -1262,7 +1262,7 @@ mod tests {
     }
 
     #[test]
-    fn junction_rejects_symbolic_relative_and_unc() {
+    fn junction_rejects_symbolic_relative_and_unc_and_allows_unvalidated_targets() {
         let sc = setup("ln-junction-guards");
         let (r, _, e) = run_sc(&sc, &["-j", "-s", "sub", "j1"], "");
         assert_eq!(r, 1);
@@ -1354,6 +1354,30 @@ mod tests {
         assert_eq!(rm_rc, 0, "rm -r stderr={}", rm_io.err());
         assert!(sc.path("jfile").symlink_metadata().is_err());
         assert_eq!(std::fs::read_to_string(sc.path("a")).unwrap(), "aaa");
+
+        #[cfg(windows)]
+        {
+            // Dangling target: succeeds with rc 0 and -v prints original operand
+            let (r, out, e) = run_sc(&sc, &["-jv", "nowhere", "j_dangling"], "");
+            assert_eq!(r, 0, "err={e}");
+            assert!(out.contains("'j_dangling' -> 'nowhere'"), "out={out}");
+
+            // Regular file target: succeeds with rc 0 (mklink /j parity)
+            let (r, out, e) = run_sc(&sc, &["-jv", "a", "j_file"], "");
+            assert_eq!(r, 0, "err={e}");
+            assert!(out.contains("'j_file' -> 'a'"), "out={out}");
+
+            // Cleanup junctions safely without touching target files
+            let mut rm_io = MemIo::new("");
+            let rm_args: Vec<OsString> = vec![
+                OsString::from("-r"),
+                OsString::from("j_dangling"),
+                OsString::from("j_file"),
+            ];
+            let rm_rc = crate::rm::rm_cmd(&rm_args, &mut rm_io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rm_rc, 0, "rm -r stderr={}", rm_io.err());
+            assert!(sc.path("a").exists());
+        }
     }
 
     #[test]
