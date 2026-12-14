@@ -42,7 +42,10 @@
 //!
 //! -c/--create... no: -c/--no-create reports nothing and creates nothing
 //! for missing operands; without it missing files are created (rc 1 on
-//! failure, later operands still processed). -h/--no-dereference opens
+//! failure, later operands still processed) with mode `0666 & ~umask`
+//! ([GNU] touch.c fd_arg_open; the umask comes from the host shell's
+//! `__RUBASH_UMASK` export, `modemap::host_umask`, #2143).
+//! -h/--no-dereference opens
 //! reparse points directly. No operand is `missing file operand`, rc 1.
 //! Operands keep the direct-invocation contract of the 1.x build (tests/
 //! unit/touch/touch_unit_test.cpp, all GNU-rc-probed where GNU has an
@@ -70,6 +73,7 @@ use crate::glob::{contains_wildcard, glob_expand_in};
 
 use crate::argopt;
 use crate::fs_win::{self, FileTime, SystemTime};
+use crate::modemap;
 use winux_core::{usage_error, CmdResult, Ctx, Io};
 
 const OPTS_HELP: &str = "";
@@ -533,6 +537,19 @@ pub fn touch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     ok = false;
                     continue;
                 }
+                // [GNU] touch.c: missing operands are created by
+                // open(O_CREAT, S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH|
+                // S_IWOTH) — mode 0666 & ~umask (touch.c fd_arg_open,
+                // #2143). The umask reaches this process through the host
+                // shell's __RUBASH_UMASK export (rubash#1014); persistence
+                // goes through the read-only attribute plus the DACL
+                // mapping in modemap::apply_creation_mode.
+                let mode = modemap::creation_mode(0o666, modemap::host_umask(ctx.env));
+                let _ = modemap::apply_creation_mode(
+                    Path::new(&fs_win::api_path(ctx, &f)),
+                    mode,
+                    false,
+                );
             }
             let is_dir = fs_win::file_meta(ctx, &f, opts.no_dereference)
                 .map(|m| m.is_dir)
@@ -2768,5 +2785,129 @@ mod tests {
             !missing_target.exists(),
             "touch -h must not create dangling symlink target"
         );
+    }
+
+    /// touch_fn over the scratch context with the tracked shell umask.
+    #[cfg(windows)]
+    fn run_touch_env(sc: &ScratchCtx, args: &[&str]) -> u32 {
+        let mut io = MemIo::new("");
+        let ctx = sc.ctx();
+        let owned: Vec<OsString> = args.iter().map(Into::into).collect();
+        touch_cmd(&owned, &mut io.split(), &ctx).unwrap()
+    }
+
+    // ==================================================================
+    // Creation umask (#2143, FS-D1): missing operands are created with
+    // 0666 & ~umask. The shell's umask reaches the spawned command
+    // through the rubash `__RUBASH_UMASK` export; the full 9-bit shape
+    // lands on the creation DACL and answers from stat / current_mode.
+    // ==================================================================
+
+    #[cfg(windows)]
+    #[test]
+    fn umask_077_lands_600_and_round_trips() {
+        let mut sc = ScratchCtx::new("touch2143a");
+        let strict = crate::modemap::creation_dacl_round_trip(&sc.dir);
+        sc.env.set("__RUBASH_UMASK", "0077");
+        assert_eq!(run_touch_env(&sc, &["b.txt"]), 0);
+        if !strict {
+            // Volume cannot persist the creation DACL: degrade to the
+            // read-only attribute model (owner write present -> 644).
+            assert_eq!(crate::fs_win::acl_mode_path(&sc.path("b.txt")), None);
+            assert_eq!(crate::modemap::current_mode(&sc.path("b.txt")), 0o644);
+            return;
+        }
+        assert_eq!(
+            crate::fs_win::acl_mode_path(&sc.path("b.txt")),
+            Some(0o600),
+            "the creation DACL carries the exact umask-filtered mode"
+        );
+        assert_eq!(crate::modemap::current_mode(&sc.path("b.txt")), 0o600);
+        // The stat face: stat -c %a answers from the recognized DACL.
+        let owned: Vec<OsString> = ["-c", "%a", "b.txt"].iter().map(Into::into).collect();
+        let mut io = MemIo::new("");
+        let ctx = sc.ctx();
+        assert_eq!(
+            crate::stat::stat_cmd(&owned, &mut io.split(), &ctx).unwrap(),
+            0
+        );
+        assert_eq!(io.out(), "600\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn umask_027_lands_640() {
+        let mut sc = ScratchCtx::new("touch2143b");
+        let strict = crate::modemap::creation_dacl_round_trip(&sc.dir);
+        sc.env.set("__RUBASH_UMASK", "0027");
+        assert_eq!(run_touch_env(&sc, &["c.txt"]), 0);
+        if !strict {
+            assert_eq!(crate::fs_win::acl_mode_path(&sc.path("c.txt")), None);
+            assert_eq!(crate::modemap::current_mode(&sc.path("c.txt")), 0o644);
+            return;
+        }
+        assert_eq!(
+            crate::fs_win::acl_mode_path(&sc.path("c.txt")),
+            Some(0o640)
+        );
+        assert_eq!(crate::modemap::current_mode(&sc.path("c.txt")), 0o640);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn umask_022_keeps_the_synthesized_default_shape() {
+        // 0666 & ~022 = 644 — the shape the attribute model already
+        // reports — so no DACL is written and plain creations keep their
+        // inherited ACLs (the FS-D1 note: umask 022 matched before).
+        let mut sc = ScratchCtx::new("touch2143c");
+        sc.env.set("__RUBASH_UMASK", "0022");
+        assert_eq!(run_touch_env(&sc, &["n.txt"]), 0);
+        assert_eq!(crate::fs_win::acl_mode_path(&sc.path("n.txt")), None);
+        assert_eq!(crate::modemap::current_mode(&sc.path("n.txt")), 0o644);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn umask_owner_write_denied_sets_readonly_and_400() {
+        // 0666 & ~0277 = 0400: the owner-write bit is denied, so the
+        // creation keeps the 1.x read-only attribute mapping AND lands
+        // the exact mode on the DACL.
+        let mut sc = ScratchCtx::new("touch2143d");
+        let strict = crate::modemap::creation_dacl_round_trip(&sc.dir);
+        sc.env.set("__RUBASH_UMASK", "0277");
+        assert_eq!(run_touch_env(&sc, &["r.txt"]), 0);
+        if !strict {
+            // Degraded volume: the read-only attribute mapping survives
+            // (0400 reports 444 from the attribute model).
+            assert_eq!(crate::fs_win::acl_mode_path(&sc.path("r.txt")), None);
+            assert_eq!(crate::modemap::current_mode(&sc.path("r.txt")), 0o444);
+            assert!(std::fs::symlink_metadata(sc.path("r.txt"))
+                .unwrap()
+                .permissions()
+                .readonly());
+            return;
+        }
+        assert_eq!(
+            crate::fs_win::acl_mode_path(&sc.path("r.txt")),
+            Some(0o400)
+        );
+        assert_eq!(crate::modemap::current_mode(&sc.path("r.txt")), 0o400);
+        assert!(std::fs::symlink_metadata(sc.path("r.txt"))
+            .unwrap()
+            .permissions()
+            .readonly());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn existing_file_is_not_rechmodded() {
+        // GNU touch only shapes the creation; an existing file keeps its
+        // mode (touch -c aside, retimes never chmod).
+        let mut sc = ScratchCtx::new("touch2143e");
+        sc.env.set("__RUBASH_UMASK", "0077");
+        std::fs::write(sc.path("e.txt"), "x").unwrap();
+        assert_eq!(run_touch_env(&sc, &["e.txt"]), 0);
+        assert_eq!(crate::fs_win::acl_mode_path(&sc.path("e.txt")), None);
+        assert_eq!(crate::modemap::current_mode(&sc.path("e.txt")), 0o644);
     }
 }

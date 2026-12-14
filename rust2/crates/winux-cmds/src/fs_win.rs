@@ -258,7 +258,7 @@ pub mod imp {
             info: DWORD,
             owner: *mut *mut c_void,
             group: *mut *mut c_void,
-            dacl: *mut c_void,
+            dacl: *mut *mut c_void,
             sacl: *mut c_void,
             security: *mut *mut c_void,
         ) -> DWORD;
@@ -276,11 +276,121 @@ pub mod imp {
         fn GetSidSubAuthority(sid: *mut c_void, index: DWORD) -> *mut DWORD;
         fn GetSidIdentifierAuthority(sid: *mut c_void) -> *mut u8;
         fn LocalFree(h: Handle) -> Handle;
+        fn SetNamedSecurityInfoW(
+            name: *mut u16,
+            object_type: DWORD,
+            info: DWORD,
+            owner: *mut c_void,
+            group: *mut c_void,
+            dacl: *mut c_void,
+            sacl: *mut c_void,
+        ) -> DWORD;
+        fn InitializeAcl(acl: *mut c_void, acl_length: DWORD, revision: DWORD) -> i32;
+        fn AddAccessAllowedAceEx(
+            acl: *mut c_void,
+            ace_revision: DWORD,
+            ace_flags: DWORD,
+            mask: DWORD,
+            sid: *mut c_void,
+        ) -> i32;
+        fn AllocateAndInitializeSid(
+            authority: *const SidIdentifierAuthority,
+            sub_count: u8,
+            s0: DWORD,
+            s1: DWORD,
+            s2: DWORD,
+            s3: DWORD,
+            s4: DWORD,
+            s5: DWORD,
+            s6: DWORD,
+            s7: DWORD,
+            sid: *mut *mut c_void,
+        ) -> i32;
+        fn FreeSid(sid: *mut c_void) -> *mut c_void;
+        fn EqualSid(a: *mut c_void, b: *mut c_void) -> i32;
+        fn GetLengthSid(sid: *mut c_void) -> DWORD;
+        fn GetAce(acl: *mut Acl, index: DWORD, ace: *mut *mut c_void) -> i32;
+    }
+
+    #[repr(C)]
+    struct SidIdentifierAuthority {
+        value: [u8; 6],
+    }
+
+    /// NT ACL / ACE layout (winnt.h ACL, ACE_HEADER, ACCESS_ALLOWED_ACE):
+    /// the same shape getfacl.rs walks.
+    #[repr(C)]
+    struct Acl {
+        acl_revision: u8,
+        sbz1: u8,
+        acl_size: u16,
+        ace_count: u16,
+        sbz2: u16,
+    }
+
+    #[repr(C)]
+    struct AceHeader {
+        ace_type: u8,
+        ace_flags: u8,
+        ace_size: u16,
+    }
+
+    #[repr(C)]
+    struct AccessAce {
+        header: AceHeader,
+        mask: DWORD,
+        sid_start: DWORD,
     }
 
     const SE_FILE_OBJECT: DWORD = 1;
     const OWNER_SECURITY_INFORMATION: DWORD = 0x1;
     const GROUP_SECURITY_INFORMATION: DWORD = 0x2;
+    const DACL_SECURITY_INFORMATION: DWORD = 0x4;
+    // The PROTECTED flag lives in the high bits (winnt.h): PROTECTED_DACL
+    // is 0x80000000, NOT the low-nibble OWNER bit 0x1.
+    const PROTECTED_DACL_SECURITY_INFORMATION: DWORD = 0x8000_0000;
+    const ACL_REVISION: DWORD = 2;
+    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+    const ACCESS_DENIED_ACE_TYPE: u8 = 1;
+    const OBJECT_INHERIT_ACE: DWORD = 0x1;
+    const CONTAINER_INHERIT_ACE: DWORD = 0x2;
+    const SECURITY_WORLD_SID_AUTHORITY: [u8; 6] = [0, 0, 0, 0, 0, 1];
+    const SECURITY_WORLD_RID: DWORD = 0;
+    const SECURITY_NULL_SID_AUTHORITY: [u8; 6] = [0, 0, 0, 0, 0, 0];
+    const SECURITY_NULL_RID: DWORD = 0;
+    const SECURITY_NT_AUTHORITY: [u8; 6] = [0, 0, 0, 0, 0, 5];
+    const SECURITY_LOCAL_SYSTEM_RID: DWORD = 18;
+    const SECURITY_BUILTIN_DOMAIN_RID: DWORD = 32;
+    const DOMAIN_ALIAS_RID_ADMINS: DWORD = 544;
+    const FILE_READ_DATA: DWORD = 0x0001;
+    const FILE_WRITE_DATA: DWORD = 0x0002;
+    const FILE_APPEND_DATA: DWORD = 0x0004;
+    const FILE_READ_EA: DWORD = 0x0008;
+    const FILE_WRITE_EA: DWORD = 0x0010;
+    const FILE_EXECUTE: DWORD = 0x0020;
+    const FILE_DELETE_CHILD: DWORD = 0x0040;
+    const FILE_READ_ATTRIBUTES: DWORD = 0x0080;
+    const FILE_WRITE_ATTRIBUTES: DWORD = 0x0100;
+    const DELETE: DWORD = 0x0001_0000;
+    const SYNCHRONIZE: DWORD = 0x0010_0000;
+    const STANDARD_RIGHTS_READ: DWORD = 0x0002_0000;
+    const STANDARD_RIGHTS_WRITE: DWORD = 0x0002_0000;
+    const GENERIC_EXECUTE: DWORD = 0x2000_0000;
+    const GENERIC_WRITE: DWORD = 0x4000_0000;
+    const GENERIC_ALL: DWORD = 0x1000_0000;
+    const FILE_GENERIC_READ: DWORD = STANDARD_RIGHTS_READ
+        | FILE_READ_DATA
+        | FILE_READ_ATTRIBUTES
+        | FILE_READ_EA
+        | SYNCHRONIZE;
+    const FILE_GENERIC_WRITE: DWORD = STANDARD_RIGHTS_WRITE
+        | FILE_WRITE_DATA
+        | FILE_WRITE_ATTRIBUTES
+        | FILE_WRITE_EA
+        | FILE_APPEND_DATA
+        | SYNCHRONIZE;
+    const FILE_GENERIC_EXECUTE: DWORD =
+        STANDARD_RIGHTS_READ | FILE_EXECUTE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
     const GENERIC_READ: DWORD = 0x8000_0000;
     const FILE_SHARE_ALL: DWORD = 0x7;
     const OPEN_EXISTING: DWORD = 3;
@@ -1348,6 +1458,383 @@ pub mod imp {
         (id, name)
     }
 
+    // ==================================================================
+    // Creation-mode persistence over the DACL (#2143, FS-D1).
+    //
+    // The read-only attribute can only carry the owner-write bit, so a
+    // umask-restricted creation mode (0666 & ~umask -> 600/640, 0777 &
+    // ~umask -> 700) is invisible to stat/ls unless the full 9-bit shape
+    // is persisted elsewhere. The creation layer lands the mode on the
+    // object's DACL (the "Windows ACL mapping" the issue names): allow
+    // ACEs for the POSIX classes — owner SID, group SID, Everyone for
+    // others — with SYSTEM and Administrators kept at full control for
+    // service access, applied PROTECTED (a POSIX mode does not inherit).
+    //
+    // The readback is a MARKER, not a shape match: the writer appends an
+    // allow ACE for the NULL SID (S-1-0-0) whose access mask IS the 9-bit
+    // mode. No token ever matches the NULL SID, so the ACE is inert to
+    // every access check while it survives untouched no matter what else
+    // the platform puts in the DACL (Server 2025 directories, for
+    // instance, carry ACEs beyond the ones the writer supplies). A DACL
+    // without the marker — every file created by other tools — keeps the
+    // synthesized attribute model, so pre-existing files report exactly
+    // as before; only WinuxCmd's own restrictive creations answer from
+    // the marker.
+    // ==================================================================
+
+    /// One POSIX rwx class (u/g/o, bits 4/2/1) -> the NT access mask one
+    /// allow ACE grants. w carries DELETE (the file itself) and
+    /// FILE_DELETE_CHILD (directory entries), the rights POSIX folds into
+    /// the write bit (Cygwin sec/acl.cc FILE_DENY_WRITE includes
+    /// FILE_DELETE_CHILD).
+    fn posix_class_mask(rwx: u32) -> DWORD {
+        let mut m = 0;
+        if rwx & 4 != 0 {
+            m |= FILE_GENERIC_READ;
+        }
+        if rwx & 2 != 0 {
+            m |= FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD;
+        }
+        if rwx & 1 != 0 {
+            m |= FILE_GENERIC_EXECUTE;
+        }
+        m
+    }
+
+    fn alloc_wellknown_sid(
+        authority: &[u8; 6],
+        subs: &[DWORD],
+    ) -> Result<*mut c_void, DWORD> {
+        let mut sid: *mut c_void = std::ptr::null_mut();
+        let auth = SidIdentifierAuthority {
+            value: *authority,
+        };
+        let ok = unsafe {
+            AllocateAndInitializeSid(
+                &auth,
+                subs.len() as u8,
+                *subs.get(0).unwrap_or(&0),
+                *subs.get(1).unwrap_or(&0),
+                *subs.get(2).unwrap_or(&0),
+                *subs.get(3).unwrap_or(&0),
+                *subs.get(4).unwrap_or(&0),
+                *subs.get(5).unwrap_or(&0),
+                *subs.get(6).unwrap_or(&0),
+                *subs.get(7).unwrap_or(&0),
+                &mut sid,
+            )
+        };
+        if ok == 0 || sid.is_null() {
+            Err(kernel32_last_error())
+        } else {
+            Ok(sid)
+        }
+    }
+
+    struct WellknownSids {
+        null_sid: *mut c_void,
+        everyone: *mut c_void,
+        system: *mut c_void,
+        admins: *mut c_void,
+    }
+
+    impl WellknownSids {
+        fn alloc() -> Result<Self, DWORD> {
+            Ok(WellknownSids {
+                // S-1-0-0 ("Nobody"): the marker SID — no token ever
+                // carries it, so an allow ACE for it is inert to every
+                // access check while its mask stores our mode.
+                null_sid: alloc_wellknown_sid(&SECURITY_NULL_SID_AUTHORITY, &[
+                    SECURITY_NULL_RID,
+                ])?,
+                everyone: alloc_wellknown_sid(&SECURITY_WORLD_SID_AUTHORITY, &[
+                    SECURITY_WORLD_RID,
+                ])?,
+                system: alloc_wellknown_sid(&SECURITY_NT_AUTHORITY, &[
+                    SECURITY_LOCAL_SYSTEM_RID,
+                ])?,
+                admins: alloc_wellknown_sid(&SECURITY_NT_AUTHORITY, &[
+                    SECURITY_BUILTIN_DOMAIN_RID,
+                    DOMAIN_ALIAS_RID_ADMINS,
+                ])?,
+            })
+        }
+    }
+
+    impl Drop for WellknownSids {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.null_sid.is_null() {
+                    FreeSid(self.null_sid);
+                }
+                if !self.everyone.is_null() {
+                    FreeSid(self.everyone);
+                }
+                if !self.system.is_null() {
+                    FreeSid(self.system);
+                }
+                if !self.admins.is_null() {
+                    FreeSid(self.admins);
+                }
+            }
+        }
+    }
+
+    /// Read the 9-bit creation mode back from the marker ACE: an allow
+    /// ACE for the NULL SID whose mask IS the mode. Everything else in
+    /// the DACL is ignored — platform-added extra ACEs (directories on
+    /// Server 2025 gain ACEs beyond the ones the writer supplies) and
+    /// foreign ACEs cannot break the round-trip.
+    fn mode_from_marker(dacl: *mut Acl) -> Option<u32> {
+        let well = WellknownSids::alloc().ok()?;
+        let mut mode: Option<u32> = None;
+        let count = unsafe { (*dacl).ace_count } as u32;
+        for i in 0..count {
+            let mut raw: *mut c_void = std::ptr::null_mut();
+            if unsafe { GetAce(dacl, i, &mut raw) } == 0 || raw.is_null() {
+                return None;
+            }
+            let header = unsafe { &*(raw as *const AceHeader) };
+            let ace = unsafe { &*(raw as *const AccessAce) };
+            let sid = (&ace.sid_start as *const DWORD) as *mut c_void;
+            if unsafe { EqualSid(sid, well.null_sid) } != 0 {
+                if header.ace_type != ACCESS_ALLOWED_ACE_TYPE {
+                    return None; // deny marker: not ours
+                }
+                if mode.is_some() {
+                    return None; // duplicated marker: not ours
+                }
+                mode = Some(ace.mask & 0o7777);
+            }
+        }
+        mode
+    }
+
+    /// Read back the creation mode from the marker ACE.
+    /// Path-level variant (the caller has already resolved the spelling).
+    pub fn acl_mode_path(path: &Path) -> Option<u32> {
+        let w = wide(&path.to_string_lossy());
+        let mut dacl: *mut Acl = std::ptr::null_mut();
+        let mut sd: *mut c_void = std::ptr::null_mut();
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                w.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut dacl as *mut *mut Acl as *mut *mut c_void,
+                std::ptr::null_mut(),
+                &mut sd,
+            )
+        };
+        if status != 0 {
+            if !sd.is_null() {
+                unsafe { LocalFree(sd) };
+            }
+            return None;
+        }
+        let mode = if dacl.is_null() {
+            None
+        } else {
+            mode_from_marker(dacl)
+        };
+        if !sd.is_null() {
+            unsafe { LocalFree(sd) };
+        }
+        mode
+    }
+
+    /// Land a 9-bit creation mode on the object's DACL (PROTECTED, no
+    /// inheritance merge — a POSIX mode is explicit). The ACEs follow the
+    /// mode: owner / group / Everyone carry their rwx class, SYSTEM and
+    /// Administrators stay full for service access. Directory ACEs also
+    /// inherit (OI|CI) so children created by other tools inside keep the
+    /// owner-usable shape.
+    pub fn apply_acl_mode_path(path: &Path, mode: u32, is_dir: bool) -> Result<(), u32> {
+        let mut w = wide(&path.to_string_lossy());
+        let mut owner: *mut c_void = std::ptr::null_mut();
+        let mut group: *mut c_void = std::ptr::null_mut();
+        let mut sd: *mut c_void = std::ptr::null_mut();
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                w.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION,
+                &mut owner,
+                &mut group,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut sd,
+            )
+        };
+        if status != 0 {
+            if !sd.is_null() {
+                unsafe { LocalFree(sd) };
+            }
+            return Err(status);
+        }
+        // NOTE: owner/group point INTO the security descriptor — the SD
+        // must stay allocated until the ACEs are built (AddAccessAllowed-
+        // AceEx copies the SID bytes), so it is freed at the end.
+        let well = WellknownSids::alloc();
+        let well = match well {
+            Ok(w) => w,
+            Err(e) => {
+                if !sd.is_null() {
+                    unsafe { LocalFree(sd) };
+                }
+                return Err(e);
+            }
+        };
+        let owner_bits = (mode >> 6) & 7;
+        let group_bits = (mode >> 3) & 7;
+        let other_bits = mode & 7;
+        let group_is_owner =
+            !group.is_null() && !owner.is_null() && unsafe { EqualSid(group, owner) } != 0;
+
+        // POSIX grants the owner the meta-operations regardless of the
+        // mode bits: utimensat (touch) and chmod work by ownership alone.
+        // FILE_WRITE_ATTRIBUTES and WRITE_DAC ride on the owner ACE so a
+        // write-denied mode (0400) still lets the owner retime/chmod the
+        // object; the readback never classifies them into rwx.
+        const FILE_WRITE_ATTRIBUTES_ACE: DWORD = FILE_WRITE_ATTRIBUTES;
+        const WRITE_DAC_ACE: DWORD = 0x0004_0000;
+        let owner_mask = posix_class_mask(owner_bits)
+            | FILE_WRITE_ATTRIBUTES_ACE
+            | WRITE_DAC_ACE;
+
+        // ACE budget: header + owner + group + everyone + SYSTEM + admins
+        // + the marker ACE (the NULL SID, 12 bytes -> 20-byte ACE).
+        let mut bytes = 8usize;
+        let mut entries: Vec<(DWORD, *mut c_void)> = Vec::new();
+        entries.push((owner_mask, owner));
+        if !group_is_owner && group_bits != 0 && !group.is_null() {
+            entries.push((posix_class_mask(group_bits), group));
+        }
+        if other_bits != 0 {
+            entries.push((posix_class_mask(other_bits), well.everyone));
+        }
+        entries.push((GENERIC_ALL, well.system));
+        entries.push((GENERIC_ALL, well.admins));
+        for (_, sid) in &entries {
+            if sid.is_null() {
+                if !sd.is_null() {
+                    unsafe { LocalFree(sd) };
+                }
+                return Err(1);
+            }
+            bytes += 8 + unsafe { GetLengthSid(*sid) } as usize;
+        }
+        bytes += 8 + unsafe { GetLengthSid(well.null_sid) } as usize;
+        let mut buf: Vec<u32> = vec![0; (bytes + 3) / 4];
+        let acl = buf.as_mut_ptr() as *mut c_void;
+        if unsafe { InitializeAcl(acl, bytes as DWORD, ACL_REVISION) } == 0 {
+            if !sd.is_null() {
+                unsafe { LocalFree(sd) };
+            }
+            return Err(kernel32_last_error());
+        }
+        let flags = if is_dir {
+            OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+        } else {
+            0
+        };
+        for (mask, sid) in &entries {
+            if unsafe { AddAccessAllowedAceEx(acl, ACL_REVISION, flags, *mask, *sid) } == 0 {
+                if !sd.is_null() {
+                    unsafe { LocalFree(sd) };
+                }
+                return Err(kernel32_last_error());
+            }
+        }
+        // The mode marker: allow ACE for the NULL SID (S-1-0-0) whose
+        // mask IS the 9-bit mode. No token matches the NULL SID, so the
+        // ACE is inert to every access check while it makes the mode
+        // round-trip immune to platform-added ACEs. Flags stay 0 even on
+        // directories: the marker describes THIS object and must not
+        // inherit into children.
+        if unsafe { AddAccessAllowedAceEx(acl, ACL_REVISION, 0, mode & 0o7777, well.null_sid) }
+            == 0
+        {
+            if !sd.is_null() {
+                unsafe { LocalFree(sd) };
+            }
+            return Err(kernel32_last_error());
+        }
+        let status = unsafe {
+            SetNamedSecurityInfoW(
+                w.as_mut_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                acl,
+                std::ptr::null_mut(),
+            )
+        };
+        if !sd.is_null() {
+            unsafe { LocalFree(sd) };
+        }
+        if status != 0 {
+            return Err(status);
+        }
+        Ok(())
+    }
+
+    /// Owner/group accounts AND the recognized creation-mode ACL in one
+    /// security-descriptor read (ls -l and stat fetch all three per
+    /// entry; folding keeps the long-format cost at one open per entry).
+    pub fn file_accounts_mode(
+        ctx: &Ctx,
+        operand: &str,
+    ) -> ((String, String), (String, String), Option<u32>) {
+        let extended = api_path(ctx, operand);
+        let w = wide(&extended);
+        let mut owner: *mut c_void = std::ptr::null_mut();
+        let mut group: *mut c_void = std::ptr::null_mut();
+        let mut dacl: *mut Acl = std::ptr::null_mut();
+        let mut sd: *mut c_void = std::ptr::null_mut();
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                w.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner,
+                &mut group,
+                &mut dacl as *mut *mut Acl as *mut *mut c_void,
+                std::ptr::null_mut(),
+                &mut sd,
+            )
+        };
+        let fallback = (
+            ("0".to_string(), String::new()),
+            ("0".to_string(), String::new()),
+        );
+        if status != 0 {
+            return (fallback.0, fallback.1, None);
+        }
+        let o = if owner.is_null() {
+            ("0".to_string(), String::new())
+        } else {
+            account_from_sid(owner)
+        };
+        let g = if group.is_null() {
+            ("0".to_string(), String::new())
+        } else {
+            account_from_sid(group)
+        };
+        let mode = if dacl.is_null() {
+            None
+        } else {
+            mode_from_marker(dacl)
+        };
+        if !sd.is_null() {
+            unsafe { LocalFree(sd) };
+        }
+        (o, g, mode)
+    }
+
     fn sid_to_id(sid: *mut c_void) -> Option<String> {
         unsafe {
             if sid.is_null() || IsValidSid(sid) == 0 {
@@ -1492,6 +1979,22 @@ pub mod imp {
             ("0".to_string(), String::new()),
             ("0".to_string(), String::new()),
         )
+    }
+    pub fn file_accounts_mode(
+        _ctx: &Ctx,
+        _operand: &str,
+    ) -> ((String, String), (String, String), Option<u32>) {
+        (
+            ("0".to_string(), String::new()),
+            ("0".to_string(), String::new()),
+            None,
+        )
+    }
+    pub fn acl_mode_path(_path: &Path) -> Option<u32> {
+        None
+    }
+    pub fn apply_acl_mode_path(_path: &Path, _mode: u32, _is_dir: bool) -> Result<(), u32> {
+        Err(1)
     }
     pub fn to_local(_ft: i64) -> Option<(SystemTime, i32)> {
         None
