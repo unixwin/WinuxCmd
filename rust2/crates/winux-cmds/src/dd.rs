@@ -1344,7 +1344,7 @@ fn run_copy(cfg: &Config, io: &mut Io, ctx: &Ctx, _args: &[OsString]) -> CmdResu
                 let fill = if conv.block || conv.unblock { b' ' } else { 0 };
                 ibuf[..ibs as usize].fill(fill);
             }
-            let n = match read_block(&mut input, &mut ibuf[..want as usize]) {
+            let n = match read_block(&mut input, &mut ibuf[..want as usize], cfg.iflag.fullblock) {
                 Ok(0) => break, // EOF
                 Ok(n) => n,
                 Err(e) => {
@@ -1497,9 +1497,26 @@ impl Write for Sink {
     }
 }
 
-fn read_block(input: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
-    // A single read; dd's partial-vs-full accounting keys off this return.
-    input.read(buf)
+fn read_block(input: &mut dyn Read, buf: &mut [u8], fullblock: bool) -> io::Result<usize> {
+    if !fullblock {
+        // A single read; dd's partial-vs-full accounting keys off this return.
+        return input.read(buf);
+    }
+    // `iflag=fullblock` (dd.c `iread_fullblock`): accumulate reads until the
+    // block is full or a read returns 0 (EOF), so a pipe short read no longer
+    // counts as a partial record and truncates `count=N` (#2180). An error
+    // after a partial fill returns the bytes read so far, exactly like dd.c
+    // (`return nread ? nread : n`); the error resurfaces on the next call.
+    let mut nread = 0;
+    while nread < buf.len() {
+        match input.read(&mut buf[nread..]) {
+            Ok(0) => break,
+            Ok(n) => nread += n,
+            Err(_) if nread > 0 => return Ok(nread),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(nread)
 }
 
 fn discard_input(input: &mut dyn Read, total: u64) -> io::Result<u64> {
@@ -2048,5 +2065,132 @@ mod tests {
         let _ = split2.stdin.read_to_string(&mut rest2);
         assert_eq!(rest2, "AAAABBBB");
         assert_eq!(mem2.out(), "");
+    }
+
+    /// A stdin that hands out one pre-recorded chunk per `read()`, modelling
+    /// the piped-stdin short reads issue #2180 reports (a real pipe drips
+    /// bytes as the writer schedules; this makes that deterministic).
+    struct ChunkReader {
+        chunks: Vec<&'static str>,
+        pos: usize,
+    }
+
+    impl ChunkReader {
+        fn new(chunks: &[&'static str]) -> Self {
+            ChunkReader {
+                chunks: chunks.to_vec(),
+                pos: 0,
+            }
+        }
+
+        /// Bytes not yet handed out, i.e. what a later pipeline reader would
+        /// still see after dd stops (the #2161 streaming contract).
+        fn remaining(&self) -> String {
+            self.chunks[self.pos..].concat()
+        }
+    }
+
+    impl Read for ChunkReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.pos >= self.chunks.len() {
+                return Ok(0);
+            }
+            let chunk = self.chunks[self.pos];
+            self.pos += 1;
+            let n = chunk.len().min(buf.len());
+            buf[..n].copy_from_slice(&chunk.as_bytes()[..n]);
+            Ok(n)
+        }
+    }
+
+    fn run_reader(
+        sc: &ScratchCtx,
+        args: &[&str],
+        reader: &mut ChunkReader,
+    ) -> (u32, String, String, String) {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let rc = {
+            let mut io = Io {
+                stdin: reader,
+                stdout: &mut out,
+                stderr: &mut err,
+            };
+            let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            dd_cmd(&os_args, &mut io, &sc.ctx()).unwrap()
+        };
+        let rest = reader.remaining();
+        (
+            rc,
+            String::from_utf8_lossy(&out).into_owned(),
+            String::from_utf8_lossy(&err).into_owned(),
+            rest,
+        )
+    }
+
+    // iflag=fullblock (#2180): with the flag dd accumulates short pipe reads
+    // until the block is full (dd.c `iread_fullblock`), so the issue's shape
+    // — `printf ab; sleep; printf cd | dd bs=4 count=1 iflag=fullblock` —
+    // yields "abcd" and `1+0 records in`. Without the flag the first short
+    // read IS the record: "ab", `0+1 records in` (both probed against GNU
+    // coreutils; the no-flag half is the issue's repro 4).
+    #[test]
+    fn fullblock_accumulates_short_reads() {
+        let sc = ScratchCtx::new("dd-fullblock");
+        let mut r = ChunkReader::new(&["ab", "cd"]);
+        let (rc, out, err, rest) = run_reader(
+            &sc,
+            &["bs=4", "count=1", "iflag=fullblock", "status=noxfer"],
+            &mut r,
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(out, "abcd");
+        assert!(err.starts_with("1+0 records in\n"), "{err}");
+        assert_eq!(rest, "");
+
+        let sc2 = ScratchCtx::new("dd-nofullblock");
+        let mut r2 = ChunkReader::new(&["ab", "cd"]);
+        let (rc2, out2, err2, rest2) =
+            run_reader(&sc2, &["bs=4", "count=1", "status=noxfer"], &mut r2);
+        assert_eq!(rc2, 0);
+        assert_eq!(out2, "ab");
+        assert!(err2.starts_with("0+1 records in\n"), "{err2}");
+        assert_eq!(rest2, "cd");
+    }
+
+    // fullblock with count=2 over a byte-drip: two accumulated blocks out,
+    // `2+0 records in`, and the tail chunk stays unconsumed for the next
+    // pipeline reader (the #2161 streaming contract survives fullblock).
+    #[test]
+    fn fullblock_count_two_stops_at_block_boundary() {
+        let sc = ScratchCtx::new("dd-fullblock-count2");
+        let mut r = ChunkReader::new(&["AA", "AA", "BB", "BB", "CC"]);
+        let (rc, out, err, rest) = run_reader(
+            &sc,
+            &["bs=4", "count=2", "iflag=fullblock", "status=noxfer"],
+            &mut r,
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(out, "AAAABBBB");
+        assert!(err.starts_with("2+0 records in\n"), "{err}");
+        assert_eq!(rest, "CC");
+    }
+
+    // fullblock still reports a partial record when EOF arrives before the
+    // block fills: "ab" + "c" with bs=4 copies "abc" and counts `0+1` —
+    // a short return then means EOF, never a mid-stream drip.
+    #[test]
+    fn fullblock_partial_only_at_eof() {
+        let sc = ScratchCtx::new("dd-fullblock-eof");
+        let mut r = ChunkReader::new(&["ab", "c"]);
+        let (rc, out, err, rest) = run_reader(
+            &sc,
+            &["bs=4", "count=1", "iflag=fullblock", "status=noxfer"],
+            &mut r,
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(out, "abc");
+        assert!(err.starts_with("0+1 records in\n"), "{err}");
+        assert_eq!(rest, "");
     }
 }
