@@ -11,13 +11,11 @@
 # (invalid/unrecognized/ambiguous/missing option, missing optstring,
 # missing option argument, a bad shell), -T, and help/version.
 #
-# -T's argv ordering is NOT gated: util-linux returns 4 the instant it
-# parses -T, so `-T --help`/`-T --version`/`-aT --help` are 4 on the
-# oracle while this port checks help/version first (rc 0). That is
-# issue #1956 (the rx2/getopt first-terminating-option contract), fixed
-# on its own PR branch fix/1956-getopt-gaps, not here; only the
-# -T orderings that already agree (bare -T/--test and -T after a shell
-# argument) are in this table.
+# #1956 (the first-terminating-option contract) is fixed on branch
+# fix/1956-getopt-first-event: go40-go44 gate the orderings that used
+# to disagree (-T before --help/--version, a bad shell before --help)
+# plus the parse-phase rejection of `--alpha=x` for a no-argument
+# long option.
 #
 # getopt returns 0 normally; 1 only when the parsed parameters
 # themselves carry an invalid option; 2 for usage errors; 4 for -T.
@@ -60,3 +58,8 @@ go36-help-abbrev	strict				--hel
 go37-version	strict				--version
 go38-version-short	strict				-V
 go39-version-abbrev	strict				--vers
+go40-test-then-help	strict				-T	--help
+go41-test-then-version	strict				-T	--version
+go42-bad-shell-then-help	strict				-s	nonsense	--help
+go43-noarg-long-with-value	strict				-o	@EMPTY@	-l	alpha	--	--alpha=x
+go44-noarg-long-value-continues	strict				-o	@EMPTY@	-l	alpha,beta:	--	--alpha=x	--beta=y

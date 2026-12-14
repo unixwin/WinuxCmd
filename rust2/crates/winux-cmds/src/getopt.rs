@@ -218,60 +218,131 @@ fn parse_shell(name: &str) -> Option<Shell> {
     }
 }
 
-fn prescan_test_or_bad_shell(args: &[OsString]) -> Option<u32> {
+/// A terminal event in getopt's own option scan (#1956).
+enum HeadVerdict {
+    /// `-T`/`--test`: getopt.c returns 4 the moment it is scanned.
+    Test,
+    /// `-h`/`--help`: usage() prints and exits 0 at its position.
+    Help,
+    /// `-V`/`--version`: print_version exits 0 at its position.
+    Version,
+    /// `-s`/`--shell` with an unknown shell: parse_error, rc 2.
+    BadShell,
+}
+
+/// GNU getopt.c scans its own options with getopt_long in argv
+/// order (glibc permutation: the scan continues past the optstring
+/// positional and stops only at `--`), and the FIRST terminal event
+/// decides the run — `-T --help` exits 4 with no output, `--help -T`
+/// prints the usage, `-s bogus --help` errors rc 2 (#1956). The
+/// previous implementation collected --help/--version flags through
+/// argopt first, so help always won over an earlier -T or bad shell.
+///
+/// The scan mirrors that order: option values are consumed (so
+/// `-n --help` names the program "--help" instead of printing the
+/// usage), short clusters are walked in order (a value-taking
+/// letter swallows the rest of its cluster), and any token the
+/// scan cannot classify (an unknown option, a no-argument long
+/// option given `=value`) aborts the scan with no verdict — those
+/// shapes keep the argopt behavior they had before.
+fn scan_head_verdict(args: &[OsString]) -> Option<HeadVerdict> {
     let mut i = 0usize;
     while i < args.len() {
-        let arg = args[i].to_string_lossy();
+        let arg = args[i].to_string_lossy().into_owned();
         if arg == "--" {
             break;
         }
-        if arg == "-T" || arg == "--test" {
-            return Some(4);
-        }
-        if arg == "-s" || arg == "--shell" {
-            if i + 1 >= args.len() || parse_shell(&args[i + 1].to_string_lossy()).is_none() {
-                return Some(2);
+        match arg.as_str() {
+            "-T" | "--test" => return Some(HeadVerdict::Test),
+            "-h" | "--help" => return Some(HeadVerdict::Help),
+            "-V" | "--version" => return Some(HeadVerdict::Version),
+            "--shell" => {
+                let ok = args
+                    .get(i + 1)
+                    .map(|v| parse_shell(&v.to_string_lossy()).is_some())
+                    .unwrap_or(false);
+                if !ok {
+                    return Some(HeadVerdict::BadShell);
+                }
+                i += 2;
+                continue;
             }
-            i += 2;
-            continue;
+            "--options" | "--longoptions" | "--name" => {
+                i += 2;
+                continue;
+            }
+            _ => {}
         }
         if let Some(val) = arg.strip_prefix("--shell=") {
             if parse_shell(val).is_none() {
-                return Some(2);
+                return Some(HeadVerdict::BadShell);
             }
             i += 1;
             continue;
         }
         if arg.starts_with("--") {
-            if matches!(arg.as_ref(), "--options" | "--longoptions" | "--name") {
-                i += 2;
-            } else {
-                i += 1;
+            // A no-argument long option given `=value` errors in
+            // getopt_long at this position; leave it (and unknown
+            // long options) to argopt by aborting the scan.
+            let name = arg[2..].split('=').next().unwrap_or("");
+            if arg.contains('=')
+                && matches!(
+                    name,
+                    "test" | "help" | "version" | "quiet" | "quiet-output" | "unquoted"
+                        | "alternative"
+                )
+            {
+                return None;
             }
+            if !OPTS
+                .iter()
+                .any(|o| o.long == name || (o.long.is_empty() && name.is_empty()))
+                && !matches!(name, "help" | "version")
+            {
+                return None;
+            }
+            i += 1;
             continue;
         }
         if arg.len() > 1 && arg.starts_with('-') {
             let bytes = arg.as_bytes();
-            for j in 1..bytes.len() {
-                let c = bytes[j] as char;
-                if c == 'T' {
-                    return Some(4);
-                }
-                if matches!(c, 'o' | 'l' | 'n' | 's') {
-                    let val = if j + 1 < bytes.len() {
-                        arg[j + 1..].to_owned()
-                    } else if i + 1 < args.len() {
-                        i += 1;
-                        args[i].to_string_lossy().into_owned()
-                    } else {
-                        String::new()
-                    };
-                    if c == 's' && (val.is_empty() || parse_shell(&val).is_none()) {
-                        return Some(2);
+            let mut consumed_next = false;
+            let mut j = 1usize;
+            while j < bytes.len() {
+                match bytes[j] as char {
+                    'T' => return Some(HeadVerdict::Test),
+                    'h' => return Some(HeadVerdict::Help),
+                    'V' => return Some(HeadVerdict::Version),
+                    'o' | 'l' | 'n' | 's' => {
+                        let val: Option<String> = if j + 1 < bytes.len() {
+                            Some(arg[j + 1..].to_owned())
+                        } else if i + 1 < args.len() {
+                            consumed_next = true;
+                            Some(args[i + 1].to_string_lossy().into_owned())
+                        } else {
+                            None
+                        };
+                        if bytes[j] == b's' {
+                            let ok = val
+                                .as_deref()
+                                .map(|v| parse_shell(v).is_some())
+                                .unwrap_or(false);
+                            if !ok {
+                                return Some(HeadVerdict::BadShell);
+                            }
+                        }
+                        break;
                     }
-                    break;
+                    // getopt's own short options; anything else is an
+                    // invalid option that getopt_long reports at this
+                    // position — leave it to argopt.
+                    'q' | 'Q' | 'u' | 'a' => {}
+                    _ => return None,
                 }
+                j += 1;
             }
+            i += if consumed_next { 2 } else { 1 };
+            continue;
         }
         i += 1;
     }
@@ -391,6 +462,20 @@ fn run(cfg: &Config, io: &mut Io, ctx: &Ctx) -> u32 {
                 if let Some(opt) = matched {
                     let mut value = String::new();
                     let mut emit = true;
+                    if opt.kind == ArgKind::None && inline_val.is_some() {
+                        // glibc getopt_long: a no-argument long option
+                        // given `--opt=value` is an error (#1956). The
+                        // option is not emitted, the diagnostic carries
+                        // the canonical option name, and scanning
+                        // continues with the run ending at exit code 1.
+                        report_err(
+                            io,
+                            &format!("option '--{}' doesn't allow an argument", opt.name),
+                        );
+                        exit_code = 1;
+                        i += 1;
+                        continue;
+                    }
                     if opt.kind != ArgKind::None {
                         if let Some(iv) = inline_val {
                             value = iv.to_owned();
@@ -520,6 +605,28 @@ pub fn getopt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(run(&cfg, io, ctx));
     }
 
+    // GNU's own-option scan runs in argv order and its first
+    // terminal event decides (#1956) — it must be consulted before
+    // argopt collects --help/--version, or help would always win
+    // over an earlier -T or bad -s shell.
+    match scan_head_verdict(args) {
+        Some(HeadVerdict::Test) => return Ok(4),
+        Some(HeadVerdict::Help) => {
+            write!(io.stdout, "{GETOPT_HELP}")?;
+            return Ok(0);
+        }
+        Some(HeadVerdict::Version) => {
+            writeln!(io.stdout, "getopt from util-linux {UTIL_LINUX_VERSION}")?;
+            return Ok(0);
+        }
+        Some(HeadVerdict::BadShell) => {
+            writeln!(io.stderr, "getopt: unknown shell after -s or --shell argument")?;
+            writeln!(io.stderr, "Try 'getopt --help' for more information.")?;
+            return Ok(2);
+        }
+        None => {}
+    }
+
     let split = split_at_first_positional(args).min(args.len());
     let mut p = match argopt::parse("getopt", &args[..split], OPTS, io, ctx, 2) {
         Ok(p) => p,
@@ -543,14 +650,6 @@ pub fn getopt_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if p.has("V") {
         writeln!(io.stdout, "getopt from util-linux {UTIL_LINUX_VERSION}")?;
         return Ok(0);
-    }
-
-    if let Some(verdict) = prescan_test_or_bad_shell(args) {
-        if verdict == 2 {
-            writeln!(io.stderr, "getopt: unknown shell after -s or --shell argument")?;
-            writeln!(io.stderr, "Try 'getopt --help' for more information.")?;
-        }
-        return Ok(verdict);
     }
 
     let name = p
@@ -678,5 +777,57 @@ mod tests {
             assert_eq!(rc, 0, "{argv:?}");
             assert_eq!(io.out(), GETOPT_HELP);
         }
+    }
+
+    fn run1956(argv: &[&str]) -> (u32, String, String) {
+        let sc = ScratchCtx::new("getopt-1956");
+        let mut io = MemIo::new("");
+        let rc = getopt_cmd(&os(argv), &mut io.split(), &sc.ctx()).unwrap();
+        (rc, io.out(), io.err())
+    }
+
+    #[test]
+    fn head_scan_first_terminal_event_wins() {
+        // #1956, util-linux 2.39.3 getopt.c (oracle-probed): the own
+        // option scan returns at the first terminal event in argv
+        // order — a later --help cannot rescue an earlier -T or bad
+        // shell, and an earlier --help hides a later -T.
+        let (rc, out, err) = run1956(&["-T", "--help"]);
+        assert_eq!(rc, 4);
+        assert!(out.is_empty());
+        assert!(err.is_empty());
+        assert_eq!(run1956(&["-T", "--version"]).0, 4);
+        assert_eq!(run1956(&["--help", "-T"]).0, 0);
+        assert_eq!(run1956(&["-qT", "--help"]).0, 4);
+        let (rc, out, err) = run1956(&["-s", "bogus", "--help"]);
+        assert_eq!(rc, 2);
+        assert!(out.is_empty());
+        assert!(err.contains("unknown shell after -s or --shell argument"));
+        // A value slot swallows a would-be flag: here --help is the
+        // -n program name, not the help option.
+        let (rc, out, _) = run1956(&["-n", "--help", "-o", "a", "--", "-a"]);
+        assert_eq!(rc, 0);
+        assert_eq!(out, " -a --\n");
+    }
+
+    #[test]
+    fn long_option_with_unexpected_value_is_an_error() {
+        // #1956: glibc getopt_long rejects `--alpha=x` when alpha
+        // takes no argument — the option is not emitted, the run
+        // ends at rc 1, and scanning continues with later options.
+        let (rc, out, err) = run1956(&[
+            "-o", "", "-l", "alpha,beta:", "--", "--alpha=x", "--beta=y",
+        ]);
+        assert_eq!(rc, 1);
+        assert_eq!(out, " --beta 'y' --\n");
+        assert!(
+            err.contains("option '--alpha' doesn't allow an argument"),
+            "err={err}"
+        );
+        // The diagnostic carries the canonical option name even for
+        // an unambiguous prefix.
+        let (rc2, _, err2) = run1956(&["-o", "", "-l", "alpha", "--", "--alp=x"]);
+        assert_eq!(rc2, 1);
+        assert!(err2.contains("option '--alpha' doesn't allow an argument"));
     }
 }
