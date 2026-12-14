@@ -6544,6 +6544,31 @@ auto print_installed_package_summary(const nlohmann::json& pkg) -> void {
               category + " - " + pkg.value("description", ""));
 }
 
+/// `installed` is a read-only listing of one root's local index. It honours
+/// --root (which root to read), --scope (layer filter), --json (machine-readable
+/// rows) and --dry-run (do not create the root layout while listing); every
+/// other global wpm option would parse and leave the listing byte-identical. A
+/// flag that is accepted and does nothing is worse than a rejected one here:
+/// scripts read this command's answer as "is it really installed", and a flag
+/// that looks like it refines the listing but does not makes that answer
+/// untrustworthy (#219). The `-r` in the report is the --root spelling - a bare
+/// `-r` is already a parser error, and no version of wpm gave it a listing
+/// meaning. Returns the long spelling of the first inert option, or "" when none.
+auto unusable_installed_option(const Options& opts) -> std::string {
+  if (opts.all) return "--all";
+  if (opts.plain) return "--plain";
+  if (opts.source.size() != 0) return "--source";
+  if (opts.category.size() != 0) return "--category";
+  if (opts.force) return "--force";
+  if (opts.verbose) return "--verbose";
+  if (opts.yes) return "--yes";
+  if (opts.proxy.size() != 0) return "--proxy";
+  if (opts.from.size() != 0) return "--from";
+  if (opts.path) return "--path";
+  if (opts.no_path) return "--no-path";
+  return {};
+}
+
 auto print_layered_package_summary(const nlohmann::json& pkg,
                                    std::string_view marker,
                                    const std::string& version_override,
@@ -6660,6 +6685,14 @@ auto print_layered_package_summary(const nlohmann::json& pkg,
 }
 
 auto list_installed_packages(const Options& opts) -> int {
+  if (auto unusable = unusable_installed_option(opts); !unusable.empty()) {
+    safeErrorPrintLn(winux::i18n::format(
+        "core.error.invalid_option_context",
+        "{}: option used in invalid context -- {}", "wpm", unusable));
+    safeErrorPrintLn(winux::i18n::format(
+        "common.try_help", "Try '{} --help' for more information.", "wpm"));
+    return 1;
+  }
   const auto layers = scope_layers(opts.root);
   if (opts.scope == "machine" && !layers.dual()) {
     print_no_machine_scope_error();

@@ -419,6 +419,105 @@ TEST(wpm, wpm_installed_lists_only_present_package_files) {
   EXPECT_TRUE(r.stdout_text.find("[index-only]") == std::string::npos);
 }
 
+// #219: `installed` is a read-only listing, so an option it cannot honour must
+// be a hard error. It used to parse and print the unchanged listing, which
+// made a script's "is it really installed" answer look refined when it was
+// not. `-r` is the --root spelling: bare it is already a parser error, with a
+// directory it selects that root, and no version of wpm ever gave it a
+// reverse/recursive meaning (the audit behind #219 read the global
+// `-r, --root <dir>` help row as a listing modifier).
+TEST(wpm, wpm_installed_rejects_options_it_cannot_honour) {
+  TempDir tmp;
+  tmp.write(".wpm/indexes/official.json", catalog_fixture_index_json());
+  tmp.write("usr/bin/jq.exe", "installed jq\n");
+
+  struct InertOption {
+    std::vector<std::wstring> args;
+    const char* spelled;
+  };
+  const std::vector<InertOption> inert = {
+      {{L"-a"}, "--all"},
+      {{L"--all"}, "--all"},
+      {{L"--plain"}, "--plain"},
+      {{L"-v"}, "--verbose"},
+      {{L"-s", L"official"}, "--source"},
+      {{L"--category", L"data"}, "--category"},
+      {{L"--from", L"profile.toml"}, "--from"},
+  };
+  for (const auto& option : inert) {
+    Pipeline p;
+    std::vector<std::wstring> args = {L"wpm", L"installed", L"--root",
+                                      tmp.wpath()};
+    args.insert(args.end(), option.args.begin(), option.args.end());
+    p.add(L"winuxcmd.exe", args);
+    auto r = p.run();
+
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_TRUE(r.stdout_text.empty());
+    EXPECT_TRUE(r.stderr_text.find(
+                    std::string("option used in invalid context -- ") +
+                    option.spelled) != std::string::npos);
+  }
+
+  // The options the listing does honour keep working, and a caller that
+  // passes none of them keeps the exact previous listing.
+  Pipeline plain;
+  plain.add(L"winuxcmd.exe", {L"wpm", L"installed", L"--root", tmp.wpath()});
+  auto plain_result = plain.run();
+  EXPECT_EQ(plain_result.exit_code, 0);
+  EXPECT_CONTAINS(plain_result.stdout_text, "[installed] jq 1.8.2 [jq]");
+  EXPECT_NOT_CONTAINS(plain_result.stdout_text, "invalid context");
+
+  Pipeline json;
+  json.add(L"winuxcmd.exe",
+           {L"wpm", L"installed", L"--json", L"--root", tmp.wpath()});
+  auto json_result = json.run();
+  EXPECT_EQ(json_result.exit_code, 0);
+  EXPECT_CONTAINS(json_result.stdout_text, "\"matched\": 1");
+}
+
+// #219 pin: `-r` on `installed` is the short form of --root, nothing else.
+// Bare it must fail loudly instead of leaving the default root's listing in
+// place; with a directory it must select that root.
+TEST(wpm, wpm_installed_r_selects_the_root) {
+  TempDir with_jq;
+  with_jq.write(".wpm/indexes/official.json", catalog_fixture_index_json());
+  with_jq.write("usr/bin/jq.exe", "installed jq\n");
+
+  TempDir with_rg;
+  with_rg.write(".wpm/indexes/official.json", catalog_fixture_index_json());
+  with_rg.write("usr/bin/rg.exe", "installed rg\n");
+
+  Pipeline long_form;
+  long_form.add(L"winuxcmd.exe",
+                {L"wpm", L"installed", L"--root", with_jq.wpath()});
+  auto long_result = long_form.run();
+  EXPECT_EQ(long_result.exit_code, 0);
+  EXPECT_CONTAINS(long_result.stdout_text, "[installed] jq 1.8.2 [jq]");
+
+  Pipeline short_form;
+  short_form.add(L"winuxcmd.exe",
+                 {L"wpm", L"installed", L"-r", with_jq.wpath()});
+  auto short_result = short_form.run();
+  EXPECT_EQ(short_result.exit_code, 0);
+  EXPECT_EQ_TEXT(short_result.stdout_text, long_result.stdout_text);
+
+  Pipeline other_root;
+  other_root.add(L"winuxcmd.exe",
+                 {L"wpm", L"installed", L"-r", with_rg.wpath()});
+  auto other_result = other_root.run();
+  EXPECT_EQ(other_result.exit_code, 0);
+  EXPECT_CONTAINS(other_result.stdout_text, "[installed] ripgrep 15.2.0 [rg]");
+  EXPECT_NOT_CONTAINS(other_result.stdout_text, "[installed] jq");
+
+  Pipeline bare;
+  bare.add(L"winuxcmd.exe", {L"wpm", L"installed", L"-r"});
+  auto bare_result = bare.run();
+  EXPECT_EQ(bare_result.exit_code, 1);
+  EXPECT_TRUE(bare_result.stdout_text.empty());
+  EXPECT_CONTAINS(bare_result.stderr_text, "requires an argument -- 'r'");
+}
+
 TEST(wpm, wpm_export_plain_lists_profile_packages) {
   TempDir tmp;
   tmp.write(".wpm/indexes/official.json", catalog_fixture_index_json());
