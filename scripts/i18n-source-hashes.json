@@ -1,7 +1,7 @@
 {
   "format": 1,
   "hash": "sha256-16",
-  "recorded_at": "2026-12-10T11:35:43.158364+00:00",
+  "recorded_at": "2026-12-14T13:42:21.570196+00:00",
   "note": "sha256-16 of every extracted English source string, recorded when the drift baseline was written. The source_changed bucket fails the run when a recorded key's current source hashes differently, and when a key in the source has no record here at all; the locale buckets in i18n-drift-baseline.json are structural and cannot see a rewritten sentence whose placeholders did not change. Re-running scripts/check_i18n_drift.py --update-baseline accepts the new hashes deliberately and makes the change visible in review - growth in this file is deliberate; do not record it without the catalogs it affects.",
   "keys": {
     "command.[.description": "ae59a841ae93cfd8",
@@ -120,6 +120,7 @@
     "command.chcon.synopsis": "5085c734727b5fb1",
     "command.chgrp.description": "29f6291385ce9277",
     "command.chgrp.error.cannot_access": "d71fa2de58ce657d",
+    "command.chgrp.error.cannot_dereference": "1ae0a2db24d2553e",
     "command.chgrp.error.changing_group": "b6ead4f19ad6b3a4",
     "command.chgrp.error.dangerous_recursive": "90fc62b189e91a12",
     "command.chgrp.error.dangerous_recursive_root": "4e9e597f92d13596",
@@ -145,6 +146,7 @@
     "command.chgrp.synopsis": "44cb0d27a11008c1",
     "command.chmod.description": "a2246a4e36220510",
     "command.chmod.error.cannot_access": "29e85f174b91ec49",
+    "command.chmod.error.cannot_operate_dangling_symlink": "da985b5dfcae94b2",
     "command.chmod.error.cannot_read_directory": "7748a168f9719b8f",
     "command.chmod.error.changing_permissions": "d7d6b8c33e79eb14",
     "command.chmod.error.dangerous_recursive": "90fc62b189e91a12",
