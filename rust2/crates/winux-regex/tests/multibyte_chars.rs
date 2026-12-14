@@ -461,3 +461,56 @@ fn ignore_case_backreference_matches_cross_width_fold_partners() {
     mixed.extend_from_slice(pua);
     assert!(re.find_at_bytes(&mixed, 0).is_none());
 }
+
+#[test]
+fn ignore_case_backreference_cross_width_fold_matrix() {
+    // #2142: the backref comparison must be fold-aware per DECODED character,
+    // never per byte slice — every cross-width fold class in the engine's
+    // table matches its partner in BOTH directions (capture vs backref), and
+    // the negatives stay rejected. `(pattern, text, ignore_case, expected)`:
+    // `None` = must not match; Some(n) = the match must end at byte n.
+    let cases: &[(&str, &str, bool, Option<usize>)] = &[
+        // capture = the wide partner, backref = the narrow one (the reverse
+        // of the rows pinned above)
+        ("\\(\u{17F}\\)\\1", "\u{17F}s", true, Some(3)),
+        ("\\(\u{212A}\\)\\1", "\u{212A}k", true, Some(4)),
+        ("\\(\u{1E9E}\\)\\1", "\u{1E9E}\u{DF}", true, Some(5)),
+        // the remaining straggler fold classes whose partners differ in
+        // UTF-8 width: ohm/ω, Angstrom/å, prosgegrammeni/ι, dotless i/i
+        ("\\(\u{2126}\\)\\1", "\u{2126}\u{3C9}", true, Some(5)),
+        ("\\(\u{3C9}\\)\\1", "\u{3C9}\u{2126}", true, Some(5)),
+        ("\\(\u{212B}\\)\\1", "\u{212B}\u{E5}", true, Some(5)),
+        ("\\(\u{E5}\\)\\1", "\u{E5}\u{212B}", true, Some(5)),
+        ("\\(\u{1FBE}\\)\\1", "\u{1FBE}\u{3B9}", true, Some(5)),
+        ("\\(\u{3B9}\\)\\1", "\u{3B9}\u{1FBE}", true, Some(5)),
+        ("\\(\u{131}\\)\\1", "\u{131}i", true, Some(3)),
+        ("\\(i\\)\\1", "i\u{131}", true, Some(3)),
+        // a captured SPAN with interleaved widths re-encodes against the
+        // subject unit by unit: span "sſ" (3 bytes) re-matches "ss" (2) and
+        // "ſs" (3) — the end offsets differ per direction
+        ("\\(\\(s\\)\u{17F}\\)\\1", "s\u{17F}ss", true, Some(5)),
+        ("\\(\\(s\\)\u{17F}\\)\\1", "s\u{17F}\u{17F}s", true, Some(6)),
+        // class captures: the subject char enters via the fold, the backref
+        // compares decoded folds
+        ("\\([[:upper:]]\\)\\1", "S\u{17F}", true, Some(3)),
+        ("\\([s-z]\\)\\1", "s\u{17F}", true, Some(3)),
+        // negatives: a non-partner and the case-sensitive mode
+        ("\\(w\\)\\1", "w\u{17F}", true, None),
+        ("\\(s\\)\\1", "s\u{17F}", false, None),
+    ];
+    for (pat, text, ignore_case, expected) in cases {
+        let opts = CompileOptions {
+            ignore_case: *ignore_case,
+            ..CompileOptions::default()
+        };
+        let re = Regex::compile_with(Syntax::Basic, pat.as_bytes(), opts).unwrap();
+        let m = re.find_at(text, 0);
+        match expected {
+            Some(end) => {
+                let m = m.unwrap_or_else(|| panic!("{pat} must match {text}"));
+                assert_eq!((m.begin, m.end), (0, *end), "{pat} on {text}");
+            }
+            None => assert!(m.is_none(), "{pat} must not match {text}"),
+        }
+    }
+}
