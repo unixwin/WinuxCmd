@@ -59,6 +59,8 @@ cm52-empty-long-ambiguous	strict	touch f			--=v	f
 cm53-f-invalid-mode	strict	touch f			-f	999	f
 cm54-dash-X-noop	strict	touch f			-X	f
 cm55-recursive-symlink-entry	exit	mkdir d; touch d/x; ln -s x d/s			-Rv	600	d
+cm56-dangling-operand	exit	ln -s gone dangling			755	dangling
+cm57-dangling-verbose	exit	ln -s gone dangling			-v	755	dangling
 cm58-recursive-zero	exit	mkdir -p d/s			-R	000	d
 cm59-mode-triple-clause	strict	touch f			u=r,g=w,o=x	f
 cm60-dash-X-dir	strict	mkdir d			-X	d

@@ -5,6 +5,8 @@
   "locales": {
     "zh-CN": {
       "missing": [
+        "command.chgrp.error.cannot_dereference",
+        "command.chmod.error.cannot_operate_dangling_symlink",
         "command.chroot.error.cannot_change_root",
         "command.chroot.error.not_a_directory",
         "command.chroot.error.skip_chdir_requires_root",

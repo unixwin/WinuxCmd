@@ -33,7 +33,8 @@ use std::path::{Path, PathBuf};
 
 use crate::argopt::{self, OptSpec};
 use crate::chown::{
-    get_owner_group, lookup_account, lookup_sid_name, set_owner_group, BitMode, DerefMachine,
+    get_owner_group, get_owner_group_link, lookup_account, lookup_sid_name, set_owner_group,
+    set_owner_group_link, BitMode, DerefMachine,
 };
 use crate::fsutil::{
     is_native_root_operand, is_preserve_root_operand, link_target_is_root,
@@ -406,16 +407,28 @@ fn process_file(
         .unwrap_or(false);
     if is_link {
         if deref.recursive && deref.bit == BitMode::Physical {
-            // GNU default -P recursion lchowns the link itself and never
-            // descends (probed G16). Windows NamedSecurityInfo calls follow
-            // reparse points, so the link's own group is not touchable —
-            // mapped through upstream's lchown EOPNOTSUPP rule (chown-core.c
-            // ignores EOPNOTSUPP on links): silent, successful, no output.
-            return true;
+            // GNU default -P recursion lchowns the link itself and
+            // never descends (probed G16). The link's own security
+            // descriptor is reachable through the reparse-point
+            // handle, so the lchown is real (#2007) — the earlier
+            // EOPNOTSUPP silent-success mapping was wrong.
+            return apply_group_link(
+                io,
+                ctx,
+                resolved,
+                file,
+                target,
+                verbose,
+                changes_only,
+                silent,
+            );
         }
         if deref.recursive || deref.affect_symlink_referent() {
             // dereference: command-line links act on the referent (-H/-L
-            // also traverse it when it is a directory).
+            // also traverse it when it is a directory). The operand IS
+            // a link (symlink_metadata above), so a failed stat means
+            // the referent is gone: GNU's wording is "cannot
+            // dereference", not "cannot access" (#2007).
             let meta = match resolved.metadata() {
                 Ok(m) => m,
                 Err(_) => {
@@ -425,8 +438,8 @@ fn process_file(
                             "chgrp: {}: No such file or directory",
                             tr!(
                                 ctx,
-                                "command.chgrp.error.cannot_access",
-                                "cannot access '{file}'",
+                                "command.chgrp.error.cannot_dereference",
+                                "cannot dereference '{file}'",
                                 file = file
                             )
                         );
@@ -461,9 +474,17 @@ fn process_file(
             }
             return ok;
         }
-        // non-recursive -h: GNU lchowns the link; Windows cannot — same
-        // EOPNOTSUPP mapping as above: silent success.
-        return true;
+        // non-recursive -h: GNU lchowns the link itself (#2007).
+        return apply_group_link(
+            io,
+            ctx,
+            resolved,
+            file,
+            target,
+            verbose,
+            changes_only,
+            silent,
+        );
     }
     let meta = match resolved.metadata() {
         Ok(m) => m,
@@ -510,13 +531,12 @@ fn process_file(
     )
 }
 
-/// Physical traversal with the upstream link policy: -P/default leaves
-/// symlink entries untouched on Windows (upstream lchowns the link itself;
-/// NamedSecurityInfo follows reparse points, so the link's own group is
-/// unreachable here — the EOPNOTSUPP-ignored mapping), while -H/-L
-/// dereference link entries and -L additionally descends through
-/// link-to-directory entries with a cycle guard (fts FTS_LOGICAL; the M2
-/// G22 loop cell shows upstream silently refusing to re-descend).
+/// Physical traversal with the upstream link policy: -P/default lchowns
+/// symlink entries (the link's own descriptor, reached through the
+/// reparse-point handle — #2007), while -H/-L dereference link entries
+/// and -L additionally descends through link-to-directory entries with
+/// a cycle guard (fts FTS_LOGICAL; the M2 G22 loop cell shows upstream
+/// silently refusing to re-descend).
 #[allow(clippy::too_many_arguments)]
 fn walk_dir(
     io: &mut Io,
@@ -550,8 +570,17 @@ fn walk_dir(
         };
         if ft.is_symlink() {
             if !deref.affect_symlink_referent() {
-                // upstream lchowns the link itself; unreachable on Windows
-                // (NamedSecurityInfo follows) — EOPNOTSUPP mapping: silent.
+                // upstream lchowns the link itself (#2007).
+                ok &= apply_group_link(
+                    io,
+                    ctx,
+                    &child,
+                    &child_display,
+                    target,
+                    verbose,
+                    changes_only,
+                    silent,
+                );
                 continue;
             }
             // dereference the entry (upstream -H/-L behavior, probed G3/G4):
@@ -627,7 +656,10 @@ fn walk_dir(
 
 /// One file's group change with GNU verbose wording (probed: changed ->
 /// `changed group of 'X' from A to B`; retained -> `group of 'X'
-/// retained as B`; both on stdout, name always quoted).
+/// retained as B`; both on stdout, name always quoted). With
+/// `link = true` the change lands on the link itself through the
+/// reparse-point handle (chown's -h machinery) — upstream's lchown
+/// (#2007).
 #[allow(clippy::too_many_arguments)]
 fn apply_group(
     io: &mut Io,
@@ -639,7 +671,61 @@ fn apply_group(
     changes_only: bool,
     silent: bool,
 ) -> bool {
-    let (_, current) = match get_owner_group(path) {
+    apply_group_on(
+        io,
+        ctx,
+        path,
+        display,
+        target,
+        verbose,
+        changes_only,
+        silent,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_group_link(
+    io: &mut Io,
+    ctx: &Ctx,
+    path: &Path,
+    display: &str,
+    target: &GroupTarget,
+    verbose: bool,
+    changes_only: bool,
+    silent: bool,
+) -> bool {
+    apply_group_on(
+        io,
+        ctx,
+        path,
+        display,
+        target,
+        verbose,
+        changes_only,
+        silent,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_group_on(
+    io: &mut Io,
+    ctx: &Ctx,
+    path: &Path,
+    display: &str,
+    target: &GroupTarget,
+    verbose: bool,
+    changes_only: bool,
+    silent: bool,
+    link: bool,
+) -> bool {
+    let get: fn(&Path) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), u32> = if link {
+        get_owner_group_link
+    } else {
+        get_owner_group
+    };
+    let (_, current) = match get(path) {
         Ok(pair) => pair,
         Err(code) => {
             if !silent {
@@ -682,7 +768,12 @@ fn apply_group(
                 }
                 return true;
             }
-            match set_owner_group(path, None, Some(sid)) {
+            let set_result = if link {
+                set_owner_group_link(path, None, Some(sid))
+            } else {
+                set_owner_group(path, None, Some(sid))
+            };
+            match set_result {
                 Ok(()) => {
                     if verbose || changes_only {
                         let from = current
@@ -939,5 +1030,100 @@ mod tests {
         let (r, _, err) = run_in(&sc, &["-1"]);
         assert_eq!(r, 1);
         assert!(err.contains("invalid option -- '1'"));
+    }
+
+    /// Create a file symlink, returning false when the host refuses
+    /// (symlink privilege) so the caller can skip its assertions.
+    fn make_link(sc: &ScratchCtx, target: &str, link: &str) -> bool {
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(sc.path(target), sc.path(link)).is_ok()
+        }
+        #[cfg(not(windows))]
+        {
+            std::os::unix::fs::symlink(sc.path(target), sc.path(link)).is_ok()
+        }
+    }
+
+    #[test]
+    fn h_changes_the_links_own_group() {
+        // #2007: GNU -h lchowns the link itself, dangling or not.
+        // The old mapping called the link's group untouchable and
+        // silently succeeded without changing anything; the
+        // reparse-point handle (chown's -h machinery) proves it is
+        // reachable. Skips itself when the host cannot create links
+        // or the account database refuses the change.
+        let sc = ScratchCtx::new("chgrp-link");
+        std::fs::write(sc.path("real"), "x").unwrap();
+        if !make_link(&sc, "real", "good") || !make_link(&sc, "gone", "dangling") {
+            return;
+        }
+        let (_, cur) = match crate::chown::get_owner_group_link(&sc.path("dangling")) {
+            Ok(pair) => pair,
+            Err(_) => return,
+        };
+        let cur_name = cur.as_deref().and_then(lookup_sid_name);
+        let target = if cur_name.as_deref() == Some("Users")
+            || cur_name.as_deref() == Some("BUILTIN\\Users")
+        {
+            "Administrators"
+        } else {
+            "Users"
+        };
+        // the resolved SID and qualified display name of the target
+        let (target_sid, target_name) = match lookup_account(target) {
+            Some(pair) => pair,
+            None => return,
+        };
+        // the environment must be able to change a plain file first
+        let (r, _, _) = run_in(&sc, &[target, "real"]);
+        if r != 0 {
+            return;
+        }
+        let (r, out, err) = run_in(&sc, &["-h", "-v", target, "dangling"]);
+        assert_eq!(r, 0, "{err}");
+        let (_, now) = crate::chown::get_owner_group_link(&sc.path("dangling")).unwrap();
+        assert_eq!(
+            now.as_deref(),
+            Some(target_sid.as_slice()),
+            "the link's own group must actually change"
+        );
+        assert!(
+            out.contains("changed group of 'dangling' from"),
+            "{out}"
+        );
+        // a second run reports the group as retained
+        let (r, out, _) = run_in(&sc, &["-h", "-v", target, "dangling"]);
+        assert_eq!(r, 0);
+        assert!(
+            out.contains(&format!("group of 'dangling' retained as {target_name}")),
+            "{out}"
+        );
+        // non-dangling links change too
+        let (r, _, _) = run_in(&sc, &["-h", target, "good"]);
+        assert_eq!(r, 0);
+        let (_, now) = crate::chown::get_owner_group_link(&sc.path("good")).unwrap();
+        assert_eq!(now.as_deref(), Some(target_sid.as_slice()));
+    }
+
+    #[test]
+    fn deref_of_dangling_link_reports_cannot_dereference() {
+        // #2007, GNU coreutils 9.4 (oracle-probed): dereferencing a
+        // dangling link (the default, no -h) is "cannot dereference",
+        // not "cannot access"; a plain missing file keeps the latter.
+        let sc = ScratchCtx::new("chgrp-dangle");
+        std::fs::write(sc.path("real"), "x").unwrap();
+        if !make_link(&sc, "gone", "dangling") {
+            return;
+        }
+        let (r, _, err) = run_in(&sc, &["0", "dangling"]);
+        assert_eq!(r, 1);
+        assert!(
+            err.contains("chgrp: cannot dereference 'dangling': No such file or directory"),
+            "{err}"
+        );
+        let (r, _, err) = run_in(&sc, &["0", "missing"]);
+        assert_eq!(r, 1);
+        assert!(err.contains("chgrp: cannot access 'missing'"), "{err}");
     }
 }
