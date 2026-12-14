@@ -217,15 +217,15 @@ auto drain_result(const char* name, int status, winuxcmd_cbuf& out,
   // EBADF. The buffered ABI can only observe it here at the drain:
   // a closed read end of the stdout pipe sets the broken-pipe flag, a
   // handle that vanished after startup sets the write-error code.
-  if (std::string_view(name) == "tty" && out.ptr != nullptr && out.len > 0) {
-    if (is_stdout_pipe_closed()) {
+  if (out.ptr != nullptr && out.len > 0) {
+    if (std::string_view(name) == "tty" && is_stdout_pipe_closed()) {
       safeErrorPrintLn("tty: write error: Broken pipe");
       winuxcmd_free_buf(&out);
       winuxcmd_free_buf(&err);
       return write_error_status(name);
     }
     if (is_stdout_write_failed()) {
-      safeErrorPrintLn(std::string("tty: write error: ") +
+      safeErrorPrintLn(std::string(name) + ": write error: " +
                        std::string(stdout_write_error_text()));
       winuxcmd_free_buf(&out);
       winuxcmd_free_buf(&err);
