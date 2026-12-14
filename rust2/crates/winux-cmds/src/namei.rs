@@ -48,6 +48,13 @@ const OPTS: &[OptSpec] = &[
         long: "context",
         takes_value: false,
     },
+    // util-linux namei.c optstring is "lmnoxvVZ": -V is --version. Registering
+    // the pair makes argopt record the canonical "version" key for -V too.
+    OptSpec {
+        short: Some('V'),
+        long: "version",
+        takes_value: false,
+    },
 ];
 
 struct Config {
@@ -565,5 +572,27 @@ mod tests {
         assert_eq!(steps[0].name, r"E:\");
         assert_eq!(steps[1].name, "a");
         assert_eq!(steps[2].name, "b");
+    }
+
+    #[test]
+    fn version_short_flag_matches_long_flag() {
+        // util-linux namei optstring "lmnoxvVZ" documents -V; the short
+        // spelling must produce the same stdout and status as --version (the
+        // version string itself is not pinned).
+        let sc_short = ScratchCtx::new("namei-version-short");
+        let mut short_io = MemIo::new("");
+        let short_args = [OsString::from("-V")];
+        let rc_short = namei_cmd(&short_args, &mut short_io.split(), &sc_short.ctx()).unwrap();
+
+        let sc_long = ScratchCtx::new("namei-version-long");
+        let mut long_io = MemIo::new("");
+        let long_args = [OsString::from("--version")];
+        let rc_long = namei_cmd(&long_args, &mut long_io.split(), &sc_long.ctx()).unwrap();
+
+        assert_eq!(rc_short, 0);
+        assert_eq!(rc_long, 0);
+        assert_eq!(short_io.out(), long_io.out());
+        assert!(short_io.err().is_empty());
+        assert!(long_io.err().is_empty());
     }
 }
