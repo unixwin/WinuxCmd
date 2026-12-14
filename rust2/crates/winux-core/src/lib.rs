@@ -261,6 +261,14 @@ impl From<std::io::Error> for CmdError {
 /// convention.
 pub const ABI_FAILURE_STATUS: u32 = 125;
 
+/// The WinuxCmd product version ("x.y.z"), derived from the repository's
+/// PROJECT_VERSION file by this crate's build script — never a hardcoded
+/// copy. Commands that own their own version output (util-linux style
+/// -V one-liners) format with this constant so a release bump cannot
+/// leave a stale number behind (fix/version-banner-232: whereis printed
+/// "1.0" while the product was 1.2.4).
+pub const PRODUCT_VERSION: &str = env!("WINUXCMD_PRODUCT_VERSION");
+
 /// A library command: explicit arguments, injected IO, explicit context.
 /// Every row of the command registry (`winux_cmds::registry()`) has this
 /// shape.

@@ -11,7 +11,7 @@ use std::path::Path;
 
 use crate::argopt;
 use crate::fsutil;
-use winux_core::{usage_error, CmdResult, Ctx, Io};
+use winux_core::{usage_error, CmdResult, Ctx, Io, PRODUCT_VERSION};
 
 const WANT_BIN: u8 = 1;
 const WANT_MAN: u8 = 2;
@@ -274,7 +274,7 @@ pub fn whereis_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             return print_help(io);
         }
         if token == "--version" || token == "-V" {
-            writeln!(io.stdout, "whereis (WinuxCmd) 1.0")?;
+            writeln!(io.stdout, "whereis (WinuxCmd) {}", PRODUCT_VERSION)?;
             return Ok(0);
         }
         if token.starts_with("--") {
@@ -314,7 +314,7 @@ pub fn whereis_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     's' => apply_mask(WANT_SRC, &mut want, &mut want_resetable, &mut f_missing),
                     'h' => return print_help(io),
                     'V' => {
-                        writeln!(io.stdout, "whereis (WinuxCmd) 1.0")?;
+                        writeln!(io.stdout, "whereis (WinuxCmd) {}", PRODUCT_VERSION)?;
                         return Ok(0);
                     }
                     other => {
