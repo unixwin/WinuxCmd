@@ -136,6 +136,7 @@ pub mod infocmp;
 pub mod ldd;
 pub mod line_endings;
 pub mod less;
+pub mod kill;
 pub mod killall;
 pub mod locate;
 pub mod locale;
@@ -390,6 +391,7 @@ static REGISTRY: &[(&str, CmdFn)] = &[
     ("install", install::install_cmd),
     ("chroot", chroot::chroot_cmd),
     ("split", split::split_cmd),
+    ("kill", kill::kill_cmd),
 ];
 
 /// Every library command by name: one row per name, registration order.
