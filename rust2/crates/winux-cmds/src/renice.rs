@@ -2,6 +2,18 @@
 //!
 //! Maps Unix niceness (`-20..=19`) to Win32 priority classes via `OpenProcess`,
 //! `GetPriorityClass`, and `SetPriorityClass` with explicit `Io`/`Ctx`.
+//!
+//! Not-found face (#2146): OpenProcess answers a pid that names no live
+//! process (an already-exited child, a stale `$!` identity) with
+//! ERROR_INVALID_PARAMETER, which used to surface as "The parameter is
+//! incorrect. (os error 87)" — the exact signature the winlayer differential
+//! report recorded for an in-process renice under niu.exe. setpriority(2)
+//! faces the same operand as ESRCH and GNU renice prints "No such process",
+//! so that face is mapped; the diagnostics for live targets are unchanged
+//! (live niu.exe targets renice cleanly from every host shape, probed
+//! 2026-12-14 against niu 1.4.4/1.5.7 with WinuxCmd 1.2.8: background
+//! `-c` jobs, stdin scripts, pipeline `$!` supervisors, shim faces, and
+//! cross-host spawns all report rc 0 with the class actually applied).
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -67,6 +79,9 @@ mod sys {
 
     const PROCESS_SET_INFORMATION: u32 = 0x0200;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    // Win32 face of a pid that names no live process (#2146): OpenProcess
+    // answers ERROR_INVALID_PARAMETER (87), not ENOENT/ESRCH.
+    const ERROR_INVALID_PARAMETER: u32 = 87;
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -85,7 +100,19 @@ mod sys {
             )
         };
         if handle == 0 {
-            return Err(io::Error::last_os_error());
+            let err = io::Error::last_os_error();
+            // A pid operand that names no live process (an already-exited
+            // child, a stale `$!` — the #2146 report's in-process niu.exe
+            // shape) fails OpenProcess with the raw ERROR_INVALID_PARAMETER,
+            // rendered as "The parameter is incorrect. (os error 87)".
+            // setpriority(2) faces the same operand as ESRCH and GNU renice
+            // prints that failure as "No such process"; render only this
+            // not-found face that way and keep every other failure raw
+            // (an access denial stays "Access is denied").
+            if err.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "No such process"));
+            }
+            return Err(err);
         }
         let old_class = unsafe { GetPriorityClass(handle) };
         let ok = unsafe { SetPriorityClass(handle, new_class) };
@@ -316,5 +343,42 @@ mod tests {
         let (rc, _, err) = run_renice(&["-u", "10", "root"]);
         assert_eq!(rc, 1);
         assert!(err.contains("not supported on Windows"));
+    }
+
+    // The Windows pid space is 4..=4194303, so 4194304 deterministically
+    // fails OpenProcess with ERROR_INVALID_PARAMETER — the exact operand
+    // shape of the #2146 report (an in-process renice whose pid names no
+    // live process). The diagnostic must render GNU's ESRCH face, never
+    // the raw Win32 wording.
+    #[cfg(windows)]
+    #[test]
+    fn missing_pid_reports_no_such_process_not_error_87() {
+        let (rc, _, err) = run_renice(&["5", "-p", "4194304"]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("No such process"), "stderr: {err}");
+        assert!(!err.contains("os error 87"), "stderr: {err}");
+        assert!(!err.contains("parameter is incorrect"), "stderr: {err}");
+    }
+
+    // The #2146 acceptance shape, in-process: renice_cmd runs inside this
+    // test host and targets a LIVE host process id (this binary's own pid —
+    // a niu-family Rust process image like the report's niu.exe targets).
+    // BELOW_NORMAL needs no privilege; the original class is restored
+    // before returning so the test host keeps its scheduling.
+    #[cfg(windows)]
+    #[test]
+    fn live_target_set_and_report_without_error_87() {
+        let pid = std::process::id().to_string();
+
+        let (rc, out, err) = run_renice(&["10", "-p", &pid]);
+        assert_eq!(rc, 0, "stderr: {err}");
+        assert!(
+            out.contains(&format!("{pid} (process ID) old priority ")),
+            "stdout: {out}"
+        );
+        assert!(out.contains("new priority 10"), "stdout: {out}");
+
+        let (rc, _, err) = run_renice(&["0", "-p", &pid]);
+        assert_eq!(rc, 0, "stderr: {err}");
     }
 }

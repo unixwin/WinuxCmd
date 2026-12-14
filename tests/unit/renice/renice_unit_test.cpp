@@ -86,6 +86,23 @@ TEST(renice, renice_rejects_invalid_pid) {
   EXPECT_TRUE(r.stderr_text.find("invalid process ID") != std::string::npos);
 }
 
+TEST(renice, renice_missing_pid_reports_no_such_process_not_error_87) {
+  // #2146: a numeric pid that names no live process (an already-exited
+  // child, a stale `$!`) fails OpenProcess with ERROR_INVALID_PARAMETER,
+  // which used to surface as "The parameter is incorrect. (os error 87)".
+  // setpriority(2) faces the same operand as ESRCH and GNU renice prints
+  // "No such process". The Windows pid space is 4..=4194303, so 4194304
+  // pins the not-found face deterministically without spawning anything.
+  Pipeline p;
+  p.add(L"renice.exe", {L"10", L"-p", L"4194304"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stderr_text.find("No such process") != std::string::npos);
+  EXPECT_TRUE(r.stderr_text.find("os error 87") == std::string::npos);
+}
+
 TEST(renice, renice_requires_pid) {
   Pipeline p;
   p.add(L"renice.exe", {L"10"});
