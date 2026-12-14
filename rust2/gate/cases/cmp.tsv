@@ -1,0 +1,12 @@
+# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+cm01-equal	strict	printf 'hello\nworld\n' > a.txt; printf 'hello\nworld\n' > b.txt			a.txt	b.txt
+cm02-differ-default	win	printf 'hello\nworld\n' > a.txt; printf 'hello\nWorld\n' > b.txt			a.txt	b.txt
+cm03-print-bytes	strict	printf 'ab\n' > a.txt; printf 'ac\n' > b.txt			-b	a.txt	b.txt
+cm04-verbose	strict	printf 'ab\n' > a.txt; printf 'xy\n' > b.txt			-l	a.txt	b.txt
+cm05-quiet	strict	printf 'ab\n' > a.txt; printf 'ac\n' > b.txt			-s	a.txt	b.txt
+cm06-bytes-limit	strict	printf 'abcdef' > a.txt; printf 'abcxyz' > b.txt			-n	3	a.txt	b.txt
+cm07-ignore-initial	strict	printf 'XXab' > a.txt; printf 'YYab' > b.txt			-i	2:2	a.txt	b.txt
+cm08-stdin	win	printf 'hello\n' > a.txt		hello\n	a.txt	-
+cm09-eof	strict	printf 'abc\n' > a.txt; printf 'abc\ndef' > b.txt			a.txt	b.txt
+cm10-incompatible-ls	exit	printf 'a' > a.txt; printf 'b' > b.txt			-l	-s	a.txt	b.txt
+cm11-missing-file	exit	printf 'a' > a.txt			a.txt	missing_cmp_file.txt

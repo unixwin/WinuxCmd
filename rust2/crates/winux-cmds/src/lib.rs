@@ -184,6 +184,7 @@ pub mod envsubst;
 pub mod install;
 pub mod chroot;
 pub mod split;
+pub mod cmp;
 
 #[cfg(test)]
 mod run_tests;
@@ -357,6 +358,7 @@ static REGISTRY: &[(&str, CmdFn)] = &[
     ("mpicalc", mpicalc::mpicalc_cmd),
     ("nl", nl::nl_cmd),
     ("shred", shred::shred_cmd),
+    ("cmp", cmp::cmp_cmd),
     ("pr", pr::pr_cmd),
     ("tzset", tzset::tzset_cmd),
     ("mkgroup", mkpasswd::mkgroup_cmd),
