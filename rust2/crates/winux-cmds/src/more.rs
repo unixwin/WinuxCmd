@@ -249,8 +249,9 @@ fn display_file_interactive(
 
     let page_height = cfg.lines_per_page.max(1);
     while current_line < lines.len() {
-        let end = (current_line + page_height).min(lines.len());
-        for line in &lines[current_line..end] {
+        let page_start = current_line;
+        let end = (page_start + page_height).min(lines.len());
+        for line in &lines[page_start..end] {
             let _ = writeln!(io.stdout, "{line}");
         }
         current_line = end;
@@ -258,7 +259,29 @@ fn display_file_interactive(
             if !cfg.exit_on_eof {
                 let _ = write!(io.stdout, "--More--(100%) (END)");
                 let mut ch = [0u8; 1];
-                let _ = io.stdin.read(&mut ch);
+                if io.stdin.read(&mut ch).unwrap_or(0) > 0 && ch[0] == 0x00 {
+                    let mut tag = [0u8; 1];
+                    if io.stdin.read(&mut tag).unwrap_or(0) > 0 {
+                        match tag[0] {
+                            b'U' => {
+                                current_line = page_start.saturating_sub(1);
+                                let _ = write!(io.stdout, "\r\x1b[K");
+                                continue;
+                            }
+                            b'P' => {
+                                current_line = page_start.saturating_sub(page_height);
+                                let _ = write!(io.stdout, "\r\x1b[K");
+                                continue;
+                            }
+                            b'H' => {
+                                current_line = 0;
+                                let _ = write!(io.stdout, "\r\x1b[K");
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 let _ = write!(io.stdout, "\r\x1b[K");
             }
             break;
@@ -273,6 +296,20 @@ fn display_file_interactive(
         if io.stdin.read(&mut ch).unwrap_or(0) == 0 || ch[0] == b'q' || ch[0] == b'Q' {
             let _ = write!(io.stdout, "\r\x1b[K");
             break;
+        }
+        if ch[0] == 0x00 {
+            let mut tag = [0u8; 1];
+            if io.stdin.read(&mut tag).unwrap_or(0) == 0 {
+                let _ = write!(io.stdout, "\r\x1b[K");
+                break;
+            }
+            match tag[0] {
+                b'U' => current_line = page_start.saturating_sub(1),
+                b'P' => current_line = page_start.saturating_sub(page_height),
+                b'H' => current_line = 0,
+                b'E' => current_line = lines.len().saturating_sub(page_height),
+                _ => {}
+            }
         }
         let _ = write!(io.stdout, "\r\x1b[K");
     }
@@ -445,5 +482,31 @@ mod tests {
         .unwrap();
         assert_eq!(rc, 1);
         assert!(io.err().contains("invalid line count"));
+    }
+
+    #[test]
+    fn interactive_navigation_keys_move_backward_and_to_bounds() {
+        let sc = ScratchCtx::new("more_nav_keys");
+        fs::write(sc.path("m.txt"), b"L1\nL2\nL3\nL4\nL5\nL6\n").unwrap();
+        let stdio = StdioMeta::with_tty([true, true, false]);
+        // 2 lines/page: shows L1-L2, Space -> L3-L4, PageUp (\x00P) -> L1-L2,
+        // End (\x00E) -> L5-L6 (END), Home (\x00H) -> L1-L2, Quit (q).
+        let mut io = MemIo::new(" \x00P\x00E\x00Hq");
+        let rc = more_with_meta(
+            &[OsString::from("-n"), OsString::from("2"), OsString::from("m.txt")],
+            &mut io.split(),
+            &sc.ctx(),
+            &stdio,
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+        let out = io.out();
+        assert!(out.contains("--More--(100%) (END)"), "{out:?}");
+        let end_idx = out.find("--More--(100%) (END)").unwrap();
+        assert!(
+            out[end_idx..].contains("L1\nL2\n"),
+            "Home from END should redraw first page: {:?}",
+            &out[end_idx..]
+        );
     }
 }

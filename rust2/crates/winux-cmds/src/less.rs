@@ -843,17 +843,116 @@ fn read_key(io: &mut Io) -> Option<u8> {
     }
 }
 
+/// Read one command-mode key, translating NUL-prefixed special navigation
+/// tags from the host bridge into pager command bytes (#2153).
+fn read_pager_command_key(io: &mut Io) -> Option<u8> {
+    loop {
+        let b = read_key(io)?;
+        if b != 0x00 {
+            return Some(b);
+        }
+        let tag = read_key(io)?;
+        match tag {
+            b'U' => return Some(b'k'),
+            b'D' => return Some(b'j'),
+            b'P' => return Some(b'b'),
+            b'N' => return Some(b' '),
+            b'H' => return Some(b'g'),
+            b'E' => return Some(b'G'),
+            _ => continue,
+        }
+    }
+}
+
+/// Approximate terminal column width of a Unicode scalar for prompt backspace.
+fn char_display_width(ch: char) -> usize {
+    let cp = ch as u32;
+    if matches!(
+        cp,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x20D0..=0x20FF
+            | 0xFE20..=0xFE2F
+    ) {
+        return 0;
+    }
+    if matches!(
+        cp,
+        0x1100..=0x115F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF01..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1F9FF
+            | 0x20000..=0x3FFFF
+    ) {
+        return 2;
+    }
+    1
+}
+
+/// Push a prompt byte and echo only complete UTF-8 characters so the host
+/// console writer never receives split multi-byte sequences (#2153).
+fn push_prompt_byte(io: &mut Io, out: &mut Vec<u8>, pending_utf8: &mut Vec<u8>, b: u8) {
+    out.push(b);
+    pending_utf8.push(b);
+    match std::str::from_utf8(pending_utf8) {
+        Ok(s) => {
+            let _ = io.stdout.write_all(s.as_bytes());
+            pending_utf8.clear();
+        }
+        Err(e) if e.error_len().is_none() && pending_utf8.len() < 4 => {}
+        Err(_) => {
+            let _ = io.stdout.write_all(pending_utf8);
+            pending_utf8.clear();
+        }
+    }
+}
+
+/// Pop one complete UTF-8 character (or single invalid byte) from `out` and
+/// erase its displayed column width on stdout (#2153).
+fn pop_prompt_char(io: &mut Io, out: &mut Vec<u8>, pending_utf8: &mut Vec<u8>) {
+    if out.is_empty() {
+        return;
+    }
+    if pending_utf8.pop().is_some() {
+        out.pop();
+        return;
+    }
+    let mut start = out.len() - 1;
+    while start > 0 && (out[start] & 0xC0) == 0x80 && out.len() - start < 4 {
+        start -= 1;
+    }
+    if let Ok(s) = std::str::from_utf8(&out[start..]) {
+        if let Some(ch) = s.chars().next() {
+            let w = char_display_width(ch);
+            out.truncate(start);
+            for _ in 0..w {
+                let _ = io.stdout.write_all(b"\x08 \x08");
+            }
+            return;
+        }
+    }
+    out.pop();
+    let _ = io.stdout.write_all(b"\x08 \x08");
+}
+
 /// Read a line of bytes for a prompt (search pattern), stopping at CR/LF;
 /// `None` at end of stream before any delimiter, or when ESC aborts.
 ///
 /// The pager owns its prompt echo (GNU less does the same): the host feeds
 /// keys with console echo off, so the prompt character and every typed
-/// byte are written to stdout here as they arrive — before this, typing a
-/// search produced no output at all and looked like a hang (#2150).
-/// Backspace/DEL erase one byte and echo BS-space-BS.
+/// character are written to stdout here as complete UTF-8 sequences arrive
+/// (#2150, #2153). Backspace/DEL erase one UTF-8 character and its display
+/// width; NUL-prefixed navigation keys are consumed without leaking.
 fn read_prompt_bytes(ctx: &Ctx, io: &mut Io, prompt: u8) -> Option<Vec<u8>> {
     let _ = io.stdout.write_all(&[prompt]);
     let mut out = Vec::new();
+    let mut pending_utf8 = Vec::new();
     let mut got_any = false;
     loop {
         let mut b = [0u8; 1];
@@ -861,20 +960,27 @@ fn read_prompt_bytes(ctx: &Ctx, io: &mut Io, prompt: u8) -> Option<Vec<u8>> {
             Ok(1) => {
                 got_any = true;
                 match b[0] {
-                    b'\n' | b'\r' => return Some(out),
-                    0x1b => return None,
-                    0x08 | 0x7f => {
-                        if out.pop().is_some() {
-                            let _ = io.stdout.write_all(b"\x08 \x08");
+                    0x00 => {
+                        let _ = read_key(io);
+                    }
+                    b'\n' | b'\r' => {
+                        if !pending_utf8.is_empty() {
+                            let _ = io.stdout.write_all(&pending_utf8);
+                            pending_utf8.clear();
                         }
+                        return Some(out);
                     }
-                    _ => {
-                        out.push(b[0]);
-                        let _ = io.stdout.write_all(&b);
-                    }
+                    0x1b => return None,
+                    0x08 | 0x7f => pop_prompt_char(io, &mut out, &mut pending_utf8),
+                    byte => push_prompt_byte(io, &mut out, &mut pending_utf8, byte),
                 }
             }
-            Ok(_) => return if got_any { Some(out) } else { None },
+            Ok(_) => {
+                if !pending_utf8.is_empty() {
+                    let _ = io.stdout.write_all(&pending_utf8);
+                }
+                return if got_any { Some(out) } else { None };
+            }
             Err(_) => {
                 let _ = tr!(
                     ctx,
@@ -888,27 +994,32 @@ fn read_prompt_bytes(ctx: &Ctx, io: &mut Io, prompt: u8) -> Option<Vec<u8>> {
 }
 
 /// The colon prompt's command: `n`/`p` take the leading number just read.
-/// Echoes like the search prompt (#2150): `:` itself, then each typed
-/// byte; backspace erases.
+/// Echoes like the search prompt (#2150, #2153): `:` itself, then each
+/// complete UTF-8 character; backspace erases one character.
 fn read_colon_command(io: &mut Io, number: usize) -> Option<PagerExit> {
     let _ = io.stdout.write_all(b":");
     let mut text = Vec::new();
+    let mut pending_utf8 = Vec::new();
     loop {
         let b = read_key(io)?;
+        if b == 0x00 {
+            let _ = read_key(io)?;
+            continue;
+        }
         if b == b'\n' || b == b'\r' {
+            if !pending_utf8.is_empty() {
+                let _ = io.stdout.write_all(&pending_utf8);
+            }
             break;
         }
         if b == 0x1b {
             return None;
         }
         if b == 0x08 || b == 0x7f {
-            if text.pop().is_some() {
-                let _ = io.stdout.write_all(b"\x08 \x08");
-            }
+            pop_prompt_char(io, &mut text, &mut pending_utf8);
             continue;
         }
-        text.push(b);
-        let _ = io.stdout.write_all(&[b]);
+        push_prompt_byte(io, &mut text, &mut pending_utf8, b);
     }
     let count = if number == 0 { 1 } else { number };
     match text.as_slice() {
@@ -1035,7 +1146,7 @@ fn run_pager(
             return PagerExit::Quit;
         }
 
-        let Some(mut ch) = read_key(io) else {
+        let Some(mut ch) = read_pager_command_key(io) else {
             return PagerExit::Quit;
         };
 
@@ -1045,7 +1156,7 @@ fn run_pager(
         if ch.is_ascii_digit() {
             let mut digits = String::new();
             digits.push(ch as char);
-            while let Some(b) = read_key(io) {
+            while let Some(b) = read_pager_command_key(io) {
                 if b.is_ascii_digit() {
                     digits.push(b as char);
                 } else {
@@ -1896,5 +2007,56 @@ mod tests {
             assert_eq!(io.out(), "alpha\nbeta\n", "{ok:?}");
             assert!(io.err().is_empty(), "{ok:?} -> {:?}", io.err());
         }
+    }
+
+    #[test]
+    fn prompt_utf8_backspace_echo_and_nav_key_isolation() {
+        let sc = ScratchCtx::new("less_prompt_utf8_nav");
+        fs::write(sc.path("u.txt"), "café\nnext\nend\n".as_bytes()).unwrap();
+
+        // Search for `caf` + `é` + Backspace + `é`, plus an Up arrow (`\x00U`)
+        // inside the prompt which must be ignored rather than appending `k`.
+        let mut io = MemIo::new("/café\x08é\x00U\rq");
+        less_with_console(
+            &osv(&["u.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 3),
+        )
+        .unwrap();
+        let out = io.out();
+        // Should match "café" (not "Pattern not found" from leaked `k` or broken UTF-8).
+        assert!(
+            !out.contains("Pattern not found"),
+            "search should succeed without leaked nav key or corrupt UTF-8: {out:?}"
+        );
+        assert!(out.contains("\x08 \x08"), "backspace should erase: {out:?}");
+    }
+
+    #[test]
+    fn command_mode_special_navigation_keys_move() {
+        let sc = ScratchCtx::new("less_nav_keys");
+        let body: String = (1..=10).map(|i| format!("row{i}\n")).collect();
+        fs::write(sc.path("n.txt"), body.as_bytes()).unwrap();
+
+        // Down (`\x00D`), End (`\x00E`), Home (`\x00H`), Quit (`q`)
+        let mut io = MemIo::new("\x00D\x00E\x00Hq");
+        less_with_console(
+            &osv(&["n.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 4),
+        )
+        .unwrap();
+        let out = io.out();
+        assert!(out.contains("row10"), "End should reach last line: {out:?}");
+        let last_prompt = out.rfind("lines ").unwrap();
+        assert!(
+            out[last_prompt..].contains("1-"),
+            "Home should return to top: {:?}",
+            &out[last_prompt..]
+        );
     }
 }
