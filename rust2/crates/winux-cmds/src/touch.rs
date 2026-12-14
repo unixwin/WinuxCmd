@@ -519,8 +519,10 @@ pub fn touch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             None
         };
         for f in expanded.unwrap_or_else(|| vec![op.clone()]) {
-            // missing file: create unless -c
-            let missing = fs_win::file_meta(ctx, &f, true).is_err();
+            // missing file: create unless -c. With -h/--no-dereference, stat
+            // the link itself (lstat=true) so a dangling symlink is NOT treated
+            // as missing and does not create its target (#2139).
+            let missing = fs_win::file_meta(ctx, &f, opts.no_dereference).is_err();
             if missing && !opts.no_create {
                 if let Err(e) = fs_win::create_file(ctx, &f) {
                     let _ = writeln!(
@@ -532,7 +534,7 @@ pub fn touch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     continue;
                 }
             }
-            let is_dir = fs_win::file_meta(ctx, &f, true)
+            let is_dir = fs_win::file_meta(ctx, &f, opts.no_dereference)
                 .map(|m| m.is_dir)
                 .unwrap_or(false);
             match fs_win::set_file_times(ctx, &f, None, atime, mtime, is_dir, opts.no_dereference) {
@@ -2747,5 +2749,24 @@ mod tests {
         let r = touch_cmd(&owned, &mut io.split(), &ctx).unwrap();
         assert_eq!(r, 1);
         assert!(io.err().contains(&pattern), "{}", io.err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn touch_no_dereference_dangling_symlink_does_not_create_target() {
+        let sc = ScratchCtx::new("touch-dangling-h");
+        let link = sc.path("dangling");
+        let missing_target = sc.path("missing_target");
+        if std::os::windows::fs::symlink_file(&missing_target, &link).is_err() {
+            return;
+        }
+        let mut io = MemIo::new("");
+        let args = [OsString::from("-h"), OsString::from("dangling")];
+        let rc = touch_cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0, "stderr={}", io.err());
+        assert!(
+            !missing_target.exists(),
+            "touch -h must not create dangling symlink target"
+        );
     }
 }

@@ -274,12 +274,20 @@ fn create_parents_walk(
         let shown_end = (i + offset).min(shown_prefixes.len().saturating_sub(1));
         let shown = shown_prefixes[shown_end].as_str();
         match std::fs::symlink_metadata(&acc) {
-            Ok(md) => {
-                if md.is_dir() {
-                    continue; // existing dir: silent, not "created"
+            Ok(_) => {
+                if std::fs::metadata(&acc).map(|m| m.is_dir()).unwrap_or(false) {
+                    continue; // existing dir or symlink-to-dir: silent, not "created"
                 }
-                let err = io::Error::from(io::ErrorKind::AlreadyExists);
-                report_error(io, shown, &err);
+                if i + 1 < fs_comps.len() {
+                    let next_shown_end =
+                        (i + 1 + offset).min(shown_prefixes.len().saturating_sub(1));
+                    let next_shown = shown_prefixes[next_shown_end].as_str();
+                    let err = io::Error::from(io::ErrorKind::NotADirectory);
+                    report_error(io, next_shown, &err);
+                } else {
+                    let err = io::Error::from(io::ErrorKind::AlreadyExists);
+                    report_error(io, shown, &err);
+                }
                 return Err(());
             }
             Err(_) => match std::fs::create_dir(&acc) {
@@ -351,6 +359,7 @@ mod tests {
         let args = ["-p".into(), "f1/z".into()];
         let r = super::mkdir_cmd(&args, &mut io.split(), &ctx).unwrap();
         assert_eq!(r, 1);
+        assert!(io.err().contains("Not a directory"), "err={}", io.err());
     }
 
     #[test]

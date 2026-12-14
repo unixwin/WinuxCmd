@@ -77,32 +77,44 @@ pub fn rmdir_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 continue;
             }
             if parents {
-                let comps: Vec<&str> = name.split('/').filter(|c| !c.is_empty()).collect();
-                if comps.len() > 1 {
-                    for i in (1..comps.len()).rev() {
-                        let parent = if name.starts_with('/') {
-                            format!("/{}", comps[..i].join("/"))
-                        } else {
-                            comps[..i].join("/")
-                        };
-                        if verbose {
-                            let _ = writeln!(out, "rmdir: removing directory, {}", quoteaf(&parent));
-                        }
-                        if let Err(kind) = remove_one(ctx, &parent) {
-                            if !(ignore_nonempty && kind == FailKind::NonEmpty) {
-                                let path = resolve(ctx, &parent);
-                                let e = fail_error(&path, kind);
-                                let _ = writeln!(
-                                    io.stderr,
-                                    "rmdir: failed to remove directory {}: {}",
-                                    quoteaf(&parent),
-                                    reason(&e)
-                                );
-                                failed = true;
-                            }
-                            break;
-                        }
+                let mut cur = name.trim_end_matches(['/', '\\']);
+                while let Some(sep_idx) = cur.rfind(['/', '\\']) {
+                    let mut end = sep_idx;
+                    let bytes = cur.as_bytes();
+                    while end > 0 && (bytes[end - 1] == b'/' || bytes[end - 1] == b'\\') {
+                        end -= 1;
                     }
+                    if end == 0 {
+                        break;
+                    }
+                    let parent = &cur[..end];
+                    // Stop at '.' / '..' or bare drive prefix ('C:') per GNU remove_parents
+                    if parent == "."
+                        || parent == ".."
+                        || (parent.len() == 2
+                            && parent.as_bytes()[0].is_ascii_alphabetic()
+                            && parent.as_bytes()[1] == b':')
+                    {
+                        break;
+                    }
+                    if verbose {
+                        let _ = writeln!(out, "rmdir: removing directory, {}", quoteaf(parent));
+                    }
+                    if let Err(kind) = remove_one(ctx, parent) {
+                        if !(ignore_nonempty && kind == FailKind::NonEmpty) {
+                            let path = resolve(ctx, parent);
+                            let e = fail_error(&path, kind);
+                            let _ = writeln!(
+                                io.stderr,
+                                "rmdir: failed to remove directory {}: {}",
+                                quoteaf(parent),
+                                reason(&e)
+                            );
+                            failed = true;
+                        }
+                        break;
+                    }
+                    cur = parent;
                 }
             }
         }
@@ -223,5 +235,24 @@ mod tests {
         let args = ["-v".into(), "dv".into()];
         super::rmdir_cmd(&args, &mut io.split(), &ctx).unwrap();
         assert_eq!(io.out(), "rmdir: removing directory, 'dv'\n");
+    }
+
+    #[test]
+    fn parents_dot_prefix_and_backslash() {
+        let sc = ScratchCtx::new("rmdirp-dot");
+        let ctx = sc.ctx();
+        std::fs::create_dir_all(sc.path("d1/d2")).unwrap();
+        let mut io = MemIo::new("");
+        let args = ["-p".into(), "./d1/d2".into()];
+        let r = super::rmdir_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 0, "stderr={}", io.err());
+        assert!(!sc.path("d1").exists());
+
+        std::fs::create_dir_all(sc.path("b1/b2")).unwrap();
+        let mut io = MemIo::new("");
+        let args = ["-p".into(), "b1\\b2".into()];
+        let r = super::rmdir_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 0, "stderr={}", io.err());
+        assert!(!sc.path("b1").exists());
     }
 }
