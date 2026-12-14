@@ -84,7 +84,17 @@
 # stem to the program name passed to Rust dispatch / C++ dispatcher /
 # GNU `env`; the ledger keeps the TSV stem as the grouping label.
 #
-# Usage: bash gate/run-gate.sh [--posix-mode] [command ...]
+# --product-face: also gate the existing C++ dispatcher captures against GNU.
+# No sampling: strict/sorted/exit/posix/posix-exit rows are all scored, using
+# the SAME stdout/status rule as the driver. Product mismatches remain red
+# evidence, even for posix rows; product-face-baseline.json ratchets the gate
+# on new failures and requires resolved entries to be removed. Known debt is
+# visible, never counted as a pass. win/note rows have no GNU contract and are
+# explicitly excluded; existing symlink-fixture skips stay visible, never green.
+# Stderr remains diagnostic, not gated. No extra case execution is needed:
+# the historical three-way harness already runs CPP_BIN for every case.
+#
+# Usage: bash gate/run-gate.sh [--posix-mode] [--product-face] [command ...]
 set -u
 
 # invocation program name for a case-table command stem
@@ -124,16 +134,62 @@ ART="${GATE_ARTIFACT_DIR:-$RUST2/target/gate}"
 GNU_REMOTE_ROOT="${GATE_GNU_REMOTE_ROOT:-/tmp/winuxcmd-gate}"
 GNU_MIRROR="$ART/gnu"
 
-# ---- --posix-mode flag + shell-namespace fixture ----
+# ---- flags + shell-namespace fixture ----
 POSIX_MODE=0
+PRODUCT_FACE=0
 COMMANDS=()
 for a in "$@"; do
-    if [ "$a" = "--posix-mode" ]; then
-        POSIX_MODE=1
-    else
-        COMMANDS+=("$a")
-    fi
+    case "$a" in
+        --posix-mode) POSIX_MODE=1 ;;
+        --product-face) PRODUCT_FACE=1 ;;
+        --help|-h)
+            cat <<'HELP'
+Usage: bash gate/run-gate.sh [--posix-mode] [--product-face] [command ...]
+
+Without commands, run every table in gate/cases/ (cases-posix/ in posix mode).
+  --product-face  Also score the real CPP_BIN (winuxcmd.exe) against GNU.
+                  Every strict/sorted/exit/posix/posix-exit row; no sampling.
+                  Same stdout/status comparison as the driver; stderr is
+                  diagnostic only. Disagreements stay red in the evidence;
+                  product-face-baseline.json ratchets known debt. NEW red
+                  rows fail; RESOLVED entries must be removed (also fails).
+                  This applies to posix rows too (no pending exemption).
+                  win/note rows have no GNU contract and are excluded;
+                  host symlink-fixture skips are counted explicitly.
+                  Reuses existing C++ captures, not an extra execution.
+                  Missing/unrunnable CPP_BIN: product: not run, exit 3.
+  --posix-mode    Use shell-namespace fixtures and gate/cases-posix/.
+  --help, -h      Show this help without requiring executables or WSL.
+
+Environment: RUST_BIN, CPP_BIN (default ../build-vs/usr/bin/winuxcmd.exe;
+requires the winuxcmd.exe name and a successful WinuxCmd --version banner),
+GATE_ARTIFACT_DIR, GATE_GNU_REMOTE_ROOT, POSIX_STRICT, GATE_SORT_BIN.
+GATE_PRODUCT_BASELINE overrides the baseline path (default gate/product-face-baseline.json).
+GATE_PYTHON selects Python 3 for product ratcheting (default python3).
+faces.tsv records separate driver/product verdicts for EVERY input row.
+Old invocations retain driver-only scoring and report product: not run.
+HELP
+            exit 0 ;;
+        *) COMMANDS+=("$a") ;;
+    esac
 done
+# Source only the byte/status comparator; it has no execution side effects.
+source "$GATE_DIR/product-face.sh"
+source "$GATE_DIR/posix-side-fixture.sh"
+PRODUCT_READY=0
+PRODUCT_REASON="disabled (use --product-face)"
+if [ "$PRODUCT_FACE" -eq 1 ]; then
+    # CI supplies a Windows path from GITHUB_ENV, local bash needs its own form.
+    CPP_BIN=$(cygpath -u "$CPP_BIN" 2>/dev/null || printf '%s' "$CPP_BIN")
+    PRODUCT_REASON="missing or unrunnable CPP_BIN: $CPP_BIN"
+    if product_is_runnable "$CPP_BIN"; then
+        PRODUCT_READY=1
+        PRODUCT_REASON=""
+    fi
+fi
+if [ "$PRODUCT_READY" -ne 1 ]; then
+    printf 'product: not run (%s)\n' "$PRODUCT_REASON"
+fi
 POSIX_STRICT="${POSIX_STRICT:-0}"
 CASES_DIR="$GATE_DIR/cases"
 LEDGER="$ART/ledger.tsv"
@@ -144,6 +200,7 @@ SHADOW_STDERR_ON="${GATE_SHADOW_STDERR:-1}"
 # Per-command wall clock, consumed by the CI matrix planner (docs in the
 # workflow's rust2-gate header): command<TAB>rows<TAB>elapsed_ms.
 TIMING="$ART/timing.tsv"
+FACES="$ART/faces.tsv"
 # POSIX spellings the posix corpus may write to, and their GNU-side sandbox
 # prefixes (cleaned after each GNU case; the Windows sides land inside the
 # fixture dirs under target/gate/posix/, owned by this harness).
@@ -259,6 +316,9 @@ if command -v timeout >/dev/null 2>&1; then WIN_TIMEOUT="timeout 10"; else WIN_T
 pass=0; fail=0; winpass=0; winfail=0
 posixpass=0; posixpending=0; skipped=0; missing_tables=0
 shadow_rows=0
+driver_pass=0; face_total=0; product_pass=0; product_fail=0
+face_skipped=0; face_excluded=0
+PRODUCT_FAILED_CASES=()
 FAILED_CASES=()
 SKIPPED_CASES=()
 
@@ -441,6 +501,16 @@ run_posix_win_side() {
     mkdir -p "$sdir"
     local exe
     if [ "$side" = rust ]; then exe="$RUST_BIN"; else exe="$CPP_BIN"; fi
+    # Each side must see a fresh namespace, not changes the driver just made.
+    # Dynamic locals are also used by the generated setup/env below. Preserve
+    # the legacy fixture path when product scoring was not requested.
+    if [ "$PRODUCT_FACE" -eq 1 ]; then
+        local side_art="$POSIX_ART/$side"
+        prepare_posix_side_fixture "$side_art" "$exe"
+        local POSIX_ROOT="$side_art/root"
+        local POSIX_TMP="$side_art/tmp"
+        local POSIX_HOME="$side_art/home/u"
+    fi
     local ps1="$sdir/run.ps1"
 
     if [ "$stdin" = "@CLOSED@" ]; then
@@ -939,6 +1009,59 @@ run_case() {
     shadow_stderr_row "$cmd" "$id" "$mode" "$scase.rust/.err" \
         "$GNU_MIRROR/$id/.err" "$shadow_gate"
 
+    # Independent product verdict: never replace the driver evidence or let
+    # its green/pending result excuse a product mismatch. Keep the old ledger
+    # byte-compatible for existing consumers and emit a companion row ledger.
+    local driver_verdict=excluded product_verdict=excluded stdout_match=na
+    local face_reason="no GNU contract ($mode)"
+    case "$mode" in
+        strict|sorted|exit|posix|posix-exit)
+            if [ "$skip" -eq 1 ]; then
+                driver_verdict=skipped; product_verdict=skipped
+                face_reason=no-symlink-privilege
+                face_skipped=$((face_skipped + 1))
+            else
+                face_total=$((face_total + 1))
+                driver_verdict=red
+                if [ "$ok" -eq 1 ]; then
+                    driver_verdict=green
+                    driver_pass=$((driver_pass + 1))
+                elif [ "$shadow_gate" = pending ]; then
+                    driver_verdict=pending
+                fi
+                if [ "$PRODUCT_READY" -ne 1 ]; then
+                    product_verdict=not-run
+                    face_reason="$PRODUCT_REASON"
+                elif product_compare "$mode" "$scase.cpp" "$GNU_MIRROR/$id" "$c_rc" "$g_rc" \
+                     && [ "$landing" != leak ]; then
+                    product_verdict=green
+                    face_reason=""
+                    product_pass=$((product_pass + 1))
+                else
+                    product_verdict=red
+                    face_reason="stdout/status mismatch"
+                    if [ ! -f "$scase.cpp/.out" ] || [ ! -f "$GNU_MIRROR/$id/.out" ]; then
+                        face_reason="incomplete capture"
+                    elif [ "$landing" = leak ]; then
+                        face_reason="landing leak"
+                    fi
+                    product_fail=$((product_fail + 1))
+                    PRODUCT_FAILED_CASES+=("$cmd/$id($mode) driver=$driver_verdict product=RED p_rc=$c_rc g_rc=$g_rc out(p=g:$stdout_match)")
+                    if [ -s "$scase.cpp/.err" ]; then
+                        {
+                            printf '=== %s (%s) product stderr (p_rc=%s) ===\n' "$id" "$cmd" "$c_rc"
+                            cat "$scase.cpp/.err"
+                            printf '\n'
+                        } >> "$ART/product-failed-stderr.txt"
+                    fi
+                fi
+            fi ;;
+        *) face_excluded=$((face_excluded + 1)) ;;
+    esac
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$cmd" "$id" "$mode" "$driver_verdict" "$product_verdict" \
+        "$r_rc" "$c_rc" "$g_rc" "$stdout_match" "$face_reason" >> "$FACES"
+
     printf '%s|%s|%s|rc(r/g/c)=%s/%s/%s|out(r=g:%s r=c:%s)|%s\n' \
         "$cmd" "$id" "$mode" "$r_rc" "$g_rc" "$c_rc" \
         "$gnu_out_match" "$cpp_match" "$note" >> "$LEDGER"
@@ -983,6 +1106,8 @@ run_command() {
 }
 
 : > "$LEDGER"
+printf '# command\tid\tmode\tdriver\tproduct\tr_rc\tp_rc\tg_rc\tp_out_eq\treason\n' > "$FACES"
+: > "$ART/product-failed-stderr.txt"
 : > "$TIMING"
 printf '# command\trows\telapsed_ms\n' >> "$TIMING"
 : > "$ART/gnu-stderr-samples.txt"
@@ -1004,6 +1129,20 @@ fi
 
 echo
 echo "==================== GATE SUMMARY ===================="
+echo "driver: $driver_pass/$face_total (GNU comparisons; pending is not pass)"
+if [ "$PRODUCT_READY" -eq 1 ] && [ "$face_total" -gt 0 ]; then
+    echo "product: $product_pass/$face_total (red=$product_fail)"
+elif [ "$PRODUCT_READY" -eq 1 ]; then
+    echo "product: not run (no eligible GNU rows)"
+else
+    echo "product: not run ($PRODUCT_REASON; eligible=$face_total)"
+fi
+echo "face coverage: all GNU-gated rows; skipped=$face_skipped excluded(win/note)=$face_excluded"
+echo "faces:              $FACES"
+if [ "${#PRODUCT_FAILED_CASES[@]}" -gt 0 ]; then
+    echo "PRODUCT RED:"
+    for f in "${PRODUCT_FAILED_CASES[@]}"; do echo "  $f"; done
+fi
 echo "GNU-gated cases:  pass=$pass fail=$fail"
 echo "win-only cases:   pass=$winpass fail=$winfail"
 if [ "$POSIX_MODE" -eq 1 ]; then
@@ -1056,4 +1195,25 @@ fi
 if [ "$missing_tables" -ne 0 ]; then
     echo "ERROR: $missing_tables requested command(s) had no case table" >&2
 fi
-[ "$fail" -eq 0 ] && [ "$winfail" -eq 0 ] && [ "$missing_tables" -eq 0 ]
+# An explicitly requested but unavailable product is NOT a successful gate.
+if [ "$PRODUCT_FACE" -eq 1 ] && [ "$PRODUCT_READY" -ne 1 ]; then
+    exit 3
+fi
+product_ratchet_rc=0
+if [ "$PRODUCT_FACE" -eq 1 ]; then
+    # One policy implementation shared with the aggregate dashboard. Raw red
+    # rows/counters above are untouched: ratchet-green is not product-green.
+    # MSYS_NO_PATHCONV is set for WSL above; native Python therefore needs
+    # explicit Windows paths, just like the PowerShell execution path.
+    "${GATE_PYTHON:-python3}" "$(winpath "$GATE_DIR/product_faces.py")" \
+        --faces "$(winpath "$FACES")" --ledger "$(winpath "$LEDGER")" \
+        --corpus "$(basename "$CASES_DIR")" \
+        --baseline "$(winpath "${GATE_PRODUCT_BASELINE:-$GATE_DIR/product-face-baseline.json}")" \
+        > "$ART/product-ratchet.txt" 2>&1
+    product_ratchet_rc=$?
+    cat "$ART/product-ratchet.txt"
+    if [ "$product_ratchet_rc" -ne 0 ]; then
+        echo "ERROR: product ratchet failed (including missing/invalid evidence or Python)" >&2
+    fi
+fi
+[ "$fail" -eq 0 ] && [ "$winfail" -eq 0 ] && [ "$missing_tables" -eq 0 ] && [ "$product_ratchet_rc" -eq 0 ]

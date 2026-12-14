@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "note": "Known product disagreements, not product passes. New failing rows are red; resolved rows must be removed. Entries are scoped by corpus and command so unrelated shards do not require them to run.",
+  "rows": [
+    {
+      "corpus": "cases",
+      "command": "base64",
+      "id": "b64a28-help",
+      "mode": "strict",
+      "reason": "The C++ dispatcher intercepts --help and prints WinuxCmd help instead of the GNU-compatible Rust body."
+    },
+    {
+      "corpus": "cases",
+      "command": "base64",
+      "id": "b64a29-version",
+      "mode": "strict",
+      "reason": "The C++ dispatcher intercepts --version and prints the WinuxCmd banner instead of the GNU-compatible Rust body."
+    }
+  ]
+}
