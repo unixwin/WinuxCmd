@@ -1358,6 +1358,13 @@ impl<'a> Exec<'a> {
             } else {
                 if matched == 0 {
                     if start < line_len {
+                        // Vacuous (skipped) match: advance one CHARACTER in
+                        // a UTF-8 locale so the next attempt starts on the
+                        // decoder's next unit boundary (#2141) — a byte step
+                        // would tear multibyte characters apart. utf8_len
+                        // mirrors the regex engine's own decoder, so
+                        // ill-formed byte runs step byte-wise exactly where
+                        // the engine matches them.
                         matched = if utf8 {
                             super::compile::utf8_len(&self.line, start)
                         } else {

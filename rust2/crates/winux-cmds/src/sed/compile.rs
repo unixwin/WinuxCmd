@@ -322,9 +322,17 @@ impl MbState {
 }
 
 /// Width of a well-formed UTF-8 sequence at `p` (1 for ASCII / invalid).
+///
+/// The acceptance test mirrors the regex engine's decoder
+/// (`winux_regex`'s `utf8_char_width_at`: lead-class check plus
+/// `str::from_utf8` validation), so every caller that steps across
+/// characters — the `s///g` empty-match advance (#2141), `y` translate and
+/// the escape pass — moves by exactly the units the decoder matches: a
+/// surrogate or overlong triple decodes as single bytes here and in the
+/// engine alike, while well-formed sequences stay whole.
 pub(crate) fn utf8_len(buf: &[u8], p: usize) -> usize {
-    let b = buf[p];
-    let need = match b {
+    let need = match buf[p] {
+        b if b < 0x80 => return 1,
         0xC2..=0xDF => 2,
         0xE0..=0xEF => 3,
         0xF0..=0xF4 => 4,
@@ -333,10 +341,7 @@ pub(crate) fn utf8_len(buf: &[u8], p: usize) -> usize {
     if p + need > buf.len() {
         return 1;
     }
-    if buf[p + 1..p + need]
-        .iter()
-        .all(|c| (0x80..0xC0).contains(c))
-    {
+    if std::str::from_utf8(&buf[p..p + need]).is_ok() {
         need
     } else {
         1
