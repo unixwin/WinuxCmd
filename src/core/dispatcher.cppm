@@ -960,8 +960,15 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
   // it. Probed 710: `less --version` = "less 710 (POSIX regular
   // expressions)" and `less --help` = the SUMMARY OF LESS COMMANDS screen,
   // rc 0 for both; the abbreviated `--ver`/`--hel` resolve the same way.
+  //
+  // diff3 joins them for #2000 row 2: GNU diff3 --version names
+  // "diff3 (GNU diffutils) 3.10" (probed against the gate's WSL
+  // diffutils 3.10 oracle), and the wired rust2 body answers exactly
+  // those bytes through gnuhelp::diffutils_version, so the
+  // WinuxCmd-branded metadata banner (the d303-version product-face red)
+  // must not preempt the verb.
   if (name == "top" || name == "mpicalc" || name == "tzset" ||
-      name == "find" || name == "less") {
+      name == "find" || name == "less" || name == "diff3") {
     behavior.standard_interception_enabled =
         command_owned_help_interception_disabled;
   }
