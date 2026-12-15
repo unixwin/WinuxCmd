@@ -658,7 +658,7 @@ jobs:
             # the Windows registry), so both tables are win-mode like cygpath,
             # and this is the shard that already carries the Windows-only id
             # family (hostid). Inserted alphabetically; no token moved.
-            commands: "arch free hostid hostname logname more mpicalc nproc regtool tty tzset uname uptime w whoami"
+            commands: "arch free hostid hostname logname more mpicalc nproc regtool tty tzset uname uptime vmstat w whoami"
           - runner: windows-latest
             shard: system-accounts
             commands: "date getconf groups id logger look mkgroup mkpasswd pinky sync users who"

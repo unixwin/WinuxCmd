@@ -1,0 +1,13 @@
+# id	mode	setup	env	stdin	args... (@EMPTY@ = empty arg)
+vm01-default	win				
+vm02-stats	win				-s
+vm03-forks	win				-f
+vm04-disk	win				-d
+vm05-disk-sum	win				-D
+vm06-slabs	win				-m
+vm07-wide-active	win				-w	-a
+vm08-bad-unit	exit				-S	z
+vm09-zero-delay	exit				0
+vm10-bad-part	exit				-p	NoSuchVolume12345
+vm11-version	win				-V
+vm12-help	win				--help
