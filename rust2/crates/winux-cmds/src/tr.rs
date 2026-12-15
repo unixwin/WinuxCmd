@@ -36,6 +36,8 @@ use crate::argopt::{self, OptSpec};
 use crate::gnuhelp;
 use winux_core::{tr, CmdResult, Ctx, Io};
 
+const INPUT_CHUNK_SIZE: usize = 8192;
+
 const OPTS: &[OptSpec] = &[
     // [GNU] -A: undocumented historical no-op. coreutils tr.c keeps 'A' in
     // its getopt string purely for BSD compatibility and ignores it
@@ -803,45 +805,55 @@ pub fn tr_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
-    let mut input = Vec::new();
-    if io.stdin.read_to_end(&mut input).is_err() {
-        let _ = writeln!(
-            io.stderr,
-            "tr: {}",
-            tr!(ctx, "command.tr.error.read_error", "read error")
-        );
-        return Ok(1);
-    }
-    // Each byte produces at most one byte. Reuse the input allocation and
-    // keep the single write after EOF: a late read error must emit no prefix.
-    if !delete && !squeeze {
-        for b in &mut input {
-            *b = table[*b as usize];
+    let mut input = [0u8; INPUT_CHUNK_SIZE];
+    let mut output = Vec::with_capacity(INPUT_CHUNK_SIZE);
+    let mut last = None;
+    loop {
+        let n = match io.stdin.read(&mut input) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                let _ = writeln!(
+                    io.stderr,
+                    "tr: {}",
+                    tr!(ctx, "command.tr.error.read_error", "read error")
+                );
+                return Ok(1);
+            }
+        };
+        if n == 0 {
+            break;
         }
-    } else {
-        // The translation table stays identity for deletion and squeeze-only.
-        // Compare after translation, skipping deleted bytes without changing last.
-        let mut last = None;
-        input.retain_mut(|b| {
-            if delete_map[*b as usize] {
-                return false;
+        if !delete && !squeeze {
+            for b in &mut input[..n] {
+                *b = table[*b as usize];
             }
-            *b = table[*b as usize];
-            if squeeze_map[*b as usize] && last == Some(*b) {
-                return false;
+            io.stdout.write_all(&input[..n])?;
+        } else {
+            // The translation table stays identity for deletion and squeeze-only.
+            // Compare after translation, skipping deleted bytes without changing last.
+            output.clear();
+            for &b in &input[..n] {
+                if delete_map[b as usize] {
+                    continue;
+                }
+                let b = table[b as usize];
+                if squeeze_map[b as usize] && last == Some(b) {
+                    continue;
+                }
+                last = Some(b);
+                output.push(b);
             }
-            last = Some(*b);
-            true
-        });
+            io.stdout.write_all(&output)?;
+        }
     }
-    io.stdout.write_all(&input)?;
     Ok(0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{self, Read};
+    use std::io::{self, Read, Write};
     use winux_core::test_support::{os, MemIo, ScratchCtx};
 
     fn run(args: &[&str], stdin: &str) -> (u32, String, String) {
@@ -886,7 +898,7 @@ mod tests {
     }
 
     #[test]
-    fn late_read_error_does_not_publish_a_prefix() {
+    fn late_read_error_preserves_the_already_streamed_prefix() {
         struct Failed;
         impl Read for Failed {
             fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
@@ -899,8 +911,69 @@ mod tests {
         let mut err = Vec::new();
         let mut io = Io::new(&mut input, &mut out, &mut err);
         assert_eq!(tr_cmd(&os(&["a-z", "A-Z"]), &mut io, &sc.ctx()).unwrap(), 1);
-        assert!(out.is_empty());
+        assert_eq!(out, b"ABC");
         assert_eq!(err, b"tr: read error\n");
+    }
+
+    #[test]
+    fn yes_head_broken_pipe_stops_reading_stdin() {
+        struct CountingYes {
+            consumed: usize,
+            total: usize,
+        }
+        impl Read for CountingYes {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = (self.total - self.consumed).min(buf.len());
+                for b in &mut buf[..n] {
+                    *b = b'y';
+                }
+                self.consumed += n;
+                Ok(n)
+            }
+        }
+        struct PipeHead {
+            remaining: usize,
+            accepted: usize,
+        }
+        impl Write for PipeHead {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.remaining == 0 {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                let n = self.remaining.min(bytes.len());
+                self.remaining -= n;
+                self.accepted += n;
+                Ok(n)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let sc = ScratchCtx::new("tr-broken-pipe");
+        let mut input = CountingYes {
+            consumed: 0,
+            total: 1024 * 1024,
+        };
+        let mut stdout = PipeHead {
+            remaining: 1024,
+            accepted: 0,
+        };
+        let mut stderr = Vec::new();
+        let mut io = Io::new(&mut input, &mut stdout, &mut stderr);
+        match tr_cmd(&os(&["y", "n"]), &mut io, &sc.ctx()) {
+            Err(winux_core::CmdError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::BrokenPipe),
+            other => panic!("tr_cmd did not report the broken pipe: {other:?}"),
+        }
+        assert_eq!(stdout.accepted, 1024);
+        assert!(
+            input.consumed <= stdout.accepted + super::INPUT_CHUNK_SIZE,
+            "tr consumed {} bytes although stdout accepted only {}",
+            input.consumed,
+            stdout.accepted
+        );
+        assert!(input.consumed < input.total);
+        assert!(stderr.is_empty());
     }
 
     #[test]
