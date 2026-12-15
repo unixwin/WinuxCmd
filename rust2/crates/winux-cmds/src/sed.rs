@@ -810,4 +810,82 @@ mod tests {
         // #1910: quantifier after a multi-byte char.
         assert_eq!(run_utf8(&["-E", "s/é+/X/"], "ééx\n").1, "Xx\n");
     }
+
+    // #2141: the `s///g` empty-match advance steps one CHARACTER (one
+    // decoder unit), not one byte. The replacement must never land inside
+    // a multibyte character, and ill-formed byte runs must advance exactly
+    // where the regex engine's decoder does — GNU sed 4.9 tears both cases
+    // byte-wise for non-empty replacements; the character-form output for
+    // well-formed text is the pinned deviation (dossier F3 AC).
+    #[test]
+    fn multibyte_empty_match_advance_2141() {
+        let run_utf8 = |args: &[&str], input: &str| {
+            let mut sc = ScratchCtx::new("sed-2141");
+            sc.env.set("LC_ALL", "C.UTF-8");
+            run_in(&sc, args, input)
+        };
+        // Pure empty matches: é / CJK / combining sequences stay whole.
+        assert_eq!(run_utf8(&["s/x*/-/g"], "é\n").1, "-é-\n");
+        assert_eq!(run_utf8(&["s/x*/-/g"], "中\n").1, "-中-\n");
+        assert_eq!(run_utf8(&["s/x*/-/g"], "é中\n").1, "-é-中-\n");
+        assert_eq!(run_utf8(&["s/x*/-/g"], "e\u{301}\n").1, "-e-\u{301}-\n");
+        // Empty replacement keeps the character intact (GNU parity).
+        assert_eq!(run_utf8(&["s/x*//g"], "é\n").1, "é\n");
+        // With following non-empty matches: the non-empty match consumes
+        // normally, the surrounding empty matches still advance by
+        // characters.
+        assert_eq!(run_utf8(&["s/x*/-/g"], "éx\n").1, "-é-\n");
+        assert_eq!(run_utf8(&["s/x*/-/g"], "中x\n").1, "-中-\n");
+        assert_eq!(run_utf8(&["s/中*/-/g"], "中x\n").1, "-x-\n");
+        // Anchored empty matches (GNU parity).
+        assert_eq!(run_utf8(&["s/x*$/-/g"], "é\n").1, "é-\n");
+        assert_eq!(run_utf8(&["s/^x*/-/g"], "é\n").1, "-é\n");
+
+        // Ill-formed byte runs: the advance mirrors the engine's decoder,
+        // so surrogates, overlongs and out-of-range leads are single-byte
+        // units and the replacement interleaves between the bytes exactly
+        // like GNU sed (byte parity where both engines decode the same
+        // units). Asserted on raw bytes: the outputs are intentionally not
+        // valid UTF-8 text.
+        let run_bytes = |args: &[&str], input: &[u8]| {
+            let mut sc = ScratchCtx::new("sed-2141-bytes");
+            sc.env.set("LC_ALL", "C.UTF-8");
+            let mut io = MemIo {
+                input: std::io::Cursor::new(input.to_vec()),
+                output: Vec::new(),
+                errout: Vec::new(),
+            };
+            let ctx = sc.ctx();
+            let rc = sed_cmd(&os(args), &mut io.split(), &ctx).unwrap();
+            assert_eq!(rc, 0);
+            io.output
+        };
+        assert_eq!(
+            run_bytes(&["s/x*/-/g"], b"\xed\xa0\x80\n"),
+            b"-\xed-\xa0-\x80-\n".to_vec()
+        );
+        assert_eq!(
+            run_bytes(&["s/x*/-/g"], b"\xed\xa0\x80x\n"),
+            b"-\xed-\xa0-\x80-\n".to_vec()
+        );
+        assert_eq!(
+            run_bytes(&["s/x*/-/g"], b"\xf4\x90\x80\x80\n"),
+            b"-\xf4-\x90-\x80-\x80-\n".to_vec()
+        );
+        assert_eq!(
+            run_bytes(&["s/x*/-/g"], b"\xc0\x80\n"),
+            b"-\xc0-\x80-\n".to_vec()
+        );
+        assert_eq!(
+            run_bytes(&["s/x*/-/g"], b"\xe0\x80\x80\n"),
+            b"-\xe0-\x80-\x80-\n".to_vec()
+        );
+        // A well-formed character next to an ill-formed run: the é steps
+        // whole (the pinned character-form deviation — GNU 4.9 tears it),
+        // the ill-formed run steps byte-wise (GNU parity there).
+        assert_eq!(
+            run_bytes(&["s/x*/-/g"], b"\xc3\xa9\xed\xa0\x80\n"),
+            b"-\xc3\xa9-\xed-\xa0-\x80-\n".to_vec()
+        );
+    }
 }

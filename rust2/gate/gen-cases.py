@@ -6323,6 +6323,19 @@ sed_rows = [
     ('sd607-ic-nonascii-I', 'strict', '', '', 'aÉb', ['s/é/X/I']),
     ('sd608-ic-backref-longs', 'strict', '', '', 'sſ', ['s/\\(s\\)\\1/X/I']),
     ('sd609-mb-quant-plus', 'strict', '', '', 'ééx', ['-E', 's/é+/X/']),
+    # #2141 s///g empty-match advance on decoder units. These rows pin the
+    # GNU-parity half of the AC (the character-form outputs for cases where
+    # GNU sed 4.9 itself tears the bytes live as unit pins in
+    # winux-cmds::sed::tests::multibyte_empty_match_advance_2141 — a strict
+    # row cannot gate a GNU-invalid expectation).
+    ('sd610-mb-empty-repl', 'strict', '', '', 'é', ['s/x*//g']),
+    ('sd611-mb-cjk-star-follow', 'strict', '', '', '中x', ['s/中*/-/g']),
+    ('sd612-mb-anchor-end', 'strict', '', '', 'é', ['s/x*$/-/g']),
+    ('sd613-mb-anchor-start', 'strict', '', '', 'é', ['s/^x*/-/g']),
+    ('sd614-invalid-surrogate-g', 'strict', '', '', '@ESC@\\xed\\xa0\\x80\\n', ['s/x*/-/g']),
+    ('sd615-invalid-surrogate-x', 'strict', '', '', '@ESC@\\xed\\xa0\\x80x\\n', ['s/x*/-/g']),
+    ('sd616-invalid-overlong-g', 'strict', '', '', '@ESC@\\xc0\\x80\\n', ['s/x*/-/g']),
+    ('sd617-invalid-oor-f4-g', 'strict', '', '', '@ESC@\\xf4\\x90\\x80\\x80\\n', ['s/x*/-/g']),
 ]
 
 
