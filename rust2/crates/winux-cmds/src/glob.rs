@@ -202,8 +202,13 @@ fn expand_segment(ctx: &Ctx, disp: &str, segs: &[&str], out: &mut Vec<String>) {
 /// of each command re-spelling its operands. The fold is identity for
 /// relative and already-native patterns, so their expansion and display
 /// spelling are unchanged.
+///
+/// When `ctx.host.expand_wildcards()` is `false` (for example, when invoked
+/// in-process by a POSIX shell that already performed pathname expansion),
+/// this returns `None` unconditionally so quoted or unmatched wildcards are
+/// never expanded a second time.
 pub fn glob_expand_in(ctx: &Ctx, pattern: &str) -> Option<Vec<String>> {
-    if !contains_wildcard(pattern) {
+    if !ctx.host.expand_wildcards() || !contains_wildcard(pattern) {
         return None;
     }
     let pattern = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, pattern);
@@ -326,6 +331,24 @@ mod tests {
         );
         assert_eq!(
             glob_expand_in(&ctx, &format!("{}/zz/*.txt", sc.posix())),
+            None
+        );
+    }
+
+    #[test]
+    fn host_opt_out_disables_wildcard_expansion() {
+        let sc = ScratchCtx::new("glob-host-opt-out");
+        std::fs::write(sc.path("a1.txt"), "1").unwrap();
+        std::fs::write(sc.path("a2.txt"), "2").unwrap();
+        let host = winux_core::host::MapHost {
+            expand_wildcards: false,
+            ..winux_core::host::MapHost::default()
+        };
+        let ctx = Ctx::with_host(sc.dir.clone(), &sc.env, &host);
+
+        assert_eq!(glob_expand_in(&ctx, "a*.txt"), None);
+        assert_eq!(
+            glob_expand_in(&ctx, &format!("{}/a*.txt", sc.posix())),
             None
         );
     }
