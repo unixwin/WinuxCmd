@@ -9905,6 +9905,29 @@ diff_rows = [
     ("d16-version", "strict", "", "", "", ["--version"]),
     ("d17-bad-ignore-regex", "strict", DIFF_FX, "", "",
      ["-I", "[unclosed", "a.txt", "b.txt"]),
+    # ---- #2004 items 1-2: the invented long options are gone ----
+    # `--diff-program` is diff3's option and `--exclude-dir` is GNU grep/rg's:
+    # pristine diffutils 3.10 rejects both with "unrecognized option" rc 2.
+    # After the removal the port answers through the same shared argopt
+    # diagnostic, so stdout stays empty and rc parity holds on both rows.
+    ("d18-invented-diff-program", "strict", DIFF_FX, "", "",
+     ["--diff-program=foo", "a.txt", "b.txt"]),
+    ("d19-invented-exclude-dir", "strict", DIFF_FX, "", "",
+     ["--exclude-dir=sub", "-r", "a.txt", "b.txt"]),
+    # ---- #2004: GNU's own directory-exclusion spelling ----
+    # --exclude=PATTERN is what diffutils registers for recursion. The
+    # differing skip.tmp pair drops out of the walk while the differing
+    # keep.txt pair is reported; GNU echoes the option list in the per-file
+    # header and the port reconstructs the same bytes, so the row is strict.
+    ("d20-exclude-recursive", "strict",
+     "mkdir -p d1 d2; printf 'keep-one\\n' > d1/keep.txt; "
+     "printf 'keep-two\\n' > d2/keep.txt; printf 'x\\n' > d1/skip.tmp; "
+     "printf 'y\\n' > d2/skip.tmp", "", "",
+     ["-r", "--exclude=*.tmp", "d1", "d2"]),
+    # Every differing name excluded: GNU prints nothing and exits 0.
+    ("d21-exclude-recursive-all-excluded", "strict",
+     "mkdir -p d1 d2; printf 'x\\n' > d1/f.tmp; printf 'y\\n' > d2/f.tmp", "", "",
+     ["-r", "--exclude=*.tmp", "d1", "d2"]),
 ]
 
 
