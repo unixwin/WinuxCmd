@@ -322,8 +322,8 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     let width: i32 = match parsed.value_of("width") {
         Some(w) => match w.parse() {
-            Ok(v) => v,
-            Err(_) => return Ok(try_help(io, &format!("invalid width '{w}'"))),
+            Ok(v) if v > 0 => v,
+            _ => return Ok(try_help(io, &format!("invalid width '{w}'"))),
         },
         None => 130,
     };
@@ -386,11 +386,15 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             return Ok(2);
         }
     };
-    let in2 = match de::read_file_lines_result(ctx, io, file2) {
-        Ok(v) => v,
-        Err(e) => {
-            let _ = writeln!(io.stderr, "diff: {e}");
-            return Ok(2);
+    let in2 = if de::operand_is_stdin(file1) && de::operand_is_stdin(file2) {
+        in1.clone()
+    } else {
+        match de::read_file_lines_result(ctx, io, file2) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = writeln!(io.stderr, "diff: {e}");
+                return Ok(2);
+            }
         }
     };
 
@@ -680,5 +684,30 @@ mod tests {
             assert_eq!(rc, 2, "{pat}: err={err}");
             assert_eq!(err, want, "{pat}");
         }
+    }
+
+    #[test]
+    fn width_rejects_zero_and_negative() {
+        let sc = ScratchCtx::new("sdiff_bad_w");
+        std::fs::write(sc.path("a.txt"), "one\n").unwrap();
+        std::fs::write(sc.path("b.txt"), "one\n").unwrap();
+        for bad in ["0", "-5"] {
+            let (rc, _, err) = run(&sc, &["-w", bad, "a.txt", "b.txt"], "");
+            assert_eq!(rc, 2, "width={bad}");
+            assert!(
+                err.contains(&format!("invalid width '{bad}'")),
+                "width={bad}, err={err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn double_stdin_reads_once_and_compares_equal() {
+        let sc = ScratchCtx::new("sdiff_double_stdin");
+        let (rc, out, err) = run(&sc, &["-", "-"], "alpha\nbeta\n");
+        assert_eq!(rc, 0, "err={err}");
+        assert!(err.is_empty(), "err={err:?}");
+        assert!(out.contains("alpha") && out.contains("beta"), "out={out:?}");
+        assert!(!out.contains('<') && !out.contains('>'), "out={out:?}");
     }
 }
