@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "note": "Known product disagreements, not product passes. New failing rows are red; resolved rows must be removed. Entries are scoped by corpus and command so unrelated shards do not require them to run. 2026-12-15: extended with the rows #2125 unmasked (digest/diff-tools and other families); each needs GNU-shaped body help/version.",
+  "note": "Known product disagreements, not product passes. New failing rows are red; resolved rows must be removed. Entries are scoped by corpus and command so unrelated shards do not require them to run. 2026-12-15: extended with the rows #2125 unmasked (digest/diff-tools and other families); each needs GNU-shaped body help/version. Functional-class rows surfaced by the same unmasking (patch/hexdump/sort/xargs/ls/chmod/time/find) are deliberately NOT ratcheted here - they stay red until their real fixes land (see #2189 review).",
   "rows": [
     {
       "corpus": "cases",
@@ -90,20 +90,6 @@
       "corpus": "cases",
       "command": "chgrp",
       "id": "cg23-version",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "chmod",
-      "id": "cm54-dash-X-noop",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "chmod",
-      "id": "cm60-dash-X-dir",
       "mode": "strict",
       "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
     },
@@ -277,13 +263,6 @@
     },
     {
       "corpus": "cases",
-      "command": "find",
-      "id": "fd327-exec-order-with-print",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
       "command": "getconf",
       "id": "gc19-help",
       "mode": "strict",
@@ -390,56 +369,7 @@
     {
       "corpus": "cases",
       "command": "hexdump",
-      "id": "hd18-long-canonical",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "hexdump",
-      "id": "hd19-long-length",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "hexdump",
-      "id": "hd20-long-skip",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "hexdump",
-      "id": "hd22-no-squeezing",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "hexdump",
-      "id": "hd28-color-never",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "hexdump",
-      "id": "hd29-color-always",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "hexdump",
       "id": "hd31-version",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "hexdump",
-      "id": "hd32-help",
       "mode": "strict",
       "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
     },
@@ -530,13 +460,6 @@
     {
       "corpus": "cases",
       "command": "ls",
-      "id": "ls105-classify-file",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "ls",
       "id": "ls195-help",
       "mode": "strict",
       "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
@@ -587,55 +510,6 @@
       "corpus": "cases",
       "command": "patch",
       "id": "pt01-version",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "patch",
-      "id": "pt07-offset-debug",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "patch",
-      "id": "pt09-prefix-short",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "patch",
-      "id": "pt10-merge-conflict",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "patch",
-      "id": "pt11-merge-diff3",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "patch",
-      "id": "pt12-merge-in-place",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "patch",
-      "id": "pt13-merge-applied",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "patch",
-      "id": "pt25-time-mismatch",
       "mode": "strict",
       "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
     },
@@ -769,27 +643,6 @@
       "corpus": "cases",
       "command": "shuf",
       "id": "su31-version",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "sort",
-      "id": "so105-debug-obsolescent",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "sort",
-      "id": "so55-pluspos-end",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "sort",
-      "id": "so74-y-attached",
       "mode": "strict",
       "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
     },
@@ -964,13 +817,6 @@
     {
       "corpus": "cases",
       "command": "time",
-      "id": "tm04-short-h-invalid",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "time",
       "id": "tm05-version",
       "mode": "strict",
       "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
@@ -1000,34 +846,6 @@
       "corpus": "cases",
       "command": "time",
       "id": "tm09-version-extra",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "time",
-      "id": "tm12-output-no-arg",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "time",
-      "id": "tm13-format-no-arg",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "time",
-      "id": "tm14-bogus-long",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "time",
-      "id": "tm15-bogus-short",
       "mode": "strict",
       "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
     },
@@ -1273,20 +1091,6 @@
       "corpus": "cases",
       "command": "whoami",
       "id": "wa06-version",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "xargs",
-      "id": "xa84-n-plus-sign",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
-      "command": "xargs",
-      "id": "xa85-n-saturates",
       "mode": "strict",
       "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
     },
