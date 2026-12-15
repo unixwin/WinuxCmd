@@ -1,5 +1,8 @@
 //! `mkdir` — GNU coreutils semantics (probed against coreutils 9.4).
 //!
+//! Without `-m` every created directory lands `0777 & ~umask` ([GNU]
+//! mkdir(2); the umask reaches the spawned command through the host
+//! shell's `__RUBASH_UMASK` export, `modemap::host_umask`, #2143).
 //! `-p` creates parents silently tolerating existing directories, but an
 //! existing non-directory anywhere in the chain is `Not a directory`, and an
 //! existing final non-directory is `File exists`. `-v` prints
@@ -11,8 +14,9 @@
 //! go through mode_compile verbatim; gnulib lib/mkdir-p.c make_dir_parents
 //! ends in an explicit `dirchownmod` of the leaf, so the umask can never
 //! leak into the -m result). The Windows pilot persists the owner-write bit
-//! as the NTFS read-only attribute on the created leaf directory too
-//! (modemap::apply_mode_dir; the attribute gates directory deletion).
+//! as the NTFS read-only attribute on the created directory and the full
+//! 9-bit shape on its DACL (modemap::apply_creation_mode; the read-only
+//! attribute gates directory deletion).
 //! Failures are reported per operand and the aggregate status is 1.
 
 use std::ffi::OsString;
@@ -138,9 +142,14 @@ fn create_one(
     let path = resolve(ctx, fs_name);
     match std::fs::create_dir(&path) {
         Ok(()) => {
-            if let Some(m) = mode {
-                let _ = modemap::apply_mode_dir(&path, m);
-            }
+            // [GNU] mkdir.c main(): without -m the raw mkdir(2) lands
+            // 0777 & ~umask; the explicit -m mode bypasses the umask
+            // entirely. The umask reaches this process through the host
+            // shell's __RUBASH_UMASK export (#2143, rubash#1014).
+            let m = mode.unwrap_or_else(|| {
+                modemap::creation_mode(0o777, modemap::host_umask(ctx.env))
+            });
+            let _ = modemap::apply_creation_mode(&path, m, true);
             if verbose {
                 verbose_created(io, shown);
             }
@@ -209,6 +218,8 @@ fn create_parents(
     if shown.is_empty() {
         shown.push(shown_name.to_string());
     }
+    // The host shell's umask shapes every created directory (#2143).
+    let umask = modemap::host_umask(ctx.env);
     let folded = fs_name != shown_name;
     if folded || is_drive_absolute(fs_name) {
         // The fold turns "/e/Data" into "E:\Data": anchor at the drive
@@ -237,7 +248,7 @@ fn create_parents(
             root = parent;
         }
         fs_comps.reverse();
-        return create_parents_walk(root, fs_comps, &shown, mode, verbose, io);
+        return create_parents_walk(root, fs_comps, &shown, mode, umask, verbose, io);
     }
     let fs_comps: Vec<String> = split_slashes(fs_name)
         .into_iter()
@@ -248,7 +259,7 @@ fn create_parents(
     } else {
         ctx.cwd.clone()
     };
-    create_parents_walk(acc, fs_comps, &shown, mode, verbose, io)
+    create_parents_walk(acc, fs_comps, &shown, mode, umask, verbose, io)
 }
 
 fn create_parents_walk(
@@ -256,6 +267,7 @@ fn create_parents_walk(
     fs_comps: Vec<String>,
     shown_prefixes: &[String],
     mode: Option<u32>,
+    umask: u32,
     verbose: bool,
     io: &mut Io,
 ) -> Result<(), ()> {
@@ -268,6 +280,11 @@ fn create_parents_walk(
     // root ("/e/Data" -> E:\ + [Data]), so the displayed prefix for fs
     // component i is the operand prefix ending at shown index i + offset.
     let offset = shown_prefixes.len().saturating_sub(fs_comps.len());
+    // [GNU] mkdir -p modes (mkdir.c make_ancestor): the leaf lands
+    // 0777 & ~umask (or the -m mode, umask-free), while ancestors get
+    // mkdir(component, S_IRWXUGO) under umask_ancestor =
+    // umask & ~(S_IWUSR | S_IXUSR), never options.mode.
+    let ancestor_mode = modemap::creation_mode(0o777, umask & !0o300);
     let mut acc = root;
     for (i, comp) in fs_comps.iter().enumerate() {
         acc = acc.join(comp);
@@ -292,15 +309,12 @@ fn create_parents_walk(
             }
             Err(_) => match std::fs::create_dir(&acc) {
                 Ok(()) => {
-                    // [GNU] mkdir -p -m MODE applies MODE to the leaf only;
-                    // ancestors get the default mode (mkdir.c make_ancestor:
-                    // mkdir(component, S_IRWXUGO) under umask_ancestor =
-                    // umask & ~(S_IWUSR | S_IXUSR), never options.mode).
-                    if i + 1 == fs_comps.len() {
-                        if let Some(m) = mode {
-                            let _ = modemap::apply_mode_dir(&acc, m);
-                        }
-                    }
+                    let m = if i + 1 == fs_comps.len() {
+                        mode.unwrap_or_else(|| modemap::creation_mode(0o777, umask))
+                    } else {
+                        ancestor_mode
+                    };
+                    let _ = modemap::apply_creation_mode(&acc, m, true);
                     if verbose {
                         verbose_created(io, shown);
                     }
@@ -658,5 +672,120 @@ mod tests {
         unsafe { _umask(old) };
         unset_readonly(&sc.path("u2"));
         unset_readonly(&sc.path("u3"));
+    }
+
+    // ==================================================================
+    // Creation umask (#2143, FS-D1): the shell's umask reaches the
+    // spawned command through the rubash `__RUBASH_UMASK` export and
+    // must shape every created directory — 0777 & ~umask, applied as
+    // owner-write -> read-only attribute plus the full 9-bit shape on
+    // the object's DACL (the recognized-shape readback answers stat /
+    // current_mode).
+    // ==================================================================
+
+    #[cfg(windows)]
+    #[test]
+    fn umask_077_lands_700_and_round_trips() {
+        let mut sc = ScratchCtx::new("mkdir2143a");
+        let strict = crate::modemap::creation_dacl_round_trip(&sc.dir);
+        sc.env.set("__RUBASH_UMASK", "0077");
+        assert_eq!(run_mkdir(&sc, &["d"]), 0);
+        if !strict {
+            // The volume cannot persist the creation DACL: the layer
+            // degrades to the read-only attribute model and 700 (owner
+            // write present) keeps reporting 755.
+            assert_eq!(crate::fs_win::acl_mode_path(&sc.path("d")), None);
+            assert_eq!(crate::modemap::current_mode(&sc.path("d")), 0o755);
+            return;
+        }
+        assert_eq!(
+            crate::fs_win::acl_mode_path(&sc.path("d")),
+            Some(0o700),
+            "the creation DACL carries the exact umask-filtered mode"
+        );
+        assert_eq!(crate::modemap::current_mode(&sc.path("d")), 0o700);
+        // The stat face: stat -c %a answers from the recognized DACL.
+        let owned: Vec<std::ffi::OsString> =
+            ["-c", "%a", "d"].iter().map(Into::into).collect();
+        let mut io = MemIo::new("");
+        let ctx = sc.ctx();
+        assert_eq!(
+            crate::stat::stat_cmd(&owned, &mut io.split(), &ctx).unwrap(),
+            0
+        );
+        assert_eq!(io.out(), "700\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn umask_027_lands_750() {
+        let mut sc = ScratchCtx::new("mkdir2143b");
+        let strict = crate::modemap::creation_dacl_round_trip(&sc.dir);
+        sc.env.set("__RUBASH_UMASK", "0027");
+        assert_eq!(run_mkdir(&sc, &["d"]), 0);
+        if !strict {
+            assert_eq!(crate::fs_win::acl_mode_path(&sc.path("d")), None);
+            assert_eq!(crate::modemap::current_mode(&sc.path("d")), 0o755);
+            return;
+        }
+        assert_eq!(crate::fs_win::acl_mode_path(&sc.path("d")), Some(0o750));
+        assert_eq!(crate::modemap::current_mode(&sc.path("d")), 0o750);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn umask_022_keeps_the_synthesized_default_shape() {
+        // 0777 & ~022 = 755 — the shape the attribute model already
+        // reports — so no DACL is written and the plain creations of the
+        // umask-022 majority keep their inherited ACLs.
+        let mut sc = ScratchCtx::new("mkdir2143c");
+        sc.env.set("__RUBASH_UMASK", "0022");
+        assert_eq!(run_mkdir(&sc, &["d"]), 0);
+        assert_eq!(crate::fs_win::acl_mode_path(&sc.path("d")), None);
+        assert_eq!(crate::modemap::current_mode(&sc.path("d")), 0o755);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn parents_umask_077_ancestors_and_leaf() {
+        // [GNU] mkdir.c make_ancestor: umask_ancestor =
+        // umask & ~(S_IWUSR | S_IXUSR); umask 077 keeps owner-w/x, so
+        // ancestors land 700 exactly like the leaf.
+        let mut sc = ScratchCtx::new("mkdir2143d");
+        let strict = crate::modemap::creation_dacl_round_trip(&sc.dir);
+        sc.env.set("__RUBASH_UMASK", "0077");
+        assert_eq!(run_mkdir(&sc, &["-p", "a/b/c"]), 0);
+        if !strict {
+            for p in ["a", "a/b", "a/b/c"] {
+                assert_eq!(crate::fs_win::acl_mode_path(&sc.path(p)), None, "p={p}");
+                assert_eq!(crate::modemap::current_mode(&sc.path(p)), 0o755, "p={p}");
+            }
+            return;
+        }
+        for p in ["a", "a/b", "a/b/c"] {
+            assert_eq!(
+                crate::fs_win::acl_mode_path(&sc.path(p)),
+                Some(0o700),
+                "p={p}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explicit_mode_still_bypasses_the_umask() {
+        // [GNU] -m 644 under umask 077 lands exactly 644 (the compiled
+        // mode bypasses the umask); the DACL makes it observable.
+        let mut sc = ScratchCtx::new("mkdir2143e");
+        let strict = crate::modemap::creation_dacl_round_trip(&sc.dir);
+        sc.env.set("__RUBASH_UMASK", "0077");
+        assert_eq!(run_mkdir(&sc, &["-m", "644", "d"]), 0);
+        if !strict {
+            assert_eq!(crate::fs_win::acl_mode_path(&sc.path("d")), None);
+            assert_eq!(crate::modemap::current_mode(&sc.path("d")), 0o755);
+            return;
+        }
+        assert_eq!(crate::fs_win::acl_mode_path(&sc.path("d")), Some(0o644));
+        assert_eq!(crate::modemap::current_mode(&sc.path("d")), 0o644);
     }
 }

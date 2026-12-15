@@ -3732,7 +3732,10 @@ fn exec_mode_name(leaf: &str) -> bool {
 /// bits `modemap::current_mode` reconstructs: links 0777 and devices
 /// 0666 unconditionally, directories and executable-extension files
 /// 0755, other regulars 0644, with READONLY clearing the write bits.
-fn permissions_string(fd: &Fd, is_fifo: bool, leaf: &str) -> String {
+/// A DACL in the creation layer's recognized shape (#2143) is
+/// authoritative over the synthesized shape: it carries the exact
+/// umask-filtered mode a fresh creation landed.
+fn permissions_string(fd: &Fd, is_fifo: bool, leaf: &str, acl_mode: Option<u32>) -> String {
     let chardev = fd.is_chardev();
     let kind = if is_fifo {
         'p'
@@ -3749,6 +3752,8 @@ fn permissions_string(fd: &Fd, is_fifo: bool, leaf: &str) -> String {
         0o666
     } else if kind == 'l' {
         0o777
+    } else if let Some(m) = acl_mode {
+        m & 0o777
     } else {
         let mut m = if fd.read_only() { 0o444 } else { 0o644 };
         if kind == 'd' || (kind == '-' && exec_mode_name(leaf)) {
@@ -4062,15 +4067,18 @@ fn resolve_account_name(id: &str, name: &str) -> String {
     }
 }
 
-fn owner_group(ctx: &Ctx, path: &str, numeric: bool) -> (String, String) {
+/// Owner/group plus the recognized creation-mode ACL (#2143) in the one
+/// security-descriptor read the long format already pays for.
+fn owner_group_and_mode(ctx: &Ctx, path: &str, numeric: bool) -> (String, String, Option<u32>) {
     #[cfg(windows)]
     {
         // file_accounts yields (id, name) per side (account_from_sid);
         // its internal api_path does not collapse "..", so normalize the
         // operand first (the ".." entry in ls -la probes the parent).
         let normalized = lex_collapse(&abs_probe_path(ctx, path));
-        let ((oid, oname), (gid, gname)) = fs_win::imp::file_accounts(ctx, &normalized);
-        if numeric {
+        let ((oid, oname), (gid, gname), acl_mode) =
+            fs_win::imp::file_accounts_mode(ctx, &normalized);
+        let (owner, group) = if numeric {
             (
                 if oid.is_empty() { "0".into() } else { oid },
                 if gid.is_empty() { "0".into() } else { gid },
@@ -4080,7 +4088,8 @@ fn owner_group(ctx: &Ctx, path: &str, numeric: bool) -> (String, String) {
                 resolve_account_name(&oid, &oname),
                 resolve_account_name(&gid, &gname),
             )
-        }
+        };
+        (owner, group, acl_mode)
     }
     #[cfg(not(windows))]
     {
@@ -4089,7 +4098,7 @@ fn owner_group(ctx: &Ctx, path: &str, numeric: bool) -> (String, String) {
             .map(|m| (m.uid(), m.gid()))
             .unwrap_or((0, 0));
         let _ = ctx;
-        (u.to_string(), g.to_string())
+        (u.to_string(), g.to_string(), None)
     }
 }
 
@@ -5042,7 +5051,8 @@ fn print_long_entries(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| e.name.clone());
-        let mut perms = permissions_string(&disp, is_fifo, &perm_leaf);
+        let (owner, group, acl_mode) = owner_group_and_mode(ctx, &e.full_path, c.numeric_ids);
+        let mut perms = permissions_string(&disp, is_fifo, &perm_leaf, acl_mode);
         if perms.starts_with('-') && is_fifo {
             perms.replace_range(0..1, "p");
         }
@@ -5059,7 +5069,6 @@ fn print_long_entries(
         let links = link_count(ctx, &e.full_path, &e.fd, cfg.deref, e.command_line);
         let size = file_size_string(ctx, e, &disp, cfg, true);
         let mtime = get_time_string(&disp, cfg.time_type, cfg.time_style, &cfg.time_custom);
-        let (owner, group) = owner_group(ctx, &e.full_path, c.numeric_ids);
         let display =
             build_display_name(ctx, &e.name, &e.full_path, &disp, cfg, true, e.command_line);
         rows.push(Row {

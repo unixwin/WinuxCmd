@@ -145,9 +145,13 @@ struct StatEntry {
     exec: bool,
     owner: (String, String),
     group: (String, String),
+    /// The creation layer's recognized-mode DACL (#2143): the exact
+    /// umask-filtered mode a fresh creation landed, authoritative over
+    /// the synthesized attribute model. None = not our shape.
+    acl_mode: Option<u32>,
 }
 
-fn mode_word(meta: &fs_win::FileMeta, fifo: bool, exec: bool) -> u32 {
+fn mode_word(meta: &fs_win::FileMeta, fifo: bool, exec: bool, acl_mode: Option<u32>) -> u32 {
     // 1.x Windows value model: regular 0644 (0444 when read-only),
     // directories 0755, symlinks 0777 (GNU's a1ff). A fifo marker reports
     // the GNU lstat() shape: S_IFIFO | 0644 (0444 when read-only) —
@@ -171,9 +175,13 @@ fn mode_word(meta: &fs_win::FileMeta, fifo: bool, exec: bool) -> u32 {
     // find/entry.rs::mode is the canonical shape): character devices are
     // 0666, directories and executable-extension files are 0755, other
     // regulars 0644; the READONLY attribute clears the write bits —
-    // including on directories, which previously kept 0755.
+    // including on directories, which previously kept 0755. A DACL in
+    // the creation layer's recognized shape (#2143) is authoritative:
+    // it carries the exact umask-filtered mode a fresh creation landed.
     let perms = if meta.character_device {
         0o666
+    } else if let Some(m) = acl_mode {
+        m & 0o7777
     } else {
         let base = if meta.is_dir || exec { 0o755 } else { 0o644 };
         if meta.read_only {
@@ -185,8 +193,8 @@ fn mode_word(meta: &fs_win::FileMeta, fifo: bool, exec: bool) -> u32 {
     type_bits | perms
 }
 
-fn access_string(meta: &fs_win::FileMeta, fifo: bool, exec: bool) -> String {
-    let m = mode_word(meta, fifo, exec);
+fn access_string(meta: &fs_win::FileMeta, fifo: bool, exec: bool, acl_mode: Option<u32>) -> String {
+    let m = mode_word(meta, fifo, exec, acl_mode);
     let type_char = match m & 0o170000 {
         0o140000 => 's',
         0o120000 => 'l',
@@ -287,7 +295,7 @@ fn field_for(
     ctx_failed: &mut bool,
 ) -> Field {
     let m = &entry.meta;
-    let mw = mode_word(m, entry.fifo, entry.exec);
+    let mw = mode_word(m, entry.fifo, entry.exec, entry.acl_mode);
     Field::Str(match letter {
         'n' => entry.name.clone(),
         'N' => {
@@ -306,7 +314,7 @@ fn field_for(
             s
         }
         'F' => file_type_name(m, entry.fifo),
-        'A' => access_string(m, entry.fifo, entry.exec),
+        'A' => access_string(m, entry.fifo, entry.exec, entry.acl_mode),
         'a' => return Field::Oct(mw & 0o7777),
         'f' => format!("{:04x}", mw),
         's' => return Field::Dec(m.size),
@@ -860,8 +868,8 @@ fn render_default(
     writeln!(
         out,
         "Access: ({:04o}/{})  Uid: ({}/{})   Gid: ({}/{})",
-        mode_word(m, entry.fifo, entry.exec) & 0o7777,
-        access_string(m, entry.fifo, entry.exec),
+        mode_word(m, entry.fifo, entry.exec, entry.acl_mode) & 0o7777,
+        access_string(m, entry.fifo, entry.exec, entry.acl_mode),
         pad_left(uid.to_string(), 5),
         pad_left(owner_name, 8),
         pad_left(gid.to_string(), 5),
@@ -1145,13 +1153,14 @@ pub fn stat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             // The descriptor has no path to query a security descriptor
             // from; the 1.x Windows value model falls back to the same
             // "0 / no name" account pair file_accounts uses on failure.
-            let (owner, group) = if op == "-" {
+            let (owner, group, acl_mode) = if op == "-" {
                 (
                     ("0".to_string(), String::new()),
                     ("0".to_string(), String::new()),
+                    None,
                 )
             } else {
-                fs_win::file_accounts(ctx, &resolved)
+                fs_win::file_accounts_mode(ctx, &resolved)
             };
             // #1038 fifo marker (1.x stat.cpp:438-446): a non-device,
             // non-directory, non-reparse operand whose on-disk content is
@@ -1183,6 +1192,7 @@ pub fn stat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 exec,
                 owner,
                 group,
+                acl_mode,
             };
             if fs_mode {
                 // GNU stat -f: the default fs shape, or the FS directive table

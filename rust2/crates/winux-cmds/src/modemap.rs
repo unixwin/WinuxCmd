@@ -44,6 +44,8 @@
 
 use std::path::Path;
 
+use winux_core::EnvSource;
+
 pub const EXEC_EXTS: [&str; 4] = ["exe", "bat", "cmd", "com"];
 
 pub const SUID: u32 = 0o4000;
@@ -349,9 +351,88 @@ pub fn process_umask() -> u32 {
     0o022
 }
 
+/// The host shell's umask for creation-mode computations (#2143, FS-D1).
+///
+/// rubash's `umask` builtin tracks the shell mask in `__RUBASH_UMASK`
+/// (masked 4-digit octal, builtins/umask.rs) and exports it to child
+/// processes — Windows has no inherited process umask, so that variable
+/// is the only channel a spawned winuxcmd sees the shell's
+/// `umask 077` through (rubash#1014 set-side contract). When the
+/// variable is absent the live CRT mask applies (an in-process host sets
+/// it directly); a CRT mask of 0 is the UCRT "never set" default and
+/// maps to rubash's Windows fallback 022 (builtins/umask.rs
+/// current_mask, non-unix branch) so plain creations keep the 644/755
+/// shape the attribute model already reports.
+pub fn host_umask(env: &dyn EnvSource) -> u32 {
+    if let Some(raw) = env.get("__RUBASH_UMASK") {
+        if let Ok(mask) = u32::from_str_radix(raw.to_string_lossy().trim(), 8) {
+            return mask & 0o777;
+        }
+    }
+    let crt = process_umask() & 0o777;
+    if crt != 0 {
+        crt
+    } else {
+        0o022
+    }
+}
+
+/// The POSIX creation mode: the base 0666 (file) / 0777 (directory)
+/// masked by the umask, GNU open(2)/mkdir(2) semantics.
+pub fn creation_mode(base: u32, umask: u32) -> u32 {
+    base & !umask & 0o777
+}
+
+/// Land a creation mode (0666/0777 & ~umask, or the compiled `mkdir -m`
+/// result, which bypasses the umask) on a freshly created path.
+///
+/// Persistence is layered: the owner-write bit keeps the 1.x read-only
+/// attribute mapping (`set_readonly`, directories included like
+/// `apply_mode_dir`), and the full 9-bit shape goes to the object's DACL
+/// when it differs from the shape the attribute model already reports
+/// (0644 file / 0755 dir). A DACL failure (FAT, no support) degrades to
+/// the attribute-only mapping — creation itself never fails on it.
+pub fn apply_creation_mode(path: &Path, mode: u32, is_dir: bool) -> std::io::Result<()> {
+    set_readonly(path, mode & 0o200 == 0)?;
+    let synthesized_default = if is_dir { 0o755 } else { 0o644 };
+    if mode != synthesized_default {
+        let _ = crate::fs_win::apply_acl_mode_path(path, mode & 0o777, is_dir);
+    }
+    Ok(())
+}
+
+/// Whether this volume can persist the creation DACL round-trip: a probe
+/// file gets `apply_creation_mode(0600)` and the readback must answer
+/// 600. Some volumes reject the security-descriptor write (a ReFS Dev
+/// Drive on hosted runners rejects SetNamedSecurityInfoW, FS-D1 #2143);
+/// there the creation layer degrades to the read-only attribute mapping
+/// and the strict umask observability does not exist.
+#[cfg(all(windows, test))]
+pub(crate) fn creation_dacl_round_trip(dir: &Path) -> bool {
+    let probe = dir.join("winux-creation-dacl-probe.tmp");
+    if std::fs::write(&probe, b"p").is_err() {
+        return false;
+    }
+    let ok = apply_creation_mode(&probe, 0o600, false).is_ok()
+        && crate::fs_win::acl_mode_path(&probe) == Some(0o600);
+    let _ = std::fs::remove_file(&probe);
+    if !ok {
+        eprintln!(
+            "DBG2143 creation DACL unsupported on this volume; temp_dir={}",
+            std::env::temp_dir().display()
+        );
+    }
+    ok
+}
+
 /// Reconstruct an approximate POSIX mode on Windows (read-only attribute +
 /// executable-extension heuristic; directories are always traversable).
+/// A DACL in the creation layer's recognized shape is authoritative: it
+/// carries the exact umask-filtered mode a fresh creation landed (#2143).
 pub fn current_mode(path: &Path) -> u32 {
+    if let Some(m) = crate::fs_win::acl_mode_path(path) {
+        return m;
+    }
     match std::fs::symlink_metadata(path) {
         Ok(md) => {
             let is_dir = md.is_dir();
@@ -681,5 +762,35 @@ mod tests {
         // +w stays umask-gated on the omitted who
         assert_eq!(sym(0o777, true, "+w", um), 0o777);
         assert_eq!(sym(0o444, false, "+w", um), 0o644);
+    }
+
+    #[test]
+    fn host_umask_prefers_the_shell_variable() {
+        // rubash exports the tracked mask as 4-digit octal (#2143,
+        // rubash#1014); the creation layer reads it verbatim.
+        let mut env = winux_core::MapEnv::new();
+        env.set("__RUBASH_UMASK", "0077");
+        assert_eq!(host_umask(&env), 0o077);
+        env.set("__RUBASH_UMASK", "0027");
+        assert_eq!(host_umask(&env), 0o027);
+        env.set("__RUBASH_UMASK", "0000");
+        // An explicit `umask 000` travels through the same variable and
+        // must not fall back to the default.
+        assert_eq!(host_umask(&env), 0);
+        // Garbage falls back to the no-variable path (the CRT mask is
+        // whatever the process carries; only range is asserted here).
+        env.set("__RUBASH_UMASK", "bogus");
+        assert!(host_umask(&env) <= 0o777);
+    }
+
+    #[test]
+    fn creation_mode_is_the_umask_masked_base() {
+        // GNU open(2)/mkdir(2): mode = base & ~umask.
+        assert_eq!(creation_mode(0o666, 0o077), 0o600);
+        assert_eq!(creation_mode(0o666, 0o027), 0o640);
+        assert_eq!(creation_mode(0o777, 0o077), 0o700);
+        assert_eq!(creation_mode(0o777, 0o022), 0o755);
+        assert_eq!(creation_mode(0o666, 0), 0o666);
+        assert_eq!(creation_mode(0o777, 0o777), 0);
     }
 }
