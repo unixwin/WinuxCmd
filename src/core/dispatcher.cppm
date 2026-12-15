@@ -943,7 +943,7 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
   // upstream tool (tm02/tm03/tm06-tm09, xa98 gate rows).
   if (name == "patch" || name == "sort" || name == "xargs" || name == "time" ||
       name == "pgrep" || name == "pkill" || name == "chmod" || name == "ls" ||
-      name == "dir" || name == "vdir") {
+      name == "dir" || name == "vdir" || name == "tree") {
     behavior.help_version_only_when_sole_argument = true;
   }
 

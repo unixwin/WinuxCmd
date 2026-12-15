@@ -319,7 +319,52 @@ pub fn more_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     more_with_meta(args, io, ctx, &ctx.host.stdio())
 }
 
+/// util-linux 2.39.3 env_argscan(): $MORE is split on spaces, tabs and
+/// newlines into tokens and run through the SAME argscan the command line
+/// gets. The placeholder argv[0] ("MORE environment variable") is not
+/// modelled — the port's argopt::parse takes the tokens without it.
+fn env_more_tokens(value: &str) -> Vec<OsString> {
+    value
+        .split([' ', '\t', '\n'])
+        .filter(|t| !t.is_empty())
+        .map(OsString::from)
+        .collect()
+}
+
 fn more_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) -> CmdResult {
+    // util-linux 2.39.3 main(): env_argscan($MORE) runs BEFORE argscan(argv)
+    // through the same parser (#1994 item 7). Three faces follow:
+    //   * an option error in $MORE exits before argv is read at all (even
+    //     an argv --help after it never happens);
+    //   * help/version tokens in $MORE exit immediately, exactly like they
+    //     do on the command line;
+    //   * plain words in $MORE land in file_names, which the argv scan then
+    //     ALWAYS reassigns — so env positionals never become files.
+    // getenv semantics: the exact-case MORE name, empty means unset.
+    let env_parsed = match ctx.env.get("MORE") {
+        Some(v) if !v.is_empty() => {
+            let tokens = normalize_num_args(&env_more_tokens(&v.to_string_lossy()));
+            let parsed = match argopt::parse("more", &tokens, OPTS, io, ctx, 1) {
+                Ok(p) => p,
+                Err(rc) => return Ok(rc),
+            };
+            if parsed.has("help") {
+                let _ = write!(io.stdout, "{HELP}");
+                return Ok(0);
+            }
+            if parsed.has("version") {
+                let _ = write!(
+                    io.stdout,
+                    "{}",
+                    gnuhelp::coreutils_version("more", "WinuxCmd")
+                );
+                return Ok(0);
+            }
+            Some(parsed)
+        }
+        _ => None,
+    };
+
     let norm = normalize_num_args(args);
     let parsed = match argopt::parse("more", &norm, OPTS, io, ctx, 1) {
         Ok(p) => p,
@@ -352,22 +397,44 @@ fn more_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) 
             }
         }
     }
+    // -n is an assignment: the argv scan's value is final; the env value
+    // survives only when argv carries no -n of its own. The env scan uses the
+    // same validation (and the same rc 1) as the command line.
+    if !parsed.events.iter().any(|e| e.key == "lines") {
+        if let Some(envp) = &env_parsed {
+            for ev in &envp.events {
+                if ev.key == "lines" {
+                    let v = ev.value.as_deref().unwrap_or("");
+                    match v.parse::<i64>() {
+                        Ok(n) if n >= 1 => lines_per_page = n as usize,
+                        _ => {
+                            let _ = writeln!(io.stderr, "more: invalid line count");
+                            return Ok(1);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let mut start_line = 0usize;
     let mut search_pattern = String::new();
     let mut files = Vec::new();
+    let mut argv_plus = false;
     for pos in &parsed.positionals {
         let arg = pos.to_string_lossy().into_owned();
         if let Some(rest) = arg.strip_prefix('+') {
             if !rest.is_empty() {
                 if let Some(pat) = rest.strip_prefix('/') {
                     search_pattern = pat.to_string();
+                    argv_plus = true;
                     continue;
                 }
                 if rest.bytes().all(|b| b.is_ascii_digit()) {
                     match rest.parse::<usize>() {
                         Ok(line) => {
                             start_line = line.saturating_sub(1);
+                            argv_plus = true;
                             continue;
                         }
                         Err(_) => {
@@ -380,11 +447,45 @@ fn more_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) 
         }
         files.push(arg);
     }
+    // +NUM / +/pattern in $MORE behave like -n: the argv scan's assignment is
+    // final, the env token survives only when argv brought no + modifier.
+    // Plain env words stay dead (see above).
+    if !argv_plus {
+        if let Some(envp) = &env_parsed {
+            for pos in &envp.positionals {
+                let arg = pos.to_string_lossy().into_owned();
+                if let Some(rest) = arg.strip_prefix('+') {
+                    if !rest.is_empty() {
+                        if let Some(pat) = rest.strip_prefix('/') {
+                            search_pattern = pat.to_string();
+                            continue;
+                        }
+                        if rest.bytes().all(|b| b.is_ascii_digit()) {
+                            match rest.parse::<usize>() {
+                                Ok(line) => {
+                                    start_line = line.saturating_sub(1);
+                                    continue;
+                                }
+                                Err(_) => {
+                                    let _ = writeln!(io.stderr, "more: invalid line number");
+                                    return Ok(1);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
+    // Boolean flags only ever get SET (upstream's two scans cannot unset each
+    // other), so the merged flag is the OR of both scans.
+    let env_flag =
+        |key: &str| env_parsed.as_ref().is_some_and(|p| p.has(key));
     let cfg = Config {
-        help_prompt: parsed.has("silent"),
-        exit_on_eof: parsed.has("exit-on-eof"),
-        squeeze_blank: parsed.has("squeeze"),
+        help_prompt: parsed.has("silent") || env_flag("silent"),
+        exit_on_eof: parsed.has("exit-on-eof") || env_flag("exit-on-eof"),
+        squeeze_blank: parsed.has("squeeze") || env_flag("squeeze"),
         lines_per_page,
         start_line,
         search_pattern,
@@ -508,5 +609,123 @@ mod tests {
             "Home from END should redraw first page: {:?}",
             &out[end_idx..]
         );
+    }
+
+    // ===== #1994 item 7: $MORE =====
+    //
+    // util-linux 2.39.3 parses $MORE (env_argscan) before argv through the
+    // same argscan. The faces below are the ones the non-tty gate harness
+    // cannot see; the gate rows mr29-mr32 pin the redirected ones.
+
+    #[test]
+    fn more_env_variable_is_scanned_before_argv() {
+        // A bad option in $MORE is a usage error rc 1 with an empty stdout —
+        // even though the file operand itself is perfectly valid. Before the
+        // fix the port ignored $MORE and printed the file with rc 0.
+        let mut sc = ScratchCtx::new("more_env_scan");
+        sc.env.set("MORE", "-Z");
+        fs::write(sc.path("a.txt"), b"one\n").unwrap();
+        let mut io = MemIo::new("");
+        let rc = more_cmd(&[OsString::from("a.txt")], &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 1);
+        assert_eq!(io.out(), "", "$MORE -Z must print nothing on stdout");
+        assert!(
+            io.err().contains("more: invalid option -- 'Z'"),
+            "err={}",
+            io.err()
+        );
+    }
+
+    #[test]
+    fn more_env_error_exits_before_argv_help() {
+        // env_argscan runs FIRST: an argv --help after a bad $MORE option
+        // never happens (upstream exits inside the env scan).
+        let mut sc = ScratchCtx::new("more_env_first");
+        sc.env.set("MORE", "-Z");
+        let mut io = MemIo::new("");
+        let rc = more_cmd(&[OsString::from("--help")], &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 1);
+        assert_eq!(io.out(), "", "argv --help must be unreachable: {}", io.out());
+    }
+
+    #[test]
+    fn more_env_version_exits_zero() {
+        // -V inside $MORE prints the version and exits 0, like the command
+        // line's -V (gate rows mr26/mr27 are the win-mode byte pins).
+        let mut sc = ScratchCtx::new("more_env_version");
+        sc.env.set("MORE", "-V");
+        let mut io = MemIo::new("");
+        let rc = more_cmd(&[], &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0);
+        assert!(io.out().contains("more"), "out={}", io.out());
+    }
+
+    #[test]
+    fn more_env_positionals_are_not_files() {
+        // Plain words in $MORE land in file_names, which the argv argscan
+        // ALWAYS reassigns — so `MORE=a.txt more` with piped stdin still reads
+        // stdin, not a.txt. (gate row mr32 pins the same face.)
+        let mut sc = ScratchCtx::new("more_env_files");
+        sc.env.set("MORE", "a.txt");
+        fs::write(sc.path("a.txt"), b"FILE\n").unwrap();
+        let mut io = MemIo::new("x\ny\n");
+        let rc = more_cmd(&[], &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(io.out(), "x\ny\n", "env positionals must not become files");
+    }
+
+    #[test]
+    fn more_env_flags_are_defaults_argv_cannot_unset() {
+        // -e in $MORE turns exit_on_eof on: the EOF page ends without the
+        // "(END)" wait prompt. Flags only ever get SET, so argv has no way to
+        // turn it back off — the OR-of-scans merge.
+        let mut sc = ScratchCtx::new("more_env_flag");
+        sc.env.set("MORE", "-e");
+        fs::write(sc.path("f.txt"), b"L1\nL2\n").unwrap();
+        let stdio = StdioMeta::with_tty([true, true, false]);
+        let mut io = MemIo::new("");
+        let rc = more_with_meta(
+            &[OsString::from("f.txt")],
+            &mut io.split(),
+            &sc.ctx(),
+            &stdio,
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+        assert!(io.out().contains("L1\nL2\n"), "out={:?}", io.out());
+        assert!(
+            !io.out().contains("(END)"),
+            "-e from $MORE must skip the END wait: {:?}",
+            io.out()
+        );
+    }
+
+    #[test]
+    fn more_env_lines_value_loses_to_the_argv_scan() {
+        // -n is an assignment: argv's -n 2 is final over $MORE's -n 1
+        // (3 lines: the first prompt is 66%, not the env's 33%).
+        let mut sc = ScratchCtx::new("more_env_n");
+        sc.env.set("MORE", "-n 1");
+        fs::write(sc.path("f.txt"), b"L1\nL2\nL3\n").unwrap();
+        let stdio = StdioMeta::with_tty([true, true, false]);
+        let mut io = MemIo::new(" ");
+        let rc = more_with_meta(
+            &[OsString::from("-n"), OsString::from("2"), OsString::from("f.txt")],
+            &mut io.split(),
+            &sc.ctx(),
+            &stdio,
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+        let out = io.out();
+        assert!(out.contains("--More--(66%)"), "argv -n 2 wins: {out:?}");
+        assert!(!out.contains("--More--(33%)"), "env -n 1 lost: {out:?}");
+
+        // Control: without an argv -n the env value stands.
+        let mut io = MemIo::new(" ");
+        let rc = more_with_meta(&[OsString::from("f.txt")], &mut io.split(), &sc.ctx(), &stdio)
+            .unwrap();
+        assert_eq!(rc, 0);
+        assert!(io.out().contains("--More--(33%)"), "env -n 1 stands: {:?}", io.out());
     }
 }

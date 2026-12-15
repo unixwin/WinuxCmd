@@ -12,7 +12,6 @@ use winux_core::{CmdResult, Ctx, Io, StdioMeta};
 
 use crate::argopt::{self, OptSpec};
 use crate::bre::Regex;
-use crate::childproc::{self, ChildResolve};
 use crate::diff_engine as de;
 use crate::{fsutil, glob, gnuhelp};
 
@@ -74,8 +73,6 @@ const OPTS: &[OptSpec] = &[
     OptSpec { short: None, long: "color", takes_value: true },
     OptSpec { short: None, long: "palette", takes_value: true },
     OptSpec { short: None, long: "binary", takes_value: false },
-    OptSpec { short: None, long: "diff-program", takes_value: true },
-    OptSpec { short: None, long: "exclude-dir", takes_value: true },
     OptSpec { short: Some('v'), long: "version", takes_value: false },
 ];
 
@@ -106,7 +103,6 @@ Compare FILES line by line.
       --unidirectional-new-file treat absent first files as empty
   -x, --exclude=PAT             exclude files that match PAT
   -X, --exclude-from=FILE       exclude files that match any pattern in FILE
-      --exclude-dir=PAT         exclude directories that match PAT
   -S, --starting-file=FILE      start with FILE when comparing directories
       --from-file=FILE1         compare FILE1 to all operands
       --to-file=FILE2           compare all operands to FILE2
@@ -204,7 +200,6 @@ struct PairConfig {
     func_re: Option<Regex>,
     func_show_c: bool,
     formats: FormatDirectives,
-    diff_program: String,
 }
 
 #[derive(Clone)]
@@ -1064,25 +1059,6 @@ fn compare_file_pair(
     io: &mut Io,
     out: &mut String,
 ) -> u32 {
-    if !cfg.diff_program.is_empty() && !de::operand_is_stdin(file1) && !de::operand_is_stdin(file2)
-    {
-        if let ChildResolve::Found(launch) = childproc::resolve_child(&cfg.diff_program, ctx) {
-            let mut cmd = childproc::build_child_command(
-                &launch,
-                &[file1.to_string(), file2.to_string()],
-                ctx,
-            );
-            if let Ok(output) = cmd.output() {
-                out.push_str(&String::from_utf8_lossy(&output.stdout));
-                let _ = io.stderr.write_all(&output.stderr);
-                let code = output.status.code().unwrap_or(2);
-                return if code > 1 { 2 } else { code as u32 };
-            }
-        }
-        let _ = writeln!(io.stderr, "diff: cannot execute {}", cfg.diff_program);
-        return 2;
-    }
-
     let in1 = match de::read_file_lines_result(ctx, io, file1) {
         Ok(v) => v,
         Err(e) => {
@@ -1272,7 +1248,6 @@ fn compare_directory_pair(
     cfg: &PairConfig,
     recursive: bool,
     exclude_pats: &[String],
-    exclude_dir_pats: &[String],
     header_prefix: &str,
     ctx: &Ctx,
     io: &mut Io,
@@ -1324,8 +1299,7 @@ fn compare_directory_pair(
             let full2 = join(dir2, name2);
             let d1 = take1 && is_dir(&full1);
             let d2 = take2 && is_dir(&full2);
-            let excl = exclude_pats.iter().any(|p| glob_match_pattern(name1, p))
-                || ((d1 || d2) && exclude_dir_pats.iter().any(|p| glob_match_pattern(name1, p)));
+            let excl = exclude_pats.iter().any(|p| glob_match_pattern(name1, p));
             if excl {
                 if take1 { i1 += 1; }
                 if take2 { i2 += 1; }
@@ -1346,7 +1320,6 @@ fn compare_directory_pair(
                             cfg,
                             recursive,
                             exclude_pats,
-                            exclude_dir_pats,
                             header_prefix,
                             ctx,
                             io,
@@ -1834,12 +1807,6 @@ fn diff_with_meta(
             }
         }
     }
-    let exclude_dir_pats: Vec<String> = parsed
-        .events
-        .iter()
-        .filter(|e| e.key == "exclude-dir")
-        .filter_map(|e| e.value.clone())
-        .collect();
 
     let cfg = PairConfig {
         brief: parsed.has("brief"),
@@ -1865,7 +1832,6 @@ fn diff_with_meta(
         func_re,
         func_show_c: parsed.has("show-c-function"),
         formats,
-        diff_program: parsed.value_of("diff-program").unwrap_or("").to_string(),
     };
 
     let labels: Vec<String> = parsed
@@ -1972,7 +1938,6 @@ fn diff_with_meta(
             &cfg,
             parsed.has("recursive"),
             &exclude_pats,
-            &exclude_dir_pats,
             &header_prefix,
             ctx,
             io,
@@ -2180,5 +2145,59 @@ mod tests {
             ),
             "out={out}"
         );
+    }
+
+    // #2004 items 1-2: `--diff-program` (diff3's option) and `--exclude-dir`
+    // were invented spellings GNU diff does not register. Probed pristine
+    // diffutils 3.10: both answer "unrecognized option '<token>'" and rc 2 —
+    // the shared argopt diagnostic the port now falls back to once the two
+    // OptSpec rows are gone. Directory exclusion stays on GNU's own
+    // --exclude=PATTERN (-x), which the recursion honours (next pin).
+    #[test]
+    fn invented_long_options_are_rejected_like_gnu() {
+        let sc = ScratchCtx::new("diff_invented_opts");
+        fs::write(sc.path("a.txt"), b"one\ntwo\n").unwrap();
+        fs::write(sc.path("b.txt"), b"one\nTWO\n").unwrap();
+
+        for token in ["--diff-program=foo", "--exclude-dir=sub"] {
+            let (rc, out, err) = run(&sc, &[token, "a.txt", "b.txt"]);
+            assert_eq!(rc, 2, "{token}: err={err}");
+            assert_eq!(out, "", "{token} must print nothing on stdout");
+            assert!(
+                err.contains(&format!("diff: unrecognized option '{token}'")),
+                "{token}: err={err}"
+            );
+            assert!(err.contains("Try 'diff --help'"), "{token}: err={err}");
+        }
+    }
+
+    // #2004: the GNU spelling for directory-recursion exclusion is
+    // --exclude=PATTERN; the recursive walk must skip matching names at every
+    // depth and stay byte-identical to GNU's `diff -r` output (probed 3.12:
+    // the per-file header echoes the option list, so the port's
+    // directory_header_prefix already carries it through unchanged).
+    #[test]
+    fn exclude_pattern_skips_recursive_directory_entries() {
+        let sc = ScratchCtx::new("diff_exclude_recursive");
+        fs::create_dir_all(sc.path("d1")).unwrap();
+        fs::create_dir_all(sc.path("d2")).unwrap();
+        fs::write(sc.path("d1/keep.txt"), b"keep-one\n").unwrap();
+        fs::write(sc.path("d2/keep.txt"), b"keep-two\n").unwrap();
+        fs::write(sc.path("d1/skip.tmp"), b"x\n").unwrap();
+        fs::write(sc.path("d2/skip.tmp"), b"y\n").unwrap();
+
+        // Excluded names contribute nothing: GNU reports only keep.txt, rc 1.
+        let (rc, out, err) = run(&sc, &["-r", "--exclude=*.tmp", "d1", "d2"]);
+        assert_eq!(rc, 1, "err={err}");
+        assert_eq!(
+            out,
+            "diff -r '--exclude=*.tmp' d1/keep.txt d2/keep.txt\n1c1\n< keep-one\n---\n> keep-two\n",
+            "out={out}"
+        );
+
+        // Every name excluded: GNU prints nothing and exits 0.
+        let (rc, out, err) = run(&sc, &["-r", "--exclude=*.tmp", "--exclude=*.txt", "d1", "d2"]);
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "", "fully-excluded walk must print nothing: {out}");
     }
 }

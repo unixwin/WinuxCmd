@@ -57,3 +57,5 @@ tr25-output-file-unopenable	exit	mkdir -p treefx/sub treefx/empty; printf aaa > 
 tr26-two-operands	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			treefx	treefx/empty
 tr27-help	exit				--help
 tr28-version	exit				--version
+tr29-dirsfirst	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			--dirsfirst	treefx
+tr30-dirsfirst-all	exit	mkdir -p treefx/sub treefx/empty; printf aaa > treefx/a.txt; printf cc > treefx/c.tmp; printf h > treefx/.hidden; printf b > treefx/sub/b.tmp			-a	--dirsfirst	treefx

@@ -8859,6 +8859,20 @@ tree_rows = [
     # recorded as exit against upstream since upstream also exits 0.
     ("tr27-help", "exit", "", "", "", ["--help"]),
     ("tr28-version", "exit", "", "", "", ["--version"]),
+    # ---- --dirsfirst (tree.c 2.1.1 topsort meta-sort, #1952 item 5) ----
+    # Upstream's long-only meta-sort: directories sort ahead of files and the
+    # selected base sort keeps ordering each class (tree.c dirsfirst() falls
+    # through to basesort()). The fixture's alpha order interleaves files
+    # between the two directories, so a port that silently drops the
+    # meta-sort still exits 0 — the listing-order claim is pinned by the rust2
+    # unit tests (tree_dirsfirst_lists_directories_before_files and
+    # tree_dirsfirst_keeps_the_time_sort_inside_each_class), while the row
+    # gates that the option parses and the walk succeeds on both sides.
+    ("tr29-dirsfirst", "exit", TREE_FX, "", "", ["--dirsfirst", "treefx"]),
+    # With -a the hidden file joins the file class: alpha order would be
+    # .hidden, a.txt, c.tmp, empty, sub — dirsfirst must pull both directories
+    # to the front on every side that implements the meta-sort.
+    ("tr30-dirsfirst-all", "exit", TREE_FX, "", "", ["-a", "--dirsfirst", "treefx"]),
 ]
 
 
@@ -9146,6 +9160,21 @@ more_rows = [
     # --help: GNU prints the util-linux 899-byte help; the port's HELP const
     # is a different layout (R3b). Pins the text gap.
     ("mr28-help", "win", "", "", "", ["--help"]),
+    # ---- #1994 item 7: $MORE (env_argscan before argscan) ----
+    # util-linux scans $MORE through the same argscan, BEFORE argv, so a bad
+    # option in $MORE is a usage error rc 1 with an empty stdout even though
+    # the file operand is valid (stderr wording is not gated).
+    ("mr29-env-bad-option", "strict", MORE_DATA, "MORE=-Z", "", ["a.txt"]),
+    # The env scan precedes the argv scan: an argv --help after a bad $MORE
+    # option never happens — rc 1, stdout empty on both sides.
+    ("mr30-env-error-beats-argv-help", "strict", "", "MORE=-Z", "", ["--help"]),
+    # -V in $MORE exits 0 with the version face; the banner bytes are the
+    # mr26/mr27 R3a suite gap, so the row stays win.
+    ("mr31-env-version", "win", "", "MORE=-V", "", []),
+    # Plain words in $MORE land in file_names, which the argv argscan ALWAYS
+    # reassigns: `MORE=a.txt more` with piped stdin still prints the stdin
+    # copy, never a.txt's bytes.
+    ("mr32-env-operand-ignored", "strict", MORE_DATA, "MORE=a.txt", "x\\ny\\n", []),
 ]
 
 
@@ -9903,6 +9932,29 @@ diff_rows = [
     ("d16-version", "strict", "", "", "", ["--version"]),
     ("d17-bad-ignore-regex", "strict", DIFF_FX, "", "",
      ["-I", "[unclosed", "a.txt", "b.txt"]),
+    # ---- #2004 items 1-2: the invented long options are gone ----
+    # `--diff-program` is diff3's option and `--exclude-dir` is GNU grep/rg's:
+    # pristine diffutils 3.10 rejects both with "unrecognized option" rc 2.
+    # After the removal the port answers through the same shared argopt
+    # diagnostic, so stdout stays empty and rc parity holds on both rows.
+    ("d18-invented-diff-program", "strict", DIFF_FX, "", "",
+     ["--diff-program=foo", "a.txt", "b.txt"]),
+    ("d19-invented-exclude-dir", "strict", DIFF_FX, "", "",
+     ["--exclude-dir=sub", "-r", "a.txt", "b.txt"]),
+    # ---- #2004: GNU's own directory-exclusion spelling ----
+    # --exclude=PATTERN is what diffutils registers for recursion. The
+    # differing skip.tmp pair drops out of the walk while the differing
+    # keep.txt pair is reported; GNU echoes the option list in the per-file
+    # header and the port reconstructs the same bytes, so the row is strict.
+    ("d20-exclude-recursive", "strict",
+     "mkdir -p d1 d2; printf 'keep-one\\n' > d1/keep.txt; "
+     "printf 'keep-two\\n' > d2/keep.txt; printf 'x\\n' > d1/skip.tmp; "
+     "printf 'y\\n' > d2/skip.tmp", "", "",
+     ["-r", "--exclude=*.tmp", "d1", "d2"]),
+    # Every differing name excluded: GNU prints nothing and exits 0.
+    ("d21-exclude-recursive-all-excluded", "strict",
+     "mkdir -p d1 d2; printf 'x\\n' > d1/f.tmp; printf 'y\\n' > d2/f.tmp", "", "",
+     ["-r", "--exclude=*.tmp", "d1", "d2"]),
 ]
 
 

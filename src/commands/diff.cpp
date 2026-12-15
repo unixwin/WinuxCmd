@@ -114,14 +114,15 @@ auto constexpr DIFF_OPTIONS = std::array{
     OPTION("", "--palette",
            "the colors to use when --color is active"),
     OPTION("", "--binary", "read and write data as binary"),
-    OPTION("", "--diff-program",
-           "use PROGRAM to compare files", STRING_TYPE),
+    // #2004 items 1-2: --diff-program is diff3's option and --exclude-dir
+    // belongs to grep/rg — pristine GNU diffutils registers neither, and the
+    // wired rust2 body rejects both spellings like the oracle (rc 2). The
+    // directory-recursion exclusion is GNU's own --exclude=PATTERN / -X
+    // FILE, which stay registered here.
     OPTION("", "--exclude", "alias for -x, exclude files that match PATTERN",
            STRING_TYPE),
     OPTION("", "--exclude-from",
-           "alias for -X, exclude files matching pattern in FILE", STRING_TYPE),
-    OPTION("", "--exclude-dir", "exclude directories matching PATTERN",
-           STRING_TYPE)};
+           "alias for -X, exclude files matching pattern in FILE", STRING_TYPE)};
 
 REGISTER_COMMAND(
     diff, "diff", "diff [OPTION]... FILES", "Compare files line by line.\n",

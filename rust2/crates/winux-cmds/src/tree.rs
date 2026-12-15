@@ -24,6 +24,7 @@ const OPTS: &[OptSpec] = &[
     OptSpec { short: Some('s'), long: "", takes_value: false },
     OptSpec { short: Some('h'), long: "", takes_value: false },
     OptSpec { short: Some('t'), long: "", takes_value: false },
+    OptSpec { short: None, long: "dirsfirst", takes_value: false },
     OptSpec { short: Some('o'), long: "", takes_value: true },
 ];
 
@@ -42,6 +43,7 @@ List contents of directories in a tree-like format.
   -s              print the size in bytes of each file
   -h              print the size in a more human readable way (implies -s)
   -t              sort files by last modification time
+      --dirsfirst list directories before files
   -o filename     output to file instead of stdout
       --help      display this help and exit
       --version   output version information and exit
@@ -58,6 +60,7 @@ struct Config {
     show_size: bool,
     human_sizes: bool,
     sort_by_time: bool,
+    dirs_first: bool,
 }
 
 struct FileInfo {
@@ -278,10 +281,22 @@ fn collect_directory(path: &Path, cfg: &Config, depth: usize) -> Vec<FileInfo> {
             link_target,
         });
     }
-    if cfg.sort_by_time {
-        entries.sort_by(|a, b| b.mod_time.cmp(&a.mod_time).then_with(|| a.name.cmp(&b.name)));
+    // tree.c 2.1.1 keeps a base sort (-t mtimesort, else alnumsort) and a
+    // top-level meta-sort: --dirsfirst sets topsort = dirsfirst(), which
+    // orders a directory before a file when the classes differ and falls
+    // through to basesort() inside each class. The port composes the same
+    // two-level comparator.
+    let base = |a: &FileInfo, b: &FileInfo| -> std::cmp::Ordering {
+        if cfg.sort_by_time {
+            b.mod_time.cmp(&a.mod_time).then_with(|| a.name.cmp(&b.name))
+        } else {
+            a.name.cmp(&b.name)
+        }
+    };
+    if cfg.dirs_first {
+        entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| base(a, b)));
     } else {
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        entries.sort_by(|a, b| base(a, b));
     }
     entries
 }
@@ -409,6 +424,7 @@ fn tree_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) 
         show_size: p.has("s") || p.has("h"),
         human_sizes: p.has("h"),
         sort_by_time: p.has("t"),
+        dirs_first: p.has("dirsfirst"),
     };
 
     let mut file_out: Option<fs::File> = if let Some(ref f) = output_file {
@@ -826,6 +842,83 @@ mod tests {
         let rc = tree_cmd(&os(&["--help"]), &mut io, &ctx).unwrap();
         assert_eq!(rc, 0);
         assert!(h.out().contains("Usage: tree"), "{}", h.out());
+    }
+
+    #[test]
+    fn tree_dirsfirst_lists_directories_before_files() {
+        // tree.c 2.1.1 --dirsfirst (topsort = dirsfirst): entries of the two
+        // classes never interleave — every directory sorts ahead of every
+        // file, and each class keeps the base (alpha here) order inside it.
+        // With the two directories named so plain alpha would interleave them
+        // between the files, the order must still be dirs, then files.
+        let sb = ScratchCtx::new("tree-dirsfirst");
+        fs::create_dir(sb.path("zz_dir")).unwrap();
+        fs::create_dir(sb.path("aa_dir")).unwrap();
+        fs::write(sb.path("mid.txt"), "x").unwrap();
+        fs::write(sb.path("beta.txt"), "y").unwrap();
+
+        let ctx = sb.ctx();
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        let rc = tree_cmd(&os(&["--dirsfirst"]), &mut io, &ctx).unwrap();
+        assert_eq!(rc, 0, "{}", h.err());
+
+        let out = h.out();
+        let listing: Vec<&str> = out
+            .lines()
+            .filter_map(|l| l.split_once("── ").map(|(_, name)| name))
+            .collect();
+        assert_eq!(
+            listing,
+            ["aa_dir", "zz_dir", "beta.txt", "mid.txt"],
+            "dirs must precede files, alpha order inside each class: {listing:?}"
+        );
+        assert!(out.contains("2 directories, 2 files"), "{out}");
+    }
+
+    #[test]
+    fn tree_dirsfirst_keeps_the_time_sort_inside_each_class() {
+        // -t + --dirsfirst composes like tree.c: mtimesort is still the base
+        // sort, so files stay newest-first within the file class while the
+        // directory class sits ahead of them. The mtimes are pinned opposite
+        // to the alpha order (aaa.txt older than zzz.txt) so the file class
+        // order proves -t survived the meta-sort composition.
+        let sb = ScratchCtx::new("tree-dirsfirst-time");
+        fs::create_dir(sb.path("dir")).unwrap();
+        fs::write(sb.path("aaa.txt"), "x").unwrap();
+        fs::write(sb.path("zzz.txt"), "y").unwrap();
+
+        let now = std::time::SystemTime::now();
+        let hour_ago = now - std::time::Duration::from_secs(3600);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(sb.path("aaa.txt"))
+            .unwrap()
+            .set_modified(hour_ago)
+            .unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(sb.path("zzz.txt"))
+            .unwrap()
+            .set_modified(now)
+            .unwrap();
+
+        let ctx = sb.ctx();
+        let mut h = MemIo::new("");
+        let mut io = h.split();
+        let rc = tree_cmd(&os(&["-t", "--dirsfirst"]), &mut io, &ctx).unwrap();
+        assert_eq!(rc, 0, "{}", h.err());
+
+        let out = h.out();
+        let listing: Vec<&str> = out
+            .lines()
+            .filter_map(|l| l.split_once("── ").map(|(_, name)| name))
+            .collect();
+        assert_eq!(
+            listing,
+            ["dir", "zzz.txt", "aaa.txt"],
+            "newest file first inside the file class: {listing:?}"
+        );
     }
 
     /// Create a file symlink; returns false when the host refuses (Windows

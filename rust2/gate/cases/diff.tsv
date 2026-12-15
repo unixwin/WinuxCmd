@@ -17,3 +17,7 @@ d14-unified-context-1	strict	seq 1 9 > a.txt; seq 1 9 | sed '5s/.*/X/' > b.txt; 
 d15-context-context-1	strict	seq 1 9 > a.txt; seq 1 9 | sed '5s/.*/X/' > b.txt; touch -d @1577836800 a.txt b.txt			-C	1	a.txt	b.txt
 d16-version	strict				--version
 d17-bad-ignore-regex	strict	printf 'keep\nab-1\nend\n' > a.txt; printf 'keep\nab-2\nend\n' > b.txt; touch -d @1577836800 a.txt b.txt			-I	[unclosed	a.txt	b.txt
+d18-invented-diff-program	strict	printf 'keep\nab-1\nend\n' > a.txt; printf 'keep\nab-2\nend\n' > b.txt; touch -d @1577836800 a.txt b.txt			--diff-program=foo	a.txt	b.txt
+d19-invented-exclude-dir	strict	printf 'keep\nab-1\nend\n' > a.txt; printf 'keep\nab-2\nend\n' > b.txt; touch -d @1577836800 a.txt b.txt			--exclude-dir=sub	-r	a.txt	b.txt
+d20-exclude-recursive	strict	mkdir -p d1 d2; printf 'keep-one\n' > d1/keep.txt; printf 'keep-two\n' > d2/keep.txt; printf 'x\n' > d1/skip.tmp; printf 'y\n' > d2/skip.tmp			-r	--exclude=*.tmp	d1	d2
+d21-exclude-recursive-all-excluded	strict	mkdir -p d1 d2; printf 'x\n' > d1/f.tmp; printf 'y\n' > d2/f.tmp			-r	--exclude=*.tmp	d1	d2

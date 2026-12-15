@@ -197,6 +197,19 @@ export auto option_policy_for_command(std::string_view command)
   if (command == "hexdump") {
     policy.all_args_are_positionals = true;
   }
+  // [tree 2.1.1] tree.c never calls getopt: its hand-rolled loop takes the
+  // value of -L/-P/-I/-o from the NEXT argument (even inside a cluster),
+  // matches long options exactly or, for the valued ones, as a prefix
+  // (--sort=size, --charset X) and answers anything else with its own
+  // "Invalid argument" diagnostic plus the usage block. The wired rust2
+  // body (rust2/crates/winux-cmds/src/tree.rs, #1952) owns that loop off
+  // ctx.raw_args, so the generic parser and the help/version/abbreviation
+  // pre-passes stand down (the sed/find treatment) — without this, the
+  // generic parser judges --dirsfirst against the registration table and
+  // exit-codes the product before the GNU-correct body ever runs.
+  if (command == "tree") {
+    policy.all_args_are_positionals = true;
+  }
   if (command == "test" || command == "[") {
     policy.allow_long_options = false;
   }
