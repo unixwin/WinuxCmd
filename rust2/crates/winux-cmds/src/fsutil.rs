@@ -11,6 +11,19 @@ use winux_core::{tr, Ctx};
 
 /// Map an io error to the GNU strerror-style reason string.
 pub fn reason(e: &io::Error) -> &'static str {
+    // Map Win32 raw OS errors before ErrorKind fallback (#2147):
+    // - 32/33 (ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION) -> EBUSY
+    // - 267 (ERROR_DIRECTORY) -> ENOTDIR
+    // - 1921 (ERROR_CANT_RESOLVE_FILENAME) -> ELOOP
+    #[cfg(windows)]
+    if let Some(code) = e.raw_os_error() {
+        match code {
+            32 | 33 => return "Device or resource busy",
+            267 => return "Not a directory",
+            1921 => return "Too many levels of symbolic links",
+            _ => {}
+        }
+    }
     match e.kind() {
         io::ErrorKind::NotFound => "No such file or directory",
         io::ErrorKind::AlreadyExists => "File exists",
@@ -172,11 +185,17 @@ pub fn gnu_open_reason(ctx: &Ctx, operand: &str, e: &io::Error, create: bool) ->
         // to the cwd the way a Windows CreateFile("") would.
         return "No such file or directory".to_string();
     }
-    if let Some(stripped) = operand.strip_suffix('/') {
-        let exists = !stripped.is_empty() && std::fs::metadata(resolve(ctx, stripped)).is_ok();
-        return if exists {
-            "Not a directory".to_string()
-        } else if create {
+    let trimmed = operand.trim_end_matches('/');
+    if trimmed.len() < operand.len() {
+        let target = if trimmed.is_empty() { "/" } else { trimmed };
+        if let Ok(meta) = std::fs::metadata(resolve(ctx, target)) {
+            return if meta.is_dir() {
+                "Is a directory".to_string()
+            } else {
+                "Not a directory".to_string()
+            };
+        }
+        return if create {
             "Is a directory".to_string()
         } else {
             "No such file or directory".to_string()
@@ -702,7 +721,8 @@ fn path_key(p: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_preserve_root_operand, normalize_lex};
+    use super::{gnu_open_reason, is_preserve_root_operand, normalize_lex, reason};
+    use std::io;
     use std::path::{Path, PathBuf};
     use winux_core::test_support::ScratchCtx;
     use winux_core::{Ctx, MapEnv};
@@ -912,5 +932,43 @@ mod tests {
         assert!(guard(&ctx3, "/", r"\\srv\share\payload"));
         assert!(guard(&ctx3, ".", r"\\srv\share\payload"));
         assert!(!guard(&ctx3, "d", r"\\srv\share\payload\d"));
+    }
+
+    #[test]
+    fn reason_maps_ebusy_eloop_enotdir_and_trailing_slash_open_reasons() {
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                reason(&io::Error::from_raw_os_error(33)),
+                "Device or resource busy"
+            );
+            assert_eq!(
+                reason(&io::Error::from_raw_os_error(1921)),
+                "Too many levels of symbolic links"
+            );
+            assert_eq!(
+                reason(&io::Error::from_raw_os_error(267)),
+                "Not a directory"
+            );
+        }
+
+        let sc = winux_core::test_support::ScratchCtx::new("fsutil-trailing-slash");
+        std::fs::create_dir(sc.path("subdir")).unwrap();
+        std::fs::write(sc.path("plain"), b"x").unwrap();
+        let ctx = sc.ctx();
+        let fallback = io::Error::from(io::ErrorKind::NotFound);
+
+        assert_eq!(
+            gnu_open_reason(&ctx, "subdir/", &fallback, false),
+            "Is a directory"
+        );
+        assert_eq!(
+            gnu_open_reason(&ctx, "plain/", &fallback, false),
+            "Not a directory"
+        );
+        assert_eq!(
+            gnu_open_reason(&ctx, "missing/", &fallback, false),
+            "No such file or directory"
+        );
     }
 }
