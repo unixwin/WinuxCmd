@@ -80,6 +80,18 @@ pub trait HostServices {
     fn page_source(&self) -> PageSource {
         PageSource::None
     }
+
+    /// Whether commands may perform Windows-style wildcard expansion on path
+    /// operands (`*`, `?`, `[...]`).
+    ///
+    /// Defaults to `true` for standalone executables and hosts that do not
+    /// expand globs themselves. A POSIX shell host (`rubash`, `niubash`) that
+    /// already performed pathname expansion overrides this to `false` so
+    /// quoted or unmatched wildcards are never expanded a second time, without
+    /// polluting the child environment.
+    fn expand_wildcards(&self) -> bool {
+        true
+    }
 }
 
 /// The default host: no catalog at all, every lookup misses, and the
@@ -91,12 +103,24 @@ pub static DEFAULT_HOST: EmptyHost = EmptyHost;
 impl HostServices for EmptyHost {}
 
 /// In-memory host for tests and injected catalogs: key -> text, plus the
-/// stream classes to report (defaults: no terminal, pipe-class stdin).
-#[derive(Default)]
+/// stream classes and glob policy to report (defaults: no terminal,
+/// pipe-class stdin, operand wildcard expansion enabled).
 pub struct MapHost {
     pub messages: BTreeMap<String, String>,
     pub stdio: StdioMeta,
     pub stdin: StdinMeta,
+    pub expand_wildcards: bool,
+}
+
+impl Default for MapHost {
+    fn default() -> Self {
+        Self {
+            messages: BTreeMap::new(),
+            stdio: StdioMeta::default(),
+            stdin: StdinMeta::default(),
+            expand_wildcards: true,
+        }
+    }
 }
 
 impl HostServices for MapHost {
@@ -110,6 +134,10 @@ impl HostServices for MapHost {
 
     fn stdin_meta(&self) -> StdinMeta {
         self.stdin.clone()
+    }
+
+    fn expand_wildcards(&self) -> bool {
+        self.expand_wildcards
     }
 }
 
@@ -141,6 +169,17 @@ mod tests {
             .insert("k".to_string(), "catalog text".to_string());
         assert_eq!(host.message("k"), Some("catalog text"));
         assert_eq!(host.message("other"), None);
+    }
+
+    #[test]
+    fn host_expand_wildcards_defaults_true_and_can_opt_out() {
+        assert!(DEFAULT_HOST.expand_wildcards());
+        assert!(MapHost::default().expand_wildcards());
+        let shell_host = MapHost {
+            expand_wildcards: false,
+            ..MapHost::default()
+        };
+        assert!(!shell_host.expand_wildcards());
     }
 
     #[test]

@@ -271,3 +271,44 @@ fn host_stdout_retiming_reaches_touch_dash() {
     assert_eq!(status, Some(1));
     assert_eq!(err, "touch: setting times of '-': Invalid argument\n");
 }
+
+#[test]
+fn host_expand_wildcards_opt_out_stops_secondary_globbing() {
+    let mut sc = ScratchCtx::new("run-no-secondary-glob");
+    std::fs::write(sc.path("a1.txt"), "one\n").unwrap();
+    std::fs::write(sc.path("a2.txt"), "two\n").unwrap();
+    // Even if WINUX_SHELL_GLOB=native is present in env, the host-level
+    // opt-out must prevent secondary wildcard expansion in commands.
+    sc.env.set("WINUX_SHELL_GLOB", "native");
+
+    let no_glob = MapHost {
+        expand_wildcards: false,
+        ..MapHost::default()
+    };
+
+    for cmd in ["cat", "head", "ls"] {
+        let (status_default, out_default, err_default) =
+            run_with(&MapHost::default(), &sc, cmd, &["a*.txt"], "");
+        assert_eq!(
+            status_default,
+            Some(0),
+            "{cmd} default should expand: err={err_default}"
+        );
+        assert!(!out_default.is_empty(), "{cmd} default should emit output");
+
+        let (status_off, out_off, err_off) = run_with(&no_glob, &sc, cmd, &["a*.txt"], "");
+        assert_ne!(
+            status_off,
+            Some(0),
+            "{cmd} with expand_wildcards=false must not expand a*.txt"
+        );
+        assert!(
+            out_off.is_empty(),
+            "{cmd} with expand_wildcards=false wrote stdout: {out_off:?}"
+        );
+        assert!(
+            err_off.contains("a*.txt"),
+            "{cmd} diagnostic should name literal operand: {err_off:?}"
+        );
+    }
+}
