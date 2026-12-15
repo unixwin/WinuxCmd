@@ -644,6 +644,21 @@ fn recheck(s: &mut Spec, o: &FollowOpts, ctx: &Ctx, io: &mut Io) {
         Err(e) => {
             if sys::path_stat(&path).is_ok_and(|st| st.is_dir) {
                 Probe::Untailable
+            } else if o.retry && matches!(e.raw_os_error(), Some(32) | Some(33)) {
+                // Windows-only transient (ERROR_SHARING_VIOLATION /
+                // ERROR_LOCK_VIOLATION): the name exists but its creator
+                // holds it exclusively for a few milliseconds (PowerShell
+                // Set-Content, editors, antivirus filters). POSIX open(2)
+                // never fails this way, so tail.c has no state for it;
+                // replacing the recorded ENOENT with a raw-Win32 reason
+                // would reword the later appearance/replacement
+                // diagnostic (recheck() 'has become accessible' instead
+                // of 'has appeared;  following new file'). Keep the
+                // previous state and reprobe on the next tick; with
+                // --retry GNU keeps polling a missing name forever, so
+                // deferring one tick is faithful. Without --retry the
+                // give-up semantics are kept untouched below.
+                return;
             } else {
                 Probe::Missing(gnu_open_reason(ctx, &s.name, &e, false))
             }
