@@ -354,6 +354,33 @@ TEST(childproc,
   EXPECT_TRUE(r.stdout_text.find(kMarker) != std::string::npos);
 }
 
+TEST(childproc, env_shebangless_script_operand_launches_through_sh) {
+  FakeBin fake;
+  // #1848, the residual face after the #1623/#1628 shebang resolver: the
+  // native launcher contract hands env a hook script whose `#!` line is
+  // absent (glibc's execvp ENOEXEC retry shape). GNU env executes such a
+  // file through /bin/sh with the script as the first argument; the old
+  // verdict died at the resolver's BadFormat (CreateProcess's
+  // ERROR_BAD_EXE_FORMAT face: 126 "Exec format error" on the Rust port,
+  // "Permission denied" on the 1.2.1 C++ one). The staging's sh.exe is
+  // the entry binary itself — a real image, so the fallback ACCEPTS it,
+  // but not a script runner, so the launch fails with the child's own
+  // 127 "command not found: sh" instead of the resolver's 126. That
+  // status flip is the discriminator: base dies at 126 before any spawn.
+  std::filesystem::copy_file(ProjectPaths::entry_binary(L"winuxcmd.exe"),
+                             fake.dir.path / L"sh.exe");
+  std::filesystem::create_directories(fake.dir.path / L".git" / L"hooks");
+  fake.dir.write(".git/hooks/pre-commit", "echo RAN > hook.out\n");
+  Pipeline p;
+  p.set_env(L"PATH", fake.windows_form());
+  p.set_cwd(fake.dir.wpath());
+  p.add(L"env.exe", {L".git/hooks/pre-commit"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 127);
+  EXPECT_TRUE(r.stderr_text.find("command not found: sh") != std::string::npos);
+}
+
 TEST(childproc, env_shebang_script_missing_interpreter_reports_127) {
   FakeBin fake;
   fake.dir.write("s1.sh", "#!./no-such-interp\n");

@@ -585,6 +585,35 @@ pub fn resolve_child(name: &str, ctx: &Ctx) -> ChildResolve {
     resolve_chain(name, ctx, 0)
 }
 
+/// glibc execvp's ENOEXEC retry (#1848): the operand is an existing regular
+/// file no format in the chain can run — no MZ magic, no `#!` line. A kernel
+/// exec reports that as ENOEXEC, and glibc's execvp (Cygwin's alike) retries
+/// the file through /bin/sh with the script as the first argument — probed on
+/// WSL: a shebang-less text file "runs" as a shell script, an empty file
+/// exits 0. A native launcher's `env <script>` call lands exactly on this
+/// face: Git for Windows' parse_interpreter() hands a `#!/usr/bin/env bash`
+/// hook to env with the script path alone, relying on env to re-read the
+/// shebang, and a hook with no shebang at all has no interpreter line to
+/// re-read — so GNU ends at the shell while a naive hand-off reaches
+/// CreateProcess's ERROR_BAD_EXE_FORMAT (the #1848 "Permission denied"
+/// signature).
+///
+/// The shell resolves through the same chain a shebang interpreter takes
+/// ("/bin/sh": the native spelling as given, the product's shell-namespace
+/// mapper, the PATH leaf), so a host that ships sh at all finds it one of
+/// those ways. When no sh exists the verdict stays [`ChildResolve::BadFormat`]
+/// and the caller keeps its historical 126 diagnostic. Only a native image is
+/// accepted as the shell: a .cmd shadowing "sh" is not a shell this contract
+/// can run a POSIX script with.
+pub fn resolve_execvp_sh_fallback(script: &str, ctx: &Ctx) -> ChildResolve {
+    match resolve_chain("/bin/sh", ctx, 0) {
+        ChildResolve::Found(ChildLaunch::Image(sh)) => ChildResolve::Found(ChildLaunch::Script {
+            argv: vec![sh, script.to_string()],
+        }),
+        _ => ChildResolve::BadFormat,
+    }
+}
+
 /// Path-only child resolution, mirroring the pre-classification helper the
 /// shell-command callers use (childproc.cppm resolve_child_command_in_path):
 /// PATH-only for a bare name, explicit-path spelling as given, PATHEXT
@@ -837,6 +866,63 @@ mod tests {
         write(&empty, b"");
         assert_eq!(
             super::resolve_child(empty.to_str().unwrap(), &ctx),
+            super::ChildResolve::BadFormat
+        );
+    }
+
+    #[test]
+    fn execvp_sh_fallback_wraps_shebangless_script() {
+        // #1848: the ENOEXEC retry wraps the script as [sh, script] — the
+        // shell resolves through the same chain a shebang interpreter
+        // takes (here the PATH leaf pass).
+        let mut sc = scratch("sh-fallback");
+        let path = sc.path("pathdir");
+        let sh = path.join("sh.exe");
+        write(&sh, mz());
+        sc.env.set("PATH", &path.to_string_lossy());
+        let ctx = sc.ctx();
+        let hook = sc.path(".git").join("hooks").join("pre-commit");
+        write(&hook, b"echo ran > hook.out\n");
+        assert_eq!(
+            super::resolve_execvp_sh_fallback(hook.to_str().unwrap(), &ctx),
+            super::ChildResolve::Found(super::ChildLaunch::Script {
+                argv: vec![
+                    sh.to_string_lossy().into_owned(),
+                    hook.to_string_lossy().into_owned(),
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn execvp_sh_fallback_without_any_sh_stays_bad_format() {
+        // No PATH, no install root, no sibling sh.exe: the retry keeps
+        // the historical BadFormat verdict so the caller's 126
+        // diagnostic survives.
+        let sc = scratch("sh-fallback-miss");
+        let ctx = sc.ctx();
+        let hook = sc.path("hook");
+        write(&hook, b"echo ran > hook.out\n");
+        assert_eq!(
+            super::resolve_execvp_sh_fallback(hook.to_str().unwrap(), &ctx),
+            super::ChildResolve::BadFormat
+        );
+    }
+
+    #[test]
+    fn execvp_sh_fallback_rejects_a_batch_shadow() {
+        // Only a native image is accepted as the fallback shell: a .cmd
+        // shadowing "sh" is not a shell this contract can run a POSIX
+        // script with.
+        let mut sc = scratch("sh-fallback-batch");
+        let path = sc.path("pathdir");
+        write(&path.join("sh.cmd"), b"@echo off\r\n");
+        sc.env.set("PATH", &path.to_string_lossy());
+        let ctx = sc.ctx();
+        let hook = sc.path("hook");
+        write(&hook, b"echo ran > hook.out\n");
+        assert_eq!(
+            super::resolve_execvp_sh_fallback(hook.to_str().unwrap(), &ctx),
             super::ChildResolve::BadFormat
         );
     }

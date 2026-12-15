@@ -88,7 +88,9 @@
 use std::ffi::OsString;
 
 use crate::argopt;
-use crate::childproc::{quote_windows_arg, resolve_child, ChildLaunch, ChildResolve};
+use crate::childproc::{
+    quote_windows_arg, resolve_child, resolve_execvp_sh_fallback, ChildLaunch, ChildResolve,
+};
 use crate::gnuhelp;
 use winux_core::path::normalize_operand;
 use winux_core::{tr, win32_env_get, CmdResult, Ctx, EnvSource, Io};
@@ -1020,6 +1022,16 @@ fn run_child(
     };
 
     let resolved = resolve_child(&lookup, &resolve_ctx);
+    // #1848: glibc execvp's ENOEXEC retry. The operand resolved to an
+    // existing regular file no format in the chain can run (no MZ magic, no
+    // `#!` line): GNU env executes it through /bin/sh — the face a native
+    // launcher's `env <hook>` call lands on for a shebang-less git hook.
+    // The shell resolves through the same chain a shebang interpreter
+    // takes; a host with no sh at all keeps the historical 126 verdict.
+    let resolved = match resolved {
+        ChildResolve::BadFormat => resolve_execvp_sh_fallback(&lookup, &resolve_ctx),
+        resolved => resolved,
+    };
     if let Some((status, reason)) = classify(&resolved) {
         report_exec_error(ctx, io, &command, status, reason);
         return Err(status);
@@ -1593,11 +1605,14 @@ mod tests {
     }
 
     #[test]
-    fn plain_text_file_is_127_through_the_script_fallback() {
-        // GNU's libc execvp retries a non-exec file through /bin/sh; the
-        // port's documented boundary reports the kernel's ENOEXEC instead,
-        // which the shared chain maps to 126 "Exec format error". Pin the
-        // resolver verdict so a change here is visible.
+    fn plain_text_file_without_any_sh_keeps_the_126_verdict() {
+        // #1848: glibc's libc execvp retries a non-exec file through
+        // /bin/sh, and env now makes the same retry (the shebang-less
+        // script face of a native launcher's `env <hook>` call). The
+        // retry resolves the shell through the shebang-interpreter chain;
+        // a host with NO sh at all (this scratch: no PATH, no install
+        // root, no sibling sh.exe) keeps the historical BadFormat
+        // verdict, mapped to 126 "Exec format error".
         let sc = ScratchCtx::new("env-badformat");
         let plain = sc.path("plain.txt");
         std::fs::write(&plain, b"just text\n").unwrap();
@@ -1605,6 +1620,35 @@ mod tests {
         let (rc, _, err) = run(&sc, &["-i", &operand]);
         assert_eq!(rc, 126, "err={err}");
         assert!(err.contains("Exec format error"), "err={err:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shebangless_script_takes_the_sh_fallback_when_a_sh_resolves() {
+        // #1848, positive face: with a sh resolvable through PATH, the
+        // BadFormat verdict becomes a launch — [sh, script, args...].
+        // The scratch only holds a fake MZ image, so the spawn itself
+        // fails (ERROR_BAD_EXE_FORMAT -> 126 "Permission denied"), but
+        // the DISTINCT diagnostic proves env left the resolver's
+        // BadFormat verdict and reached CreateProcess with the fallback
+        // launch (a host without any sh keeps "Exec format error" — the
+        // companion pin above).
+        let mut sc = ScratchCtx::new("env-sh-fallback");
+        let path = sc.path("pathdir");
+        std::fs::create_dir_all(&path).unwrap();
+        let sh = path.join("sh.exe");
+        std::fs::write(&sh, b"MZ\x90\x00fake-image").unwrap();
+        // No -i here: the fallback resolves the shell through the NEW
+        // environment (GNU execvp's after installing the env), so PATH
+        // must survive to carry the sh leaf.
+        sc.env.set("PATH", &path.to_string_lossy());
+        let plain = sc.path("hook");
+        std::fs::write(&plain, b"echo ran > hook.out\n").unwrap();
+        let operand = plain.to_string_lossy().into_owned();
+        let (rc, _, err) = run(&sc, &[&operand, "tail-arg"]);
+        assert_eq!(rc, 126, "err={err}");
+        assert!(err.contains("Permission denied"), "err={err:?}");
+        assert!(!err.contains("Exec format error"), "err={err:?}");
     }
 
     /// The `--help` face, pinned byte-for-byte against the pristine GNU
