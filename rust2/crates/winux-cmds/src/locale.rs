@@ -439,23 +439,12 @@ mod win_nls {
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn GetUserDefaultLocaleName(lp_locale_name: *mut u16, cch_locale_name: i32) -> i32;
         fn EnumSystemLocalesEx(
             lp_locale_enum_proc_ex: extern "system" fn(*mut u16, u32, isize) -> i32,
             dw_flags: u32,
             lparam: isize,
             lp_reserved: *const core::ffi::c_void,
         ) -> i32;
-    }
-
-    pub fn host_locale_name() -> String {
-        let mut buf = [0u16; 85];
-        let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
-        if n <= 1 {
-            return String::new();
-        }
-        let s = String::from_utf16_lossy(&buf[..(n as usize - 1)]);
-        s.replace('-', "_")
     }
 
     extern "system" fn collect_locale(name: *mut u16, _flags: u32, param: isize) -> i32 {
@@ -503,9 +492,6 @@ mod win_nls {
 
 #[cfg(not(windows))]
 mod win_nls {
-    pub fn host_locale_name() -> String {
-        String::new()
-    }
     pub fn available_locales() -> Vec<String> {
         vec!["C".to_string(), "C.utf8".to_string(), "POSIX".to_string()]
     }
@@ -527,11 +513,13 @@ fn name_for_category(ctx: &Ctx, category: &str) -> String {
     if !lang.is_empty() {
         return lang;
     }
-    let host = win_nls::host_locale_name();
-    if !host.is_empty() {
-        return host;
-    }
-    "C".to_string()
+    // #2005 (glibc 2.39 oracle, probed): with LC_ALL, the category's LC_*
+    // and LANG all unset or empty, glibc's locale resolves every category
+    // to the POSIX locale — `env -i locale` prints `LANG=`, each `LC_*`
+    // as `"POSIX"` (quoted) and `LC_ALL=`. There is no host-default
+    // fallback in glibc, so the Win32 host-locale answer this port
+    // inherited from the predecessor must not hijack the resolution.
+    "POSIX".to_string()
 }
 
 fn values_for_category(ctx: &Ctx, category: &str) -> LocaleValues {
@@ -890,6 +878,45 @@ mod tests {
         assert!(out.contains("LANG=C.UTF-8\n"));
         assert!(out.contains("LC_NUMERIC=\"POSIX\"\n"));
         assert!(out.contains("LC_TIME=\"C.UTF-8\"\n"));
+    }
+
+    /// #2005: with every locale variable empty (the hermetic stand-in for
+    /// unset, which the port cannot distinguish), glibc resolves the whole
+    /// default report to the POSIX locale: bare `LANG=`/`LANGUAGE=`/`LC_ALL=`
+    /// lines and every category quoted `"POSIX"`. The gate row
+    /// lo-note-default-all-empty gates the same shape strict.
+    #[test]
+    fn default_report_falls_back_to_posix() {
+        let mut sc = ScratchCtx::new("locale_posix");
+        for name in [
+            "LC_ALL",
+            "LANG",
+            "LANGUAGE",
+            "LC_CTYPE",
+            "LC_NUMERIC",
+            "LC_TIME",
+            "LC_COLLATE",
+            "LC_MONETARY",
+            "LC_MESSAGES",
+            "LC_PAPER",
+            "LC_NAME",
+            "LC_ADDRESS",
+            "LC_TELEPHONE",
+            "LC_MEASUREMENT",
+            "LC_IDENTIFICATION",
+        ] {
+            sc.env.set(name, "");
+        }
+        let (rc, out, err) = run(&sc, &[]);
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(
+            out,
+            "LANG=\nLANGUAGE=\nLC_CTYPE=\"POSIX\"\nLC_NUMERIC=\"POSIX\"\n\
+             LC_TIME=\"POSIX\"\nLC_COLLATE=\"POSIX\"\nLC_MONETARY=\"POSIX\"\n\
+             LC_MESSAGES=\"POSIX\"\nLC_PAPER=\"POSIX\"\nLC_NAME=\"POSIX\"\n\
+             LC_ADDRESS=\"POSIX\"\nLC_TELEPHONE=\"POSIX\"\n\
+             LC_MEASUREMENT=\"POSIX\"\nLC_IDENTIFICATION=\"POSIX\"\nLC_ALL=\n"
+        );
     }
 
     #[test]
