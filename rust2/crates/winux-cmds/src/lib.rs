@@ -418,8 +418,9 @@ pub fn lookup(name: &str) -> Option<CmdFn> {
 /// included), the injected [`Io`] handles, and the [`Ctx`] (cwd, env, and
 /// the host that answers for those handles — terminal classes, the stdin
 /// class, the stdout retiming face). The run is contained
-/// ([`winux_core::run_contained`]): a broken handle or a panic is
-/// [`Outcome::status`] 125, never an unwind into the caller. Flushing the
+/// ([`winux_core::run_contained`]): a broken downstream pipe is
+/// [`Outcome::status`] 141 (`SIGPIPE`), any other broken handle or a panic is
+/// 125, and panics never unwind into the caller. Flushing the
 /// writers stays with the caller.
 ///
 /// `None` when `name` is not a library command: the caller decides the
