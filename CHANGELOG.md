@@ -6,6 +6,10 @@ repository release tags.
 
 ## [Unreleased]
 
+### Fixed
+
+- **env launches shebang-less script operands through /bin/sh (#1848)**: the residual face of the native-launcher git-hook contract — after #1623/#1628 taught env to re-read `#!` lines, a hook script with no shebang at all (or a bare `#!`) still died at the resolver's BadFormat verdict (126 "Exec format error"; CreateProcess's ERROR_BAD_EXE_FORMAT → "Permission denied" on 1.2.1). glibc's execvp — and Cygwin's — retry such a file through /bin/sh with the script as the first argument (probed WSL GNU: a shebang-less text file runs, an empty file exits 0), and env now makes the same retry: the shell resolves through the same chain a shebang interpreter takes (native spelling, shell-namespace mapper, PATH leaf), so the real host shell (the rubash-provided sh.exe) picks the script up; a host with no sh at all keeps the historical 126. Other spawners (timeout/xargs/…) keep their documented BadFormat boundary for now.
+
 ## [1.2.6] - 2026-12-09
 
 ### Fixed
