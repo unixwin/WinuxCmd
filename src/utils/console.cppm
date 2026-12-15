@@ -215,6 +215,13 @@ export int report_stdout_write_error(std::string_view prog,
   return fatal_status;
 }
 
+// Record a failed stdout write from a caller that holds its own handle
+// (the rust2 bridge's live stream writer): the Win32 error must still be
+// current at the call. Routes through the same broken-pipe/EBADF mapping
+// as the raw writers, so the buffered drain and the live path report one
+// #1368 contract.
+export void note_failed_stdout_write() { note_stdout_write_failure(); }
+
 // Byte counter for `ls --dired`: GNU emits "//DIRED//" trailer lines with
 // the byte offsets of each filename in the output stream.  Counting is
 // opt-in (set_stdout_byte_counting) so the extra UTF-8 length computation
