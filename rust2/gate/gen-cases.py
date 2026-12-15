@@ -295,6 +295,10 @@ TABLE_NOTES = {
         '#     non-note row: GNU prints the option AFTER a file operand as a',
         '#     second file name (the port permutes it), recorded as `exit`: the',
         "#     rc still matches, only the stray '-N: No such file' line differs.",
+        '#     The -n/-N line-number polarity (#1999 item 1, fixed: numbers OFF',
+        '#     by default, -N on, -n suppress) is a TTY-only face and therefore',
+        '#     unit-pinned in less.rs, not row-pinned here: with stdout',
+        '#     redirected every flag shape is the same passthrough bytes.',
         '#',
         '#   win — the INSIDE-pager faces and the metadata surface, where no GNU',
         '#     comparison exists:',
@@ -9177,6 +9181,11 @@ less_rows = [
     _ls("ls14-N-nontty", "strict", ["-N", "two.txt"], LESS_TWO),
     _ls("ls15-S-nontty", "strict", ["-S", "two.txt"], LESS_TWO),
     _ls("ls16-F-nontty", "strict", ["-F", "five.txt"], LESS_FIVE),
+    # -n polarity (#1999 item 1, fixed): GNU less numbers are OFF by
+    # default, -N turns them on, and -n SUPPRESSES them. That face is
+    # tty-only, so this row pins only the non-tty passthrough (identical
+    # bytes with and without the flag); the flag polarity itself is pinned
+    # by the less.rs line_number_flag_polarity_is_gnu unit test.
     _ls("ls17-n-lowercase", "strict", ["-n", "two.txt"], LESS_TWO),
     _ls("ls18-e-E-i-I", "strict", ["-e", "-E", "-i", "-I", "two.txt"], LESS_TWO),
     _ls("ls19-K-q-r-R", "strict", ["-K", "-q", "-r", "-R", "two.txt"], LESS_TWO),
