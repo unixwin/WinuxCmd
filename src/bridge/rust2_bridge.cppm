@@ -331,9 +331,13 @@ auto compute_host_facts() -> HostFactsState {
 // output handle during the run — the pager's screen cannot wait for
 // the post-run drain. `failed` records a hard write failure so run_v4
 // can apply the buffered path's write-error status after the run.
+// `is_stdout` routes the failure into the same channel the buffered
+// drain reads (utils' stdout-failure note), so the #1368 contract
+// keeps one wording/status mapping for both paths.
 struct LiveWriteState {
   HANDLE handle;
   bool failed = false;
+  bool is_stdout = false;
 };
 
 auto live_stream_write_impl(void* user_data, const unsigned char* buf,
@@ -341,10 +345,28 @@ auto live_stream_write_impl(void* user_data, const unsigned char* buf,
   auto* state = static_cast<LiveWriteState*>(user_data);
   if (state == nullptr || state->handle == nullptr ||
       state->handle == INVALID_HANDLE_VALUE) {
+    // NULL/INVALID handle: the closed-stdout shape (`>&-` gives the
+    // child no std-output handle at all, #1368). Record it the way a
+    // failed WriteFile would be recorded so the drain-time contract
+    // sees the same EBADF image; GetLastError has no live failure to
+    // read here, so set the canonical one first.
+    if (state != nullptr) {
+      state->failed = true;
+      if (state->is_stdout) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        note_failed_stdout_write();
+      }
+    }
     return -1;
   }
   auto fail = [state]() -> long long {
     state->failed = true;
+    // Keep the buffered path's contract: the first failed stdout write
+    // records its Win32 error (broken pipe lands in the pipe-closed
+    // flag instead) for the wording/status mapping at run end.
+    if (state->is_stdout) {
+      note_failed_stdout_write();
+    }
     return -1;
   };
   if (handle_is_console(state->handle)) {
@@ -399,6 +421,13 @@ struct RunShape {
   // Live stdout when the run follows a DISK stdin (tail -f -): a
   // follow never returns, so captured output would never drain.
   bool follow_live = false;
+  // Live stdout when the body spawns children that inherit fd 1 mid-run
+  // (find's -exec/-execdir/-ok/-okdir): the child writes straight to the
+  // real handle the moment it runs, so the parent's own bytes must stream
+  // live too or every child's output would land before the buffered
+  // parent drain (gate fd327: GNU's `-print -exec echo` order is
+  // print-then-exec, and the captured path printed exec-then-print).
+  bool childproc_live = false;
   // Live stderr when the command can prompt synchronously on a
   // console stdin (rm/mv confirmations): the prompt has to reach the
   // user before the answer is read, not in the post-run drain.
@@ -417,13 +446,13 @@ auto run_v4(const char* name, std::span<std::string_view> args,
 
   HostCall call(args);
   HostFactsState facts_state = compute_host_facts();
-  const bool live_out =
-      shape.live || (shape.follow_live && facts_state.facts.stdin_kind ==
-                                              WINUXCMD_STDIN_DISK);
+  const bool live_out = shape.live || shape.childproc_live ||
+                        (shape.follow_live && facts_state.facts.stdin_kind ==
+                                                  WINUXCMD_STDIN_DISK);
   const bool live_err =
       shape.live || (shape.prompt_live && (facts_state.facts.stdio_tty & 1u));
-  LiveWriteState out_state{GetStdHandle(STD_OUTPUT_HANDLE)};
-  LiveWriteState err_state{GetStdHandle(STD_ERROR_HANDLE)};
+  LiveWriteState out_state{GetStdHandle(STD_OUTPUT_HANDLE), false, true};
+  LiveWriteState err_state{GetStdHandle(STD_ERROR_HANDLE), false, false};
   if (live_out) {
     facts_state.facts.stdout_write = &live_stream_write;
     facts_state.facts.stdout_user_data = &out_state;
@@ -452,12 +481,21 @@ auto run_v4(const char* name, std::span<std::string_view> args,
     }
     winuxcmd_free_buf(&note);
   }
-  // A failed live write is this path's close_stdout moment: when the
-  // run otherwise succeeded, surface the buffered path's write-error
-  // status rather than a silent 0. A run that attempted no output
-  // keeps its own status.
-  if (live_out && out_state.failed && status == 0) {
-    status = write_error_status(name);
+  // A failed live write is this path's close_stdout moment: the failed
+  // write recorded its Win32 error in utils' stdout-failure channel
+  // (LiveWriteState.is_stdout), so report it through the same
+  // report_stdout_write_error contract the buffered drain used
+  // (issue #1368): "<name>: write error: <strerror>" plus the command's
+  // write-error status for a non-broken-pipe failure, and for a
+  // broken pipe — no diagnostic, GNU dies of SIGPIPE — map the status
+  // the body's swallowed Io error left behind (0 or 125) so a live
+  // write failure can never masquerade as success.
+  if (live_out && out_state.failed) {
+    if (int rc = report_stdout_write_error(name, write_error_status(name))) {
+      status = rc;
+    } else if (status == 0 || status == kAbiFailureStatus) {
+      status = write_error_status(name);
+    }
   }
   if (live_out && live_err) {
     winuxcmd_free_buf(&out);
@@ -767,12 +805,15 @@ auto run_with_stdin_source(const char* name, std::span<std::string_view> args,
   shape.stdin_read = stdin_read;
   shape.stdin_user_data = stdin_user_data;
   // Name-level wiring, same style as write_error_status: tail is the
-  // one streaming command that can follow its stdin, and rm/mv are
-  // the ones whose tty facts newly enable synchronous prompts.
+  // one streaming command that can follow its stdin, rm/mv are
+  // the ones whose tty facts newly enable synchronous prompts, and
+  // find is the one whose body spawns fd-1-inheriting children
+  // (-exec/-execdir/-ok/-okdir) that must not outrun its own output.
   const std::string_view view(name);
   shape.follow_live = view == "tail";
   shape.prompt_live =
       view == "rm" || view == "mv" || view == "ln" || view == "killall";
+  shape.childproc_live = view == "find";
   return run_v4(name, args, shape);
 }
 

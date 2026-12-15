@@ -877,6 +877,14 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
     behavior.parse_error_exit_code = 2;
   }
 
+  // [util-linux] #1988: the wired rust2 hexdump owns its whole argv (every
+  // token is an operand, command_context.cppm), so only the sole
+  // --help/--version keep the WinuxCmd-branded answer; -h, -V and a
+  // non-sole --help reach the library, which answers like util-linux.
+  if (name == "hexdump") {
+    behavior.help_version_only_when_sole_argument = true;
+  }
+
   if (name == "head") {
     behavior.validate_args = head_invalid_obsolete_count_context;
     behavior.validation_prefix = "head";
@@ -919,6 +927,23 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
   // expr follows expr.c: `expr 1 --help` is a syntax error, not help.
   if (name == "printf" || name == "test" || name == "[" || name == "true" ||
       name == "false" || name == "expr") {
+    behavior.help_version_only_when_sole_argument = true;
+  }
+
+  // [util-linux/util-linux coreutils/procps/findutils/GNU time] #2125
+  // product-face wiring follow-up: patch, sort, xargs, time, pgrep, pkill,
+  // chmod and the ls family (ls/dir/vdir) own their whole argv in the wired
+  // rust2 bodies (command_context.cppm), so the argv-order --help/--version
+  // scan must not judge tokens the bodies never see. The exact sole
+  // --help/--version spellings keep the WinuxCmd-branded answer for now —
+  // the sole-argument help/version rows are ratcheted product debt
+  // (product-face-baseline.json, #2189) pending per-command GNU-shaped
+  // help — while every other spelling (--help extra, the --hel/--vers
+  // abbreviations, time's -V) reaches the body, which answers like the
+  // upstream tool (tm02/tm03/tm06-tm09, xa98 gate rows).
+  if (name == "patch" || name == "sort" || name == "xargs" || name == "time" ||
+      name == "pgrep" || name == "pkill" || name == "chmod" || name == "ls" ||
+      name == "dir" || name == "vdir") {
     behavior.help_version_only_when_sole_argument = true;
   }
 
