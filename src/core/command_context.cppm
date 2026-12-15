@@ -58,17 +58,73 @@ export auto option_policy_for_command(std::string_view command)
     // (the optstring); everything after it is data to normalize.
     policy.stop_options_after_positionals = 1;
   }
-  if (command == "stdbuf" || command == "time" || command == "runcon" ||
-      command == "chroot") {
+  if (command == "stdbuf" || command == "runcon" || command == "chroot") {
     // [GNU] The wrapper applets stop their own option parsing at the
-    // first non-option operand: stdbuf/time at COMMAND, runcon at
+    // first non-option operand: stdbuf at COMMAND, runcon at
     // CONTEXT (its command follows as the next operand), chroot at
     // NEWROOT. Everything from the wrapped command on passes through
-    // untouched, so `stdbuf -oL ls -l`, `time ls -l`,
+    // untouched, so `stdbuf -oL ls -l`,
     // `runcon ctx ls -l` and `chroot /jail ls -l` run the wrapped
     // command instead of diagnosing its -l as their own option (#1375;
-    // same discipline as nohup/xargs below).
+    // same discipline as nohup/xargs below). time joins the rust2
+    // argv-ownership list below and no longer needs this pre-parse.
     policy.stop_options_after_positionals = 1;
+  }
+  if (command == "time") {
+    // [GNU time] time owns its whole argument language: the wired rust2
+    // body (rust2/crates/winux-cmds/src/time.rs, #1488) runs GNU time's
+    // getopt_long run itself — the -o/-f formats with their missing-value
+    // diagnostics, the -p/-v faces, and the wrapped command boundary the
+    // old stop_options_after_positionals=1 pre-parse guarded (`time ls -l`
+    // runs ls with its own -l, #1375). GNU time's own invalid-option and
+    // cannot-run exits (125 family, tm04/tm12-tm15 gate rows) flow from
+    // the body; the generic parser must not pre-empt them with the
+    // coreutils wording (rc 1) and the branded -V interception must not
+    // mask the body's version face.
+    policy.all_args_are_positionals = true;
+  }
+  if (command == "patch" || command == "sort") {
+    // [GNU] patch 2.7.6 and sort 9.4 own their whole argument languages:
+    // the wired rust2 bodies (rust2/crates/winux-cmds/src/patch.rs and
+    // sort.rs, #1488) run each upstream getopt_long table themselves and
+    // answer the obsolescent spellings the 1.x registration tables never
+    // declared — patch's -x debug, -B/-Y backup prefixes, -Z set-time and
+    // the --merge conflict styles (pt07/pt09-pt13/pt25 gate rows), sort's
+    // +POS/-POS and glued -yMEM obsolescent forms beside --debug
+    // (so55/so74/so105 gate rows). The generic parser must not reject
+    // those tokens ahead of the bodies with the coreutils "invalid
+    // option" exit 2.
+    policy.all_args_are_positionals = true;
+  }
+  if (command == "pgrep" || command == "pkill") {
+    // [procps] pgrep/pkill own their argument language the way top does:
+    // the wired rust2 bodies (rust2/crates/winux-cmds/src/pgrep.rs /
+    // pkill.rs, #1488) reproduce procps' getopt_long run, and an unknown
+    // option must reach the body for procps' own "unrecognized option"
+    // diagnostic and exit 2 (pg16/pk13 gate rows) instead of the generic
+    // parser's rc 1 wording.
+    policy.all_args_are_positionals = true;
+  }
+  if (command == "chmod") {
+    // [GNU] chmod owns its whole argument language: the wired rust2 body
+    // (rust2/crates/winux-cmds/src/chmod.rs, #1488) runs coreutils chmod's
+    // getopt_long table itself and parses the MODE grammar, including the
+    // -X / +X execute-if-directory forms the generic parser rejects as
+    // invalid options (cm54/cm60 gate rows; cm18/cm24 u+X already flow
+    // through as operands). The C++ GNU negative-mode rewrite hook
+    // (dispatcher.cppm) keeps running ahead of the body.
+    policy.all_args_are_positionals = true;
+  }
+  if (command == "ls" || command == "dir" || command == "vdir") {
+    // [GNU] The ls family owns its whole argument language: the wired
+    // rust2 body (rust2/crates/winux-cmds/src/ls.rs, #1488; dir/vdir
+    // forward through the same ls core) runs ls.c's getopt_long run
+    // itself, including the --classify[=WHEN] argument grammar whose
+    // invalid values GNU rejects with ls's own exit 1 diagnostic
+    // (ls105 gate row). The generic parser must not judge --classify's
+    // argument or any other token ahead of the body with its rc 2
+    // usage path.
+    policy.all_args_are_positionals = true;
   }
   if (command == "nohup") {
     // [GNU] coreutils nohup parses with a leading-'+' getopt: option
@@ -94,12 +150,17 @@ export auto option_policy_for_command(std::string_view command)
     policy.stop_options_after_positionals = 1;
   }
   if (command == "xargs") {
-    // [GNU findutils] xargs's own options stop at the first non-option
-    // operand (the utility name); every argument after it passes to the
-    // utility verbatim (POSIX xargs operand semantics).  Without this,
-    // `xargs cat -n` reports "option requires an argument" and `xargs wc
-    // -l` silently consumes -l as xargs's own --max-lines (#1139).
-    policy.stop_options_after_positionals = 1;
+    // [GNU findutils] xargs owns its whole argument language: its getopt_long
+    // run (the -n/-s numeric grammar with GNU xstrtol saturation, -e eof,
+    // -I replacestr, the wrapped utility and its argv) lives in the wired
+    // rust2 body (rust2/crates/winux-cmds/src/xargs.rs, #1488), which also
+    // stops option parsing at the utility name the way the old
+    // stop_options_after_positionals=1 pre-parse did (`xargs cat -n` must
+    // not report "option requires an argument", #1139) and saturates the
+    // xstrtol spellings the generic parser rejects (`xargs -n +1` and the
+    // 20-digit `-n` are valid GNU input, xa84/xa85 gate rows). The generic
+    // parser must not consume or reject any token ahead of it.
+    policy.all_args_are_positionals = true;
   }
   if (command == "watch") {
     // [GNU procps] watch.c parses with a leading-'+' optstring

@@ -922,6 +922,23 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
     behavior.help_version_only_when_sole_argument = true;
   }
 
+  // [util-linux/util-linux coreutils/procps/findutils/GNU time] #2125
+  // product-face wiring follow-up: patch, sort, xargs, time, pgrep, pkill,
+  // chmod and the ls family (ls/dir/vdir) own their whole argv in the wired
+  // rust2 bodies (command_context.cppm), so the argv-order --help/--version
+  // scan must not judge tokens the bodies never see. The exact sole
+  // --help/--version spellings keep the WinuxCmd-branded answer for now —
+  // the sole-argument help/version rows are ratcheted product debt
+  // (product-face-baseline.json, #2189) pending per-command GNU-shaped
+  // help — while every other spelling (--help extra, the --hel/--vers
+  // abbreviations, time's -V) reaches the body, which answers like the
+  // upstream tool (tm02/tm03/tm06-tm09, xa98 gate rows).
+  if (name == "patch" || name == "sort" || name == "xargs" || name == "time" ||
+      name == "pgrep" || name == "pkill" || name == "chmod" || name == "ls" ||
+      name == "dir" || name == "vdir") {
+    behavior.help_version_only_when_sole_argument = true;
+  }
+
   // These commands own structured help output and translate it themselves.
   // Let their handlers receive --help instead of the generic metadata path.
   // find joins them in the #1488 wiring: GNU findutils owns --help,
