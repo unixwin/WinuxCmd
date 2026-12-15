@@ -340,9 +340,9 @@ mod tests {
         let sc = ScratchCtx::new("glob-host-opt-out");
         std::fs::write(sc.path("a1.txt"), "1").unwrap();
         std::fs::write(sc.path("a2.txt"), "2").unwrap();
-        let host = winux_core::MapHost {
+        let host = winux_core::host::MapHost {
             expand_wildcards: false,
-            ..winux_core::MapHost::default()
+            ..winux_core::host::MapHost::default()
         };
         let ctx = Ctx::with_host(sc.dir.clone(), &sc.env, &host);
 
