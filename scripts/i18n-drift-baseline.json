@@ -13,6 +13,7 @@
         "command.chroot.error.unsupported",
         "command.chroot.help",
         "command.comm.error.multiple_output_delimiters",
+        "command.diff3.option.version",
         "command.dircolors.error.read_error",
         "command.less.pager.pattern_not_found",
         "command.ln.option.junction",

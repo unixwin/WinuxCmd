@@ -1480,7 +1480,12 @@ fn less_with_console(
         quit_one_screen: parsed.has("quit-if-one-screen"),
         ignore_case: parsed.has("ignore-case"),
         ignore_case_all: parsed.has("IGNORE-CASE"),
-        show_line_numbers: parsed.has("line-numbers") || parsed.has("LINE-NUMBERS"),
+        // #1999 item 1 (less 710 oracle): line numbers are OFF by default,
+        // `-N` (--LINE-NUMBERS) turns them on, and `-n` (--line-numbers)
+        // SUPPRESSES them — the predecessor's less.cpp treated `-n` as
+        // show, and this port faithfully copied that polarity. The flag is
+        // tty-only: the non-tty path is a byte passthrough.
+        show_line_numbers: parsed.has("LINE-NUMBERS"),
         chop_long_lines: parsed.has("chop-long-lines"),
         window_size,
         file_size: parsed.has("file-size"),
@@ -1620,6 +1625,42 @@ mod tests {
         .unwrap();
         assert_eq!(rc, 0);
         assert_eq!(io.out(), "  1\tfirst\n  2\tsecond\n");
+    }
+
+    /// #1999 item 1 (less 710 oracle): numbers are OFF by default, `-N`
+    /// turns them on, and `-n` SUPPRESSES them — it must not enable them
+    /// the way the predecessor's less.cpp did. Tty-only face: the nontty
+    /// gate rows (ls14/ls17) are a byte passthrough and cannot pin this.
+    #[test]
+    fn line_number_flag_polarity_is_gnu() {
+        let sc = ScratchCtx::new("less_polarity");
+        fs::write(sc.path("a.txt"), b"first\nsecond\n").unwrap();
+        let rendered = |flags: &[&str]| {
+            let mut args: Vec<OsString> = osv(flags);
+            args.push(OsString::from("-F"));
+            args.push(OsString::from("a.txt"));
+            let mut io = MemIo::new("");
+            let rc = less_with_console(
+                &args,
+                &mut io.split(),
+                &sc.ctx(),
+                &tty(),
+                ConsoleSize::new(80, 24),
+            )
+            .unwrap();
+            assert_eq!(rc, 0, "{flags:?}");
+            io.out()
+        };
+        assert_eq!(rendered(&[]), "first\nsecond\n");
+        assert_eq!(rendered(&["-n"]), "first\nsecond\n");
+        assert_eq!(rendered(&["-N"]), "     1\tfirst\n     2\tsecond\n");
+        // Both spellings at once: `-N` decides (numbers on), the same
+        // deterministic reading as GNU's `-n -N` (last wins) in the order
+        // the flags are documented.
+        assert_eq!(
+            rendered(&["-n", "-N"]),
+            "     1\tfirst\n     2\tsecond\n"
+        );
     }
 
     #[test]

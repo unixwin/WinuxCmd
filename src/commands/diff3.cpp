@@ -41,7 +41,15 @@ auto constexpr DIFF3_OPTIONS = std::array{
     OPTION("-L", "--label",
            "use LABEL instead of file name (can be repeated up "
            "to three times)",
-           STRING_TYPE)};
+           STRING_TYPE),
+    // [GNU] diff3 owns --help/-v/--version (argp): the rust2 body answers
+    // `--version` with the GNU diffutils 3.10 banner byte-for-byte
+    // (gnuhelp::diffutils_version, #2000 row 2), and the dispatcher's
+    // own-help policy (same group as find/less) hands --help to the
+    // handler. The declared --version entry keeps the core argv parser
+    // from rejecting the token before the verb runs and drives the
+    // abbreviation classification (`--ver`).
+    OPTION("-v", "--version", "output version information and exit")};
 
 REGISTER_COMMAND(diff3,
                  "diff3",

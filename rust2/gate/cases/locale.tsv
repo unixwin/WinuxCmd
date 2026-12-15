@@ -9,10 +9,9 @@
 #
 # THE ENVIRONMENT IS PART OF THE INPUT. `locale` prints the locale
 # environment (LANG/LANGUAGE/LC_*), and every item value comes from the
-# locale named by LC_ALL > LC_<category> > LANG > setlocale default.
-# Two hosts therefore disagree by default: the gate's Windows sides
-# would fall back to the HOST's locale (zh_CN on this runner) while the
-# GNU side reads C.UTF-8 pinned by run-gate.sh (GATE_GNU_LOCALE). So
+# locale named by LC_ALL > LC_<category> > LANG > POSIX fallback (#2005:
+# the port resolves the fallback like glibc now, but the GNU side still
+# reads C.UTF-8 pinned by run-gate.sh, GATE_GNU_LOCALE). So
 # every row that can be env-dependent pins the whole set in the env
 # column instead of inheriting either side's default.
 #
@@ -54,10 +53,16 @@
 # `-m` is `win` for the same catalogue reason: glibc lists 236 charmap
 # files from the charmap dir, the port answers its hardcoded set
 # (R3(d) owns restoring EnumSystemCodePagesW).
-# Three default-report shapes and the three C.UTF-8 value-model gaps
-# are registered `note` rows: they record live divergences instead of
-# gating a claim the port does not keep (see below and
-# gate/note-registry.tsv).
+# The default-report QUOTING divergences (#2005 items 3-4: glibc
+# prints a category line UNQUOTED when it comes from its own LC_*
+# with LC_ALL empty, and shell-escapes specials) and the three
+# C.UTF-8 value-model gaps are registered `note` rows: they record
+# live divergences instead of gating a claim the port does not keep
+# (see below and gate/note-registry.tsv). The fallback-NAME
+# divergence (#2005 item 1) is FIXED in the port — the POSIX
+# fallback answer is pinned by the locale.rs unit test — while its
+# row expression stays a note, because the env column cannot unset
+# a variable (see the note rows below).
 lo01-default-lc-all-c	strict		LC_ALL=C,LANG=,LANGUAGE=	
 lo02-default-lc-all-utf8	strict		LC_ALL=C.UTF-8,LANG=,LANGUAGE=	
 lo03-default-lang-echoed	strict		LC_ALL=C,LANG=zh_CN.UTF-8,LANGUAGE=fr_FR:de_DE	

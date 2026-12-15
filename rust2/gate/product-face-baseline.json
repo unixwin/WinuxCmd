@@ -214,13 +214,6 @@
     },
     {
       "corpus": "cases",
-      "command": "diff3",
-      "id": "d303-version",
-      "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
-    },
-    {
-      "corpus": "cases",
       "command": "dir",
       "id": "dr10-help",
       "mode": "strict",

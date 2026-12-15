@@ -15,6 +15,10 @@
 #     non-note row: GNU prints the option AFTER a file operand as a
 #     second file name (the port permutes it), recorded as `exit`: the
 #     rc still matches, only the stray '-N: No such file' line differs.
+#     The -n/-N line-number polarity (#1999 item 1, fixed: numbers OFF
+#     by default, -N on, -n suppress) is a TTY-only face and therefore
+#     unit-pinned in less.rs, not row-pinned here: with stdout
+#     redirected every flag shape is the same passthrough bytes.
 #
 #   win — the INSIDE-pager faces and the metadata surface, where no GNU
 #     comparison exists:

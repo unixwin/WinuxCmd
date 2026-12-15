@@ -295,6 +295,10 @@ TABLE_NOTES = {
         '#     non-note row: GNU prints the option AFTER a file operand as a',
         '#     second file name (the port permutes it), recorded as `exit`: the',
         "#     rc still matches, only the stray '-N: No such file' line differs.",
+        '#     The -n/-N line-number polarity (#1999 item 1, fixed: numbers OFF',
+        '#     by default, -N on, -n suppress) is a TTY-only face and therefore',
+        '#     unit-pinned in less.rs, not row-pinned here: with stdout',
+        '#     redirected every flag shape is the same passthrough bytes.',
         '#',
         '#   win — the INSIDE-pager faces and the metadata surface, where no GNU',
         '#     comparison exists:',
@@ -331,10 +335,9 @@ TABLE_NOTES = {
         '#',
         '# THE ENVIRONMENT IS PART OF THE INPUT. `locale` prints the locale',
         '# environment (LANG/LANGUAGE/LC_*), and every item value comes from the',
-        '# locale named by LC_ALL > LC_<category> > LANG > setlocale default.',
-        "# Two hosts therefore disagree by default: the gate's Windows sides",
-        "# would fall back to the HOST's locale (zh_CN on this runner) while the",
-        '# GNU side reads C.UTF-8 pinned by run-gate.sh (GATE_GNU_LOCALE). So',
+        '# locale named by LC_ALL > LC_<category> > LANG > POSIX fallback (#2005:',
+        '# the port resolves the fallback like glibc now, but the GNU side still',
+        '# reads C.UTF-8 pinned by run-gate.sh, GATE_GNU_LOCALE). So',
         '# every row that can be env-dependent pins the whole set in the env',
         "# column instead of inheriting either side's default.",
         '#',
@@ -376,10 +379,16 @@ TABLE_NOTES = {
         '# `-m` is `win` for the same catalogue reason: glibc lists 236 charmap',
         '# files from the charmap dir, the port answers its hardcoded set',
         '# (R3(d) owns restoring EnumSystemCodePagesW).',
-        '# Three default-report shapes and the three C.UTF-8 value-model gaps',
-        '# are registered `note` rows: they record live divergences instead of',
-        '# gating a claim the port does not keep (see below and',
-        '# gate/note-registry.tsv).',
+        '# The default-report QUOTING divergences (#2005 items 3-4: glibc',
+        '# prints a category line UNQUOTED when it comes from its own LC_*',
+        '# with LC_ALL empty, and shell-escapes specials) and the three',
+        '# C.UTF-8 value-model gaps are registered `note` rows: they record',
+        '# live divergences instead of gating a claim the port does not keep',
+        '# (see below and gate/note-registry.tsv). The fallback-NAME',
+        '# divergence (#2005 item 1) is FIXED in the port — the POSIX',
+        '# fallback answer is pinned by the locale.rs unit test — while its',
+        '# row expression stays a note, because the env column cannot unset',
+        '# a variable (see the note rows below).',
     ],
     "locate": [
         '# locate gate cases (#1488) - TAB-separated',
@@ -9172,6 +9181,11 @@ less_rows = [
     _ls("ls14-N-nontty", "strict", ["-N", "two.txt"], LESS_TWO),
     _ls("ls15-S-nontty", "strict", ["-S", "two.txt"], LESS_TWO),
     _ls("ls16-F-nontty", "strict", ["-F", "five.txt"], LESS_FIVE),
+    # -n polarity (#1999 item 1, fixed): GNU less numbers are OFF by
+    # default, -N turns them on, and -n SUPPRESSES them. That face is
+    # tty-only, so this row pins only the non-tty passthrough (identical
+    # bytes with and without the flag); the flag polarity itself is pinned
+    # by the less.rs line_number_flag_polarity_is_gnu unit test.
     _ls("ls17-n-lowercase", "strict", ["-n", "two.txt"], LESS_TWO),
     _ls("ls18-e-E-i-I", "strict", ["-e", "-E", "-i", "-I", "two.txt"], LESS_TWO),
     _ls("ls19-K-q-r-R", "strict", ["-K", "-q", "-r", "-R", "two.txt"], LESS_TWO),
@@ -9257,13 +9271,20 @@ locale_rows = [
     # host. The LANG/LANGUAGE lines are printed raw from the environment, so
     # those two are pinned as well.
     #
-    # The LANG-only and all-empty shapes CANNOT be strict rows: glibc prints
-    # a per-category LC_* UNQUOTED when it is set but LC_ALL is empty, and
-    # falls back to "POSIX" (an unset LC_* with no LANG), while this port
-    # always quotes and falls back to the Win32 host locale. Both are the
-    # predecessor-carried default-report gaps named in the #2003 review
-    # (quotes; fallback name), so they are pinned as `note` rows below
-    # instead of pretending to gate them.
+    # The LANG-only and all-empty shapes stay `note` rows. glibc's
+    # show_locale_vars renders a category line QUOTED with LC_ALL / LANG /
+    # "POSIX" when LC_ALL is non-empty OR the category's LC_* is UNSET, and
+    # UNQUOTED with the raw value when LC_ALL is empty and that LC_* is SET.
+    # The env column can only SET a variable, never unset one, so no row can
+    # reproduce the unset-LC_* shape hermetically — and the all-empty shape
+    # below lands on the OTHER glibc branch: every LC_* SET to empty renders
+    # as a bare `NAME=` line, while the port (which cannot distinguish
+    # set-empty from unset) resolves the POSIX fallback and quotes it.
+    # #2005 fixed the fallback NAME itself (the port answered the Win32
+    # host locale before, "C" per the #2003 review; it now answers "POSIX"
+    # like glibc's unset shape, pinned by the locale.rs unit test
+    # default_report_falls_back_to_posix), which narrows this row's
+    # divergence to the format-inherent rendering difference.
     ("lo01-default-lc-all-c", "strict", "", LC_ENV_C, "", []),
     ("lo02-default-lc-all-utf8", "strict", "", LC_ENV_UTF8, "", []),
     # LANG is echoed verbatim on its own line while LC_ALL still governs the
@@ -9277,22 +9298,13 @@ locale_rows = [
      "LC_ALL=C,LANG=,LANGUAGE=,LC_NUMERIC=POSIX", "", []),
 
     # ---- default-report shapes that cannot be strict (note) ----
-    # glibc's show_locale_vars renders a line in one of two ways: QUOTED with
-    # LC_ALL / LANG / "POSIX" when LC_ALL is non-empty OR the category's LC_*
-    # is UNSET, and UNQUOTED with the raw value when LC_ALL is empty and that
-    # LC_* is SET. This port has neither branch: it always quotes, and its
-    # fallback name is the Win32 host locale rather than "POSIX". Both are the
-    # predecessor-carried default-report gaps the #2003 review names, so they
-    # are registered notes, not gated claims.
+    # Both rows pin EVERY locale variable explicitly so the divergence
+    # they record cannot depend on the host's inherited environment.
     #
-    # Both rows below pin EVERY locale variable explicitly so the divergence
-    # they record cannot depend on the host's inherited environment; the
-    # "unset LC_* with LC_ALL unset -> POSIX" shape is deliberately absent,
-    # because the case format's env column can only SET a variable, never
-    # unset one, so no row can reproduce it hermetically.
-    #
-    # (a) every locale variable set to empty: glibc prints bare `NAME=` lines
-    #     (empty, unquoted); the port answers the host locale, quoted.
+    # (a) every locale variable set to empty: glibc prints each LC_* line
+    #     bare (`NAME=`, the empty value, unquoted — the LC_*-is-SET
+    #     branch); the port cannot tell set-empty from unset, so it
+    #     resolves the #2005 POSIX fallback and prints `"POSIX"`, quoted.
     ("lo-note-default-all-empty", "note", "", LC_ENV_CLEAN, "", []),
     # (b) LC_ALL empty with the per-category LC_* SET: glibc prints every one
     #     of them UNQUOTED (`LC_CTYPE=C`, `LC_NUMERIC=POSIX`); the port
