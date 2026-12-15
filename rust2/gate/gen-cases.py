@@ -8850,6 +8850,20 @@ tree_rows = [
     # recorded as exit against upstream since upstream also exits 0.
     ("tr27-help", "exit", "", "", "", ["--help"]),
     ("tr28-version", "exit", "", "", "", ["--version"]),
+    # ---- --dirsfirst (tree.c 2.1.1 topsort meta-sort, #1952 item 5) ----
+    # Upstream's long-only meta-sort: directories sort ahead of files and the
+    # selected base sort keeps ordering each class (tree.c dirsfirst() falls
+    # through to basesort()). The fixture's alpha order interleaves files
+    # between the two directories, so a port that silently drops the
+    # meta-sort still exits 0 — the listing-order claim is pinned by the rust2
+    # unit tests (tree_dirsfirst_lists_directories_before_files and
+    # tree_dirsfirst_keeps_the_time_sort_inside_each_class), while the row
+    # gates that the option parses and the walk succeeds on both sides.
+    ("tr29-dirsfirst", "exit", TREE_FX, "", "", ["--dirsfirst", "treefx"]),
+    # With -a the hidden file joins the file class: alpha order would be
+    # .hidden, a.txt, c.tmp, empty, sub — dirsfirst must pull both directories
+    # to the front on every side that implements the meta-sort.
+    ("tr30-dirsfirst-all", "exit", TREE_FX, "", "", ["-a", "--dirsfirst", "treefx"]),
 ]
 
 
