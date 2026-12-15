@@ -28,3 +28,7 @@ mr25-n-zero	win	printf 'one\ntwo\nthree\n' > a.txt			-n	0	a.txt
 mr26-version	win				--version
 mr27-V	win				-V
 mr28-help	win				--help
+mr29-env-bad-option	strict	printf 'one\ntwo\nthree\n' > a.txt	MORE=-Z		a.txt
+mr30-env-error-beats-argv-help	strict		MORE=-Z		--help
+mr31-env-version	win		MORE=-V	
+mr32-env-operand-ignored	strict	printf 'one\ntwo\nthree\n' > a.txt	MORE=a.txt	x\ny\n

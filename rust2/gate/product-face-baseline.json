@@ -1044,6 +1044,13 @@
       "id": "xa97-version",
       "mode": "strict",
       "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
+    },
+    {
+      "corpus": "cases",
+      "command": "more",
+      "id": "mr30-env-error-beats-argv-help",
+      "mode": "strict",
+      "reason": "Surfaced by #1994 (fix/more-env): the rust2 body scans $MORE before argv, so a bad option there exits 1 before an argv --help is ever read - GNU-correct at the driver. The product cannot score this face: the dispatcher's sole --help interception answers with the branded help rc 0 ahead of every body (the #2189 sole-help ratchet), so the env-scan-beats-argv-help order is unobservable until per-command GNU-shaped help lands. The remaining mr29/mr31/mr32 env rows score green."
     }
   ]
 }

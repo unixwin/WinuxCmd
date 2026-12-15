@@ -9151,6 +9151,21 @@ more_rows = [
     # --help: GNU prints the util-linux 899-byte help; the port's HELP const
     # is a different layout (R3b). Pins the text gap.
     ("mr28-help", "win", "", "", "", ["--help"]),
+    # ---- #1994 item 7: $MORE (env_argscan before argscan) ----
+    # util-linux scans $MORE through the same argscan, BEFORE argv, so a bad
+    # option in $MORE is a usage error rc 1 with an empty stdout even though
+    # the file operand is valid (stderr wording is not gated).
+    ("mr29-env-bad-option", "strict", MORE_DATA, "MORE=-Z", "", ["a.txt"]),
+    # The env scan precedes the argv scan: an argv --help after a bad $MORE
+    # option never happens — rc 1, stdout empty on both sides.
+    ("mr30-env-error-beats-argv-help", "strict", "", "MORE=-Z", "", ["--help"]),
+    # -V in $MORE exits 0 with the version face; the banner bytes are the
+    # mr26/mr27 R3a suite gap, so the row stays win.
+    ("mr31-env-version", "win", "", "MORE=-V", "", []),
+    # Plain words in $MORE land in file_names, which the argv argscan ALWAYS
+    # reassigns: `MORE=a.txt more` with piped stdin still prints the stdin
+    # copy, never a.txt's bytes.
+    ("mr32-env-operand-ignored", "strict", MORE_DATA, "MORE=a.txt", "x\\ny\\n", []),
 ]
 
 
