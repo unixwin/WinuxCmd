@@ -37,9 +37,10 @@
 //! record is DOCS/2.0-abi-stdin-meta-design.md; stdout retiming
 //! (`touch -`) is not part of the table and keeps the default answer.
 //!
-//! Status contract: the command's status; 125
-//! ([`winux_core::ABI_FAILURE_STATUS`]) on panic, handle IO error, unknown
-//! command or invalid host input (NULL name/cwd/argv slot/output slot); v2
+//! Status contract: the command's status; 141
+//! ([`winux_core::SIGPIPE_STATUS`]) on broken downstream pipe; 125
+//! ([`winux_core::ABI_FAILURE_STATUS`]) on panic, non-pipe handle IO error,
+//! unknown command or invalid host input (NULL name/cwd/argv slot/output slot); v2
 //! host-stops-feeding -> 124 ([`StreamReader::status_for`]).
 //!
 //! Versioning: ABI 3 preserves main's twelve-argument streaming entry,

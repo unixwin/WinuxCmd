@@ -83,9 +83,22 @@ impl Write for ClosedPipe {
     }
 }
 
+/// A stdout whose write fails with a non-pipe IO error.
+struct FailingWriter;
+
+impl Write for FailingWriter {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("injected write failure"))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[test]
-fn a_broken_injected_handle_is_outcome_io_125() {
-    let sc = ScratchCtx::new("run-broken");
+fn a_broken_pipe_handle_is_outcome_io_141() {
+    let sc = ScratchCtx::new("run-broken-pipe");
     let ctx = sc.ctx();
     let mut stdin: &[u8] = &[];
     let mut stdout = ClosedPipe;
@@ -96,7 +109,23 @@ fn a_broken_injected_handle_is_outcome_io_125() {
         matches!(&outcome, Outcome::Io(e) if e.kind() == ErrorKind::BrokenPipe),
         "{outcome:?}"
     );
-    assert_eq!(outcome.status(), 125);
+    assert_eq!(outcome.status(), winux_core::SIGPIPE_STATUS);
+}
+
+#[test]
+fn a_non_pipe_io_error_is_outcome_io_125() {
+    let sc = ScratchCtx::new("run-broken-other");
+    let ctx = sc.ctx();
+    let mut stdin: &[u8] = &[];
+    let mut stdout = FailingWriter;
+    let mut stderr: Vec<u8> = Vec::new();
+    let mut io = Io::new(&mut stdin, &mut stdout, &mut stderr);
+    let outcome = run("basename", &os(&["a/b"]), &mut io, &ctx).expect("registered");
+    assert!(
+        matches!(&outcome, Outcome::Io(e) if e.kind() == ErrorKind::Other),
+        "{outcome:?}"
+    );
+    assert_eq!(outcome.status(), winux_core::ABI_FAILURE_STATUS);
 }
 
 #[test]

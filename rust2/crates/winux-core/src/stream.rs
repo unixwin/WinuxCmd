@@ -255,7 +255,9 @@ mod tests {
         let broken = || Outcome::Io(io::Error::other("handle"));
         // Host kept feeding: the outcome decides.
         let r = StreamReader::new(io_fail, std::ptr::null_mut());
+        let pipe_broken = || Outcome::Io(io::Error::from(io::ErrorKind::BrokenPipe));
         assert_eq!(r.status_for(&Outcome::Status(1)), 1);
+        assert_eq!(r.status_for(&pipe_broken()), crate::SIGPIPE_STATUS);
         assert_eq!(r.status_for(&broken()), ABI_FAILURE_STATUS);
         assert_eq!(r.status_for(&Outcome::Panic), ABI_FAILURE_STATUS);
         // Host stopped feeding: 124 over the command's own status and over

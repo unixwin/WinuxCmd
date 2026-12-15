@@ -18,8 +18,11 @@
 //!   (`0` success, `1` GNU-style failure, `2` GNU-style usage/syntax error
 //!   for `test`/`[`).
 //! * Every host runs a command through [`run_contained`] (usually via
-//!   `winux_cmds::run`): a broken injected handle or a panic becomes status
-//!   125 there, as a plain Rust call. The CLI driver, a Rust host linking the
+//!   `winux_cmds::run`): a broken downstream pipe (`EPIPE` /
+//!   `ERROR_BROKEN_PIPE` / `ERROR_NO_DATA`) becomes status 141
+//!   ([`SIGPIPE_STATUS`], GNU's `128 + SIGPIPE`), while any other broken
+//!   injected handle or a panic becomes status 125 ([`ABI_FAILURE_STATUS`]),
+//!   as a plain Rust call. The CLI driver, a Rust host linking the
 //!   crates, and the thin C shell serving winuxcmd.exe's C++ host
 //!   (winuxcmd-ffi) share that one contract (#1998).
 //!
@@ -241,8 +244,10 @@ impl<'e> Ctx<'e> {
 }
 
 /// Command return type. `Ok(status)` is the GNU exit status.
-/// `Err` is reserved for ABI-level IO failure (broken handle); the boundary
-/// maps it to status 125, mirroring a write failure to stdout in GNU.
+/// `Err` is reserved for ABI-level IO failure on an injected handle: the
+/// boundary maps a broken pipe (`EPIPE` / `ERROR_BROKEN_PIPE` /
+/// `ERROR_NO_DATA`) to [`SIGPIPE_STATUS`] (141, GNU's `SIGPIPE` death) and
+/// any other handle IO error to [`ABI_FAILURE_STATUS`] (125).
 pub type CmdResult = Result<u32, CmdError>;
 
 #[derive(Debug)]
@@ -256,10 +261,28 @@ impl From<std::io::Error> for CmdError {
     }
 }
 
-/// Status every host reports when a command panics or hits an IO error on
-/// its handles ([`run_contained`]). 125 is GNU's "internal/abnormal"
+/// Status every host reports when a command panics or hits a non-pipe IO
+/// error on its handles ([`run_contained`]). 125 is GNU's "internal/abnormal"
 /// convention.
 pub const ABI_FAILURE_STATUS: u32 = 125;
+
+/// Status every host reports when a command terminates due to a broken
+/// downstream pipe (`EPIPE` / `ERROR_BROKEN_PIPE` / `ERROR_NO_DATA`).
+/// Matches GNU's default `SIGPIPE` termination (`128 + 13`).
+pub const SIGPIPE_STATUS: u32 = 128 + 13;
+
+/// Whether `e` represents a broken downstream pipe (`ErrorKind::BrokenPipe`,
+/// plus Win32 `ERROR_BROKEN_PIPE` (109) and `ERROR_NO_DATA` (232) on Windows).
+pub fn is_broken_pipe(e: &std::io::Error) -> bool {
+    if e.kind() == std::io::ErrorKind::BrokenPipe {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(e.raw_os_error(), Some(109) | Some(232)) {
+        return true;
+    }
+    false
+}
 
 /// The WinuxCmd product version ("x.y.z"), derived from the repository's
 /// PROJECT_VERSION file by this crate's build script — never a hardcoded
@@ -286,19 +309,23 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    /// The exit status every host reports: the command's own status, or
-    /// [`ABI_FAILURE_STATUS`] (125) for a broken handle or a panic.
+    /// The exit status every host reports: the command's own status,
+    /// [`SIGPIPE_STATUS`] (141) for a broken downstream pipe, or
+    /// [`ABI_FAILURE_STATUS`] (125) for any other broken handle or a panic.
     pub fn status(&self) -> u32 {
         match self {
             Outcome::Status(status) => *status,
+            Outcome::Io(e) if is_broken_pipe(e) => SIGPIPE_STATUS,
             Outcome::Io(_) | Outcome::Panic => ABI_FAILURE_STATUS,
         }
     }
 }
 
 /// Run one command under the boundary contract every host shares (#1998):
-/// `Ok(status)` is the status, `Err(CmdError::Io)` and a panic both end as
-/// [`ABI_FAILURE_STATUS`] — the panic is caught HERE, so it never unwinds
+/// `Ok(status)` is the status, a broken-pipe `Err(CmdError::Io)` ends as
+/// [`SIGPIPE_STATUS`] (141), and any other `Err(CmdError::Io)` or a panic
+/// ends as [`ABI_FAILURE_STATUS`] (125) — the panic is caught HERE, so it
+/// never unwinds
 /// into the caller. A Rust host linking the crates gets the same contract
 /// the C shell (winuxcmd-ffi) returns, as a plain trait call instead of C
 /// serialization.
@@ -735,11 +762,29 @@ mod tests {
         assert_eq!((out.as_str(), err.as_str()), ("hi\n", ""));
     }
 
+    fn other_io_handle(_args: &[OsString], io: &mut Io, _ctx: &Ctx) -> CmdResult {
+        writeln!(io.stderr, "before")?;
+        Err(CmdError::Io(std::io::Error::other(
+            "injected handle failed",
+        )))
+    }
+
     #[test]
-    fn contained_run_maps_a_broken_handle_to_125() {
+    fn contained_run_maps_broken_pipe_to_141() {
         let (outcome, _, err) = contained(broken_handle);
         match &outcome {
             Outcome::Io(e) => assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe),
+            other => panic!("expected Outcome::Io, got {other:?}"),
+        }
+        assert_eq!(outcome.status(), SIGPIPE_STATUS);
+        assert_eq!(err, "before\n");
+    }
+
+    #[test]
+    fn contained_run_maps_non_pipe_io_error_to_125() {
+        let (outcome, _, err) = contained(other_io_handle);
+        match &outcome {
+            Outcome::Io(e) => assert_eq!(e.kind(), std::io::ErrorKind::Other),
             other => panic!("expected Outcome::Io, got {other:?}"),
         }
         assert_eq!(outcome.status(), ABI_FAILURE_STATUS);
