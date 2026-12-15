@@ -399,6 +399,13 @@ struct RunShape {
   // Live stdout when the run follows a DISK stdin (tail -f -): a
   // follow never returns, so captured output would never drain.
   bool follow_live = false;
+  // Live stdout when the body spawns children that inherit fd 1 mid-run
+  // (find's -exec/-execdir/-ok/-okdir): the child writes straight to the
+  // real handle the moment it runs, so the parent's own bytes must stream
+  // live too or every child's output would land before the buffered
+  // parent drain (gate fd327: GNU's `-print -exec echo` order is
+  // print-then-exec, and the captured path printed exec-then-print).
+  bool childproc_live = false;
   // Live stderr when the command can prompt synchronously on a
   // console stdin (rm/mv confirmations): the prompt has to reach the
   // user before the answer is read, not in the post-run drain.
@@ -417,9 +424,9 @@ auto run_v4(const char* name, std::span<std::string_view> args,
 
   HostCall call(args);
   HostFactsState facts_state = compute_host_facts();
-  const bool live_out =
-      shape.live || (shape.follow_live && facts_state.facts.stdin_kind ==
-                                              WINUXCMD_STDIN_DISK);
+  const bool live_out = shape.live || shape.childproc_live ||
+                        (shape.follow_live && facts_state.facts.stdin_kind ==
+                                                  WINUXCMD_STDIN_DISK);
   const bool live_err =
       shape.live || (shape.prompt_live && (facts_state.facts.stdio_tty & 1u));
   LiveWriteState out_state{GetStdHandle(STD_OUTPUT_HANDLE)};
@@ -767,12 +774,15 @@ auto run_with_stdin_source(const char* name, std::span<std::string_view> args,
   shape.stdin_read = stdin_read;
   shape.stdin_user_data = stdin_user_data;
   // Name-level wiring, same style as write_error_status: tail is the
-  // one streaming command that can follow its stdin, and rm/mv are
-  // the ones whose tty facts newly enable synchronous prompts.
+  // one streaming command that can follow its stdin, rm/mv are
+  // the ones whose tty facts newly enable synchronous prompts, and
+  // find is the one whose body spawns fd-1-inheriting children
+  // (-exec/-execdir/-ok/-okdir) that must not outrun its own output.
   const std::string_view view(name);
   shape.follow_live = view == "tail";
   shape.prompt_live =
       view == "rm" || view == "mv" || view == "ln" || view == "killall";
+  shape.childproc_live = view == "find";
   return run_v4(name, args, shape);
 }
 
