@@ -383,9 +383,16 @@ mod sys {
         (u64::from(ft.high) << 32) | u64::from(ft.low)
     }
 
+    /// The uptime clock the sampler reads, in milliseconds (the #1962 row 14
+    /// pin compares the sampled uptime against it).
+    #[cfg(all(test, windows))]
+    pub fn tick_ms() -> u64 {
+        unsafe { GetTickCount64() }
+    }
+
     pub fn take_sample() -> Sample {
         let mut s = Sample {
-            uptime_seconds: (unsafe { GetTickCount64() } / 1000) + 1,
+            uptime_seconds: unsafe { GetTickCount64() } / 1000,
             ..Sample::default()
         };
 
@@ -867,7 +874,7 @@ fn now_epoch() -> u64 {
 /// sum_format(): the 28 `-s` lines for one sample, in print order.
 fn stats_lines(cfg: &Config, s: &Sample, epoch: u64) -> Vec<String> {
     let ticks = 100_000u64;
-    let boot_time = epoch.saturating_sub(s.uptime_seconds.saturating_sub(1));
+    let boot_time = epoch.saturating_sub(s.uptime_seconds);
     let u = cfg.unit_char;
     let mem = |label: &str, kib: u64| format!("{:13} {u} {label}", unit_convert(cfg, kib));
     let ticks_line = |label: &str, value: u64| format!("{:13} {label}", value / ticks);
@@ -1438,5 +1445,39 @@ mod tests {
         let (rc, _, err) = run_vmstat(&["-p", "NoSuchVolume12345"]);
         assert_eq!(rc, 1);
         assert!(err.contains("not found"), "{err}");
+    }
+
+    #[test]
+    fn boot_time_is_now_minus_uptime() {
+        // Oracle: the `boot time` line of `vmstat -s` equals /proc/stat's
+        // btime, the wall clock at boot. On Windows that is now - uptime
+        // (#1962 row 14: no +1 fudge on either side): 1_000_000 - 100.
+        let cfg = Config::default();
+        let s = Sample {
+            uptime_seconds: 100,
+            ..Sample::default()
+        };
+        let lines = stats_lines(&cfg, &s, 1_000_000);
+        assert_eq!(lines.len(), 28);
+        assert_eq!(lines[26], format!("{:13} boot time", 999_900u64));
+        // A sample taken in the first second after boot still reports the
+        // boot second itself.
+        let fresh = stats_lines(&cfg, &Sample::default(), 1_000_000);
+        assert_eq!(fresh[26], format!("{:13} boot time", 1_000_000u64));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sampled_uptime_is_the_tick_clock_in_whole_seconds() {
+        // #1962 row 14: the sample's uptime is GetTickCount64()/1000, with
+        // no +1 on top of it.
+        let before = sys::tick_ms();
+        let s = sys::take_sample();
+        let after = sys::tick_ms();
+        assert!(
+            s.uptime_seconds >= before / 1000 && s.uptime_seconds <= after / 1000,
+            "uptime={} before={before} after={after}",
+            s.uptime_seconds
+        );
     }
 }
