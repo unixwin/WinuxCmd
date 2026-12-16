@@ -1454,6 +1454,32 @@ enum VcMode {
     Existing,
 }
 
+fn get_value_not_a_number(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.parse::<i64>().is_err())
+}
+
+/// GNU version_controlled(): the master of a missing `name` is looked up as
+/// RCS/<base>,v or <base>,v next to it (fetched with `co -l`) or as
+/// SCCS/s.<base> (fetched with `get -e`). The oracle's message names the
+/// fetch command, so the command is what is returned.
+fn version_controlled_command(ctx: &Ctx, name: &str) -> Option<String> {
+    let path = Path::new(name);
+    let base = path.file_name()?.to_string_lossy().into_owned();
+    let in_dir = |relative: &str| -> String {
+        let dir = path.parent().unwrap_or(Path::new(""));
+        dir.join(relative).to_string_lossy().replace('\\', "/")
+    };
+    for master in [format!("RCS/{base},v"), format!("{base},v")] {
+        if file_exists(ctx, &in_dir(&master)) {
+            return Some(format!("co -l {name}"));
+        }
+    }
+    if file_exists(ctx, &in_dir(&format!("SCCS/s.{base}"))) {
+        return Some(format!("get -e ./SCCS/s.{base}"));
+    }
+    None
+}
+
 /// The words GNU patch 2.7.6 accepts for --quoting-style (all ten were
 /// accepted by the oracle; `custom` is not).
 const QUOTING_STYLES: &[&str] = &[
@@ -1790,14 +1816,17 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             return Ok(2);
         }
     }
-    if let Some(get_value) = parsed.value_of("get") {
-        if get_value.parse::<i64>().is_err() {
-            let _ = writeln!(
-                io.stderr,
-                "patch: **** get option value {get_value} is not a number"
-            );
-            return Ok(2);
-        }
+    let get = parsed
+        .value_of("get")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0);
+    if parsed.has("get") && get_value_not_a_number(parsed.value_of("get")) {
+        let _ = writeln!(
+            io.stderr,
+            "patch: **** get option value {} is not a number",
+            parsed.value_of("get").unwrap_or("")
+        );
+        return Ok(2);
     }
 
     let read_only_mode = parsed.value_of("read-only").unwrap_or("").to_string();
@@ -2566,6 +2595,19 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
         if target_from_argv && !creation && !file_exists(ctx, &target) {
             argv_missing = !dry_run;
+        }
+
+        // GNU get_file(): under --dry-run a positive --get does not fetch a
+        // missing file that has an RCS or SCCS master; patch stops before
+        // the "checking file" line.
+        if dry_run && get > 0 && !creation && !file_exists(ctx, &target) {
+            if let Some(command) = version_controlled_command(ctx, &target) {
+                let _ = writeln!(
+                    io.stderr,
+                    "patch: **** can't do dry run on nonexistent version-controlled file {target}; invoke '{command}' and try again"
+                );
+                return Ok(2);
+            }
         }
 
         if !silent {
@@ -3658,7 +3700,7 @@ mod tests {
             "{err}"
         );
 
-        let (rc, out, err) = run_in(&sc, &["--quoting-style=bogus", "-i", "p.diff"], "");
+        let (rc, _out, err) = run_in(&sc, &["--quoting-style=bogus", "-i", "p.diff"], "");
         assert_eq!(rc, 2);
         assert_eq!(
             err,
@@ -3673,6 +3715,42 @@ mod tests {
         let (rc, out, err) = run_in(&sc, &["--quoting-style=clo", "-i", "p.diff"], "");
         assert_eq!(rc, 0, "err={err}");
         assert_eq!(out, "patching file \"f\"\n");
+    }
+
+    #[test]
+    fn get_dry_run_stops_on_a_version_controlled_file() {
+        // Oracle (`patch --get=1 --dry-run v.c v.diff` on a missing v.c):
+        //   RCS/v.c,v or v.c,v -> "patch: **** can't do dry run on
+        //     nonexistent version-controlled file v.c; invoke 'co -l v.c'
+        //     and try again", status 2, nothing on stdout
+        //   SCCS/s.v.c -> the same with "invoke 'get -e ./SCCS/s.v.c'"
+        // (Without a master the oracle dry-runs the hunk, status 1; the
+        // port's answer there is a separate, older divergence.)
+        let diff = "--- v.c\n+++ v.c\n@@ -1 +1 @@\n-a\n+b\n";
+        for (masters, invoke) in [
+            (vec!["RCS/v.c,v"], "co -l v.c"),
+            (vec!["v.c,v"], "co -l v.c"),
+            (vec!["SCCS/s.v.c"], "get -e ./SCCS/s.v.c"),
+        ] {
+            let sc = ScratchCtx::new("patch-1968-get");
+            std::fs::write(sc.path("v.diff"), diff).unwrap();
+            for master in &masters {
+                let path = sc.path(master);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "").unwrap();
+            }
+            let (rc, out, err) = run_in(&sc, &["--get=1", "--dry-run", "v.c", "v.diff"], "");
+            assert_eq!(rc, 2, "masters {masters:?}: err={err}");
+            assert_eq!(out, "", "masters {masters:?}");
+            assert_eq!(
+                err,
+                format!(
+                    "patch: **** can't do dry run on nonexistent version-controlled file v.c; invoke '{invoke}' and try again\n"
+                ),
+                "masters {masters:?}"
+            );
+            assert!(!sc.path("v.c").exists(), "masters {masters:?}");
+        }
     }
 
     #[test]
