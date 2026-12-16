@@ -330,6 +330,108 @@ fn json_documents(data: &[u8]) -> Json {
     Json::Multiple
 }
 
+/// Bytes the file 5.45 encoding test counts as text in an ASCII buffer:
+/// BEL, backspace, tab, LF, VT, FF, CR, ESC and the printable range. Any
+/// other byte below 0x20, and DEL, turn the charset `binary`.
+fn is_text_byte(c: u8) -> bool {
+    matches!(c, 0x07..=0x0d | 0x1b | 0x20..=0x7e)
+}
+
+/// Length of the well-formed UTF-8 sequence starting at `i`, with the
+/// strictness of the oracle's encoding test: overlong forms, surrogate code
+/// points and code points above U+10FFFF are not UTF-8.
+fn utf8_sequence_len(data: &[u8], i: usize) -> Option<usize> {
+    let lead = data[i];
+    let len = match lead {
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf4 => 4,
+        _ => return None,
+    };
+    let rest = data.get(i + 1..i + len)?;
+    let second = |lo: u8, hi: u8| (lo..=hi).contains(&rest[0]);
+    let head_ok = match lead {
+        0xe0 => second(0xa0, 0xbf),
+        0xed => second(0x80, 0x9f),
+        0xf0 => second(0x90, 0xbf),
+        0xf4 => second(0x80, 0x8f),
+        _ => second(0x80, 0xbf),
+    };
+    let tails_ok = rest[1..].iter().all(|&b| (0x80..=0xbf).contains(&b));
+    (head_ok && tails_ok).then_some(len)
+}
+
+/// Charset the oracle attaches to a JSON verdict. It is the result of its
+/// encoding test: `us-ascii` without high bytes, `utf-8` when the high
+/// bytes form well-formed UTF-8, `unknown-8bit` when they do not and a raw
+/// C1 byte (0x80-0x9f) is among them, `iso-8859-1` otherwise, and `binary`
+/// when a byte outside the text family is present. Excluding the encoding
+/// test (`-e encoding`) makes it `binary` regardless.
+fn json_charset(data: &[u8], excl_encoding: bool) -> &'static str {
+    if excl_encoding {
+        return "binary";
+    }
+    let mut binary = false;
+    let mut high = false;
+    let mut utf8 = true;
+    let mut c1 = false;
+    let mut i = 0;
+    while i < data.len() {
+        let c = data[i];
+        if c < 0x80 {
+            binary |= !is_text_byte(c);
+            i += 1;
+        } else {
+            high = true;
+            if let Some(len) = utf8_sequence_len(data, i) {
+                i += len;
+            } else {
+                utf8 = false;
+                c1 |= (0x80..=0x9f).contains(&c);
+                i += 1;
+            }
+        }
+    }
+    match (binary, high, utf8, c1) {
+        (true, ..) => "binary",
+        (false, false, ..) => "us-ascii",
+        (false, true, true, _) => "utf-8",
+        (false, true, false, true) => "unknown-8bit",
+        (false, true, false, false) => "iso-8859-1",
+    }
+}
+
+/// The JSON and NDJSON MIME types with each charset the encoding test
+/// can produce.
+const JSON_MIME: &[(&str, &str, &str)] = &[
+    ("application/json", "us-ascii", "application/json; charset=us-ascii"),
+    ("application/json", "utf-8", "application/json; charset=utf-8"),
+    ("application/json", "iso-8859-1", "application/json; charset=iso-8859-1"),
+    ("application/json", "unknown-8bit", "application/json; charset=unknown-8bit"),
+    ("application/json", "binary", "application/json; charset=binary"),
+    ("application/x-ndjson", "us-ascii", "application/x-ndjson; charset=us-ascii"),
+    ("application/x-ndjson", "utf-8", "application/x-ndjson; charset=utf-8"),
+    ("application/x-ndjson", "iso-8859-1", "application/x-ndjson; charset=iso-8859-1"),
+    ("application/x-ndjson", "unknown-8bit", "application/x-ndjson; charset=unknown-8bit"),
+    ("application/x-ndjson", "binary", "application/x-ndjson; charset=binary"),
+];
+
+/// The JSON classification of a buffer, or `None` when the text tests
+/// decide.
+fn classify_json(data: &[u8], excl_encoding: bool) -> Option<Classification> {
+    let kind = match json_documents(data) {
+        Json::None => return None,
+        Json::Single => ("JSON text data", "application/json"),
+        Json::Multiple => ("New Line Delimited JSON text data", "application/x-ndjson"),
+    };
+    let charset = json_charset(data, excl_encoding);
+    let mime = JSON_MIME
+        .iter()
+        .find(|(k, c, _)| *k == kind.1 && *c == charset)
+        .map_or("", |(_, _, mime)| *mime);
+    Some(Classification::plain(kind.0, mime))
+}
+
 struct Parser<'a> {
     data: &'a [u8],
     pos: usize,
@@ -623,17 +725,8 @@ fn classify_content(path: &Path, excl: &Exclusions) -> Classification {
         }
     }
     if !excl.text {
-        match json_documents(&data) {
-            Json::Single => {
-                return Classification::plain("JSON text data", "application/json; charset=us-ascii");
-            }
-            Json::Multiple => {
-                return Classification::plain(
-                    "New Line Delimited JSON text data",
-                    "application/x-ndjson; charset=us-ascii",
-                );
-            }
-            Json::None => {}
+        if let Some(json) = classify_json(&data, excl.encoding) {
+            return json;
         }
         let mut text = classify_text(&data);
         if excl.encoding
@@ -1066,6 +1159,84 @@ mod tests {
         assert_eq!(out_i, "application/x-ndjson; charset=us-ascii\n");
         let (_, out_e, _) = run(&sc, &["-b", "--mime-encoding", "two.jsonl"]);
         assert_eq!(out_e, "us-ascii\n");
+    }
+
+    /// Charset the oracle attaches to a JSON verdict, read off
+    /// `--mime-encoding`: the outcome of its encoding test.
+    #[test]
+    fn json_charset_follows_the_encoding_test() {
+        let sc = ScratchCtx::new("file-json-charset");
+        let cases: &[(&str, &[u8], &str)] = &[
+            ("ascii.json", b"{\"a\": \"b\"}\n", "us-ascii"),
+            ("utf8.json", b"{\"a\": \"\xc3\xa9\"}\n", "utf-8"),
+            ("utf8key.json", b"{\"k\xc3\xa9\":1}\n", "utf-8"),
+            ("c1code.json", b"[\"\xc2\x80\"]\n", "utf-8"),
+            ("maxvalid.json", b"[\"\xf4\x8f\xbf\xbf\"]\n", "utf-8"),
+            ("latin1.json", b"{\"a\": \"\xe9\"}\n", "iso-8859-1"),
+            ("latin1key.json", b"{\"\xe9\":1}\n", "iso-8859-1"),
+            ("latin1hi.json", b"[\"\xff\xfe\"]\n", "iso-8859-1"),
+            ("latin1a1.json", b"[\"\xa1\"]\n", "iso-8859-1"),
+            ("truncated.json", b"[\"\xc3\"]\n", "iso-8859-1"),
+            ("fe.json", b"[\"\xfe\"]\n", "iso-8859-1"),
+            ("c1raw.json", b"[\"\x80\"]\n", "unknown-8bit"),
+            ("c1raw9f.json", b"[\"\x9f\"]\n", "unknown-8bit"),
+            ("c1mix.json", b"[\"\x80\xc3\xa9\"]\n", "unknown-8bit"),
+            ("overlong2.json", b"[\"\xc0\x80\"]\n", "unknown-8bit"),
+            ("overlong3.json", b"[\"\xe0\x80\x80\"]\n", "unknown-8bit"),
+            ("surrogate.json", b"[\"\xed\xa0\x80\"]\n", "unknown-8bit"),
+            ("above10ffff.json", b"[\"\xf4\x90\x80\x80\"]\n", "unknown-8bit"),
+            ("ctrl1.json", b"{\"a\": \"\x01\"}\n", "binary"),
+            ("del.json", b"{\"a\": \"\x7f\"}\n", "binary"),
+            ("bel.json", b"[\"a\x07b\"]\n", "us-ascii"),
+            ("backspace.json", b"[\"a\x08b\"]\n", "us-ascii"),
+            ("vtab.json", b"[\"a\x0bb\"]\n", "us-ascii"),
+            ("esc.json", b"{\"a\": \"\x1b\"}\n", "us-ascii"),
+            ("two.jsonl", b"[1]\n[2]\n", "us-ascii"),
+            ("two8.jsonl", b"{\"a\":\"\xc3\xa9\"}\n{\"b\":\"\xc3\xa8\"}\n", "utf-8"),
+            ("twoctrl.jsonl", b"{\"a\":\"\x01\"}\n{}\n", "binary"),
+        ];
+        for (name, bytes, charset) in cases {
+            fs::write(sc.path(name), bytes).unwrap();
+            let (rc, out, err) = run(&sc, &["-b", "--mime-encoding", name]);
+            assert_eq!(rc, 0, "{name}: err={err}");
+            assert_eq!(out, format!("{charset}\n"), "{name}");
+        }
+
+        let (rc, out, err) = run(
+            &sc,
+            &[
+                "-b",
+                "-i",
+                "ascii.json",
+                "utf8.json",
+                "latin1.json",
+                "c1raw.json",
+                "ctrl1.json",
+            ],
+        );
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(
+            out,
+            "application/json; charset=us-ascii\n\
+             application/json; charset=utf-8\n\
+             application/json; charset=iso-8859-1\n\
+             application/json; charset=unknown-8bit\n\
+             application/json; charset=binary\n"
+        );
+        let (_, out, _) = run(&sc, &["-b", "-i", "two.jsonl", "two8.jsonl", "twoctrl.jsonl"]);
+        assert_eq!(
+            out,
+            "application/x-ndjson; charset=us-ascii\n\
+             application/x-ndjson; charset=utf-8\n\
+             application/x-ndjson; charset=binary\n"
+        );
+
+        // Excluding the encoding test drops every JSON charset to binary.
+        for (name, _, _) in cases {
+            let (rc, out, err) = run(&sc, &["-b", "-i", "-e", "encoding", name]);
+            assert_eq!(rc, 0, "{name}: err={err}");
+            assert!(out.ends_with("; charset=binary\n"), "{name}: {out}");
+        }
     }
 
     /// The oracle accepts 250 open containers and calls 251 plain text,
