@@ -10090,8 +10090,13 @@ install_rows = [
     # write bit: 444 and 400, and 644 and 755, collapse to the same value
     # here. Both variants make GNU copy (removed + arrow, rc 0), so in19 asks
     # for -m 644 and in21 chmods the destination 444; a compare that skipped
-    # would still fail. in25 is exit-mode: --debug's copy-mechanism line is
-    # platform-inherent. The VERSION_CONTROL rows also export
+    # would still fail. in25, in53, in54 and in56 are exit-mode: --debug's
+    # copy-mechanism line carries GNU's runtime probe of the copy it just
+    # made (`copy offload: yes` whenever copy_file_range(2) works, which the
+    # ext4 oracle's sources always do), and this port's Win32 copy path never
+    # offloads and reports `unsupported` (#1987 item 6); in55 is strict
+    # because a failed copy reports `unknown` on both sides. The
+    # VERSION_CONTROL rows also export
     # WSLENV=VERSION_CONTROL:LC_ALL:LC_CTYPE:LANG: when the gate itself runs
     # under a WSL bash, WSL interop drops Linux-only variables bound for a
     # Win32 child unless WSLENV names them, so without this the port never
@@ -10149,6 +10154,25 @@ install_rows = [
     ("in49-verbose-failed-create", "strict", "printf A > s", "", "", ["-v", "s", "nodir/d"]),
     ("in50-mode-before-compare-conflict", "strict", "printf A > s", "", "", ["-C", "-p", "-m", "bogus", "s", "d"]),
     ("in51-backup-before-operands", "strict", "", "", "", ["--backup=bogus"]),
+    # --debug placements of GNU's copy-mechanism line (probed 9.4, #1987
+    # item 6): a directory install prints no copy line (in27); -D prints it
+    # after the arrow; an overwrite prints removed + arrow + the line; a
+    # stdin-alias source is a data copy too. Those are exit-mode like in25,
+    # because the line's first field is GNU's runtime probe of the copy it
+    # just made (`copy offload: yes` whenever copy_file_range(2) works on the
+    # source: a regular file, or /dev/stdin when the gate feeds a regular
+    # file; `unsupported` through a pipe), while this port's Win32 copy path
+    # never offloads and always reports `unsupported`. The one strict row is
+    # byte-exact on both sides: a failed copy reports `unknown` throughout.
+    ("in53-debug-D", "exit", "printf A > s", "", "", ["--debug", "-D", "s", "a/b/d"]),
+    ("in54-debug-overwrite", "exit", "printf A > s; printf B > d", "", "", ["--debug", "s", "d"]),
+    ("in55-debug-copy-fails", "strict", "printf A > s", "", "", ["--debug", "s", "nodir/d"]),
+    ("in56-debug-stdin-alias", "exit", "", "", "hello", ["--debug", "/dev/stdin", "d"]),
+    # A skipped -C destination is silent even under -v (#1987 item 7; probed
+    # 9.4: GNU prints nothing). stdout must stay empty here; the stderr
+    # silence is pinned by the unit test and gate/stderr-check.sh.
+    ("in57-compare-true-skip-verbose", "strict", "printf A > s; printf A > d; chmod 644 d", "", "", ["-C", "-v", "-m", "644", "s", "d"]),
+    ("in58-compare-true-skip-default", "strict", "printf A > s; printf A > d; chmod 755 d", "", "", ["-C", "-v", "s", "d"]),
 ]
 
 patch_rows = [
@@ -10447,8 +10471,13 @@ TABLE_NOTES.update({
         "# write bit: 444 and 400, and 644 and 755, collapse to the same value",
         "# here. Both variants make GNU copy (removed + arrow, rc 0), so in19 asks",
         "# for -m 644 and in21 chmods the destination 444; a compare that skipped",
-        "# would still fail. in25 is exit-mode: --debug's copy-mechanism line is",
-        "# platform-inherent. The VERSION_CONTROL rows also export",
+        "# would still fail. in25, in53, in54 and in56 are exit-mode: --debug's",
+        "# copy-mechanism line carries GNU's runtime probe of the copy it just",
+        "# made (`copy offload: yes` whenever copy_file_range(2) works, which the",
+        "# ext4 oracle's sources always do), and this port's Win32 copy path never",
+        "# offloads and reports `unsupported` (#1987 item 6); in55 is strict",
+        "# because a failed copy reports `unknown` on both sides.",
+        "# The VERSION_CONTROL rows also export",
         "# WSLENV=VERSION_CONTROL:LC_ALL:LC_CTYPE:LANG: when the gate itself runs",
         "# under a WSL bash, WSL interop drops Linux-only variables bound for a",
         "# Win32 child unless WSLENV names them, so without this the port never",

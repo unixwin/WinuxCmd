@@ -428,18 +428,30 @@ TEST(install, issue_1288_compare_skips_identical_past_max_path) {
     return;
   }
   tmp.write("src.txt", "same\n");
-  temp_dir_detail::write_all(
-      std::filesystem::path(extended_1288(deep)) / L"dest.txt", "same\n", 5);
+  const std::filesystem::path dest_extended =
+      std::filesystem::path(extended_1288(deep)) / L"dest.txt";
+  temp_dir_detail::write_all(dest_extended, "same\n", 5);
   const std::wstring dest = deep + L"\\dest.txt";
+  // A time no copy of src.txt can give the destination: Win32 copies carry
+  // the source's modification time over, which is the fixture's "now".
+  const auto planted = std::filesystem::last_write_time(dest_extended) -
+                       std::chrono::hours(1);
+  std::filesystem::last_write_time(dest_extended, planted);
 
   Pipeline p;
   p.set_cwd(tmp.wpath());
   p.add(L"install.exe", {L"-C", L"-v", L"src.txt", dest});
   auto r = p.run();
 
+  // [GNU] A destination -C decides not to copy gets no report at all, not
+  // even under -v (coreutils 9.4; #1987 item 7). This test used to require
+  // the port's own "skipping identical destination" line. The skip is
+  // proven by the destination itself: -C left it alone, so its modification
+  // time is still the planted one and both streams stayed empty.
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_NE(r.stderr_text.find("skipping identical destination"),
-            std::string::npos);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_TRUE(r.stderr_text.empty());
+  EXPECT_EQ(std::filesystem::last_write_time(dest_extended), planted);
 }
 
 // [#1357] --backup=numbered names the backup "<dest>.~1~"; the CONTROL
