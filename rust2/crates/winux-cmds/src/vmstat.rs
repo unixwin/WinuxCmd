@@ -1176,7 +1176,7 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             return usage(ctx, io, false);
         }
         if s == "-V" || s == "--version" {
-            write!(io.stdout, "vmstat from procps-ng {PROCPS_VERSION}\n")?;
+            writeln!(io.stdout, "vmstat from procps-ng {PROCPS_VERSION}")?;
             return Ok(0);
         }
         if let Some(rest) = s.strip_prefix("--") {
@@ -1249,7 +1249,7 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     'f' => cfg.forks_only = true,
                     'h' => return usage(ctx, io, false),
                     'V' => {
-                        write!(io.stdout, "vmstat from procps-ng {PROCPS_VERSION}\n")?;
+                        writeln!(io.stdout, "vmstat from procps-ng {PROCPS_VERSION}")?;
                         return Ok(0);
                     }
                     's' => cfg.mode |= STAT_SUM,
