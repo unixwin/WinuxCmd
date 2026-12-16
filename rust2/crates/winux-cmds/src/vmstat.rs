@@ -5,6 +5,10 @@
 //! `GetSystemTimes`, `NtQuerySystemInformation`, `IOCTL_DISK_PERFORMANCE`,
 //! `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`) with deterministic non-Windows
 //! fallbacks for host unit tests.
+//!
+//! Column semantics follow upstream procps-ng 4.0.4 `src/vmstat.c`. The
+//! counters that have no Windows source (si/so, wa/st/gu, merged IO, the
+//! slab table, a cumulative fork count) are tracked by #1962.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -853,44 +857,58 @@ fn run_report(io: &mut Io, cfg: &Config) -> CmdResult {
     Ok(0)
 }
 
-fn run_stats(io: &mut Io, cfg: &Config) -> CmdResult {
-    let s = sys::take_sample();
-    let ticks = 100_000u64;
-    let epoch = std::time::SystemTime::now()
+fn now_epoch() -> u64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .unwrap_or(0)
+}
+
+/// sum_format(): the 28 `-s` lines for one sample, in print order.
+fn stats_lines(cfg: &Config, s: &Sample, epoch: u64) -> Vec<String> {
+    let ticks = 100_000u64;
     let boot_time = epoch.saturating_sub(s.uptime_seconds.saturating_sub(1));
     let u = cfg.unit_char;
+    let mem = |label: &str, kib: u64| format!("{:13} {u} {label}", unit_convert(cfg, kib));
+    let ticks_line = |label: &str, value: u64| format!("{:13} {label}", value / ticks);
+    vec![
+        mem("total memory", s.phys_total_kib),
+        mem("used memory", s.phys_used_kib),
+        mem("active memory", s.mem_active_kib),
+        mem("inactive memory", s.mem_inactive_kib),
+        mem("free memory", s.mem_free_kib),
+        mem("buffer memory", s.mem_buffer_kib),
+        mem("swap cache", s.mem_cache_kib),
+        mem("total swap", s.swap_total_kib),
+        mem("used swap", s.swap_used_kib),
+        mem("free swap", s.swap_free_kib),
+        ticks_line("non-nice user cpu ticks", s.cpu_user),
+        ticks_line("nice user cpu ticks", 0),
+        ticks_line("system cpu ticks", s.cpu_sys),
+        ticks_line("idle cpu ticks", s.cpu_idle),
+        ticks_line("IO-wait cpu ticks", 0),
+        ticks_line("IRQ cpu ticks", 0),
+        ticks_line("softirq cpu ticks", 0),
+        ticks_line("stolen cpu ticks", 0),
+        ticks_line("non-nice guest cpu ticks", 0),
+        ticks_line("nice guest cpu ticks", 0),
+        format!("{:13} K paged in", s.pgpgin_kib),
+        format!("{:13} K paged out", s.pgpgout_kib),
+        format!("{:13} pages swapped in", s.pswpin_pages),
+        format!("{:13} pages swapped out", s.pswpout_pages),
+        format!("{:13} interrupts", s.interrupts),
+        format!("{:13} CPU context switches", s.ctx_switches),
+        format!("{:13} boot time", boot_time),
+        format!("{:13} forks", s.process_count),
+    ]
+}
 
-    writeln!(io.stdout, "{:13} {u} total memory", unit_convert(cfg, s.phys_total_kib))?;
-    writeln!(io.stdout, "{:13} {u} used memory", unit_convert(cfg, s.phys_used_kib))?;
-    writeln!(io.stdout, "{:13} {u} active memory", unit_convert(cfg, s.mem_active_kib))?;
-    writeln!(io.stdout, "{:13} {u} inactive memory", unit_convert(cfg, s.mem_inactive_kib))?;
-    writeln!(io.stdout, "{:13} {u} free memory", unit_convert(cfg, s.mem_free_kib))?;
-    writeln!(io.stdout, "{:13} {u} buffer memory", unit_convert(cfg, s.mem_buffer_kib))?;
-    writeln!(io.stdout, "{:13} {u} swap cache", unit_convert(cfg, s.mem_cache_kib))?;
-    writeln!(io.stdout, "{:13} {u} total swap", unit_convert(cfg, s.swap_total_kib))?;
-    writeln!(io.stdout, "{:13} {u} used swap", unit_convert(cfg, s.swap_used_kib))?;
-    writeln!(io.stdout, "{:13} {u} free swap", unit_convert(cfg, s.swap_free_kib))?;
-    writeln!(io.stdout, "{:13} non-nice user cpu ticks", s.cpu_user / ticks)?;
-    writeln!(io.stdout, "{:13} nice user cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} system cpu ticks", s.cpu_sys / ticks)?;
-    writeln!(io.stdout, "{:13} idle cpu ticks", s.cpu_idle / ticks)?;
-    writeln!(io.stdout, "{:13} IO-wait cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} IRQ cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} softirq cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} stolen cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} non-nice guest cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} nice guest cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} K paged in", s.pgpgin_kib)?;
-    writeln!(io.stdout, "{:13} K paged out", s.pgpgout_kib)?;
-    writeln!(io.stdout, "{:13} pages swapped in", s.pswpin_pages)?;
-    writeln!(io.stdout, "{:13} pages swapped out", s.pswpout_pages)?;
-    writeln!(io.stdout, "{:13} interrupts", s.interrupts)?;
-    writeln!(io.stdout, "{:13} CPU context switches", s.ctx_switches)?;
-    writeln!(io.stdout, "{:13} boot time", boot_time)?;
-    writeln!(io.stdout, "{:13} forks", s.process_count)?;
+fn run_stats(io: &mut Io, cfg: &Config) -> CmdResult {
+    let s = sys::take_sample();
+    let epoch = now_epoch();
+    for line in stats_lines(cfg, &s, epoch) {
+        writeln!(io.stdout, "{line}")?;
+    }
     Ok(0)
 }
 
@@ -922,16 +940,23 @@ fn print_disk_header(io: &mut Io, cfg: &Config) -> std::io::Result<()> {
     writeln!(io.stdout, "{line2}")
 }
 
-fn run_disk(io: &mut Io, cfg: &Config) -> CmdResult {
+/// diskformat(): `disks` is sampled once per update and `sleep` runs between
+/// updates (the process versions in [`run_disk`], no-ops in the pins).
+fn run_disk_with(
+    io: &mut Io,
+    cfg: &Config,
+    height: i64,
+    disks: &dyn Fn() -> Vec<DiskStats>,
+    sleep: &dyn Fn(Duration),
+) -> CmdResult {
     let more_headers = !cfg.one_header;
-    let height = sys::console_height();
     print_disk_header(io, cfg)?;
     let mut i = 0i64;
     while cfg.infinite || i < cfg.num_updates {
         if i > 0 {
-            thread::sleep(Duration::from_secs(cfg.delay));
+            sleep(Duration::from_secs(cfg.delay));
         }
-        let disks = enumerate_disks();
+        let disks = disks();
         for (j, d) in disks.iter().enumerate() {
             if more_headers && height > 0 && j > 0 && ((j as i64) % height) == 0 {
                 print_disk_header(io, cfg)?;
@@ -977,6 +1002,16 @@ fn run_disk(io: &mut Io, cfg: &Config) -> CmdResult {
         i += 1;
     }
     Ok(0)
+}
+
+fn run_disk(io: &mut Io, cfg: &Config) -> CmdResult {
+    run_disk_with(
+        io,
+        cfg,
+        sys::console_height(),
+        &enumerate_disks,
+        &thread::sleep,
+    )
 }
 
 fn run_disk_sum(io: &mut Io) -> CmdResult {
