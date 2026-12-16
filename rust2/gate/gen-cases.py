@@ -533,19 +533,36 @@ TABLE_NOTES = {
     ],
     "xxd": [
         '# xxd gate cases (rust2 port #1888; #1950 face completion)',
-        '# Oracle: vim-common xxd 2023-10-25 (Ubuntu 24.04). NOT coreutils:',
-        '# `xxd -h`/`--help` exit 1 with the usage block on stderr, and a',
-        '# missing operand exits 2 - both differ from the 1.x product body.',
+        '# Oracle: the GNU leg of this gate - WSL Ubuntu 24.04 vim-common',
+        '# 9.1.0016, self-reporting "xxd 2023-10-25 by Juergen Weigert',
+        '# et al.". NOT coreutils: `xxd -h`/`--help` exit 1 with the usage',
+        '# block on stderr, and a missing operand exits 2 - both differ from',
+        '# the WinuxCmd dispatcher answer. Issue #1950 names a newer oracle',
+        '# (vim 9.2.1417, "xxd 2026-06-16"); the two builds were probed',
+        '# side by side and disagree on a fixed set of faces (-e gutter',
+        '# spacing since vim #15899, the -v/-h text, mixed type flags, -t,',
+        '# -R always, -o >= 2^63 with -d). Every row here is a face the two',
+        '# builds share, and this table follows the gate oracle.',
+        '# ORACLE-DIVERGENT 9.1 vs 9.2: the -e rows (xx38, xx45a, xx57,',
+        '# xx58) pin the gate oracle\'s line layout; 9.2.1417 puts the',
+        '# ASCII gutter one column closer (vim #15899). They are parity',
+        '# with the gate oracle only, never claim it for 9.2.1417.',
         '# strict = probed byte-identical: the dump/plain/include/reverse',
         '#         cores plus every #1950 face - -b bits, -e little-endian,',
         '#         -a autoskip, -d decimal addresses, -v version (stderr,',
         '#         rc 0), -s address advance with abs/+rel/-from-end and',
-        '#         strtol base-0 spellings, -c 0/garbage re-default and the',
-        '#         256-column cap, -g 0/negative clamps, -u data-face-only',
-        '#         upper case (0X include prefix), -r zero-filled address',
-        '#         gaps with rc 5 on backwards patches, rc 255 cannot-revert,',
-        '#         seek rc 4, infile rc 2, and the outfile operand for every',
-        '#         dump type.',
+        '#         strtol base-0 spellings (incl. the rc 4 of -s +-N),',
+        '#         -c 0/garbage re-default, the 256-column cap and the',
+        '#         (int) truncation of the strtol value, -g 0/negative',
+        '#         clamps, -u data-face-only upper case (0X include',
+        '#         prefix), -r addressed through the OUTPUT seek: a gap',
+        '#         NUL-pads a fresh stdout file and leaves no trace past',
+        '#         the last write, a backwards address rewinds and',
+        '#         overwrites with rc 0, rc 5 only for a negative target,',
+        '#         rc 255 cannot-revert, infile rc 2, outfile rc 3, and',
+        '#         the outfile operand for every dump type (the gate',
+        '#         scores stdout+rc; the patched outfile bytes are pinned',
+        '#         by the rust2 unit tests and the lane probe set).',
         '# win   = --help/--version keep the branded dispatcher answer.',
     ],
 }
@@ -8530,11 +8547,61 @@ xxd_rows = [
     # ---- outfile operand for every dump type (item 11) --------------------
     ("xx69-outfile-dump", "strict", "printf 'hi' > f", "", "",
      ["f", "o.bin"]),
-    # ---- reverse faces: -s -N shifts the patch base negative-side, and a
-    # backwards patch streams the decoded prefix before exiting 5 (item 9).
+    # ---- reverse faces (item 9): xxd.c addresses the OUTPUT - every gap
+    # first fseeks it and only NUL-pads when the seek fails. With stdout
+    # redirected to the gate's .out file a backwards address rewinds and
+    # overwrites in place, rc 0 (xx71: the 42 lands at 0 over the seek);
+    # rc 5 is left to a target below 0 (xx74; -s -4 with address 4 is 0).
     ("xx70-rev-sneg", "strict", "", "", "00000004: 4142", ["-r", "-s", "-4"]),
-    ("xx71-rev-back-error", "strict", "", "",
+    ("xx71-rev-back-rewinds", "strict", "", "",
      "@ESC@00000004: 41\\n00000000: 42\\n", ["-r"]),
+    # Garbage that spells hex is an address: "garbage" reads as 0xa, "here"
+    # leaves 0xba there, and the real first line then rewinds to 0.
+    ("xx72-rev-garbage-rewinds", "strict", "", "",
+     "@ESC@garbage here\\n00000000: 4142 43  hello\\n   \\n00000002: xxxx\\n",
+     ["-r"]),
+    # An address with no data seeks and never extends the output.
+    ("xx73-rev-nodata-empty", "strict", "", "", "00000064: zz", ["-r"]),
+    # A target below 0 cannot be reached: rc 5, nothing written.
+    ("xx74-rev-negative-address", "strict", "", "",
+     "fffffffffffffff0: 41", ["-r"]),
+    ("xx75-rev-sneg-negative", "strict", "", "", "00000000: 4142",
+     ["-r", "-s", "-4"]),
+    # The outfile operand is a real file: its gaps and rewinds are real
+    # seeks. The gate scores the empty stdout and rc; the patched bytes
+    # are pinned by the rust2 unit tests and the lane probe set.
+    ("xx76-rev-outfile-gap", "strict", "printf 'xxxxxxxx' > pre", "", "",
+     "00000000: 4142", ["-r", "pre"]),
+    ("xx77-rev-outfile-back", "strict", "printf 'xxxxxxxx' > pre", "", "",
+     "@ESC@00000004: 41\\n00000000: 42\\n", ["-r", "pre"]),
+    ("xx78-rev-outfile-nodata", "strict", "printf 'xxxxxxxx' > pre", "", "",
+     "00000064: zz", ["-r", "pre"]),
+    ("xx79-rev-outfile-sneg", "strict", "printf 'xxxxxxxx' > pre", "", "",
+     "00000000: 4142", ["-r", "-s", "-4", "pre"]),
+    # ---- -s sign faces (item 5): `+-N` is fseek(-N, SEEK_CUR) on an input
+    # still at position 0 - never reached, rc 4; `++N` is N from the start
+    # and `-+N` N bytes before the end.
+    ("xx80-s-plus-minus", "strict", "", "", "hello world", ["-s", "+-5"]),
+    ("xx81-s-plus-minus-attached", "strict", "", "", "hello world", ["-s+-5"]),
+    ("xx82-s-plus-minus-zero", "strict", "", "", "hello", ["-s", "+-0"]),
+    ("xx83-s-plus-plus", "strict", "", "", "hello world", ["-s", "++5"]),
+    ("xx84-s-minus-plus", "strict", "", "", "hello world", ["-s", "-+5"]),
+    # ---- -c/-g are int-typed in xxd.c: the strtol value is cut to 32 bits,
+    # so 2^32 + 16 is sixteen columns, 2^32 + 8 is eight and 2^31 is
+    # INT_MIN (rc 1); the LONG_MIN of a negative overflow arrives as 0,
+    # the type default.
+    ("xx85-c-int-wrap", "strict", "", "", "hello world 0123456789abcdef",
+     ["-c", "4294967312"]),
+    ("xx86-c-int-neg-wrap", "strict", "", "", "hello world 0123456789abcdef",
+     ["-c", "-4294967280"]),
+    ("xx87-c-int-min", "strict", "", "", "hello world 0123456789abcdef",
+     ["-c", "2147483648"]),
+    ("xx88-c-int-neg-overflow", "strict", "", "",
+     "hello world 0123456789abcdef", ["-c", "-99999999999999999999"]),
+    ("xx89-c-int-eight", "strict", "", "", "hello world 0123456789abcdef",
+     ["-c", "8589934600"]),
+    ("xx90-g-int-wrap", "strict", "", "", "hello world 0123456789abcdef",
+     ["-g", "4294967300"]),
     # ---- branded dispatcher surface (the sole --help/--version stay C++) --
     ("xx52-help", "win", "", "", "", ["--help"]),
     ("xx53-version", "win", "", "", "", ["--version"]),
