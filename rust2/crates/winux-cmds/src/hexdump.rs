@@ -196,8 +196,10 @@ enum FormatError {
     BadByteCount(&'static str),
     SNeedsPrecisionOrByteCount,
     ByteCountWithMultipleConversions,
-    /// The port's own `_L[...]` color-spec diagnostics.
-    Other(String),
+    /// The port's own `_L[...]` color-spec diagnostics (util-linux ignores
+    /// a color spec it cannot read).
+    BadColorName,
+    BadColorValue,
 }
 
 impl FormatError {
@@ -232,11 +234,15 @@ impl FormatError {
                 "command.hexdump.error.byte_count_with_multiple_conversions",
                 "byte count with multiple conversion characters"
             ),
-            FormatError::Other(text) => tr!(
+            FormatError::BadColorName => tr!(
                 ctx,
-                "command.hexdump.error.bad_color_spec",
-                "{text}",
-                text = text
+                "command.hexdump.error.bad_color_name",
+                "bad color name"
+            ),
+            FormatError::BadColorValue => tr!(
+                ctx,
+                "command.hexdump.error.bad_color_value",
+                "bad color value"
             ),
         }
     }
@@ -417,9 +423,7 @@ fn parse_format_body(body: &[u8]) -> Result<Vec<FmtItem>, FormatError> {
         if s[i..].starts_with(b"_L[") {
             if let Some(end) = s[i..].iter().position(|&b| b == b']') {
                 let spec_text = String::from_utf8_lossy(&s[i + 3..i + end]).into_owned();
-                color = Some(
-                    parse_color_spec(&spec_text).map_err(|e| FormatError::Other(e.to_string()))?,
-                );
+                color = Some(parse_color_spec(&spec_text)?);
                 i += end + 1;
             }
         }
@@ -446,7 +450,7 @@ struct ColorSpec {
     value: Option<u8>,
 }
 
-fn parse_color_spec(text: &str) -> Result<ColorSpec, &'static str> {
+fn parse_color_spec(text: &str) -> Result<ColorSpec, FormatError> {
     let (name, value) = match text.split_once(':') {
         Some((n, v)) => (n, Some(v)),
         None => (text, None),
@@ -460,7 +464,7 @@ fn parse_color_spec(text: &str) -> Result<ColorSpec, &'static str> {
         "magenta" => "35",
         "cyan" => "36",
         "white" => "37",
-        _ => return Err("bad color name"),
+        _ => return Err(FormatError::BadColorName),
     };
     let value = match value {
         None => None,
@@ -471,7 +475,7 @@ fn parse_color_spec(text: &str) -> Result<ColorSpec, &'static str> {
             } else {
                 v.parse::<u32>().ok()
             };
-            Some(parsed.ok_or("bad color value")? as u8)
+            Some(parsed.ok_or(FormatError::BadColorValue)? as u8)
         }
     };
     Ok(ColorSpec { sgr, value })
