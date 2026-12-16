@@ -170,14 +170,17 @@ TABLE_NOTES = {
         "# ORACLE: upstream unix2dos 7.5.4 on the WSL PATH (not coreutils).",
     ],
     "stty": [
-        "# stty gate cases (rust2 port, #1981) — TAB-separated",
+        "# stty gate cases (rust2 port, #1981; help/version owned by the verb",
+        "# since #1985 item 9) — TAB-separated",
         "# Probed against WSL coreutils 9.4 (rust2/target/probe/stty-gate-candidates.sh).",
         "# The harness redirects every stream, so no row has a terminal: each strict",
         "# row is the non-tty contract (option/setting grammar + the diagnostics that",
         "# precede the device read) and stdout is empty on all of them. The console",
         "# faces (-a/-g/bare listings, rows/cols, mode writes) are unit-tested in",
         "# winux-cmds and probed under ConPTY (rust2/target/probe/conpty_*.py).",
-        "# st38/st52/st53 are win: the sole --help/--version reach the product's own handler.",
+        "# st38/st52/st53 are strict: the verb owns --help/--version (the dispatcher",
+        "# own-help group hands the tokens over, so product and driver both print",
+        "# the probed 9.4 blocks) and the sole-spelling bytes equal the oracle's.",
     ],
     "nl": [
         "# nl gate cases (#2029 port + wire) — TAB-separated",
@@ -7992,7 +7995,7 @@ stty_rows = [
     ]),
     ("st36-F-eq-garbage", "strict", "", "", "", ["-F=reg"]),
     ("st37-file-abbrev", "strict", "printf data > reg", "", "", ["--fi", "reg"]),
-    ("st38-help-extra", "win", "", "", "", ["--help", "extra"]),
+    ("st38-help-extra", "strict", "", "", "", ["--help", "extra"]),
     ("st39-long-size", "strict", "", "", "", ["--size"]),
     ("st40-long-speed", "strict", "", "", "", ["--speed"]),
     ("st41-rows-negative", "strict", "", "", "", ["rows", "-1"]),
@@ -8006,9 +8009,14 @@ stty_rows = [
     ("st49-min-value", "strict", "", "", "", ["min", "3"]),
     ("st50-style-twice", "strict", "", "", "", ["-g", "-g"]),
     ("st51-all-twice", "strict", "", "", "", ["-a", "-a"]),
-    # sole --help/--version: the product's own handler (see the note above).
-    ("st52-help", "win", "", "", "", ["--help"]),
-    ("st53-version", "win", "", "", "", ["--version"]),
+    # sole --help/--version: the verb's own handler since #1985 item 9 (the
+    # dispatcher own-help group hands the tokens over), so the bytes compare
+    # with the oracle's like every other spelling.
+    ("st52-help", "strict", "", "", "", ["--help"]),
+    ("st53-version", "strict", "", "", "", ["--version"]),
+    # --version is a getopt flag, not a sole-argument face: it wins even
+    # with a trailing operand (probed 9.4: the version block, rc 0).
+    ("st70-version-extra", "strict", "", "", "", ["--version", "extra"]),
     # Abbreviated long options: GNU's getopt_long resolves --hel/--ver/--he/
     # --ve to help/version (probed: rc 0, the same blocks), so the gate can
     # compare them. The driver prints them byte-for-byte; the product's
@@ -8028,16 +8036,18 @@ stty_rows = [
     ("st67-long-save-eq", "strict", "", "", "", ["--save=x"]),
     ("st68-help-eq", "strict", "", "", "", ["--help=1"]),
     ("st69-version-eq", "strict", "", "", "", ["--version=1"]),
-    # The bare (non-sole) help/version tokens: GNU's getopt_long resolves
-    # them here and prints the block, so the driver's bytes are comparable
-    # only when the token is NOT the sole argument either. `--hel`/`--ver`
-    # are getopt_long abbreviations of --help/--version (probed 9.4: rc 0,
-    # same 160/7-line blocks), so they are `win` in the product (the
-    # dispatcher answers the sole form) but the driver's own body is strict
-    # against the oracle.
     # host-neutral: the piped-stdin ioctl refusal is the same bytes both sides
     ("st56-piped-size", "strict", "", "", "x", ["size"]),
     ("st57-piped-speed", "strict", "", "", "x", ["speed"]),
+    # host-neutral: a -F device that is not a terminal (#1985 items 6-7). The
+    # verdict is stdout+rc (empty, 1) like every non-tty row; the diagnostic
+    # is where item 6 lives, so these rows put it in the shadow-stderr ledger:
+    # GNU names the device with quotef — bare for `reg`, ASCII quotes for
+    # `my dir` (the predecessor and the early port quoted every name).
+    ("st71-F-reg-size", "strict", "printf data > reg", "", "", ["-F", "reg", "size"]),
+    ("st72-F-dir-with-space", "strict", "mkdir 'my dir'", "", "", ["-F", "my dir", "size"]),
+    ("st73-file-eq-reg-all", "strict", "printf data > reg", "", "", ["--file=reg", "-a"]),
+    ("st74-Freg-save", "strict", "printf data > reg", "", "", ["-Freg", "-g"]),
 ]
 
 

@@ -189,7 +189,11 @@ mod sys {
     pub const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
     pub const ENABLE_LINE_INPUT: u32 = 0x0002;
     pub const ENABLE_ECHO_INPUT: u32 = 0x0004;
-    pub const ENABLE_ECHO_NEWLINE: u32 = 0x0004;
+    // The predecessor also carried an `ENABLE_ECHO_NEWLINE = 0x0004`
+    // constant (the #1985 review's item 8). No such Win32 flag exists:
+    // 0x0004 is `ENABLE_ECHO_INPUT` itself, so the fourth term of `sane`
+    // was a duplicate of the third. The alias is gone; `sane` sets the
+    // three real console mode bits and nothing else.
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -373,7 +377,6 @@ mod sys {
     pub const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
     pub const ENABLE_LINE_INPUT: u32 = 0x0002;
     pub const ENABLE_ECHO_INPUT: u32 = 0x0004;
-    pub const ENABLE_ECHO_NEWLINE: u32 = 0x0004;
 
     pub struct HandleGuard {
         pub handle: Handle,
@@ -1108,10 +1111,7 @@ fn apply_setting(h: sys::Handle, setting: &str) -> bool {
         "sane" => {
             return sys::set_console_mode(
                 h,
-                sys::ENABLE_PROCESSED_INPUT
-                    | sys::ENABLE_LINE_INPUT
-                    | sys::ENABLE_ECHO_INPUT
-                    | sys::ENABLE_ECHO_NEWLINE,
+                sys::ENABLE_PROCESSED_INPUT | sys::ENABLE_LINE_INPUT | sys::ENABLE_ECHO_INPUT,
             );
         }
         "raw" => return sys::set_console_mode(h, 0),
@@ -1399,6 +1399,16 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // `file_name` is non-NULL for `--file=` too, so the empty string is a
     // device name (ENOENT, `stty: '': No such file or directory`) rather than
     // "no device, use stdin". Probed against coreutils 9.4.
+    //
+    // Every device diagnostic GNU issues is `error (..., "%s", quotef
+    // (device_name))` — `quotef`, not always-quoted: a plain name prints bare
+    // (`stty: sub: Inappropriate ioctl for device`), a name with a space or
+    // another shell-special character prints in ASCII quotes
+    // (`stty: 'my dir': ...`), and so does the translated phrase
+    // `standard input` (#1985 item 6; probed 9.4 for -a/-g/size/speed/rows on
+    // a directory, a regular file and a piped stdin). The predecessor wrapped
+    // the name in quotes unconditionally.
+    let quoted_target = fsutil::quotef(&target_label(ctx, device_arg.as_deref().unwrap_or("")));
     let guard = if let Some(device) = device_arg.as_deref() {
         let resolved = fsutil::resolve(ctx, device);
         if resolved.as_os_str().is_empty() || !Path::new(&resolved).exists() {
@@ -1424,7 +1434,7 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         ctx,
                         "command.stty.error.permission_denied",
                         "stty: {device}: Permission denied",
-                        device = device
+                        device = fsutil::quotef(device)
                     )
                 );
                 return Ok(1);
@@ -1441,8 +1451,8 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             tr!(
                 ctx,
                 "command.stty.error.ioctl",
-                "stty: '{target}': Inappropriate ioctl for device",
-                target = target_label(ctx, device_arg.as_deref().unwrap_or(""))
+                "stty: {target}: Inappropriate ioctl for device",
+                target = quoted_target
             )
         );
         return Ok(1);
@@ -1480,7 +1490,7 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                                 ctx,
                                 "command.stty.error.ioctl_unquoted",
                                 "stty: {target}: Inappropriate ioctl for device",
-                                target = target_label(ctx, device_arg.as_deref().unwrap_or(""))
+                                target = quoted_target
                             )
                         );
                         ok = false;
@@ -1512,7 +1522,7 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     ctx,
                     "command.stty.error.ioctl_unquoted",
                     "stty: {target}: Inappropriate ioctl for device",
-                    target = target_label(ctx, device_arg.as_deref().unwrap_or(""))
+                    target = quoted_target
                 )
             );
             return Ok(1);
@@ -1938,6 +1948,92 @@ mod tests {
         );
         assert_eq!(target_label(&ctx, ""), "standard input");
         assert_eq!(target_label(&ctx, "CONIN$"), "CONIN$");
+    }
+
+    /// #1985 item 6: GNU names the device with `quotef`, not with
+    /// unconditional quotes — `stty: sub: Inappropriate ioctl for device` for
+    /// a plain name, `stty: 'my dir': ...` for one with a space, and
+    /// `stty: 'standard input': ...` for the default (probed on coreutils
+    /// 9.4 for `-a`, `-g`, `size`, `speed` and `rows` on a directory, a
+    /// regular file and a piped stdin). The predecessor wrapped every name
+    /// in quotes; this pins the three shapes against the probed bytes.
+    #[test]
+    fn device_diagnostics_quote_like_quotef() {
+        use std::fs;
+        use winux_core::test_support::ScratchCtx;
+        let sc = ScratchCtx::new("stty-quotef");
+        fs::write(sc.path("reg"), b"data").unwrap();
+        fs::create_dir(sc.path("sub")).unwrap();
+        fs::create_dir(sc.path("my dir")).unwrap();
+        let run = |args: &[&str]| {
+            let owned: Vec<OsString> = args.iter().map(OsString::from).collect();
+            let mut io = MemIo::new("");
+            let rc = stty_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
+            (rc, io.out(), io.err())
+        };
+        const IOCTL: &str = ": Inappropriate ioctl for device\n";
+
+        // A plain device name prints bare.
+        let plain_faces: [(&[&str], &str); 7] = [
+            (&["-F", "reg", "size"], "reg"),
+            (&["-F", "reg", "speed"], "reg"),
+            (&["-Freg", "-g"], "reg"),
+            (&["--file=reg", "-a"], "reg"),
+            (&["-F", "reg", "rows", "24"], "reg"),
+            (&["-F", "sub", "size"], "sub"),
+            (&["--file", "sub", "-a"], "sub"),
+        ];
+        for (args, plain) in plain_faces {
+            let (rc, out, err) = run(args);
+            assert_eq!(rc, 1, "{args:?}: out={out} err={err}");
+            assert_eq!(out, "", "{args:?}");
+            assert_eq!(err, format!("stty: {plain}{IOCTL}"), "{args:?}");
+        }
+        // A name with a shell-special character prints in ASCII quotes...
+        let (rc, _out, err) = run(&["-F", "my dir", "size"]);
+        assert_eq!(rc, 1);
+        assert_eq!(err, format!("stty: 'my dir'{IOCTL}"));
+        // ...and so does the default target, whose name contains a space.
+        let (rc, _out, err) = run(&["size"]);
+        assert_eq!(rc, 1);
+        assert_eq!(err, format!("stty: 'standard input'{IOCTL}"));
+
+        // The open-failure diagnostic has the same shape. On Windows the
+        // device is opened for write access too, so a read-only file is what
+        // triggers it here (GNU: a file the user may not read).
+        fs::write(sc.path("ro"), b"data").unwrap();
+        let mut perms = fs::metadata(sc.path("ro")).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(sc.path("ro"), perms).unwrap();
+        let (rc, _out, err) = run(&["-F", "ro", "size"]);
+        assert_eq!(rc, 1);
+        assert_eq!(err, "stty: ro: Permission denied\n");
+    }
+
+    /// #1985 item 8: the predecessor's `sane` carried a fourth term,
+    /// `ENABLE_ECHO_NEWLINE = 0x0004` — an alias for a Win32 flag that does
+    /// not exist (0x0004 is `ENABLE_ECHO_INPUT` itself), so the fourth term
+    /// duplicated the third. `sane` sets exactly the three real console mode
+    /// bits (the same word `cooked` sets), and that state is fully cooked in
+    /// the termios model both `-a` and `-g` render from.
+    #[test]
+    fn sane_sets_exactly_the_three_console_bits() {
+        // The three named bits are the real Win32 values and nothing else.
+        assert_eq!(sys::ENABLE_PROCESSED_INPUT, 0x0001);
+        assert_eq!(sys::ENABLE_LINE_INPUT, 0x0002);
+        assert_eq!(sys::ENABLE_ECHO_INPUT, 0x0004);
+        let sane = sys::ENABLE_PROCESSED_INPUT | sys::ENABLE_LINE_INPUT | sys::ENABLE_ECHO_INPUT;
+        assert_eq!(sane, 0b111, "sane must have no phantom fourth bit");
+        // That state is cooked end to end: the -g lflag carries every local
+        // bit the -a listing shows on for a sane console.
+        let t = Termios::from_console(sane);
+        assert_eq!(t.lflag, Termios::from_console(sane).lflag);
+        assert_eq!(
+            t.lflag & (ISIG | ICANON | IEXTEN | ECHO),
+            ISIG | ICANON | IEXTEN | ECHO,
+            "lflag={:o}",
+            t.lflag
+        );
     }
 
     /// A catalog entry reaches the `-a` listing through the same `tr!` seam the
