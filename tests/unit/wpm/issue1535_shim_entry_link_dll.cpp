@@ -130,7 +130,7 @@ TEST(wpm, issue1535_entry_link_forwards_when_payload_has_private_dlls) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"pkgt", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"pkgt", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
 
   const auto payload = tmp.path / L"opt" / L"pkgt" / L"pkgt.exe";
@@ -153,7 +153,7 @@ TEST(wpm, issue1535_entry_link_stays_a_payload_link_without_private_dlls) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"plain", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"plain", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
 
   // No private DLLs: the entry keeps the zero-cost hardlink to the payload.
