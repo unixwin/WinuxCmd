@@ -267,43 +267,224 @@ fn classify_by_shebang(data: &[u8], excl_encoding: bool) -> Option<Classificatio
     Some(cls)
 }
 
+/// Deepest container nesting the file 5.45 JSON test accepts. The oracle
+/// calls 250 nested arrays or objects JSON and 251 plain text; for this
+/// port the bound also caps the recursion of `Parser`.
+const JSON_MAX_DEPTH: usize = 250;
+
+/// JSON syntax validation for the `JSON text data` face (PR #2102 rescue).
+///
+/// The original port only balanced brackets and accepted `[section]` / `[1`
+/// as `application/json`; the file 5.45 oracle calls both plain text
+/// (captain rework, 2026-12-10), so the verdict now comes from a real JSON
+/// parse. Every rule below was read off the oracle:
+///
+/// * a buffer holding a NUL byte is binary and never reaches the JSON
+///   test: the oracle reports `data` for `["a\0b"]`;
+/// * the first non-whitespace byte must be `{` or `[` (top-level scalars
+///   such as `"abc"`, `123`, `true` are plain text) and the value must be
+///   followed by whitespace only;
+/// * whitespace is space, tab, LF and CR;
+/// * the oracle's parser is lenient in exactly these places, and so is
+///   this one: leading zeros (`01`), trailing commas (`[1,]`, `{"a":1,}`),
+///   digitless fraction or exponent heads (`1.`, `.5`), duplicate keys and
+///   raw control bytes inside strings all stay JSON;
+/// * missing colons, single-quoted strings, a bare `-` or `1e`, unknown
+///   escapes, short `\u` escapes and trailing garbage do not.
 fn looks_like_json(data: &[u8]) -> bool {
-    let mut i = 0;
-    while i < data.len() && matches!(data[i], b' ' | b'\t' | b'\n' | b'\r') {
-        i += 1;
-    }
-    if i >= data.len() || !matches!(data[i], b'{' | b'[') {
+    if data.contains(&0) {
         return false;
     }
-    let mut stack = Vec::new();
-    let mut in_string = false;
-    let mut escaped = false;
-    for &c in &data[i..] {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if c == b'\\' {
-                escaped = true;
-            } else if c == b'"' {
-                in_string = false;
-            } else if c < 0x20 {
-                return false;
-            }
-            continue;
+    let mut p = Parser::new(data);
+    p.skip_ws();
+    if !matches!(p.peek(), Some(b'{' | b'[')) {
+        return false;
+    }
+    if p.parse_value().is_err() {
+        return false;
+    }
+    p.skip_ws();
+    p.pos == p.data.len()
+}
+
+struct Parser<'a> {
+    data: &'a [u8],
+    pos: usize,
+    /// Containers open around the current position.
+    depth: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0, depth: 0 }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.data.get(self.pos).copied()
+    }
+
+    fn bump(&mut self) -> Option<u8> {
+        let c = self.peek();
+        if c.is_some() {
+            self.pos += 1;
         }
-        match c {
-            b'"' => in_string = true,
-            b'{' => stack.push(b'}'),
-            b'[' => stack.push(b']'),
-            b'}' | b']' => {
-                if stack.pop() != Some(c) {
-                    return false;
-                }
-            }
-            _ => {}
+        c
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.pos += 1;
         }
     }
-    stack.is_empty() || !in_string
+
+    fn expect(&mut self, c: u8) -> Result<(), ()> {
+        if self.peek() == Some(c) {
+            self.pos += 1;
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+
+    /// value = object | array | string | number | true | false | null
+    fn parse_value(&mut self) -> Result<(), ()> {
+        match self.peek().ok_or(())? {
+            b'{' => self.parse_container(b'{', b'}', true),
+            b'[' => self.parse_container(b'[', b']', false),
+            b'"' => self.parse_string(),
+            b't' => self.parse_literal(b"true"),
+            b'f' => self.parse_literal(b"false"),
+            b'n' => self.parse_literal(b"null"),
+            b'-' | b'0'..=b'9' | b'.' => self.parse_number(),
+            _ => Err(()),
+        }
+    }
+
+    fn parse_literal(&mut self, word: &[u8]) -> Result<(), ()> {
+        if self.data.len() - self.pos >= word.len()
+            && &self.data[self.pos..self.pos + word.len()] == word
+        {
+            self.pos += word.len();
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+
+    /// object = '{' ws ( '}' | member ( ws ',' ws member )* [ ws ',' ] ws '}' )
+    /// array  = '[' ws ( ']' | value  ( ws ',' ws value  )* [ ws ',' ] ws ']' )
+    /// member = string ws ':' ws value
+    ///
+    /// One body serves both containers: `keyed` selects the object member
+    /// form (a quoted key and a colon before every value).
+    fn parse_container(&mut self, open: u8, close: u8, keyed: bool) -> Result<(), ()> {
+        self.expect(open)?;
+        self.depth += 1;
+        if self.depth > JSON_MAX_DEPTH {
+            return Err(());
+        }
+        let parsed = self.container_body(close, keyed);
+        self.depth -= 1;
+        parsed
+    }
+
+    fn container_body(&mut self, close: u8, keyed: bool) -> Result<(), ()> {
+        self.skip_ws();
+        if self.peek() == Some(close) {
+            self.pos += 1;
+            return Ok(());
+        }
+        loop {
+            if keyed {
+                self.parse_string()?;
+                self.skip_ws();
+                self.expect(b':')?;
+                self.skip_ws();
+            }
+            self.parse_value()?;
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => {
+                    self.pos += 1;
+                    self.skip_ws();
+                    if self.peek() == Some(close) {
+                        self.pos += 1;
+                        return Ok(());
+                    }
+                }
+                Some(c) if c == close => {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                _ => return Err(()),
+            }
+        }
+    }
+
+    /// string = '"' ( escape | char )* '"'. The escape set is the JSON one
+    /// plus nothing else; any other byte, control bytes included, is
+    /// content (the oracle accepts `["a\x01b"]`, `["a\nb"]`).
+    fn parse_string(&mut self) -> Result<(), ()> {
+        self.expect(b'"')?;
+        loop {
+            match self.bump().ok_or(())? {
+                b'"' => return Ok(()),
+                b'\\' => match self.bump().ok_or(())? {
+                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {}
+                    b'u' => {
+                        for _ in 0..4 {
+                            if !self.bump().ok_or(())?.is_ascii_hexdigit() {
+                                return Err(());
+                            }
+                        }
+                    }
+                    _ => return Err(()),
+                },
+                _ => {}
+            }
+        }
+    }
+
+    /// number = [ '-' ] ( digits ( '.' digits? )? | '.' digits+ )
+    ///          ( [eE] [+-] digits+ )?
+    ///
+    /// Calibrated against the oracle: `01`, `1.`, `.5` and `-01` are JSON;
+    /// a bare `-`, `1e`, `1e+`, `.`, `1..2` and a leading `+` are not.
+    fn parse_number(&mut self) -> Result<(), ()> {
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        let mut digits = 0usize;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.pos += 1;
+            digits += 1;
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+                digits += 1;
+            }
+        }
+        if digits == 0 {
+            return Err(());
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            let mut exponent_digits = 0usize;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+                exponent_digits += 1;
+            }
+            if exponent_digits == 0 {
+                return Err(());
+            }
+        }
+        Ok(())
+    }
 }
 
 fn line_terminator_suffix(data: &[u8]) -> &'static str {
@@ -671,5 +852,183 @@ mod tests {
         let (rc_bad, _, err_bad) = run(&sc, &["-e", "bogus_test", "script.sh"]);
         assert_eq!(rc_bad, 1);
         assert!(err_bad.contains("'bogus_test' is not a valid test"));
+    }
+
+    /// Bytes that the file 5.45 oracle (WSL Ubuntu, Debian 1:5.45-3build1)
+    /// reports as `JSON text data`.
+    const ORACLE_JSON: &[&[u8]] = &[
+        b"{\"a\": 1}\n",
+        b"{\"a\":1}",
+        b"[1, 2]\n",
+        b"[1]",
+        b"[01]\n",
+        b"[1,]\n",
+        b"{\"a\":1,}\n",
+        b"[1.]\n",
+        b"[.5]\n",
+        b"{}\n",
+        b"[]\n",
+        b"{\"a\": [1, {\"b\": null}], \"c\": true}\n",
+        b"[\"a\\\"b\", \"\\u0041\", \"\\n\"]\n",
+        b"[-0]\n",
+        b"[1e5, 1E+5, 1e-5]\n",
+        b"[1e999]\n",
+        b"  {\"a\":1}  \n",
+        b"\t[1]\n",
+        b"{\"a\":1,\"a\":2}\n",
+        b"[\"a\x01b\"]\n",
+        b"[\"a\nb\"]\n",
+        b"{\t\"a\": 1}\n",
+        b"{\"a\":1}\n\n\n",
+        b"{\"a\":1}\r\n",
+        b"[   ]\n",
+        b"[1,[2,]]\n",
+        b"{\"a\" :1}\n",
+        b"{\"\": 1}\n",
+        b"{\n  \"a\": [1,\n    2]\n}\n",
+    ];
+
+    /// Bytes starting with `{` or `[` that the same oracle reports as text.
+    const ORACLE_NOT_JSON: &[&[u8]] = &[
+        // the two shapes of the captain rework on #2102
+        b"[section]\n",
+        b"[section]",
+        b"[1\n",
+        b"[-]\n",
+        b"[1e]\n",
+        b"{\"a\" 1}\n",
+        b"['a']\n",
+        b"[\"\\q\"]\n",
+        b"{\"a\":1} x\n",
+        b"\"abc\"\n",
+        b"123\n",
+        b"true\n",
+        b"null\n",
+        b"[12abc]\n",
+        b"{\"a\":}\n",
+        b"{\"a\":1 \"b\":2}\n",
+        b"[1 2]\n",
+        b"{a:1}\n",
+        b"[,1]\n",
+        b"[1,,2]\n",
+        b"[\"]\n",
+        b"{\n",
+        b"[\n",
+        b"}\n",
+        b"{\"a\": 1\n",
+        b"[1, 2\n",
+        b"[\"\\u00\"]\n",
+        b"[\"\\uZZZZ\"]\n",
+        b"[truex]\n",
+        b"[nulll]\n",
+        b"[True]\n",
+        b"[NaN]\n",
+        b"[Infinity]\n",
+        b"[0x10]\n",
+        b"[+1]\n",
+        b"[1..2]\n",
+        b"[1e+]\n",
+        b"{1: 2}\n",
+        b"{,}\n",
+        b"[:1]\n",
+        b"{\"a\":1,,}\n",
+        b"[\"\\u{41}\"]\n",
+        b"[.]\n",
+        b"[-.]\n",
+        b"[--1]\n",
+        b"[1]\nx\n",
+        b"[\x0b1\x0b]\n",
+    ];
+
+    #[test]
+    fn json_verdict_matches_file_5_45() {
+        let shown = |data: &[u8]| String::from_utf8_lossy(data).into_owned();
+        let mut wrong = Vec::new();
+        for data in ORACLE_JSON {
+            if !looks_like_json(data) {
+                wrong.push(format!("oracle says JSON, port says text: {:?}", shown(data)));
+            }
+        }
+        for data in ORACLE_NOT_JSON {
+            if looks_like_json(data) {
+                wrong.push(format!("oracle says text, port says JSON: {:?}", shown(data)));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} verdict(s) differ from the oracle:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
+
+    /// `["a\0b"]` is `data` for the oracle: a NUL byte keeps the buffer
+    /// away from the JSON test even when the syntax parses.
+    #[test]
+    fn json_needs_a_buffer_without_nul() {
+        assert!(looks_like_json(b"[\"ab\"]\n"));
+        assert!(!looks_like_json(b"[\"a\x00b\"]\n"));
+        assert!(!looks_like_json(b"{\"a\":1}\x00"));
+    }
+
+    /// The oracle accepts 250 open containers and calls 251 plain text,
+    /// counting arrays and objects alike.
+    #[test]
+    fn json_nesting_is_capped_at_250_containers() {
+        let arrays = |depth: usize| {
+            format!("{}1{}\n", "[".repeat(depth), "]".repeat(depth)).into_bytes()
+        };
+        assert!(looks_like_json(&arrays(250)));
+        assert!(!looks_like_json(&arrays(251)));
+
+        let objects = |depth: usize| {
+            format!("{}1{}\n", "{\"a\":".repeat(depth), "}".repeat(depth)).into_bytes()
+        };
+        assert!(looks_like_json(&objects(250)));
+        assert!(!looks_like_json(&objects(251)));
+
+        let mixed = |arrays: usize| {
+            format!("{}{{\"a\":1}}{}\n", "[".repeat(arrays), "]".repeat(arrays)).into_bytes()
+        };
+        assert!(looks_like_json(&mixed(249)));
+        assert!(!looks_like_json(&mixed(250)));
+
+        // Depth is open nesting, not sibling count.
+        let siblings = format!(
+            "{}{{\"a\":1}},{{\"b\":2}}{}\n",
+            "[".repeat(250),
+            "]".repeat(250)
+        );
+        assert!(!looks_like_json(siblings.as_bytes()));
+    }
+
+    /// The rework shapes through the command face.
+    #[test]
+    fn rework_shapes_are_plain_text() {
+        let sc = ScratchCtx::new("file-json-rework");
+        fs::write(sc.path("section.txt"), b"[section]\n").unwrap();
+        fs::write(sc.path("one.txt"), b"[1\n").unwrap();
+        fs::write(sc.path("obj.json"), b"{\"a\": 1}\n").unwrap();
+        fs::write(sc.path("arr.json"), b"[1, 2]\n").unwrap();
+        // Not `nul.json`: a stem of `nul` is the DOS device on Windows.
+        fs::write(sc.path("withnul.json"), b"[\"a\x00b\"]\n").unwrap();
+
+        let (rc, out, err) = run(
+            &sc,
+            &["-b", "section.txt", "one.txt", "obj.json", "arr.json"],
+        );
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "ASCII text\nASCII text\nJSON text data\nJSON text data\n");
+
+        let (rc_i, out_i, _) = run(&sc, &["-b", "-i", "section.txt", "obj.json"]);
+        assert_eq!(rc_i, 0);
+        assert_eq!(
+            out_i,
+            "text/plain; charset=us-ascii\napplication/json; charset=us-ascii\n"
+        );
+
+        let (rc_nul, out_nul, _) = run(&sc, &["-b", "withnul.json"]);
+        assert_eq!(rc_nul, 0);
+        assert_eq!(out_nul, "data\n");
     }
 }
