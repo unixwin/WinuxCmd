@@ -218,34 +218,55 @@ fn classify_by_shebang(data: &[u8], excl_encoding: bool) -> Option<Classificatio
         }
         prog = basename(tokens.get(idx)?);
     }
-    let mut cls = match prog {
-        "sh" => Classification::plain(
-            "POSIX shell script, ASCII text executable",
-            "text/x-shellscript; charset=us-ascii",
+    // The second element marks a label the oracle prints verbatim from its
+    // magic file; every other script language gets the text part appended,
+    // terminators included.
+    let (mut cls, verbatim) = match prog {
+        "sh" => (
+            Classification::plain(
+                "POSIX shell script, ASCII text executable",
+                "text/x-shellscript; charset=us-ascii",
+            ),
+            false,
         ),
-        "bash" => Classification::plain(
-            "Bourne-Again shell script, ASCII text executable",
-            "text/x-shellscript; charset=us-ascii",
+        "bash" => (
+            Classification::plain(
+                "Bourne-Again shell script, ASCII text executable",
+                "text/x-shellscript; charset=us-ascii",
+            ),
+            false,
         ),
-        "zsh" => Classification::plain(
-            "Paul Falstad's zsh script, ASCII text executable",
-            "text/x-shellscript; charset=us-ascii",
+        "zsh" => (
+            Classification::plain(
+                "Paul Falstad's zsh script, ASCII text executable",
+                "text/x-shellscript; charset=us-ascii",
+            ),
+            false,
         ),
-        p if p.starts_with("python") => Classification::plain(
-            "Python script, ASCII text executable",
-            "text/x-script.python; charset=us-ascii",
+        p if p.starts_with("python") => (
+            Classification::plain(
+                "Python script, ASCII text executable",
+                "text/x-script.python; charset=us-ascii",
+            ),
+            false,
         ),
-        p if p.starts_with("perl") => Classification::plain(
-            "Perl script text executable",
-            "text/x-perl; charset=us-ascii",
+        p if p.starts_with("perl") => (
+            Classification::plain("Perl script text executable", "text/x-perl; charset=us-ascii"),
+            true,
         ),
-        p if p.starts_with("ruby") => Classification::plain(
-            "Ruby script, ASCII text executable",
-            "text/x-ruby; charset=us-ascii",
+        p if p.starts_with("ruby") => (
+            Classification::plain(
+                "Ruby script, ASCII text executable",
+                "text/x-ruby; charset=us-ascii",
+            ),
+            false,
         ),
-        "node" | "nodejs" => Classification::plain(
-            "Node.js script executable, ASCII text",
-            "text/javascript; charset=us-ascii",
+        "node" | "nodejs" => (
+            Classification::plain(
+                "Node.js script executable, ASCII text",
+                "text/javascript; charset=us-ascii",
+            ),
+            false,
         ),
         _ => return None,
     };
@@ -263,6 +284,8 @@ fn classify_by_shebang(data: &[u8], excl_encoding: bool) -> Option<Classificatio
             "text/javascript; charset=us-ascii" => "text/javascript; charset=binary",
             other => other,
         };
+    } else if !verbatim {
+        cls.description.push_str(line_terminator_suffix(data));
     }
     Some(cls)
 }
@@ -612,24 +635,40 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// The line-terminator suffix file 5.45 appends to a text description,
+/// read off the oracle:
+///
+/// * every LF counts, as CRLF when a CR precedes it and as LF otherwise;
+/// * a CR counts as CR only when another byte follows it that is not an
+///   LF: a CR in the last byte is not a terminator at all (`abc\r` has
+///   none, `ab\rcd\r` has the CR kind);
+/// * no terminator at all is reported; plain LF on its own is the silent
+///   default; otherwise the kinds are listed as CRLF, CR, LF, each kind
+///   only when present, and LF only alongside another kind.
 fn line_terminator_suffix(data: &[u8]) -> &'static str {
-    let mut crlf = 0usize;
-    let mut lf_only = 0usize;
+    let (mut crlf, mut cr, mut lf) = (0usize, 0usize, 0usize);
     for (i, &b) in data.iter().enumerate() {
-        if b == b'\n' {
-            if i > 0 && data[i - 1] == b'\r' {
-                crlf += 1;
-            } else {
-                lf_only += 1;
+        match b {
+            b'\r' if i + 1 < data.len() => {
+                if data[i + 1] == b'\n' {
+                    crlf += 1;
+                } else {
+                    cr += 1;
+                }
             }
+            b'\n' if i == 0 || data[i - 1] != b'\r' => lf += 1,
+            _ => {}
         }
     }
-    if crlf > 0 && lf_only == 0 {
-        ", with CRLF line terminators"
-    } else if crlf > 0 && lf_only > 0 {
-        ", with CRLF, LF line terminators"
-    } else {
-        ""
+    match (crlf > 0, cr > 0, lf > 0) {
+        (false, false, false) => ", with no line terminators",
+        (false, false, true) => "",
+        (true, false, false) => ", with CRLF line terminators",
+        (false, true, false) => ", with CR line terminators",
+        (true, true, false) => ", with CRLF, CR line terminators",
+        (true, false, true) => ", with CRLF, LF line terminators",
+        (false, true, true) => ", with CR, LF line terminators",
+        (true, true, true) => ", with CRLF, CR, LF line terminators",
     }
 }
 
@@ -718,6 +757,13 @@ fn classify_content(path: &Path, excl: &Exclusions) -> Classification {
         if let Some(c) = classify_by_magic(&data) {
             return c;
         }
+    }
+    // The oracle's verdict for any one-byte buffer: `a`, `\n` and `\r` alike.
+    if data.len() == 1 {
+        return Classification::plain(
+            "very short file (no magic)",
+            "application/octet-stream; charset=binary",
+        );
     }
     if !excl.ascmagic {
         if let Some(c) = classify_by_shebang(&data, excl.encoding) {
@@ -1237,6 +1283,168 @@ mod tests {
             assert_eq!(rc, 0, "{name}: err={err}");
             assert!(out.ends_with("; charset=binary\n"), "{name}: {out}");
         }
+    }
+
+    #[test]
+    fn line_terminator_suffix_matches_file_5_45() {
+        let cases: &[(&[u8], &str)] = &[
+            // no terminator at all
+            (b"hello world", ", with no line terminators"),
+            (b"hello world\r", ", with no line terminators"),
+            (b"   ", ", with no line terminators"),
+            (b"ab", ", with no line terminators"),
+            // LF only is the silent default
+            (b"hello world\n", ""),
+            (b"line one\nline two", ""),
+            (b"\n\n", ""),
+            (b"a\nb\r", ""),
+            (b"ab\x0bcd\n", ""),
+            // CRLF
+            (b"hello world\r\n", ", with CRLF line terminators"),
+            (b"\r\n", ", with CRLF line terminators"),
+            (b"ab\r\nc\r", ", with CRLF line terminators"),
+            (b"a\r\nb\r\n", ", with CRLF line terminators"),
+            // CR: only a CR that another byte follows
+            (b"hello\rworld\r", ", with CR line terminators"),
+            (b"ab\rcd", ", with CR line terminators"),
+            (b"ab\rcd\r\r", ", with CR line terminators"),
+            (b"\r\r", ", with CR line terminators"),
+            (b"abc\r ", ", with CR line terminators"),
+            // two kinds
+            (b"ab\rc\r\n", ", with CRLF, CR line terminators"),
+            (b"\r\r\n", ", with CRLF, CR line terminators"),
+            (b"a\r\nb\n", ", with CRLF, LF line terminators"),
+            (b"a\nb\r\n", ", with CRLF, LF line terminators"),
+            (b"abc\r\n\n", ", with CRLF, LF line terminators"),
+            (b"a\n\r\nb\n", ", with CRLF, LF line terminators"),
+            (b"a\nb\rc\n", ", with CR, LF line terminators"),
+            (b"ab\r cd\n", ", with CR, LF line terminators"),
+            (b"a\n\nb\rc\n", ", with CR, LF line terminators"),
+            // three kinds
+            (b"a\r\nb\nc\rd\n", ", with CRLF, CR, LF line terminators"),
+            (b"a\rb\r\nc\n", ", with CRLF, CR, LF line terminators"),
+        ];
+        for (data, suffix) in cases {
+            assert_eq!(
+                line_terminator_suffix(data),
+                *suffix,
+                "{:?}",
+                String::from_utf8_lossy(data)
+            );
+        }
+    }
+
+    /// Terminator suffixes on the command face, for each text encoding the
+    /// port reports, plus the oracle's verdict for a one-byte file.
+    #[test]
+    fn text_terminators_and_tiny_files_match_file_5_45() {
+        let sc = ScratchCtx::new("file-terminators");
+        fs::write(sc.path("nonl.txt"), b"hello world").unwrap();
+        fs::write(sc.path("crlf.txt"), b"hello world\r\n").unwrap();
+        fs::write(sc.path("cr.txt"), b"hello\rworld\r").unwrap();
+        fs::write(sc.path("three.txt"), b"a\r\nb\nc\rd\n").unwrap();
+        fs::write(sc.path("lf.txt"), b"hello world\n").unwrap();
+        fs::write(sc.path("utf8nonl.txt"), b"caf\xc3\xa9").unwrap();
+        fs::write(sc.path("utf8crlf.txt"), b"caf\xc3\xa9\r\n").unwrap();
+        fs::write(sc.path("latin1nonl.txt"), b"caf\xe9").unwrap();
+        fs::write(sc.path("one.txt"), b"a").unwrap();
+        fs::write(sc.path("onenl.txt"), b"\n").unwrap();
+        fs::write(sc.path("twobytes.txt"), b"ab").unwrap();
+
+        let (rc, out, err) = run(
+            &sc,
+            &[
+                "-b",
+                "nonl.txt",
+                "crlf.txt",
+                "cr.txt",
+                "three.txt",
+                "lf.txt",
+                "utf8nonl.txt",
+                "utf8crlf.txt",
+                "latin1nonl.txt",
+                "one.txt",
+                "onenl.txt",
+                "twobytes.txt",
+            ],
+        );
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(
+            out,
+            "ASCII text, with no line terminators\n\
+             ASCII text, with CRLF line terminators\n\
+             ASCII text, with CR line terminators\n\
+             ASCII text, with CRLF, CR, LF line terminators\n\
+             ASCII text\n\
+             Unicode text, UTF-8 text, with no line terminators\n\
+             Unicode text, UTF-8 text, with CRLF line terminators\n\
+             ISO-8859 text, with no line terminators\n\
+             very short file (no magic)\n\
+             very short file (no magic)\n\
+             ASCII text, with no line terminators\n"
+        );
+
+        let (rc, out, _) = run(&sc, &["-b", "-i", "nonl.txt", "one.txt"]);
+        assert_eq!(rc, 0);
+        assert_eq!(out, "text/plain; charset=us-ascii\napplication/octet-stream; charset=binary\n");
+        let (rc, out, _) = run(&sc, &["-b", "--mime-encoding", "nonl.txt", "one.txt"]);
+        assert_eq!(rc, 0);
+        assert_eq!(out, "us-ascii\nbinary\n");
+    }
+
+    /// Script languages get the terminator suffix after `text executable`;
+    /// Perl's label is printed verbatim; `-e encoding` leaves no suffix.
+    #[test]
+    fn script_terminators_match_file_5_45() {
+        let sc = ScratchCtx::new("file-script-terminators");
+        let cases: &[(&str, &[u8], &str)] = &[
+            ("s.lf", b"#!/bin/sh\necho hi\n", "POSIX shell script, ASCII text executable"),
+            (
+                "s.crlf",
+                b"#!/bin/sh\r\necho hi\r\n",
+                "POSIX shell script, ASCII text executable, with CRLF line terminators",
+            ),
+            ("s.creof", b"#!/bin/sh\necho hi\r", "POSIX shell script, ASCII text executable"),
+            (
+                "s.mixed",
+                b"#!/bin/sh\r\necho hi\n",
+                "POSIX shell script, ASCII text executable, with CRLF, LF line terminators",
+            ),
+            (
+                "b.crlf",
+                b"#!/bin/bash\necho hi\r\n",
+                "Bourne-Again shell script, ASCII text executable, with CRLF, LF line terminators",
+            ),
+            (
+                "p.crlf",
+                b"#!/usr/bin/env python3\nprint(1)\r\n",
+                "Python script, ASCII text executable, with CRLF, LF line terminators",
+            ),
+            (
+                "r.crlf",
+                b"#!/usr/bin/ruby\nputs 1\r\n",
+                "Ruby script, ASCII text executable, with CRLF, LF line terminators",
+            ),
+            (
+                "n.crlf",
+                b"#!/usr/bin/env node\nconsole.log(1)\r\n",
+                "Node.js script executable, ASCII text, with CRLF, LF line terminators",
+            ),
+            ("pl.crlf", b"#!/usr/bin/perl\nprint 1;\r\n", "Perl script text executable"),
+        ];
+        for (name, bytes, expected) in cases {
+            fs::write(sc.path(name), bytes).unwrap();
+            let (rc, out, err) = run(&sc, &["-b", name]);
+            assert_eq!(rc, 0, "{name}: err={err}");
+            assert_eq!(out, format!("{expected}\n"), "{name}");
+        }
+        let (rc, out, _) = run(&sc, &["-b", "-e", "encoding", "s.crlf", "s.mixed"]);
+        assert_eq!(rc, 0);
+        assert_eq!(
+            out,
+            "POSIX shell script executable (binary data)\n\
+             POSIX shell script executable (binary data)\n"
+        );
     }
 
     /// The oracle accepts 250 open containers and calls 251 plain text,
