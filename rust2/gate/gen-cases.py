@@ -532,18 +532,20 @@ TABLE_NOTES = {
         '# of those names, while the quoting renderer is what the rows use.',
     ],
     "xxd": [
-        '# xxd gate cases (rust2 port #1888, generated table)',
+        '# xxd gate cases (rust2 port #1888; #1950 face completion)',
         '# Oracle: vim-common xxd 2023-10-25 (Ubuntu 24.04). NOT coreutils:',
         '# `xxd -h`/`--help` exit 1 with the usage block on stderr, and a',
         '# missing operand exits 2 - both differ from the 1.x product body.',
-        '# strict = probed byte-identical (dump/plain/include/reverse cores).',
-        '# note  = documented divergence, tracked in #1950 and never gates:',
-        '#         -b/-e/-d/-v absent from the rust2 body, -g0/-g1 and -c0/-c7',
-        '#         spacing differ, -s does not move the displayed address,',
-        '#         -o takes decimal only, -u upper-cases the include 0x prefix,',
-        '#         -r re-parses the ASCII gutter, and the missing-operand',
-        '#         diagnostic is "cannot open NAME" with status 1 (GNU:',
-        '#         "NAME: No such file or directory", status 2).',
+        '# strict = probed byte-identical: the dump/plain/include/reverse',
+        '#         cores plus every #1950 face - -b bits, -e little-endian,',
+        '#         -a autoskip, -d decimal addresses, -v version (stderr,',
+        '#         rc 0), -s address advance with abs/+rel/-from-end and',
+        '#         strtol base-0 spellings, -c 0/garbage re-default and the',
+        '#         256-column cap, -g 0/negative clamps, -u data-face-only',
+        '#         upper case (0X include prefix), -r zero-filled address',
+        '#         gaps with rc 5 on backwards patches, rc 255 cannot-revert,',
+        '#         seek rc 4, infile rc 2, and the outfile operand for every',
+        '#         dump type.',
         '# win   = --help/--version keep the branded dispatcher answer.',
     ],
 }
@@ -8382,11 +8384,9 @@ xxd_rows = [
     ("xx22-len-past-end", "strict", "", "", "abc", ["-l", "999"]),
     # ---- -o display offset (decimal matches; hex is a pre-existing gap) --
     ("xx23-offset255", "strict", "", "", "hello world", ["-o", "255", "-l", "4"]),
-    # Probe 2026-12-06: `-o 0x10` -> GNU shows 00000010, this body shows
-    # 00000000 (strtol base 10 only). Pre-existing: the 1.x C++ body went
-    # further and rejected the value outright ("invalid argument '0x10'"), so
-    # the port is not a regression, only still short of xxd. #1950 scope.
-    ("xx24-offset-hex", "note", "", "", "hello world", ["-o", "0x10", "-l", "4"]),
+    # #1950: `-o` now parses strtoul base 0 (probed 2026-12-06 as the gap,
+    # closed 2026-12-16).
+    ("xx24-offset-hex", "strict", "", "", "hello world", ["-o", "0x10", "-l", "4"]),
     # ---- -i C include output ---------------------------------------------
     ("xx25-include-file", "strict", "printf 'hi' > f", "", "", ["-i", "f"]),
     ("xx26-include-stdin", "strict", "", "", "hi", ["-i"]),
@@ -8399,12 +8399,10 @@ xxd_rows = [
     # ---- -r reverse: plain decode, normal decode, and the round trip ------
     ("xx31-rev-plain", "strict", "", "", "68656c6c6f", ["-r", "-p"]),
     ("xx32-rev-normal", "strict", "", "", "00000000: 4142 43", ["-r"]),
-    # The round trip feeds a dump back through -r. It is only strict when the
-    # ASCII gutter cannot be mistaken for hex: this body (and the 1.x C++
-    # body identically) re-parses gutter tokens as bytes, so `xxd f | xxd -r`
-    # is wrong whenever the text column is all hex digits (probed 2026-12-06,
-    # xx35 below). These fixtures keep the gutter non-hex so the row pins the
-    # decode itself rather than that known gap.
+    # The huntype port (#1950) ends the data column after cols decoded bytes
+    # and skips the rest of the line like xxd.c, so the round trip is strict
+    # for every gutter now (xx35 pins the all-hex one); xx33's fixture keeps
+    # its non-hex gutter as a decode-only pin.
     ("xx33-rev-roundtrip", "strict",
      "printf '\\000\\001\\002\\037\\040\\176\\177\\310\\377ABC' > b.bin; "
      "xxd b.bin > h.txt", "", "",
@@ -8412,48 +8410,135 @@ xxd_rows = [
     ("xx34-rev-outfile", "strict",
      "printf 'hello' > f; xxd f > h.txt", "", "",
      ["-r", "h.txt", "o.bin"]),
-    # Probe 2026-12-06: a gutter of all hex digits round-trips into junk
-    # bytes (GNU ends the data column where xxd's own text gutter begins).
-    # Byte-identical in the 1.x C++ body, so this is a pre-existing decode
-    # gap rather than something the port introduced. #1950 scope.
-    ("xx35-rev-hex-gutter", "note",
+    # Probe 2026-12-06, closed by #1950: the ASCII gutter is line garbage to
+    # huntype - data ends after cols decoded bytes, so an all-hex gutter
+    # round-trips cleanly.
+    ("xx35-rev-hex-gutter", "strict",
      "printf 'hello world 0123456789abcdef' > f; xxd f > h.txt", "", "",
      ["-r", "h.txt"]),
-    # ---- -r -s: the address gap is zero-filled (probed: GNU emits four
-    # NULs then AB). The rust2 body drops the gap, so this is a note row.
-    ("xx36-rev-seek-gap", "note", "", "", "00000000: 4142", ["-r", "-s", "4"]),
-    # ---- documented #1950 divergences (never gate) ------------------------
-    ("xx37-bits-missing", "note", "", "", "hello", ["-b", "-c", "4"]),
-    ("xx38-le-missing", "note", "", "", "hello world 0123456789abcdef",
+    # ---- -r -s: the address gap is zero-filled (item 9; GNU emits four
+    # NULs then AB).
+    ("xx36-rev-seek-gap", "strict", "", "", "00000000: 4142", ["-r", "-s", "4"]),
+    # ---- #1950 faces implemented (probed byte-identical, 2026-12-16) ------
+    # -b bits dump (item 1); the -c4 form, the 6-column default and -g in
+    # bits mode; -r -b shares huntype.
+    ("xx37-bits-c4", "strict", "", "", "hello", ["-b", "-c", "4"]),
+    ("xx54-bits-default-c6", "strict", "", "", "abcdefghij", ["-b"]),
+    ("xx55-bits-g2-c8", "strict", "", "", "hello world",
+     ["-b", "-g", "2", "-c", "8"]),
+    ("xx56-bits-reverse", "strict", "", "",
+     "@ESC@00000000: 01101000 01100101\\n", ["-r", "-b"]),
+    # -e little-endian dump (item 2): default groups of 4, partial trailing
+    # groups sit at their xor-computed cell, -g powers of two, and the
+    # non-power-of-2 usage error (rc 1).
+    ("xx38-le-c8", "strict", "", "", "hello world 0123456789abcdef",
      ["-e", "-c", "8"]),
-    ("xx39-decimal-missing", "note", "", "", "hello", ["-d"]),
-    ("xx40-version-flag-missing", "note", "", "", "", ["-v"]),
-    ("xx41-cols-zero", "note", "", "", "hello", ["-c", "0"]),
-    ("xx42-group-zero", "note", "", "", "hello world", ["-g0"]),
-    ("xx43-group-one", "note", "", "", "hello", ["-g", "1", "-c", "8"]),
-    ("xx44-c7-spacing", "note", "", "", "hello world 0123456789abcdef",
+    ("xx57-e-partial-group", "strict", "", "", "abc", ["-e", "-c", "4"]),
+    ("xx58-e-g2", "strict", "", "", "0123456789abcdef",
+     ["-e", "-g", "2", "-c", "16"]),
+    ("xx59-e-g3-error", "strict", "", "", "hi", ["-e", "-g", "3"]),
+    ("xx60-e-reverse-error", "strict", "", "", "00000000: 4142", ["-e", "-r"]),
+    # -d decimal addresses.
+    ("xx39-decimal", "strict", "", "", "hello", ["-d"]),
+    ("xx61-decimal-o170", "strict", "", "", "hi", ["-d", "-o", "170"]),
+    # -v answers the oracle's version line on stderr (diagnostic, not
+    # gated), rc 0 on both sides (item 4); stdout+rc are the contract.
+    ("xx40-version", "strict", "", "", "", ["-v"]),
+    # -c 0 / garbage re-default to the type default; over the 256-column cap
+    # or negative is a usage error rc 1; strtol base 0 spellings (item 6).
+    ("xx41-cols-zero", "strict", "", "", "hello", ["-c", "0"]),
+    ("xx41a-cols-garbage", "strict", "", "", "hello", ["-c", "x"]),
+    ("xx41b-cols-over", "strict", "", "", "hello", ["-c", "257"]),
+    ("xx41c-cols-neg", "strict", "", "", "hello", ["-c", "-3"]),
+    ("xx41d-cols-hex", "strict", "", "", "hello world 0123456789abcdef",
+     ["-c", "0x10"]),
+    ("xx41e-cols-octal", "strict", "", "", "hello world 0123456789abcdef",
+     ["-c", "010"]),
+    # -g 0 clamps to the line width, -g -N re-defaults like the -1 sentinel,
+    # -g 1 separates every byte (item 7).
+    ("xx42-group-zero", "strict", "", "", "hello world", ["-g0"]),
+    ("xx43-group-one", "strict", "", "", "hello", ["-g", "1", "-c", "8"]),
+    ("xx42a-group-neg", "strict", "", "", "hello world", ["-g", "-3"]),
+    ("xx42b-group-hex", "strict", "", "", "hello world 0123456789abcdef",
+     ["-g", "0x2"]),
+    # -c 7 keeps the fixed-width data area.
+    ("xx44-c7-spacing", "strict", "", "", "hello world 0123456789abcdef",
      ["-c", "7"]),
-    ("xx45-include-upper-prefix", "note", "printf 'hi' > f", "", "",
+    # -u upper-cases the data face only (item 8); -i -u also spells 0X.
+    ("xx45-include-upper-prefix", "strict", "printf 'hi' > f", "", "",
      ["-i", "-u", "f"]),
-    # ---- -s seek forms: the address base is the #1950 `-s` gap ------------
-    ("xx46-seek-abs", "note", "", "", "hello world 0123456789abcdef", ["-s", "5"]),
-    ("xx47-seek-plus", "note", "", "", "hello world",
+    ("xx45a-upper-e", "strict", "", "", "0123456789abcdef", ["-u", "-e"]),
+    # -s seek forms: the displayed address advances with the seek (item 5),
+    # incl. strtol base 0 spellings, +rel, -from-end and the -o interaction.
+    ("xx46-seek-abs", "strict", "", "", "hello world 0123456789abcdef", ["-s", "5"]),
+    ("xx47-seek-plus", "strict", "", "", "hello world",
      ["-s", "+5", "-l", "4"]),
-    ("xx48-seek-from-end", "note", "", "", "hello world", ["-s", "-5"]),
-    ("xx49-seek-hex", "note", "", "", "hello world 0123456789abcdef",
+    ("xx48-seek-from-end", "strict", "", "", "hello world", ["-s", "-5"]),
+    ("xx49-seek-hex", "strict", "", "", "hello world 0123456789abcdef",
      ["-s", "0x10", "-l", "4"]),
     ("xx50-seek-past-end", "strict", "", "", "hello", ["-s", "999"]),
-    # ---- diagnostics: the product says "cannot open" and exits 1, GNU says
-    # "NAME: No such file or directory" and exits 2. Kept as note because the
-    # wording AND the status differ - an exit-mode row would gate on a status
-    # the port cannot pass without changing the diagnostic.
-    ("xx51-missing-file", "note", "", "", "", ["nosuch"]),
+    ("xx50a-seek-octal", "strict", "", "", "hello world", ["-s", "010"]),
+    ("xx50b-seek-o", "strict", "", "", "hello world", ["-s", "5", "-o", "3"]),
+    # -s -N past the start cannot seek: rc 4 (FILE face; the gate's .stdin
+    # redirect gives the oracle a seekable fd, the same face the driver's
+    # buffered stdin model implements).
+    ("xx50c-seek-neg-over", "strict", "", "", "hello", ["-s", "-999"]),
+    # -o strtoul base 0 with unsigned wraparound.
+    ("xx50d-o-neg-wrap", "strict", "", "", "hi", ["-o", "-5"]),
+    # -a autoskip (item 3): a run of two zero lines prints in full, three or
+    # more mid-stream collapse to the first line plus '*', and the
+    # end-of-input flush shows the tail line - including the three-line
+    # quirk where the flush prints all three.
+    ("xx62-autoskip-run2", "strict", "", "",
+     "@ESC@\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000AB", ["-a"]),
+    ("xx63-autoskip-run3", "strict", "", "",
+     "@ESC@\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000AB", ["-a"]),
+    ("xx64-autoskip-eof2", "strict", "", "",
+     "@ESC@\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000", ["-a"]),
+    ("xx65-autoskip-eof3", "strict", "", "",
+     "@ESC@\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000", ["-a"]),
+    ("xx66-autoskip-eof4", "strict", "", "",
+     "@ESC@\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000", ["-a"]),
+    ("xx67-autoskip-partial", "strict", "", "",
+     "@ESC@\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000", ["-a"]),
+    ("xx68-autoskip-mixed", "strict", "", "",
+     "@ESC@\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000AB\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000"
+     "\\000\\000\\000\\000\\000\\000\\000CD", ["-a"]),
+    # ---- infile operand failure: vim xxd says
+    # "xxd: nosuch: No such file or directory" and exits 2 (item 10); the
+    # driver's wording is this platform's strerror, so stdout+rc gate.
+    ("xx51-missing-file", "strict", "", "", "", ["nosuch"]),
+    # ---- outfile operand for every dump type (item 11) --------------------
+    ("xx69-outfile-dump", "strict", "printf 'hi' > f", "", "",
+     ["f", "o.bin"]),
+    # ---- reverse faces: -s -N shifts the patch base negative-side, and a
+    # backwards patch streams the decoded prefix before exiting 5 (item 9).
+    ("xx70-rev-sneg", "strict", "", "", "00000004: 4142", ["-r", "-s", "-4"]),
+    ("xx71-rev-back-error", "strict", "", "",
+     "@ESC@00000004: 41\\n00000000: 42\\n", ["-r"]),
     # ---- branded dispatcher surface (the sole --help/--version stay C++) --
     ("xx52-help", "win", "", "", "", ["--help"]),
     ("xx53-version", "win", "", "", "", ["--version"]),
 ]
-
-
 pldd_rows = [
     ("pd01-missing-pid", "exit", "", "", "", []),
     ("pd02-invalid-pid", "exit", "", "", "", ["not-a-pid"]),

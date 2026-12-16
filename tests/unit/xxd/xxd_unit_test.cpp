@@ -209,11 +209,14 @@ TEST(xxd, include_preserves_uppercase_and_custom_columns) {
 
   auto r = p.run();
 
+  // #1950 item 8, vim xxd face: -u upper-cases the include hex face
+  // including the 0X prefix (oracle: "%s0X%02X"); the address column of
+  // a dump stays lower case, the include prefix does not.
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_EQ_TEXT(r.stdout_text,
                  "unsigned char input_bin[] = {\n"
-                 "  0xAB, 0xCD,\n"
-                 "  0xEF\n"
+                 "  0XAB, 0XCD,\n"
+                 "  0XEF\n"
                  "};\n"
                  "unsigned int input_bin_len = 3;\n");
 }
@@ -290,3 +293,163 @@ TEST(xxd, xxd_native_glob_expands_input_operand_issue1374) {
   EXPECT_TRUE(r.stdout_text.find("only") != std::string::npos);
 }
 
+
+// ---- #1950 faces: the wired rust2 body owns the whole argv now (vim xxd
+// oracle), so the product faces below match vim-common xxd 2023-10-25. ----
+
+// -b bits dump; default is six bytes per line.
+TEST(xxd, bits_mode_dumps_binary_digits) {
+  TempDir tmp;
+  tmp.write("input.txt", "hello");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"xxd.exe", {L"-b", L"-c", L"4", L"input.txt"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text,
+                 "00000000: 01101000 01100101 01101100 01101100  hell\n"
+                 "00000004: 01101111                             o\n");
+}
+
+TEST(xxd, bits_mode_defaults_to_six_columns) {
+  TempDir tmp;
+  tmp.write("input.txt", "abcdefghij");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"xxd.exe", {L"-b", L"input.txt"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text,
+                 "00000000: 01100001 01100010 01100011 01100100 01100101 01100110  abcdef\n"
+                 "00000006: 01100111 01101000 01101001 01101010                    ghij\n");
+}
+
+// -e little-endian dump: four-byte groups, byte-reversed.
+TEST(xxd, little_endian_reverses_group_byte_order) {
+  TempDir tmp;
+  tmp.write("input.txt", "0123456789abcdef");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"xxd.exe", {L"-e", L"input.txt"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text,
+                 "00000000: 33323130 37363534 62613938 66656463   0123456789abcdef\n");
+}
+
+// -a autoskip: three or more consecutive zero lines collapse to '*'.
+TEST(xxd, autoskip_collapses_zero_lines_with_star) {
+  TempDir tmp;
+  std::vector<char> data(48, '\0');
+  data.push_back('A');
+  data.push_back('B');
+  tmp.write_bytes("zeros.bin", data);
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"xxd.exe", {L"-a", L"zeros.bin"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text,
+                 "00000000: 0000 0000 0000 0000 0000 0000 0000 0000  ................\n"
+                 "*\n"
+                 "00000030: 4142                                     AB\n");
+}
+
+// -v answers the version line on stderr with rc 0.
+TEST(xxd, version_flag_answers_on_stderr) {
+  Pipeline p;
+  p.add(L"xxd.exe", {L"-v"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_EQ_TEXT(r.stderr_text, "xxd 2023-10-25 by Juergen Weigert et al.\n");
+}
+
+// -s advances the displayed address (item 5), and -s -N reads the tail
+// starting at len-N (FILE face).
+TEST(xxd, seek_advances_the_displayed_address) {
+  TempDir tmp;
+  tmp.write("input.txt", "hello world");
+
+  Pipeline abs_seek;
+  abs_seek.set_cwd(tmp.wpath());
+  abs_seek.add(L"xxd.exe", {L"-s", L"5", L"input.txt"});
+  auto ra = abs_seek.run();
+  EXPECT_EQ(ra.exit_code, 0);
+  EXPECT_EQ_TEXT(ra.stdout_text,
+                 "00000005: 2077 6f72 6c64                            world\n");
+
+  Pipeline neg_seek;
+  neg_seek.set_cwd(tmp.wpath());
+  neg_seek.add(L"xxd.exe", {L"-s", L"-5", L"input.txt"});
+  auto rn = neg_seek.run();
+  EXPECT_EQ(rn.exit_code, 0);
+  EXPECT_EQ_TEXT(rn.stdout_text,
+                 "00000006: 776f 726c 64                             world\n");
+}
+
+// -u upper-cases the data face only; the address column stays lower case
+// even when the offset makes it contain hex letters (item 8).
+TEST(xxd, upper_case_keeps_the_address_lower) {
+  TempDir tmp;
+  tmp.write("input.txt", "hi");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"xxd.exe", {L"-u", L"-o", L"170", L"input.txt"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text,
+                 "000000aa: 6869                                     hi\n");
+}
+
+// -r zero-fills the gap between line positions (item 9).
+TEST(xxd, reverse_fills_address_gaps_with_zeroes) {
+  TempDir tmp;
+  tmp.write("dump.txt", "00000000: 4142\n00000004: 43\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"xxd.exe", {L"-r", L"dump.txt"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text, std::string("AB\0\0C", 5));
+}
+
+// A missing infile exits 2 with the vim xxd diagnostic shape (item 10).
+TEST(xxd, missing_input_file_exits_two) {
+  Pipeline p;
+  p.add(L"xxd.exe", {L"nosuch"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 2);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_TRUE(r.stderr_text.find("nosuch") != std::string::npos);
+}
+
+// The outfile operand receives the dump for every dump type (item 11).
+TEST(xxd, output_operand_receives_the_dump) {
+  TempDir tmp;
+  tmp.write("f.txt", "hi");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"xxd.exe", {L"f.txt", L"o.txt"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_EQ_TEXT(tmp.read("o.txt"),
+                 "00000000: 6869                                     hi\n");
+}
