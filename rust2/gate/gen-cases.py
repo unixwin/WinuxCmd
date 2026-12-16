@@ -10123,6 +10123,13 @@ hexdump_rows = [
     ("hd56-float-default-size", "strict", "", "", "abc", ["-e", "/ \"%e\""]),
     ("hd57-format-file", "strict", "printf '/1 \"%%d\"\\n' > fmt", "", "",
      ["-f", "fmt"]),
+    # hd58-hd59: a program that reads no block still opens every operand
+    # and still parses -n/-s (util-linux next()/doskip() run before the
+    # first block); rc-only rows like hd47-hd51.
+    ("hd58-no-consuming-format-missing-operand", "strict", "", "", "abc",
+     ["-e", "\"hello\"", "nosuch"]),
+    ("hd59-no-consuming-format-bad-length", "strict", "", "", "abc",
+     ["-e", "\"hello\"", "-n", "1.5"]),
 ]
 
 install_rows = [
@@ -10483,6 +10490,9 @@ TABLE_NOTES.update({
         "# \"Is a directory\". Left out on purpose: --color=auto needs a colour TTY.",
         "# hd39-hd57 are the #2198 review rows: the %_A end-of-data unit, byte-safe",
         "# in-place escape decoding, strtol/C-int counts and the bad-format",
+        "# diagnostics (rc-only rows: stderr is shadowed, not gated).",
+        "# hd58-hd59: a program that reads no block still reports its operands",
+        "# like util-linux (rc only).",
     ],
     "install": [
         "# install gate cases (#1987 on the #1986 rust2 port), TAB-separated.",

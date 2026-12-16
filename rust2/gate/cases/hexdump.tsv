@@ -10,6 +10,9 @@
 # "Is a directory". Left out on purpose: --color=auto needs a colour TTY.
 # hd39-hd57 are the #2198 review rows: the %_A end-of-data unit, byte-safe
 # in-place escape decoding, strtol/C-int counts and the bad-format
+# diagnostics (rc-only rows: stderr is shadowed, not gated).
+# hd58-hd59: a program that reads no block still reports its operands
+# like util-linux (rc only).
 hd01-default	strict			0123456789abcdefABCDEFGHIJKLMNOP
 hd02-canonical	strict			ABC	-C
 hd03-octal1	strict			abc	-b
@@ -67,3 +70,5 @@ hd54-s-precision	strict			abc	-e	"%.2s "
 hd55-address-block-size	strict			abc	-e	/1 "%_ad\n"
 hd56-float-default-size	strict			abc	-e	/ "%e"
 hd57-format-file	strict	printf '/1 "%%d"\n' > fmt			-f	fmt
+hd58-no-consuming-format-missing-operand	strict			abc	-e	"hello"	nosuch
+hd59-no-consuming-format-bad-length	strict			abc	-e	"hello"	-n	1.5

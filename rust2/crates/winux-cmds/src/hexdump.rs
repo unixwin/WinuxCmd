@@ -1676,22 +1676,22 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
-    // The block size of the whole program, and whether anything can print
-    // without a block (a `*` unit, or a `%_A` unit, which prints once after
-    // the data).
+    // The block size of the whole program, and whether it reads a block at
+    // all. util-linux's get() reads no block for a zero block size, so a
+    // program without a data unit prints nothing (probed 2.39.3: `-e "hello"`
+    // exits 0 silently) — but it still opens every operand first, and a
+    // missing one is reported with exit status 1 (`-e '"hello"' nosuch`).
+    // A `*` unit matters only when it consumes data; a `%_A` unit prints
+    // once after the data without reading a block.
     let mut format_block_size = 0i32;
     let mut format_star = false;
+    let mut format_reads_data = false;
     if has_formats {
         for fs in &program.strings {
-            format_star |= fs.iter().any(|u| u.star);
+            format_star |= fs.iter().any(|u| u.star && u.consumes_input);
             format_block_size = format_block_size.max(fs_block_size(fs));
         }
-        if format_block_size <= 0 && !format_star && end_unit(&program).is_none() {
-            // util-linux reads no block for a zero block size, so a format
-            // that neither consumes nor ends prints nothing and exits 0
-            // (probed 2.39.3: `-e "hello"`) — and no operand is opened.
-            return Ok(0);
-        }
+        format_reads_data = format_block_size > 0 || format_star;
     }
 
     let mut length = 0usize;
@@ -1758,10 +1758,10 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // open_read_operand are infinite streams, and GNU hexdump stops as
     // soon as skip+length bytes are in hand (`hexdump -n 8 /dev/zero`
     // terminates). An ABSENT -n keeps GNU's no-limit default; an explicit
-    // `-n 0` caps at skip and dumps nothing. A format program with a zero
-    // block size never gets a block either: only the skip is read then, to
-    // learn where the end address of a `%_A` unit lies.
-    let read_cap = if has_formats && format_block_size <= 0 && !format_star {
+    // `-n 0` caps at skip and dumps nothing. A format program that reads no
+    // block never gets one either: only the skip is read then, to learn
+    // where the end address of a `%_A` unit lies.
+    let read_cap = if has_formats && !format_reads_data {
         Some(skip)
     } else if length_given {
         Some(length.saturating_add(skip))
@@ -2460,5 +2460,81 @@ mod tests {
                 "hexdump: bad byte count for conversion character d\n".to_string()
             )
         );
+    }
+
+    #[test]
+    fn zero_block_program_reports_its_operands() {
+        // util-linux opens every operand before its first block, also for a
+        // program that reads no block: `-e '"hello"' nosuch` exits 1 with the
+        // operand error and `all input file arguments failed`, and a bad -n
+        // or -s is still reported (probed 2.39.3). Only -n 0 opens nothing.
+        let sc = ScratchCtx::new("hexdump-zero-block");
+        let ctx = sc.ctx();
+        std::fs::write(sc.path("a3"), b"abc").unwrap();
+        let a3 = sc.path("a3").into_os_string();
+        let missing = sc.path("nosuch").into_os_string();
+        let missing_text = missing.to_string_lossy().into_owned();
+        let run = |args: &[OsString]| {
+            let mut io = MemIo::new("abc");
+            let rc = hexdump_cmd(args, &mut io.split(), &ctx).unwrap();
+            (rc, io.out(), io.err())
+        };
+        let with = |operands: &[OsString]| -> Vec<OsString> {
+            let mut args = vec![OsString::from("-e"), OsString::from("\"hello\"")];
+            args.extend_from_slice(operands);
+            args
+        };
+        assert_eq!(
+            run(&with(&[missing.clone()])),
+            (
+                1,
+                String::new(),
+                format!(
+                    "hexdump: {missing_text}: No such file or directory\n\
+                     hexdump: all input file arguments failed\n"
+                )
+            )
+        );
+        assert_eq!(
+            run(&with(&[OsString::from("-")])),
+            (
+                1,
+                String::new(),
+                "hexdump: -: No such file or directory\n\
+                 hexdump: all input file arguments failed\n"
+                    .to_string()
+            )
+        );
+        assert_eq!(run(&with(&[a3.clone()])), (0, String::new(), String::new()));
+        let one_line = || {
+            (
+                1,
+                String::new(),
+                format!("hexdump: {missing_text}: No such file or directory\n"),
+            )
+        };
+        assert_eq!(run(&with(&[missing.clone(), a3.clone()])), one_line());
+        assert_eq!(run(&with(&[a3.clone(), missing.clone()])), one_line());
+        let option = |flag: &str, value: &str, message: &str| {
+            let mut args = vec![OsString::from("-e"), OsString::from("\"hello\"")];
+            args.extend([OsString::from(flag), OsString::from(value)]);
+            assert_eq!(
+                run(&args),
+                (1, String::new(), format!("hexdump: {message}\n"))
+            );
+        };
+        option(
+            "-n",
+            "1.5",
+            "failed to parse length: '1.5': Invalid argument",
+        );
+        option(
+            "-s",
+            "bogus",
+            "failed to parse offset: 'bogus': Invalid argument",
+        );
+        let mut args = vec![OsString::from("-e"), OsString::from("\"hello\"")];
+        args.extend([OsString::from("-n"), OsString::from("0"), missing.clone()]);
+        assert_eq!(run(&args), (0, String::new(), String::new()));
     }
 }
