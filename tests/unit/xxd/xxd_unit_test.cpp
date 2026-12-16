@@ -453,3 +453,187 @@ TEST(xxd, output_operand_receives_the_dump) {
   EXPECT_EQ_TEXT(tmp.read("o.txt"),
                  "00000000: 6869                                     hi\n");
 }
+
+// -r addresses the OUTPUT (item 9): xxd.c fseeks its output at every
+// address gap and only NUL-pads when the seek fails. A backwards address
+// therefore rewinds and overwrites in place with rc 0; the harness captures
+// stdout through a pipe, which the body models as the redirected file of
+// `xxd -r dump > out` (the gate's .out face). Pinned on both oracle builds.
+TEST(xxd, reverse_rewinds_and_overwrites_in_place) {
+  TempDir tmp;
+  tmp.write("dump.txt", "00000004: 41\n00000000: 42\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"xxd.exe", {L"-r", L"dump.txt"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, std::string("B\0\0\0A", 5));
+}
+
+// Garbage that spells hex is an address: "garbage" reads as 0xa and "here"
+// leaves 0xba there before the real first line rewinds to 0.
+TEST(xxd, reverse_garbage_lines_carry_addresses) {
+  TempDir tmp;
+  tmp.write("dump.txt",
+            "garbage here\n00000000: 4142 43  hello\n   \n00000002: xxxx\n");
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"xxd.exe", {L"-r", L"dump.txt"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, std::string("ABC\0\0\0\0\0\0\0\xba", 11));
+}
+
+// An address with no data seeks and never extends the output; one below 0
+// cannot be reached: rc 5 with nothing written.
+TEST(xxd, reverse_address_without_data_and_negative_address) {
+  TempDir tmp;
+  tmp.write("nodata.txt", "00000064: zz\n");
+  tmp.write("negative.txt", "fffffffffffffff0: 41\n");
+
+  Pipeline nodata;
+  nodata.set_cwd(tmp.wpath());
+  nodata.add(L"xxd.exe", {L"-r", L"nodata.txt"});
+  auto rn = nodata.run();
+  EXPECT_EQ(rn.exit_code, 0);
+  EXPECT_TRUE(rn.stdout_text.empty());
+
+  Pipeline negative;
+  negative.set_cwd(tmp.wpath());
+  negative.add(L"xxd.exe", {L"-r", L"negative.txt"});
+  auto rg = negative.run();
+  EXPECT_EQ(rg.exit_code, 5);
+  EXPECT_TRUE(rg.stdout_text.empty());
+  EXPECT_NE(rg.stderr_text.find("cannot seek backwards"), std::string::npos);
+}
+
+// The outfile operand is a real file, so a revert patches it: a gap seeks
+// over the bytes already there, a backwards address rewinds, and nothing
+// decoded leaves it exactly as it was. Pinned on both oracle builds.
+TEST(xxd, reverse_patches_the_outfile_in_place) {
+  TempDir tmp;
+  const std::vector<char> eight(8, 'x');
+  auto revert = [&tmp](const std::string &hex,
+                       std::initializer_list<std::wstring> args) {
+    tmp.write("hex.txt", hex);
+    Pipeline p;
+    p.set_cwd(tmp.wpath());
+    std::vector<std::wstring> argv{L"-r"};
+    argv.insert(argv.end(), args.begin(), args.end());
+    p.add(L"xxd.exe", argv);
+    return p.run();
+  };
+
+  tmp.write_bytes("f.bin", eight);
+  auto gap = revert("00000004: 4142\n", {L"hex.txt", L"f.bin"});
+  EXPECT_EQ(gap.exit_code, 0);
+  EXPECT_TRUE(gap.stdout_text.empty());
+  EXPECT_EQ_TEXT(tmp.read("f.bin"), "xxxxABxx");
+
+  tmp.write_bytes("f.bin", eight);
+  auto back = revert("00000004: 41\n00000000: 42\n", {L"hex.txt", L"f.bin"});
+  EXPECT_EQ(back.exit_code, 0);
+  EXPECT_EQ_TEXT(tmp.read("f.bin"), "BxxxAxxx");
+
+  auto nodata = revert("00000064: zz\n", {L"hex.txt", L"f.bin"});
+  EXPECT_EQ(nodata.exit_code, 0);
+  EXPECT_EQ_TEXT(tmp.read("f.bin"), "BxxxAxxx");
+
+  // -s -4 puts address 0 at target -4: cannot seek backwards, rc 5.
+  auto sneg = revert("00000000: 4142\n", {L"-s", L"-4", L"hex.txt", L"f.bin"});
+  EXPECT_EQ(sneg.exit_code, 5);
+  EXPECT_EQ_TEXT(tmp.read("f.bin"), "BxxxAxxx");
+
+  // A new outfile gets NUL holes.
+  auto fresh = revert("00000004: 41\n00000000: 42\n", {L"hex.txt", L"new.bin"});
+  EXPECT_EQ(fresh.exit_code, 0);
+  EXPECT_EQ_TEXT(tmp.read("new.bin"), std::string("B\0\0\0A", 5));
+
+  // An outfile that cannot be opened exits 3.
+  auto fail = revert("00000000: 4142\n", {L"hex.txt", L"nosuchdir/out"});
+  EXPECT_EQ(fail.exit_code, 3);
+  EXPECT_TRUE(fail.stdout_text.empty());
+}
+
+// -s +-N is fseek(-N, SEEK_CUR) on an input still at position 0: never
+// reached, "Sorry, cannot seek." with rc 4 (item 5).
+TEST(xxd, seek_relative_backwards_cannot_reach) {
+  TempDir tmp;
+  tmp.write("input.txt", "hello world");
+
+  Pipeline detached;
+  detached.set_cwd(tmp.wpath());
+  detached.add(L"xxd.exe", {L"-s", L"+-5", L"input.txt"});
+  auto rd = detached.run();
+  EXPECT_EQ(rd.exit_code, 4);
+  EXPECT_TRUE(rd.stdout_text.empty());
+  EXPECT_NE(rd.stderr_text.find("cannot seek"), std::string::npos);
+
+  Pipeline attached;
+  attached.set_cwd(tmp.wpath());
+  attached.add(L"xxd.exe", {L"-s+-5", L"input.txt"});
+  auto ra = attached.run();
+  EXPECT_EQ(ra.exit_code, 4);
+  EXPECT_TRUE(ra.stdout_text.empty());
+
+  // The neighbouring sign spellings are the oracle's own: ++5 is five
+  // bytes from the start and -+5 five bytes before the end.
+  Pipeline plusplus;
+  plusplus.set_cwd(tmp.wpath());
+  plusplus.add(L"xxd.exe", {L"-s", L"++5", L"input.txt"});
+  auto rp = plusplus.run();
+  EXPECT_EQ(rp.exit_code, 0);
+  EXPECT_EQ_TEXT(rp.stdout_text,
+                 "00000005: 2077 6f72 6c64                            world\n");
+
+  Pipeline minusplus;
+  minusplus.set_cwd(tmp.wpath());
+  minusplus.add(L"xxd.exe", {L"-s", L"-+5", L"input.txt"});
+  auto rm = minusplus.run();
+  EXPECT_EQ(rm.exit_code, 0);
+  EXPECT_EQ_TEXT(rm.stdout_text,
+                 "00000006: 776f 726c 64                             world\n");
+}
+
+// -c and -g are int-typed in xxd.c: the strtol value is cut to 32 bits, so
+// 2^32 + 16 is sixteen columns and 2^32 + 4 groups four bytes (item 6/7).
+TEST(xxd, cols_and_group_values_are_int_typed) {
+  TempDir tmp;
+  tmp.write("input.txt", "hello world 0123456789abcdef");
+
+  Pipeline cols;
+  cols.set_cwd(tmp.wpath());
+  cols.add(L"xxd.exe", {L"-c", L"4294967312", L"input.txt"});
+  auto rc = cols.run();
+  EXPECT_EQ(rc.exit_code, 0);
+  EXPECT_EQ_TEXT(rc.stdout_text,
+                 "00000000: 6865 6c6c 6f20 776f 726c 6420 3031 3233  hello "
+                 "world 0123\n"
+                 "00000010: 3435 3637 3839 6162 6364 6566            "
+                 "456789abcdef\n");
+
+  Pipeline group;
+  group.set_cwd(tmp.wpath());
+  group.add(L"xxd.exe", {L"-g", L"4294967300", L"input.txt"});
+  auto rg = group.run();
+  EXPECT_EQ(rg.exit_code, 0);
+  EXPECT_EQ_TEXT(rg.stdout_text,
+                 "00000000: 68656c6c 6f20776f 726c6420 30313233  hello world "
+                 "0123\n"
+                 "00000010: 34353637 38396162 63646566           "
+                 "456789abcdef\n");
+
+  // 2^31 arrives as INT_MIN: the column error.
+  Pipeline minimum;
+  minimum.set_cwd(tmp.wpath());
+  minimum.add(L"xxd.exe", {L"-c", L"2147483648", L"input.txt"});
+  auto rmin = minimum.run();
+  EXPECT_EQ(rmin.exit_code, 1);
+  EXPECT_TRUE(rmin.stdout_text.empty());
+  EXPECT_NE(rmin.stderr_text.find("invalid number of columns"),
+            std::string::npos);
+}
