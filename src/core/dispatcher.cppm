@@ -887,8 +887,10 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
 
   // [vim] #1950: the wired rust2 xxd owns its whole argv (every token is
   // an operand, command_context.cppm), so only the sole --help/--version
-  // keep the WinuxCmd-branded answer; -h, -v and a non-sole --help reach
-  // the library, which answers like vim xxd.
+  // keep the WinuxCmd-branded answer. -v and a non-sole --help/--version
+  // reach the library (-v answers with the gate oracle's version line);
+  // -h is rejected like GNU's short -h, and vim xxd's own usage block is
+  // replaced by the WinuxCmd-branded --help.
   if (name == "xxd") {
     behavior.help_version_only_when_sole_argument = true;
   }
