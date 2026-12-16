@@ -296,7 +296,11 @@ fn render_dump(
         if p == 0 {
             let addr = n.wrapping_add(seek_pos).wrapping_add(displayoff);
             let addr_s = if decimal {
-                format!("{addr:08}:")
+                // xxd.c prints the unsigned long through "%08ld": past
+                // LONG_MAX the address is a negative decimal (9.2.1417
+                // switched to "%08lu" — an oracle-divergent face; the gate
+                // oracle's signed rendering is the one kept here).
+                format!("{:08}:", addr as i64)
             } else {
                 format!("{addr:08x}:")
             };
@@ -1812,6 +1816,25 @@ mod tests {
         assert_eq!(
             out,
             "00000170: 6869                                     hi\n"
+        );
+
+        // Past LONG_MAX the decimal address is the signed long the gate
+        // oracle's "%08ld" prints (9.2.1417 prints it unsigned).
+        for offset in ["18446744073709551615", "18446744073709551616"] {
+            let (r, out, _) = run(&["-d", "-o", offset], "hi");
+            assert_eq!(
+                (r, out.as_str()),
+                (0, "-0000001: 6869                                     hi\n"),
+                "{offset}"
+            );
+        }
+        let (r, out, _) = run(&["-d", "-o", "9223372036854775808"], "hi");
+        assert_eq!(
+            (r, out.as_str()),
+            (
+                0,
+                "-9223372036854775808: 6869                                     hi\n"
+            )
         );
     }
 
