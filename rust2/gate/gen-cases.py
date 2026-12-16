@@ -10231,6 +10231,11 @@ patch_rows = [
     ("pt31-empty-prefix", "strict", "printf 'a\\nb\\nc\\n' > f; printf -- '--- f\\n+++ f\\n@@ -1,3 +1,3 @@\\n a\\n-b\\n+B\\n c\\n' > p.diff", "", "", ["-B", "@EMPTY@", "-i", "p.diff"]),
     ("pt32-missing-patch", "strict", "", "", "", ["-i", "nosuch"]),
     ("pt33-garbage-context", "strict", "printf 'x\\ny\\n' > f; printf -- '--- f\\n+++ f\\n@@ -1,2 +1,2 @@\\n x\\n-y\\n+z\\n' > p.diff", "", "", ["-c", "f", "p.diff"]),
+    ("pt34-short-g", "strict", "printf 'a\\nb\\nc\\n' > f; printf -- '--- f\\n+++ f\\n@@ -1,3 +1,3 @@\\n a\\n-b\\n+B\\n c\\n' > p.diff", "", "", ["-g", "1", "-i", "p.diff"]),
+    ("pt35-short-m", "strict", "printf 'a\\nb\\nc\\n' > f; printf -- '--- f\\n+++ f\\n@@ -1,3 +1,3 @@\\n a\\n-b\\n+B\\n c\\n' > p.diff", "", "", ["-m", "-i", "p.diff"]),
+    ("pt36-debug-not-number", "strict", "printf 'a\\nb\\nc\\n' > f; printf -- '--- f\\n+++ f\\n@@ -1,3 +1,3 @@\\n a\\n-b\\n+B\\n c\\n' > p.diff", "", "", ["-x", "-i", "p.diff"]),
+    ("pt37-quoting-empty", "strict", "printf 'a\\nb\\nc\\n' > f; printf -- '--- f\\n+++ f\\n@@ -1,3 +1,3 @@\\n a\\n-b\\n+B\\n c\\n' > p.diff", "", "", ["--quoting-style=", "-i", "p.diff"]),
+    ("pt38-quoting-abbrev", "strict", "printf 'a\\nb\\nc\\n' > f; printf -- '--- f\\n+++ f\\n@@ -1,3 +1,3 @@\\n a\\n-b\\n+B\\n c\\n' > p.diff", "", "", ["--quoting-style=shell-a", "-i", "p.diff"]),
 ]
 
 split_rows = [
