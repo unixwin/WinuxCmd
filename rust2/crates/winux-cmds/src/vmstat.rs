@@ -969,7 +969,11 @@ fn run_disk_with(
         }
         let disks = disks();
         for (j, d) in disks.iter().enumerate() {
-            if more_headers && height > 0 && j > 0 && ((j as i64) % height) == 0 {
+            // `if (moreheaders && ((j % height) == 0)) diskheader();`: j is 0
+            // at the head of every update. The header before the loop is the
+            // j == 0 of the first update.
+            let row = j as i64;
+            if more_headers && height > 0 && row % height == 0 && (i > 0 || j > 0) {
                 print_disk_header(io, cfg)?;
             }
             let name = format!("PhysicalDrive{}", d.index);
@@ -1550,5 +1554,78 @@ For more details see vmstat(8).\n";
             err,
             "vmstat: Unable to create slabinfo structure: No such file or directory\n"
         );
+    }
+
+    fn fake_disks(n: i32) -> Vec<DiskStats> {
+        (0..n)
+            .map(|index| DiskStats {
+                index,
+                reads: u64::try_from(index).unwrap_or(0) + 1,
+                read_sectors: 8,
+                read_ms: 3,
+                writes: 2,
+                write_sectors: 8,
+                write_ms: 4,
+                queue_depth: 0,
+            })
+            .collect()
+    }
+
+    /// diskformat() over `n` fake disks and a `height`-row window, with the
+    /// sleeps between updates removed.
+    fn disk_run(cfg: &Config, height: i64, n: i32) -> (u32, String) {
+        let mut io = MemIo::new("");
+        let rc = run_disk_with(&mut io.split(), cfg, height, &|| fake_disks(n), &|_| {}).unwrap();
+        (rc, io.out())
+    }
+
+    const DISK_TOP: &str =
+        "disk- ------------reads------------ ------------writes----------- -----IO------";
+
+    #[test]
+    fn disk_header_reprints_at_the_head_of_every_update() {
+        // src/vmstat.c diskformat(): `if (moreheaders && ((j % height) == 0))
+        // diskheader();` - j is 0 at the head of every update, so two
+        // updates of two disks carry two headers (the oracle's
+        // `vmstat -d 1 2` prints the "disk-" block once per update). -n
+        // keeps the single header printed before the loop.
+        let two = Config {
+            num_updates: 2,
+            delay: 1,
+            ..Config::default()
+        };
+        let (rc, out) = disk_run(&two, 21, 2);
+        assert_eq!(rc, 0);
+        assert_eq!(out.matches(DISK_TOP).count(), 2, "{out}");
+        assert_eq!(out.matches("PhysicalDrive1 ").count(), 2, "{out}");
+        // Two header lines and two rows, twice.
+        assert_eq!(out.lines().count(), 8, "{out}");
+
+        let one = Config {
+            one_header: true,
+            num_updates: 2,
+            delay: 1,
+            ..Config::default()
+        };
+        let (rc, out) = disk_run(&one, 21, 2);
+        assert_eq!(rc, 0);
+        assert_eq!(out.matches(DISK_TOP).count(), 1, "{out}");
+        assert_eq!(out.matches("PhysicalDrive1 ").count(), 2, "{out}");
+        // One header, then two rows per update.
+        assert_eq!(out.lines().count(), 6, "{out}");
+    }
+
+    #[test]
+    fn disk_header_reprints_every_height_rows() {
+        // The same line of diskformat(): within one update of 45 disks and
+        // a 21-row window the header precedes rows 21 and 42 as well.
+        let (rc, out) = disk_run(&Config::default(), 21, 45);
+        assert_eq!(rc, 0);
+        assert_eq!(out.matches(DISK_TOP).count(), 3, "{out}");
+        assert_eq!(out.matches("PhysicalDrive").count(), 45, "{out}");
+        assert_eq!(out.lines().count(), 6 + 45, "{out}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[2 + 21], DISK_TOP, "{out}");
+        assert_eq!(lines[2 + 21 + 2 + 21], DISK_TOP, "{out}");
     }
 }
