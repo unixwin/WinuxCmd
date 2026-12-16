@@ -98,15 +98,20 @@ TEST(vmstat, vmstat_disk_modes) {
   }
 }
 
-// -m prints the slabinfo header.
-TEST(vmstat, vmstat_slabs_header) {
+// -m has no slab table to read on Windows. That is the state of a kernel
+// without /proc/slabinfo, where procps-ng 4.0.4 reports the failure and
+// exits 1 (#1962 row 6); the port used to print a lone header and exit 0.
+TEST(vmstat, vmstat_slabs_unavailable) {
   Pipeline p;
   p.add(L"vmstat.exe", {L"-m"});
 
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("Cache") != std::string::npos);
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_TRUE(r.stderr_text.find(
+                  "vmstat: Unable to create slabinfo structure") !=
+              std::string::npos);
 }
 
 // An unknown -S unit is an error (procps vmstat.c message shape).
