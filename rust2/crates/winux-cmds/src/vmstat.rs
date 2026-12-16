@@ -16,10 +16,15 @@ use std::thread;
 use std::time::Duration;
 
 use crate::argopt;
-use crate::gnuhelp;
-use winux_core::{usage_error, CmdResult, Ctx, Io};
+use winux_core::{i18n, usage_error, CmdResult, Ctx, Io};
 
-const VMSTAT_HELP: &str = "\
+/// procps-ng release the port's output is pinned to (measured: `vmstat
+/// --version` on the oracle prints exactly `vmstat from procps-ng 4.0.4`).
+const PROCPS_VERSION: &str = "4.0.4";
+
+/// usage(): the src/vmstat.c usage block, byte for byte. USAGE_HEADER is
+/// "\nUsage:\n", so the text opens with a blank line.
+const VMSTAT_HELP: &str = "\n\
 Usage:
  vmstat [options] [delay [count]]
 
@@ -43,18 +48,17 @@ Options:
 For more details see vmstat(8).
 ";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Report,
-    Stats,
-    Disk,
-    DiskSum,
-    Partition,
-    Slabs,
-}
+/// statMode bits of src/vmstat.c: the options OR them together, and the
+/// switch at the end of main() runs the one mode that is set.
+const STAT_VMSTAT: u32 = 0;
+const STAT_DISK: u32 = 0x0000_0001;
+const STAT_SUM: u32 = 0x0000_0002;
+const STAT_SLAB: u32 = 0x0000_0004;
+const STAT_PARTITION: u32 = 0x0000_0008;
+const STAT_DISKSUM: u32 = 0x0000_0010;
 
 struct Config {
-    mode: Mode,
+    mode: u32,
     active: bool,
     wide: bool,
     one_header: bool,
@@ -73,7 +77,7 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            mode: Mode::Report,
+            mode: STAT_VMSTAT,
             active: false,
             wide: false,
             one_header: false,
@@ -1113,6 +1117,19 @@ fn run_slabs(io: &mut Io, cfg: &Config) -> CmdResult {
     Ok(0)
 }
 
+/// usage(): the usage block goes to stdout with status 0 (`-h`) or to
+/// stderr with status 1 (conflicting modes, a surplus operand).
+fn usage(ctx: &Ctx, io: &mut Io, error: bool) -> CmdResult {
+    let text = i18n::text(ctx, "command.vmstat.usage", VMSTAT_HELP);
+    if error {
+        write!(io.stderr, "{text}")?;
+        Ok(1)
+    } else {
+        write!(io.stdout, "{text}")?;
+        Ok(0)
+    }
+}
+
 fn fail_usage(io: &mut Io, msg: &str) -> CmdResult {
     writeln!(io.stderr, "{msg}")?;
     writeln!(io.stderr, "Try 'vmstat --help' for more information.")?;
@@ -1135,7 +1152,6 @@ fn apply_unit(cfg: &mut Config, text: &str) -> Result<(), &'static str> {
 
 pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut cfg = Config::default();
-    let mut modes = 0u32;
     let mut positionals: Vec<String> = Vec::new();
     let mut no_more_opts = false;
     let mut i = 0usize;
@@ -1153,21 +1169,15 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             continue;
         }
         if s == "-h" || s == "--help" {
-            io.stdout.write_all(VMSTAT_HELP.as_bytes())?;
-            return Ok(0);
+            return usage(ctx, io, false);
         }
         if s == "-V" || s == "--version" {
-            write!(
-                io.stdout,
-                "{}",
-                gnuhelp::coreutils_version("vmstat", "WinuxCmd")
-            )?;
+            write!(io.stdout, "vmstat from procps-ng {PROCPS_VERSION}\n")?;
             return Ok(0);
         }
         if let Some(rest) = s.strip_prefix("--") {
             if let Some(val) = rest.strip_prefix("partition=") {
-                cfg.mode = Mode::Partition;
-                modes += 1;
+                cfg.mode |= STAT_PARTITION;
                 cfg.partition = val.strip_prefix("/dev/").unwrap_or(val).to_owned();
                 i += 1;
                 continue;
@@ -1186,22 +1196,14 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 "timestamp" => cfg.timestamp = true,
                 "no-first" => cfg.no_first = true,
                 "forks" => cfg.forks_only = true,
-                "stats" => {
-                    cfg.mode = Mode::Stats;
-                    modes += 1;
-                }
-                "disk" => {
-                    cfg.mode = Mode::Disk;
-                    modes += 1;
-                }
-                "disk-sum" => {
-                    cfg.mode = Mode::DiskSum;
-                    modes += 1;
-                }
-                "slabs" => {
-                    cfg.mode = Mode::Slabs;
-                    modes += 1;
-                }
+                "stats" => cfg.mode |= STAT_SUM,
+
+                "disk" => cfg.mode |= STAT_DISK,
+
+                "disk-sum" => cfg.mode |= STAT_DISKSUM,
+
+                "slabs" => cfg.mode |= STAT_SLAB,
+
                 "partition" | "unit" => {
                     i += 1;
                     if i >= args.len() {
@@ -1215,8 +1217,7 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     }
                     let val = args[i].to_string_lossy();
                     if rest == "partition" {
-                        cfg.mode = Mode::Partition;
-                        modes += 1;
+                        cfg.mode |= STAT_PARTITION;
                         cfg.partition = val.strip_prefix("/dev/").unwrap_or(&val).to_owned();
                     } else if let Err(msg) = apply_unit(&mut cfg, &val) {
                         return fail_usage(io, msg);
@@ -1242,34 +1243,19 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     't' => cfg.timestamp = true,
                     'y' => cfg.no_first = true,
                     'f' => cfg.forks_only = true,
-                    'h' => {
-                        io.stdout.write_all(VMSTAT_HELP.as_bytes())?;
-                        return Ok(0);
-                    }
+                    'h' => return usage(ctx, io, false),
                     'V' => {
-                        write!(
-                            io.stdout,
-                            "{}",
-                            gnuhelp::coreutils_version("vmstat", "WinuxCmd")
-                        )?;
+                        write!(io.stdout, "vmstat from procps-ng {PROCPS_VERSION}\n")?;
                         return Ok(0);
                     }
-                    's' => {
-                        cfg.mode = Mode::Stats;
-                        modes += 1;
-                    }
-                    'd' => {
-                        cfg.mode = Mode::Disk;
-                        modes += 1;
-                    }
-                    'D' => {
-                        cfg.mode = Mode::DiskSum;
-                        modes += 1;
-                    }
-                    'm' => {
-                        cfg.mode = Mode::Slabs;
-                        modes += 1;
-                    }
+                    's' => cfg.mode |= STAT_SUM,
+
+                    'd' => cfg.mode |= STAT_DISK,
+
+                    'D' => cfg.mode |= STAT_DISKSUM,
+
+                    'm' => cfg.mode |= STAT_SLAB,
+
                     'p' | 'S' => {
                         let opt = chars[ci];
                         let val = if ci + 1 < chars.len() {
@@ -1289,8 +1275,7 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             return Ok(1);
                         };
                         if opt == 'p' {
-                            cfg.mode = Mode::Partition;
-                            modes += 1;
+                            cfg.mode |= STAT_PARTITION;
                             cfg.partition = val.strip_prefix("/dev/").unwrap_or(&val).to_owned();
                         } else if let Err(msg) = apply_unit(&mut cfg, &val) {
                             return fail_usage(io, msg);
@@ -1322,10 +1307,6 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(0);
     }
 
-    if modes > 1 {
-        return fail_usage(io, "vmstat: only one of -s, -d, -D, -p and -m may be used");
-    }
-
     if !positionals.is_empty() {
         let Ok(delay) = positionals[0].trim().parse::<i64>() else {
             return fail_usage(
@@ -1355,16 +1336,18 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         cfg.infinite = false;
     }
     if positionals.len() > 2 {
-        return fail_usage(io, "vmstat: too many arguments");
+        return usage(ctx, io, true);
     }
 
+    // The default arm of main()'s switch: more than one mode bit is set.
     match cfg.mode {
-        Mode::Report => run_report(io, &cfg),
-        Mode::Stats => run_stats(io, &cfg),
-        Mode::Disk => run_disk(io, &cfg),
-        Mode::DiskSum => run_disk_sum(io),
-        Mode::Partition => run_partition(io, &cfg),
-        Mode::Slabs => run_slabs(io, &cfg),
+        STAT_VMSTAT => run_report(io, &cfg),
+        STAT_SUM => run_stats(io, &cfg),
+        STAT_DISK => run_disk(io, &cfg),
+        STAT_PARTITION => run_partition(io, &cfg),
+        STAT_SLAB => run_slabs(io, &cfg),
+        STAT_DISKSUM => run_disk_sum(io),
+        _ => usage(ctx, io, true),
     }
 }
 
@@ -1438,13 +1421,91 @@ mod tests {
         assert_eq!(rc, 1);
         assert!(err.contains("delay must be positive integer"), "{err}");
 
-        let (rc, _, err) = run_vmstat(&["-s", "-d"]);
-        assert_eq!(rc, 1);
-        assert!(err.contains("only one of -s, -d, -D, -p and -m"), "{err}");
-
         let (rc, _, err) = run_vmstat(&["-p", "NoSuchVolume12345"]);
         assert_eq!(rc, 1);
         assert!(err.contains("not found"), "{err}");
+    }
+
+    // ---- #1962 pins -------------------------------------------------------
+    // Expected values are the oracle's bytes: procps-ng 4.0.4 (`procps
+    // 2:4.0.4-4ubuntu3.3`) on WSL Ubuntu, captured 2026-12-16 with the
+    // command named in each pin. Where the oracle reads live counters the
+    // expectation is the src/vmstat.c formula evaluated on a fixed sample.
+
+    /// `vmstat --help` on the oracle: 723 bytes on stdout, first line blank.
+    const ORACLE_USAGE: &str = "\n\
+Usage:
+ vmstat [options] [delay [count]]
+
+Options:
+ -a, --active           active/inactive memory
+ -f, --forks            number of forks since boot
+ -m, --slabs            slabinfo
+ -n, --one-header       do not redisplay header
+ -s, --stats            event counter statistics
+ -d, --disk             disk statistics
+ -D, --disk-sum         summarize disk statistics
+ -p, --partition <dev>  partition specific statistics
+ -S, --unit <char>      define display unit
+ -w, --wide             wide output
+ -t, --timestamp        show timestamp
+ -y, --no-first         skips first line of output
+
+ -h, --help     display this help and exit
+ -V, --version  output version information and exit
+
+For more details see vmstat(8).\n";
+
+    #[test]
+    fn help_is_the_oracle_usage_block() {
+        // Oracle: `vmstat --help` == `vmstat -h`, 723 bytes on stdout,
+        // starting with a blank line (USAGE_HEADER is "\nUsage:\n").
+        assert_eq!(ORACLE_USAGE.len(), 723);
+        for args in [&["--help"][..], &["-h"][..]] {
+            let (rc, out, err) = run_vmstat(args);
+            assert_eq!(rc, 0, "{args:?}");
+            assert_eq!(out, ORACLE_USAGE, "{args:?}");
+            assert_eq!(err, "", "{args:?}");
+        }
+    }
+
+    #[test]
+    fn version_is_the_procps_banner() {
+        // Oracle: `vmstat -V` prints exactly one line, status 0.
+        for args in [&["--version"][..], &["-V"][..]] {
+            let (rc, out, err) = run_vmstat(args);
+            assert_eq!(rc, 0, "{args:?}");
+            assert_eq!(out, "vmstat from procps-ng 4.0.4\n", "{args:?}");
+            assert_eq!(err, "", "{args:?}");
+        }
+    }
+
+    #[test]
+    fn conflicting_modes_and_extra_operand_go_to_usage_on_stderr() {
+        // Oracle: `vmstat -s -d`, `-d -D`, `-m -p sda` and `vmstat 1 2 3`
+        // print the usage block on stderr (the same 723 bytes as --help),
+        // nothing on stdout, and exit 1.
+        for args in [
+            &["-s", "-d"][..],
+            &["-d", "-D"][..],
+            &["-m", "-p", "sda"][..],
+            &["1", "2", "3"][..],
+        ] {
+            let (rc, out, err) = run_vmstat(args);
+            assert_eq!(rc, 1, "{args:?}");
+            assert_eq!(out, "", "{args:?}");
+            assert_eq!(err, ORACLE_USAGE, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn repeating_one_mode_is_not_a_conflict() {
+        // Oracle: the mode bits are OR-ed, so `vmstat -s -s` is `vmstat -s`
+        // (status 0, the 28-line event-counter report).
+        let (rc, out, err) = run_vmstat(&["-s", "-s"]);
+        assert_eq!(rc, 0, "err={err}");
+        assert!(out.contains("total memory"), "{out}");
+        assert_eq!(out.lines().count(), 28, "{out}");
     }
 
     #[test]
