@@ -166,7 +166,12 @@ struct FormatProgram {
     strings: Vec<Vec<FormatUnit>>,
 }
 
-fn decode_format_escapes(raw: &str) -> Result<String, &'static str> {
+// util-linux's escape() (hexdump-parse.c) never fails: the seven alphabetic
+// escapes decode, `\\` keeps one backslash, and any other escape — including
+// a trailing lone backslash — drops the backslash and keeps the character
+// verbatim (probed 2.39.3: `-e '"a\qb"'` is the text `aqb`, accepted, and
+// with no consuming unit it prints nothing at rc 0).
+fn decode_format_escapes(raw: &str) -> String {
     let mut out = String::new();
     let bytes = raw.as_bytes();
     let mut i = 0usize;
@@ -179,7 +184,7 @@ fn decode_format_escapes(raw: &str) -> Result<String, &'static str> {
         }
         i += 1;
         if i >= bytes.len() {
-            return Err("trailing backslash");
+            break;
         }
         match bytes[i] {
             b'a' => out.push('\x07'),
@@ -189,18 +194,38 @@ fn decode_format_escapes(raw: &str) -> Result<String, &'static str> {
             b'r' => out.push('\r'),
             b't' => out.push('\t'),
             b'v' => out.push('\x0B'),
-            b'\\' => out.push('\\'),
-            b'"' => out.push('"'),
-            b'\'' => out.push('\''),
-            _ => return Err("unknown escape sequence"),
+            _ => out.push(bytes[i] as char),
         }
         i += 1;
     }
-    Ok(out)
+    out
 }
 
-fn parse_format_body(body: &str) -> Result<Vec<FmtItem>, &'static str> {
-    let s = decode_format_escapes(body)?;
+// util-linux's diagnostic shapes (hexdump-parse.c 2.39.3, the #1988 oracle):
+//   badfmt(fmt)  -> "bad format {..}"          (structural: missing quote, a
+//                                                 dangling `%` at body end, a
+//                                                 count/count byte count not
+//                                                 followed by white space)
+//   badconv(ch)  -> "bad conversion character %.."  (the `%`-sequence text up
+//                                                 to and including the bad
+//                                                 character)
+//   badcnt(ch)   -> "bad byte count for conversion character .."  ("d", "c",
+//                                                 "_u", ...)
+//   badsfmt()    -> "%s requires a precision or a byte count"
+fn badfmt(text: &str) -> String {
+    format!("bad format {{{text}}}")
+}
+
+fn badconv(text: &str) -> String {
+    format!("bad conversion character %{text}")
+}
+
+fn badcnt(text: &str) -> String {
+    format!("bad byte count for conversion character {text}")
+}
+
+fn parse_format_body(body: &str) -> Result<Vec<FmtItem>, String> {
+    let s = decode_format_escapes(body);
     let bytes = s.as_bytes();
     let mut items = Vec::new();
     let mut literal = String::new();
@@ -227,9 +252,10 @@ fn parse_format_body(body: &str) -> Result<Vec<FmtItem>, &'static str> {
             continue;
         }
         if i + 1 < bytes.len() && bytes[i + 1] == b'%' {
-            literal.push('%');
-            i += 2;
-            continue;
+            // util-linux does not fold `%%` to a literal percent: the second
+            // `%` is simply a bad conversion character (probed 2.39.3:
+            // `-e '"%%"'` fails with `bad conversion character %%`).
+            return Err(badconv("%"));
         }
         flush_lit(&mut literal, &mut items);
         i += 1;
@@ -251,23 +277,40 @@ fn parse_format_body(body: &str) -> Result<Vec<FmtItem>, &'static str> {
             }
         }
         if i >= bytes.len() {
-            return Err("missing conversion character");
+            // A `%` left dangling at the end of the body is a structural
+            // error: util-linux's block_size phase reports it with the whole
+            // body echoed (probed 2.39.3: `-e '"abc%"'` is
+            // `bad format {abc%}`).
+            return Err(badfmt(&s));
         }
         let mut kind;
         let mut conv;
         if bytes[i] == b'_' {
             if i + 1 >= bytes.len() {
-                return Err("bad %_ conversion");
+                return Err(badconv("_"));
             }
             let special = bytes[i + 1];
             match special {
                 b'A' | b'a' => {
-                    if i + 2 >= bytes.len() || !matches!(bytes[i + 2], b'd' | b'o' | b'x') {
-                        return Err("bad %_A conversion");
-                    }
                     kind = ConvKind::Addr;
-                    conv = bytes[i + 2] as char;
-                    i += 3;
+                    if i + 2 >= bytes.len() {
+                        // A bare `%_a`/`%_A` is accepted: util-linux's
+                        // first_letter("") succeeds on the NUL, the address
+                        // unit renders nothing, and an address-only program
+                        // prints nothing at rc 0 (probed 2.39.3). The '\0'
+                        // radix marks it as rendering nothing.
+                        conv = '\0';
+                        i += 2;
+                    } else if matches!(bytes[i + 2], b'd' | b'o' | b'x') {
+                        conv = bytes[i + 2] as char;
+                        i += 3;
+                    } else {
+                        return Err(badconv(&format!(
+                            "_{}{}",
+                            special as char,
+                            bytes[i + 2] as char
+                        )));
+                    }
                 }
                 b'p' => {
                     kind = ConvKind::PrintOrDot;
@@ -286,7 +329,7 @@ fn parse_format_body(body: &str) -> Result<Vec<FmtItem>, &'static str> {
                     conv = 'c';
                     i += 2;
                 }
-                _ => return Err("bad %_ conversion"),
+                _ => return Err(badconv(&format!("_{}", special as char))),
             }
         } else {
             let c = bytes[i] as char;
@@ -295,7 +338,7 @@ fn parse_format_body(body: &str) -> Result<Vec<FmtItem>, &'static str> {
                 'c' => ConvKind::Char,
                 's' => ConvKind::Str,
                 'e' | 'E' | 'f' | 'F' | 'g' | 'G' => ConvKind::Float,
-                _ => return Err("bad conversion character"),
+                _ => return Err(badconv(&(c.to_string()))),
             };
             conv = c;
             i += 1;
@@ -307,7 +350,7 @@ fn parse_format_body(body: &str) -> Result<Vec<FmtItem>, &'static str> {
         if s[i..].starts_with("_L[") {
             if let Some(end) = s[i..].find(']') {
                 let spec_text = &s[i + 3..i + end];
-                color = Some(parse_color_spec(spec_text)?);
+                color = Some(parse_color_spec(spec_text).map_err(|e| e.to_string())?);
                 i += end + 1;
             }
         }
@@ -364,7 +407,19 @@ fn parse_color_spec(text: &str) -> Result<ColorSpec, &'static str> {
     Ok(ColorSpec { sgr, value })
 }
 
-fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), &'static str> {
+// Whether the printf spec carries a `.N` precision (util-linux only accepts
+// a bare `%s` when a precision or a byte count supplies its width).
+fn has_precision(flags: &str) -> bool {
+    match flags.find('.') {
+        Some(dot) => flags[dot + 1..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit()),
+        None => false,
+    }
+}
+
+fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), String> {
     let bytes = text.as_bytes();
     let mut i = 0usize;
     let skip_ws = |idx: &mut usize| {
@@ -388,64 +443,92 @@ fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), &'
                 i += 1;
             }
             count_specified = true;
+            // The repetition count must be followed by white space or the
+            // byte-count slash, and exactly that one separator is consumed
+            // (hexdump-parse.c: `3"%d"` is bad format, `3 1 "%d"` means
+            // repeat 3 with byte count 1 — probed 2.39.3).
+            if i >= bytes.len() || !(bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+                return Err(badfmt(text));
+            }
+            i += 1;
+            skip_ws(&mut i);
         }
-        skip_ws(&mut i);
-        let mut byte_count = 0usize;
         if i < bytes.len() && bytes[i] == b'/' {
             i += 1;
             skip_ws(&mut i);
-            if i >= bytes.len() || !bytes[i].is_ascii_digit() {
-                return Err("bad byte count");
-            }
-            let mut bcnt = 0usize;
+        }
+        // Optional byte count. A count of 0 (also spelled `/0`) means
+        // "unspecified" and falls back to each conversion's default size,
+        // exactly like util-linux's zero tfu->bcnt (probed 2.39.3: `-s`-free
+        // `/0 "%d"` on abc prints the default 4-byte int).
+        let mut byte_count = 0usize;
+        if i < bytes.len() && bytes[i].is_ascii_digit() {
+            let mut bcnt = 0u64;
             while i < bytes.len() && bytes[i].is_ascii_digit() {
-                bcnt = bcnt * 10 + ((bytes[i] - b'0') as usize);
+                bcnt = bcnt
+                    .saturating_mul(10)
+                    .saturating_add((bytes[i] - b'0') as u64);
                 i += 1;
             }
-            if bcnt == 0 || bcnt > 8 {
-                return Err("byte count out of range");
+            // The byte count must be followed by white space (`/3"%d"` is
+            // bad format, probed 2.39.3).
+            if i >= bytes.len() || !bytes[i].is_ascii_whitespace() {
+                return Err(badfmt(text));
             }
-            byte_count = bcnt;
+            i += 1;
             skip_ws(&mut i);
+            byte_count = bcnt.min(usize::MAX as u64) as usize;
         }
         if i >= bytes.len() || bytes[i] != b'"' {
-            return Err("missing format string quote");
+            return Err(badfmt(text));
         }
         i += 1;
         let body_start = i;
-        let mut closed = false;
-        while i < bytes.len() {
-            if bytes[i] == b'\\' {
-                i += 2;
-                continue;
+        // The C scanner ends the body at the next quote without honoring
+        // backslash escapes (escape() runs on the slice afterwards), and a
+        // missing closer is a structural badfmt error.
+        loop {
+            if i >= bytes.len() {
+                return Err(badfmt(text));
             }
             if bytes[i] == b'"' {
-                closed = true;
                 break;
             }
             i += 1;
         }
-        if !closed {
-            return Err("unterminated format string");
-        }
         let items = parse_format_body(&text[body_start..i])?;
         i += 1;
+        // Per-conversion byte-count rules from rewrite_rules(): a byte count
+        // outside a conversion's legal set is badcnt(<conversion text>), a
+        // bare `%s` needs a precision or the byte count, and a byte count
+        // with more than one conversion in the unit is rejected. Address
+        // units take any byte count and do not participate in the count.
         let mut consuming = 0usize;
         let mut consumes_input = false;
         for item in &items {
             if item.is_conversion && item.kind != ConvKind::Addr {
                 consumes_input = true;
                 consuming += 1;
-                if item.kind == ConvKind::Int
-                    && byte_count > 0
-                    && !matches!(byte_count, 1 | 2 | 4 | 8)
-                {
-                    return Err("bad byte count for integer conversion");
+                match item.kind {
+                    ConvKind::Int if byte_count != 0 && !matches!(byte_count, 1 | 2 | 4 | 8) => {
+                        return Err(badcnt(&(item.conv.to_string())));
+                    }
+                    ConvKind::Float if byte_count != 0 && !matches!(byte_count, 4 | 8) => {
+                        return Err(badcnt(&(item.conv.to_string())));
+                    }
+                    ConvKind::Char if byte_count > 1 => return Err(badcnt("c")),
+                    ConvKind::Escaped if byte_count > 1 => return Err(badcnt("_c")),
+                    ConvKind::Name if byte_count > 1 => return Err(badcnt("_u")),
+                    ConvKind::PrintOrDot if byte_count > 1 => return Err(badcnt("_p")),
+                    ConvKind::Str if byte_count == 0 && !has_precision(&item.flags) => {
+                        return Err("%s requires a precision or a byte count".to_string());
+                    }
+                    _ => {}
+                }
+                if byte_count > 0 && consuming > 1 {
+                    return Err("byte count with multiple conversion characters".to_string());
                 }
             }
-        }
-        if byte_count > 0 && consuming > 1 {
-            return Err("byte count specified with multiple conversions");
         }
         units.push(FormatUnit {
             count,
@@ -1054,6 +1137,11 @@ fn apply_unit(
             continue;
         }
         if item.kind == ConvKind::Addr {
+            if item.conv == '\0' {
+                // The accepted bare `%_a`/`%_A` quirk: the address unit
+                // renders nothing (probed util-linux 2.39.3).
+                continue;
+            }
             let offset = (base_offset + local) as u64;
             if item.conv == 'd' {
                 rendered.push_str(&format_int_like(
@@ -1387,7 +1475,9 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             has_formats = true;
             let val = ev.value.as_deref().unwrap_or("");
             if let Err(e) = parse_format_string(val, &mut program) {
-                let _ = writeln!(io.stderr, "hexdump: bad format string: {e}");
+                // The parse errors carry their final util-linux text
+                // ("bad conversion character %q", "bad format {..}", ...).
+                let _ = writeln!(io.stderr, "hexdump: {e}");
                 return Ok(1);
             }
         }
@@ -1736,5 +1826,159 @@ mod tests {
         assert_eq!(hexdump_cmd(&args, &mut io.split(), &ctx).unwrap(), 0);
         assert!(io.out().contains("0000 0000 0000 0000"), "{}", io.out());
         assert!(io.out().contains("0000008"), "{}", io.out());
+    }
+
+    // util-linux 2.39.3 diagnostics for bad -e format programs (the #1988
+    // face 7 residual). Every string below was probed against the WSL
+    // /usr/bin/hexdump 2.39.3 oracle; the wording follows the completed
+    // rewrite on fix/1988-hexdump-compat (792fa0e2), landed here against the
+    // shipped parser.
+    fn fmt_err(fmt: &str) -> String {
+        let sc = ScratchCtx::new("hexdump-fmt-err");
+        let ctx = sc.ctx();
+        let mut io = MemIo::new("abc");
+        let args = vec![OsString::from("-e"), OsString::from(fmt)];
+        let rc = hexdump_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(rc, 1, "format {fmt:?} must fail");
+        io.err()
+    }
+
+    fn fmt_ok(fmt: &str) -> (String, String) {
+        let sc = ScratchCtx::new("hexdump-fmt-ok");
+        let ctx = sc.ctx();
+        let mut io = MemIo::new("abc");
+        let args = vec![OsString::from("-e"), OsString::from(fmt)];
+        let rc = hexdump_cmd(&args, &mut io.split(), &ctx).unwrap();
+        (
+            rc.to_string(),
+            format!("out=[{}] err=[{}]", io.out(), io.err()),
+        )
+    }
+
+    #[test]
+    fn bad_conversion_character_diagnostics() {
+        assert_eq!(fmt_err("\"%q\""), "hexdump: bad conversion character %q\n");
+        // `%%` is not a literal percent: the second % is the bad character.
+        assert_eq!(fmt_err("\"%%\""), "hexdump: bad conversion character %%\n");
+        assert_eq!(fmt_err("\"%l\""), "hexdump: bad conversion character %l\n");
+        assert_eq!(fmt_err("\"%*\""), "hexdump: bad conversion character %*\n");
+        // The `_` family reports the `%`-sequence text through the bad char.
+        assert_eq!(
+            fmt_err("\"%_q\""),
+            "hexdump: bad conversion character %_q\n"
+        );
+        assert_eq!(fmt_err("\"%_\""), "hexdump: bad conversion character %_\n");
+        assert_eq!(
+            fmt_err("\"%_Lx\""),
+            "hexdump: bad conversion character %_L\n"
+        );
+        assert_eq!(
+            fmt_err("\"%_Aq\""),
+            "hexdump: bad conversion character %_Aq\n"
+        );
+        assert_eq!(
+            fmt_err("\"%_ab\""),
+            "hexdump: bad conversion character %_ab\n"
+        );
+    }
+
+    #[test]
+    fn bad_byte_count_diagnostics_exact() {
+        assert_eq!(
+            fmt_err(r#"/3 "%d""#),
+            "hexdump: bad byte count for conversion character d\n"
+        );
+        assert_eq!(
+            fmt_err(r#"/9 "%d""#),
+            "hexdump: bad byte count for conversion character d\n"
+        );
+        assert_eq!(
+            fmt_err(r#"/3 "%i""#),
+            "hexdump: bad byte count for conversion character i\n"
+        );
+        assert_eq!(
+            fmt_err(r#"/3 "%x""#),
+            "hexdump: bad byte count for conversion character x\n"
+        );
+        assert_eq!(
+            fmt_err(r#"/3 "%e""#),
+            "hexdump: bad byte count for conversion character e\n"
+        );
+        assert_eq!(
+            fmt_err(r#"/5 "%e""#),
+            "hexdump: bad byte count for conversion character e\n"
+        );
+        assert_eq!(
+            fmt_err(r#"/2 "%c""#),
+            "hexdump: bad byte count for conversion character c\n"
+        );
+        assert_eq!(
+            fmt_err(r#"/2 "%_u""#),
+            "hexdump: bad byte count for conversion character _u\n"
+        );
+        assert_eq!(
+            fmt_err(r#"/2 "%_c""#),
+            "hexdump: bad byte count for conversion character _c\n"
+        );
+        assert_eq!(
+            fmt_err(r#"/2 "%_p""#),
+            "hexdump: bad byte count for conversion character _p\n"
+        );
+        // A bare %s needs a precision or the byte count.
+        assert_eq!(
+            fmt_err(r#""%s""#),
+            "hexdump: %s requires a precision or a byte count\n"
+        );
+        // A byte count with two conversions in one unit.
+        assert_eq!(
+            fmt_err(r#"/4 "%d%d""#),
+            "hexdump: byte count with multiple conversion characters\n"
+        );
+    }
+
+    #[test]
+    fn bad_format_structural_diagnostics() {
+        // Unquoted program text, a missing closer, junk between units, and a
+        // count not followed by white space echo the whole argument.
+        assert_eq!(fmt_err("%d"), "hexdump: bad format {%d}\n");
+        assert_eq!(fmt_err("\"%d"), "hexdump: bad format {\"%d}\n");
+        assert_eq!(
+            fmt_err(r#""%d" "%d" /3"#),
+            "hexdump: bad format {\"%d\" \"%d\" /3}\n"
+        );
+        assert_eq!(fmt_err(r#"/3"%d""#), "hexdump: bad format {/3\"%d\"}\n");
+        assert_eq!(fmt_err(r#"3"%d""#), "hexdump: bad format {3\"%d\"}\n");
+        // A dangling `%` at body end echoes the (escaped) body.
+        assert_eq!(fmt_err("\"abc%\""), "hexdump: bad format {abc%}\n");
+    }
+
+    #[test]
+    fn accepted_quirks_match_oracle() {
+        // /0 means "unspecified" — the default conversion size applies.
+        let (rc, out) = fmt_ok(r#"/0 "%d""#);
+        assert_eq!(rc, "0");
+        assert_eq!(out, "out=[6513249] err=[]");
+        // Unknown escapes drop the backslash; with no consuming unit the
+        // program prints nothing at rc 0.
+        let (rc, out) = fmt_ok(r#""a\qb""#);
+        assert_eq!(rc, "0");
+        assert_eq!(out, "out=[] err=[]");
+        // A bare %_a is an accepted address unit rendering nothing.
+        let (rc, out) = fmt_ok(r#"1/1 "%02x " "%_a""#);
+        assert_eq!(rc, "0");
+        assert_eq!(out, "out=[61 62 63 ] err=[]");
+        // An empty program is accepted and silent.
+        let (rc, out) = fmt_ok("");
+        assert_eq!(rc, "0");
+        assert_eq!(out, "out=[] err=[]");
+        // A no-consuming format is accepted and silent (#1988 face 7 tail).
+        let (rc, out) = fmt_ok(r#""hello""#);
+        assert_eq!(rc, "0");
+        assert_eq!(out, "out=[] err=[]");
+        // The reps-then-byte-count grammar: `3 1 "%d"` repeats 3 ints of one
+        // byte each.
+        let (rc, out) = fmt_ok(r#"3 1 "%d""#);
+        assert_eq!(rc, "0");
+        assert_eq!(out, "out=[979899] err=[]");
     }
 }
