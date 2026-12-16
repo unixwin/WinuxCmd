@@ -1628,4 +1628,16 @@ For more details see vmstat(8).\n";
         assert_eq!(lines[2 + 21], DISK_TOP, "{out}");
         assert_eq!(lines[2 + 21 + 2 + 21], DISK_TOP, "{out}");
     }
+
+    #[test]
+    fn forks_is_one_line() {
+        // Oracle: `vmstat -f` is "%13lu forks\n": one line, one trailing
+        // newline, no blank line after it.
+        let (rc, out, err) = run_vmstat(&["-f"]);
+        assert_eq!(rc, 0, "err={err}");
+        let digits: String = out.chars().filter(|c| c.is_ascii_digit()).collect();
+        let count: u64 = digits.parse().unwrap_or(0);
+        assert!(count > 0, "{out:?}");
+        assert_eq!(out, format!("{count:13} forks\n"));
+    }
 }
