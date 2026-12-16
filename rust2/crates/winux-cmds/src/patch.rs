@@ -14,7 +14,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use winux_core::{CmdResult, Ctx, Io};
+use winux_core::{usage_error_in, CmdResult, Ctx, Io, TryHelpFamily};
 
 use crate::argopt::{self, OptSpec};
 use crate::fsutil;
@@ -62,71 +62,88 @@ const OPTS: &[OptSpec] = &[
     opt(Some('B'), "prefix", true),
     opt(Some('Y'), "basename-prefix", true),
     opt(None, "quoting-style", true),
-    opt(None, "get", true),
+    opt(Some('g'), "get", true),
     opt(None, "read-only", true),
     // -v is --version, not --verbose, in GNU patch 2.7.6.
     opt(Some('v'), "version", false),
     opt(None, "verbose", false),
     opt(None, "binary", false),
     opt(None, "posix", false),
-    opt(None, "merge", false),
+    opt(Some('m'), "merge", false),
     // Undocumented -x NUM: raise the debugging level (GNU patch prints the
     // offset change it settled on when the level is positive).
     opt(Some('x'), "debug", true),
     opt(None, "strip-trailing-slashes", false),
 ];
 
-const HELP: &str = "\
-Usage: patch [OPTION]... [ORIGFILE [PATCHFILE]]
-Apply a diff file to an original.
-Apply a patch (unified diff) to one or more original files, following GNU patch semantics: multi-file patches, offset and fuzz search, reject files, and backup-if-mismatch behavior.
+const HELP: &str = r#"Usage: patch [OPTION]... [ORIGFILE [PATCHFILE]]
 
-  -p, --strip=NUM               strip NUM leading components from file names
-  -i, --input=FILE              read patch from FILE
-  -z, --suffix=SUF              set backup suffix
-  -R, --reverse                 assume patch was created with old and new files swapped
-  -N, --forward                 skip patches that seem reversed or already applied
-  -b, --backup                  back up the original file
-      --dry-run                 do not actually change any files
-  -d, --directory=DIR           change to DIR first
-  -D, --ifdef=WORD              use WORD to patch files
-  -E, --remove-empty-files      remove empty output files
-  -f, --force                   force this patch, even if it seems reversed
-  -F, --fuzz=NUM                set maximum fuzz factor
-  -o, --output=FILE             output to FILE instead of the patched file
-      --backup-if-mismatch      backup if patch does not match exactly
-      --no-backup-if-mismatch   don't backup if patch matches
-  -r, --reject-file=FILE        output rejects to FILE
-      --reject-format=FORMAT    produce output in FORMAT
-  -s, --silent                  work silently unless an error occurs
-  -q, --quiet                   work silently unless an error occurs
-  -t, --batch                   same as --force, with diagnostics
-  -T, --set-time                set the patch's modification time
-      --set-utc                 set the patch's modification time to UTC
-  -u, --unified                 interpret the patch as unified diff
-  -l, --ignore-whitespace       ignore whitespace runs when matching
-  -c, --context                 interpret the patch as a context diff
-  -n, --normal                  interpret the patch as a normal diff
-  -e, --ed                      interpret the patch as an ed script
-  -V, --version-control=STYLE   use STYLE for backup file names
-      --prefix=PREFIX           prefix backup file names with PREFIX
-      --basename-prefix=PREFIX  prefix backup file basenames with PREFIX
-      --quoting-style=STYLE     quote file names in diagnostics
-      --get=NUM                 get files from RCS or SCCS if NUM is positive
-      --read-only=MODE          how to handle read-only files: ignore, warn, or fail
-  -v, --verbose                 print verbose output
-      --binary                  read and write in binary mode
-      --posix                   conform to POSIX standard
-      --strip-trailing-slashes  strip trailing slashes from file names
-      --help                    display this help and exit
-      --version                 output version information and exit
+Input options:
 
-Examples:
-  patch < changes.diff
-  patch -p1 < changes.diff
-  patch -i patch.txt original.c
-  patch -b -z .bak < changes.diff
-";
+  -p NUM  --strip=NUM  Strip NUM leading components from file names.
+  -F LINES  --fuzz LINES  Set the fuzz factor to LINES for inexact matching.
+  -l  --ignore-whitespace  Ignore white space changes between patch and input.
+
+  -c  --context  Interpret the patch as a context difference.
+  -e  --ed  Interpret the patch as an ed script.
+  -n  --normal  Interpret the patch as a normal difference.
+  -u  --unified  Interpret the patch as a unified difference.
+
+  -N  --forward  Ignore patches that appear to be reversed or already applied.
+  -R  --reverse  Assume patches were created with old and new files swapped.
+
+  -i PATCHFILE  --input=PATCHFILE  Read patch from PATCHFILE instead of stdin.
+
+Output options:
+
+  -o FILE  --output=FILE  Output patched files to FILE.
+  -r FILE  --reject-file=FILE  Output rejects to FILE.
+
+  -D NAME  --ifdef=NAME  Make merged if-then-else output using NAME.
+  --merge  Merge using conflict markers instead of creating reject files.
+  -E  --remove-empty-files  Remove output files that are empty after patching.
+
+  -Z  --set-utc  Set times of patched files, assuming diff uses UTC (GMT).
+  -T  --set-time  Likewise, assuming local time.
+
+  --quoting-style=WORD   output file names using quoting style WORD.
+    Valid WORDs are: literal, shell, shell-always, c, escape.
+    Default is taken from QUOTING_STYLE env variable, or 'shell' if unset.
+
+Backup and version control options:
+
+  -b  --backup  Back up the original contents of each file.
+  --backup-if-mismatch  Back up if the patch does not match exactly.
+  --no-backup-if-mismatch  Back up mismatches only if otherwise requested.
+
+  -V STYLE  --version-control=STYLE  Use STYLE version control.
+	STYLE is either 'simple', 'numbered', or 'existing'.
+  -B PREFIX  --prefix=PREFIX  Prepend PREFIX to backup file names.
+  -Y PREFIX  --basename-prefix=PREFIX  Prepend PREFIX to backup file basenames.
+  -z SUFFIX  --suffix=SUFFIX  Append SUFFIX to backup file names.
+
+  -g NUM  --get=NUM  Get files from RCS etc. if positive; ask if negative.
+
+Miscellaneous options:
+
+  -t  --batch  Ask no questions; skip bad-Prereq patches; assume reversed.
+  -f  --force  Like -t, but ignore bad-Prereq patches, and assume unreversed.
+  -s  --quiet  --silent  Work silently unless an error occurs.
+  --verbose  Output extra information about the work being done.
+  --dry-run  Do not actually change any files; just print what would happen.
+  --posix  Conform to the POSIX standard.
+
+  -d DIR  --directory=DIR  Change the working directory to DIR first.
+  --reject-format=FORMAT  Create 'context' or 'unified' rejects.
+  --binary  Read and write data in binary mode.
+  --read-only=BEHAVIOR  How to handle read-only input files: 'ignore' that they
+                        are read-only, 'warn' (default), or 'fail'.
+
+  -v  --version  Output version info.
+  --help  Output this help.
+
+Report bugs to <bug-patch@gnu.org>.
+"#;
 
 /// GNU patch 2.7.6 --version text. GNU patch is neither coreutils nor
 /// diffutils, so the shared version helpers cannot produce this banner.
@@ -1437,6 +1454,41 @@ enum VcMode {
     Existing,
 }
 
+/// The words GNU patch 2.7.6 accepts for --quoting-style (all ten were
+/// accepted by the oracle; `custom` is not).
+const QUOTING_STYLES: &[&str] = &[
+    "literal",
+    "shell",
+    "shell-always",
+    "shell-escape",
+    "shell-escape-always",
+    "c",
+    "c-maybe",
+    "escape",
+    "locale",
+    "clocale",
+];
+
+enum ArgMatch {
+    Exact(&'static str),
+    NoMatch,
+    Ambiguous,
+}
+
+/// gnulib argmatch: an exact spelling wins, otherwise exactly one word may
+/// start with the argument.
+fn argmatch(words: &[&'static str], value: &str) -> ArgMatch {
+    if let Some(word) = words.iter().find(|w| **w == value) {
+        return ArgMatch::Exact(word);
+    }
+    let mut prefixed = words.iter().filter(|w| w.starts_with(value));
+    match (prefixed.next(), prefixed.next()) {
+        (Some(word), None) => ArgMatch::Exact(word),
+        (Some(_), Some(_)) => ArgMatch::Ambiguous,
+        _ => ArgMatch::NoMatch,
+    }
+}
+
 fn quote_name(name: &str, quoting_style: &str) -> String {
     if quoting_style.is_empty() || quoting_style == "literal" {
         return name.to_string();
@@ -1516,10 +1568,11 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
     let args = &norm_args[..];
-    let mut parsed = match argopt::parse("patch", args, OPTS, io, ctx, 2) {
-        Ok(p) => p,
-        Err(rc) => return Ok(rc),
-    };
+    let mut parsed =
+        match argopt::parse_family("patch", args, OPTS, io, ctx, 2, TryHelpFamily::Prefixed) {
+            Ok(p) => p,
+            Err(rc) => return Ok(rc),
+        };
     if parsed.has("help") {
         let _ = write!(io.stdout, "{HELP}");
         return Ok(0);
@@ -1589,10 +1642,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let merge = parsed.has("merge");
     let reject_format = parsed.value_of("reject-format").unwrap_or("").to_string();
     if !reject_format.is_empty() && !matches!(reject_format.as_str(), "context" | "unified") {
-        let _ = writeln!(
-            io.stderr,
-            "patch: **** unknown reject file format '{reject_format}'"
-        );
+        let _ = writeln!(io.stderr, "patch: Try 'patch --help' for more information.");
         return Ok(2);
     }
 
@@ -1689,49 +1739,63 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     };
 
     let quoting_style = {
-        let opt = parsed.value_of("quoting-style").unwrap_or("").to_string();
-        if !opt.is_empty() {
-            opt
+        // GNU's default is shell quoting (QUOTING_STYLE overrides it).
+        let opt = parsed
+            .value_of("quoting-style")
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| {
+                ctx.env
+                    .get("QUOTING_STYLE")
+                    .map(|v| v.to_string_lossy().into_owned())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| "shell".to_string())
+            });
+        if parsed.has("quoting-style") || !matches!(opt.as_str(), "" | "shell") {
+            match argmatch(QUOTING_STYLES, &opt) {
+                ArgMatch::Exact(word) => word.to_string(),
+                ArgMatch::NoMatch => {
+                    let _ = usage_error_in(
+                        ctx,
+                        io,
+                        "patch",
+                        &format!("invalid argument '{opt}' for 'quoting style'"),
+                        TryHelpFamily::Prefixed,
+                    );
+                    return Ok(2);
+                }
+                ArgMatch::Ambiguous => {
+                    let _ = usage_error_in(
+                        ctx,
+                        io,
+                        "patch",
+                        &format!("ambiguous argument '{opt}' for 'quoting style'"),
+                        TryHelpFamily::Prefixed,
+                    );
+                    return Ok(2);
+                }
+            }
         } else {
-            // GNU's default is shell quoting (QUOTING_STYLE overrides it).
-            ctx.env
-                .get("QUOTING_STYLE")
-                .map(|v| v.to_string_lossy().into_owned())
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "shell".to_string())
+            opt
         }
     };
-    {
-        const STYLES: &[&str] = &[
-            "literal",
-            "shell",
-            "shell-always",
-            "shell-escape",
-            "shell-escape-always",
-            "c",
-            "c-maybe",
-            "escape",
-            "locale",
-            "clocale",
-        ];
-        if !STYLES.contains(&quoting_style.as_str()) {
+
+    // GNU validates the optional number of -x/--debug and -g/--get where
+    // getopt hands it over, and stops there without the `Try` hint.
+    if let Some(debug_value) = parsed.value_of("debug") {
+        if debug_value.parse::<i64>().is_err() {
             let _ = writeln!(
                 io.stderr,
-                "patch: invalid argument '{quoting_style}' for 'quoting style'"
+                "patch: **** debugging option {debug_value} is not a number"
             );
-            let _ = writeln!(io.stderr, "Try 'patch --help' for more information.");
             return Ok(2);
         }
     }
-
-    if parsed.has("get") {
-        let get_value = parsed.value_of("get").unwrap_or("");
+    if let Some(get_value) = parsed.value_of("get") {
         if get_value.parse::<i64>().is_err() {
             let _ = writeln!(
                 io.stderr,
                 "patch: **** get option value {get_value} is not a number"
             );
-            let _ = writeln!(io.stderr, "Try 'patch --help' for more information.");
             return Ok(2);
         }
     }
@@ -3489,5 +3553,146 @@ mod tests {
         assert_eq!(std::fs::read_to_string(sc.path("f.txt")).unwrap(), want);
         let rej = std::fs::read_to_string(sc.path("f.txt.rej")).unwrap();
         assert!(rej.contains("@@ -3,0 +6 @@"), "reject header: {rej}");
+    }
+
+    // ---- #1968 residuals --------------------------------------------------
+    // Expected values are GNU patch 2.7.6's bytes on the WSL oracle
+    // (`patch --version`: "GNU patch 2.7.6"), captured 2026-12-16.
+
+    const FX_DIFF: &str = "--- f\n+++ f\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n";
+
+    fn fx(sc: &ScratchCtx) {
+        std::fs::write(sc.path("f"), "a\nb\nc\n").unwrap();
+        std::fs::write(sc.path("p.diff"), FX_DIFF).unwrap();
+    }
+
+    #[test]
+    fn short_g_and_m_are_the_long_forms() {
+        // Oracle: `patch -g 1 -i p.diff` and `patch -m -i p.diff` both
+        // answer "patching file f" with status 0, like --get=1 and --merge.
+        let sc = ScratchCtx::new("patch-1968-short");
+        fx(&sc);
+        let (rc, out, err) = run_in(&sc, &["-g", "1", "-i", "p.diff"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "patching file f\n");
+        assert_eq!(std::fs::read_to_string(sc.path("f")).unwrap(), "a\nB\nc\n");
+
+        fx(&sc);
+        let (rc, out, err) = run_in(&sc, &["-m", "-i", "p.diff"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "patching file f\n");
+        assert_eq!(std::fs::read_to_string(sc.path("f")).unwrap(), "a\nB\nc\n");
+    }
+
+    #[test]
+    fn help_is_the_gnu_text() {
+        // Oracle: `patch --help` is 2956 bytes and never lists a -q or a
+        // -v/--verbose (the port's old text listed both).
+        let sc = ScratchCtx::new("patch-1968-help");
+        let (rc, out, err) = run_in(&sc, &["--help"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out.len(), 2956);
+        assert!(
+            out.starts_with(
+                "Usage: patch [OPTION]... [ORIGFILE [PATCHFILE]]\n\nInput options:\n\n"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.ends_with("Report bugs to <bug-patch@gnu.org>.\n"),
+            "{out}"
+        );
+        for line in [
+            "  -s  --quiet  --silent  Work silently unless an error occurs.\n",
+            "  -g NUM  --get=NUM  Get files from RCS etc. if positive; ask if negative.\n",
+            "  --merge  Merge using conflict markers instead of creating reject files.\n",
+            "  -B PREFIX  --prefix=PREFIX  Prepend PREFIX to backup file names.\n",
+            "  -Y PREFIX  --basename-prefix=PREFIX  Prepend PREFIX to backup file basenames.\n",
+            "  -Z  --set-utc  Set times of patched files, assuming diff uses UTC (GMT).\n",
+            "  -v  --version  Output version info.\n",
+        ] {
+            assert!(out.contains(line), "missing {line:?} in {out}");
+        }
+        assert!(!out.contains("  -q, --quiet"), "{out}");
+        assert!(!out.contains("-v, --verbose"), "{out}");
+    }
+
+    #[test]
+    fn debug_and_get_values_must_be_numbers() {
+        // Oracle: `-x -i p.diff` -> "patch: **** debugging option -i is not
+        // a number", status 2, and nothing else; `--get -i p.diff` the same
+        // shape with "get option value". No `Try` line follows either.
+        let sc = ScratchCtx::new("patch-1968-num");
+        fx(&sc);
+        let (rc, out, err) = run_in(&sc, &["-x", "-i", "p.diff"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(out, "");
+        assert_eq!(err, "patch: **** debugging option -i is not a number\n");
+
+        let (rc, out, err) = run_in(&sc, &["--get", "-i", "p.diff"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(out, "");
+        assert_eq!(err, "patch: **** get option value -i is not a number\n");
+        assert_eq!(std::fs::read_to_string(sc.path("f")).unwrap(), "a\nb\nc\n");
+    }
+
+    #[test]
+    fn quoting_style_is_an_argmatch_word() {
+        // Oracle (gnulib argmatch): an empty word is ambiguous, an unknown
+        // one invalid, an unambiguous abbreviation is the word.
+        let sc = ScratchCtx::new("patch-1968-quote");
+        fx(&sc);
+        let (rc, out, err) = run_in(&sc, &["--quoting-style=", "-i", "p.diff"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(out, "");
+        assert_eq!(
+            err,
+            "patch: ambiguous argument '' for 'quoting style'\npatch: Try 'patch --help' for more information.\n"
+        );
+
+        let (rc, out, err) = run_in(&sc, &["--quoting-style=she", "-i", "p.diff"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(out, "");
+        assert!(
+            err.starts_with("patch: ambiguous argument 'she' for 'quoting style'\n"),
+            "{err}"
+        );
+
+        let (rc, out, err) = run_in(&sc, &["--quoting-style=bogus", "-i", "p.diff"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(
+            err,
+            "patch: invalid argument 'bogus' for 'quoting style'\npatch: Try 'patch --help' for more information.\n"
+        );
+
+        let (rc, out, err) = run_in(&sc, &["--quoting-style=shell-a", "-i", "p.diff"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "patching file 'f'\n");
+
+        fx(&sc);
+        let (rc, out, err) = run_in(&sc, &["--quoting-style=clo", "-i", "p.diff"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "patching file \"f\"\n");
+    }
+
+    #[test]
+    fn usage_errors_carry_the_program_name() {
+        // Oracle: GNU patch prefixes its hint, unlike coreutils:
+        // `patch -q -i p.diff` and `patch --reject-format=bogus -i p.diff`.
+        let sc = ScratchCtx::new("patch-1968-usage");
+        fx(&sc);
+        let (rc, out, err) = run_in(&sc, &["-q", "-i", "p.diff"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(out, "");
+        assert_eq!(
+            err,
+            "patch: invalid option -- 'q'\npatch: Try 'patch --help' for more information.\n"
+        );
+
+        let (rc, out, err) = run_in(&sc, &["--reject-format=bogus", "-i", "p.diff"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(out, "");
+        assert_eq!(err, "patch: Try 'patch --help' for more information.\n");
+        assert_eq!(std::fs::read_to_string(sc.path("f")).unwrap(), "a\nb\nc\n");
     }
 }
