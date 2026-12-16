@@ -463,14 +463,28 @@ fn generate_suffix(cfg: &Config, part_num: u64) -> Result<String, &'static str> 
     Ok(out)
 }
 
+struct ChunkError {
+    code: u32,
+    message: String,
+}
+
+impl ChunkError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            code: 1,
+            message: message.into(),
+        }
+    }
+}
+
 fn write_chunk(
     cfg: &Config,
     part_num: u64,
     chunk: &[u8],
     stdout: &mut dyn Write,
     ctx: &Ctx,
-) -> Result<bool, String> {
-    let suffix = generate_suffix(cfg, part_num).map_err(|e| e.to_string())?;
+) -> Result<bool, ChunkError> {
+    let suffix = generate_suffix(cfg, part_num).map_err(ChunkError::new)?;
     let filename = format!("{}{suffix}{}", cfg.prefix, cfg.additional_suffix);
     if cfg.elide_empty && chunk.is_empty() {
         return Ok(false);
@@ -502,24 +516,32 @@ fn write_chunk(
             .stdin(Stdio::piped());
         let mut child = cmd
             .spawn()
-            .map_err(|_| "cannot run filter command".to_string())?;
+            .map_err(|_| ChunkError::new("cannot run filter command"))?;
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(chunk);
         }
         let status = child
             .wait()
-            .map_err(|_| "cannot run filter command".to_string())?;
+            .map_err(|_| ChunkError::new("cannot run filter command"))?;
         if !status.success() {
             let code = status.code().unwrap_or(1);
-            return Err(format!("filter command exited with status {code}"));
+            return Err(ChunkError {
+                code: code as u32,
+                message: format!(
+                    "with FILE={}, exit {code} from command: {}",
+                    winux_core::quote::quotef(&filename),
+                    cfg.filter_command
+                ),
+            });
         }
         return Ok(true);
     }
 
     let resolved = fsutil::resolve(ctx, &filename);
-    let mut out = File::create(resolved).map_err(|_| format!("cannot create '{filename}'"))?;
+    let mut out = File::create(resolved)
+        .map_err(|_| ChunkError::new(format!("cannot create '{filename}'")))?;
     out.write_all(chunk)
-        .map_err(|_| format!("error writing '{filename}'"))?;
+        .map_err(|_| ChunkError::new(format!("error writing '{filename}'")))?;
     Ok(true)
 }
 
@@ -905,8 +927,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 cfg.suffix_start_explicit = *explicit;
             }
             Err(e) => {
-                let _ = writeln!(io.stderr, "split: {e}");
-                return Ok(1);
+                let _ = writeln!(io.stderr, "split: {}", e.message);
+                return Ok(e.code);
             }
         }
     }
@@ -1102,7 +1124,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                      part_num: &mut u64,
                      records: &mut i64,
                      stdout: &mut dyn Write|
-         -> Result<(), String> {
+         -> Result<(), ChunkError> {
             if chunk.is_empty() {
                 return Ok(());
             }
@@ -1126,8 +1148,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                                 if let Err(e) =
                                     flush(&mut chunk, &mut part_num, &mut records, stdout)
                                 {
-                                    let _ = writeln!(stderr, "split: {e}");
-                                    return Ok(1);
+                                    let _ = writeln!(stderr, "split: {}", e.message);
+                                    return Ok(e.code);
                                 }
                             }
                         }
@@ -1146,7 +1168,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                               part_num: &mut u64,
                               records: &mut i64,
                               stdout: &mut dyn Write|
-             -> Result<(), String> {
+             -> Result<(), ChunkError> {
                 if !chunk.is_empty() && chunk.len() + rec.len() > limit {
                     flush(chunk, part_num, records, stdout)?;
                 }
@@ -1187,8 +1209,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                                     if let Err(e) =
                                         flush(&mut chunk, &mut part_num, &mut records, stdout)
                                     {
-                                        let _ = writeln!(stderr, "split: {e}");
-                                        return Ok(1);
+                                        let _ = writeln!(stderr, "split: {}", e.message);
+                                        return Ok(e.code);
                                     }
                                 }
                             } else {
@@ -1199,8 +1221,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                                     &mut records,
                                     stdout,
                                 ) {
-                                    let _ = writeln!(stderr, "split: {e}");
-                                    return Ok(1);
+                                    let _ = writeln!(stderr, "split: {}", e.message);
+                                    return Ok(e.code);
                                 }
                                 record.clear();
                             }
@@ -1217,8 +1239,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     if let Err(e) =
                         add_record(&record, &mut chunk, &mut part_num, &mut records, stdout)
                     {
-                        let _ = writeln!(stderr, "split: {e}");
-                        return Ok(1);
+                        let _ = writeln!(stderr, "split: {}", e.message);
+                        return Ok(e.code);
                     }
                 } else {
                     chunk.extend_from_slice(&record);
@@ -1226,8 +1248,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
         }
         if let Err(e) = flush(&mut chunk, &mut part_num, &mut records, stdout) {
-            let _ = writeln!(stderr, "split: {e}");
-            return Ok(1);
+            let _ = writeln!(stderr, "split: {}", e.message);
+            return Ok(e.code);
         }
         return Ok(0);
     }
@@ -1303,8 +1325,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             Ok(true) => part_num += 1,
                             Ok(false) => {}
                             Err(e) => {
-                                let _ = writeln!(io.stderr, "split: {e}");
-                                return Ok(1);
+                                let _ = writeln!(io.stderr, "split: {}", e.message);
+                                return Ok(e.code);
                             }
                         }
                     }
@@ -1331,8 +1353,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             Ok(true) => part_num += 1,
                             Ok(false) => {}
                             Err(e) => {
-                                let _ = writeln!(io.stderr, "split: {e}");
-                                return Ok(1);
+                                let _ = writeln!(io.stderr, "split: {}", e.message);
+                                return Ok(e.code);
                             }
                         }
                     }
@@ -1341,8 +1363,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             Ok(true) => part_num += 1,
                             Ok(false) => {}
                             Err(e) => {
-                                let _ = writeln!(io.stderr, "split: {e}");
-                                return Ok(1);
+                                let _ = writeln!(io.stderr, "split: {}", e.message);
+                                return Ok(e.code);
                             }
                         }
                     }
@@ -1371,8 +1393,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             Ok(true) => part_num += 1,
                             Ok(false) => {}
                             Err(e) => {
-                                let _ = writeln!(io.stderr, "split: {e}");
-                                return Ok(1);
+                                let _ = writeln!(io.stderr, "split: {}", e.message);
+                                return Ok(e.code);
                             }
                         }
                     }
@@ -1402,8 +1424,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     Ok(true) => part_num += 1,
                     Ok(false) => {}
                     Err(e) => {
-                        let _ = writeln!(io.stderr, "split: {e}");
-                        return Ok(1);
+                        let _ = writeln!(io.stderr, "split: {}", e.message);
+                        return Ok(e.code);
                     }
                 }
                 start = record_end;
@@ -1424,8 +1446,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 Ok(true) => part_num += 1,
                 Ok(false) => {}
                 Err(e) => {
-                    let _ = writeln!(io.stderr, "split: {e}");
-                    return Ok(1);
+                    let _ = writeln!(io.stderr, "split: {}", e.message);
+                    return Ok(e.code);
                 }
             }
             pos += chunk_size;
@@ -1462,8 +1484,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 Ok(true) => part_num += 1,
                 Ok(false) => {}
                 Err(e) => {
-                    let _ = writeln!(io.stderr, "split: {e}");
-                    return Ok(1);
+                    let _ = writeln!(io.stderr, "split: {}", e.message);
+                    return Ok(e.code);
                 }
             }
         }
@@ -1490,7 +1512,11 @@ mod tests {
         ] {
             let mut io = MemIo::new("abcdefghij\n");
             let argv: Vec<OsString> = args.iter().map(Into::into).collect();
-            assert_eq!(split_cmd(&argv, &mut io.split(), &ctx).unwrap(), 0, "{args:?}");
+            assert_eq!(
+                split_cmd(&argv, &mut io.split(), &ctx).unwrap(),
+                0,
+                "{args:?}"
+            );
         }
         assert_eq!(std::fs::read_to_string(sc.path("a_aa")).unwrap(), "a");
         assert_eq!(std::fs::read_to_string(sc.path("b_aa")).unwrap(), "a");
@@ -1499,7 +1525,9 @@ mod tests {
         let mut io = MemIo::new("");
         let argv: Vec<OsString> = ["---io-blksize"].iter().map(Into::into).collect();
         assert_eq!(split_cmd(&argv, &mut io.split(), &ctx).unwrap(), 1);
-        assert!(io.err().contains("option '---io-blksize' requires an argument"));
+        assert!(io
+            .err()
+            .contains("option '---io-blksize' requires an argument"));
     }
 
     #[test]
@@ -1600,5 +1628,36 @@ mod tests {
         assert_eq!(split_cmd(&args, &mut io.split(), &ctx).unwrap(), 0);
         assert_eq!(std::fs::read(sc.path("partaa")).unwrap(), b"a\n");
         assert_eq!(std::fs::read(sc.path("partab")).unwrap(), b"b\n");
+    }
+
+    #[test]
+    fn filter_failure_reports_gnu_wording_and_propagates_exit_code() {
+        let mut sc = ScratchCtx::new("split-filter-fail");
+        if let Some(path) = std::env::var_os("PATH") {
+            sc.env.set("PATH", &path.to_string_lossy());
+        }
+        let ctx = sc.ctx();
+        std::fs::write(sc.path("input.txt"), "a\nb\n").unwrap();
+        #[cfg(windows)]
+        let filter = "cmd /c exit 2";
+        #[cfg(not(windows))]
+        let filter = "exit 2";
+        let args = vec![
+            OsString::from(format!("--filter={filter}")),
+            OsString::from("-l"),
+            OsString::from("1"),
+            OsString::from("input.txt"),
+            OsString::from("part"),
+        ];
+        let mut io = MemIo::new("");
+        let rc = split_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(rc, 2);
+        assert!(
+            io.err().contains(&format!(
+                "split: with FILE=partaa, exit 2 from command: {filter}"
+            )),
+            "unexpected stderr: {}",
+            io.err()
+        );
     }
 }
