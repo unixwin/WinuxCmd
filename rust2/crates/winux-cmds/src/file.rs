@@ -272,6 +272,18 @@ fn classify_by_shebang(data: &[u8], excl_encoding: bool) -> Option<Classificatio
 /// port the bound also caps the recursion of `Parser`.
 const JSON_MAX_DEPTH: usize = 250;
 
+/// What the JSON test says about a buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Json {
+    /// Not JSON: the text tests decide.
+    None,
+    /// One document: `JSON text data`, `application/json`.
+    Single,
+    /// Two or more whitespace-separated documents that open with the same
+    /// bracket: `New Line Delimited JSON text data`, `application/x-ndjson`.
+    Multiple,
+}
+
 /// JSON syntax validation for the `JSON text data` face (PR #2102 rescue).
 ///
 /// The original port only balanced brackets and accepted `[section]` / `[1`
@@ -290,21 +302,32 @@ const JSON_MAX_DEPTH: usize = 250;
 ///   digitless fraction or exponent heads (`1.`, `.5`), duplicate keys and
 ///   raw control bytes inside strings all stay JSON;
 /// * missing colons, single-quoted strings, a bare `-` or `1e`, unknown
-///   escapes, short `\u` escapes and trailing garbage do not.
-fn looks_like_json(data: &[u8]) -> bool {
+///   escapes, short `\u` escapes and trailing garbage do not;
+/// * a second document turns the verdict into newline-delimited JSON when
+///   it opens with the same bracket as the first and parses. A second
+///   document that fails, or opens with the other bracket, makes the whole
+///   buffer text; whatever follows two good documents is not looked at.
+fn json_documents(data: &[u8]) -> Json {
     if data.contains(&0) {
-        return false;
+        return Json::None;
     }
     let mut p = Parser::new(data);
     p.skip_ws();
-    if !matches!(p.peek(), Some(b'{' | b'[')) {
-        return false;
-    }
+    let first = match p.peek() {
+        Some(t @ (b'{' | b'[')) => t,
+        _ => return Json::None,
+    };
     if p.parse_value().is_err() {
-        return false;
+        return Json::None;
     }
     p.skip_ws();
-    p.pos == p.data.len()
+    if p.pos == data.len() {
+        return Json::Single;
+    }
+    if p.peek() != Some(first) || p.parse_value().is_err() {
+        return Json::None;
+    }
+    Json::Multiple
 }
 
 struct Parser<'a> {
@@ -600,11 +623,17 @@ fn classify_content(path: &Path, excl: &Exclusions) -> Classification {
         }
     }
     if !excl.text {
-        if looks_like_json(&data) {
-            return Classification::plain(
-                "JSON text data",
-                "application/json; charset=us-ascii",
-            );
+        match json_documents(&data) {
+            Json::Single => {
+                return Classification::plain("JSON text data", "application/json; charset=us-ascii");
+            }
+            Json::Multiple => {
+                return Classification::plain(
+                    "New Line Delimited JSON text data",
+                    "application/x-ndjson; charset=us-ascii",
+                );
+            }
+            Json::None => {}
         }
         let mut text = classify_text(&data);
         if excl.encoding
@@ -816,6 +845,12 @@ mod tests {
         (rc, io.out(), io.err())
     }
 
+    /// The JSON test recognizes the buffer, as one document or as
+    /// newline-delimited JSON.
+    fn says_json(data: &[u8]) -> bool {
+        json_documents(data) != Json::None
+    }
+
     #[test]
     fn classifies_magic_text_json_and_missing() {
         let sc = ScratchCtx::new("file-basic");
@@ -945,12 +980,12 @@ mod tests {
         let shown = |data: &[u8]| String::from_utf8_lossy(data).into_owned();
         let mut wrong = Vec::new();
         for data in ORACLE_JSON {
-            if !looks_like_json(data) {
+            if !says_json(data) {
                 wrong.push(format!("oracle says JSON, port says text: {:?}", shown(data)));
             }
         }
         for data in ORACLE_NOT_JSON {
-            if looks_like_json(data) {
+            if says_json(data) {
                 wrong.push(format!("oracle says text, port says JSON: {:?}", shown(data)));
             }
         }
@@ -966,9 +1001,71 @@ mod tests {
     /// away from the JSON test even when the syntax parses.
     #[test]
     fn json_needs_a_buffer_without_nul() {
-        assert!(looks_like_json(b"[\"ab\"]\n"));
-        assert!(!looks_like_json(b"[\"a\x00b\"]\n"));
-        assert!(!looks_like_json(b"{\"a\":1}\x00"));
+        assert!(says_json(b"[\"ab\"]\n"));
+        assert!(!says_json(b"[\"a\x00b\"]\n"));
+        assert!(!says_json(b"{\"a\":1}\x00"));
+    }
+
+    #[test]
+    fn newline_delimited_json_matches_file_5_45() {
+        let shown = |data: &[u8]| String::from_utf8_lossy(data).into_owned();
+        let multi: &[&[u8]] = &[
+            b"[1]\n[2]\n",
+            b"[1] [2]\n",
+            b"[1][2]\n",
+            b"[1][2][3]",
+            b"{\"a\":1}\n{\"b\":2}\n",
+            b"[1]\n\n[2]\n\n",
+            b"[1]\t\t[2]",
+            b"[1]\r[2]\n",
+            b"[1]\n[2]\r\n",
+            // nothing after two good documents is looked at
+            b"[1]\n[2]xyz",
+            b"[1]\n[2]\n[,]\n",
+            b"[1]\n[2]\n[3\n",
+            b"[1]\n[2]\n{\"a\":1}\n",
+            b"[1]\n[2]\n[3]\n[4]\n[5]\n[,]\n",
+            b"[1]\n[2]\n[3]\n[4]]\n",
+            b"[[]]\n[1]\n",
+            b"{\"a\":[1]}\n{\"b\":{\"c\":2}}\n",
+        ];
+        for data in multi {
+            assert_eq!(
+                json_documents(data),
+                Json::Multiple,
+                "oracle says NDJSON: {:?}",
+                shown(data)
+            );
+        }
+        // A second document that fails, or opens with the other bracket,
+        // makes the whole buffer text.
+        let none: &[&[u8]] = &[
+            b"[1]\n[3\n",
+            b"[1]\n[,]\n",
+            b"[1]\n[,]\n[2]\n",
+            b"[1]\n{\"b\":2}\n",
+            b"{\"a\":1}\n[1]\n",
+            b"[1]\nx\n",
+            b"[\"a\x00b\"]\n{}\n",
+        ];
+        for data in none {
+            assert_eq!(json_documents(data), Json::None, "oracle says text: {:?}", shown(data));
+        }
+        let deep_second = format!("[1]\n{}1{}\n", "[".repeat(251), "]".repeat(251));
+        assert_eq!(json_documents(deep_second.as_bytes()), Json::None);
+    }
+
+    #[test]
+    fn newline_delimited_json_faces() {
+        let sc = ScratchCtx::new("file-ndjson");
+        fs::write(sc.path("two.jsonl"), b"[1]\n[2]\n").unwrap();
+
+        let (rc, out, err) = run(&sc, &["-b", "two.jsonl"]);
+        assert_eq!((rc, out.as_str()), (0, "New Line Delimited JSON text data\n"), "err={err}");
+        let (_, out_i, _) = run(&sc, &["-b", "-i", "two.jsonl"]);
+        assert_eq!(out_i, "application/x-ndjson; charset=us-ascii\n");
+        let (_, out_e, _) = run(&sc, &["-b", "--mime-encoding", "two.jsonl"]);
+        assert_eq!(out_e, "us-ascii\n");
     }
 
     /// The oracle accepts 250 open containers and calls 251 plain text,
@@ -978,20 +1075,20 @@ mod tests {
         let arrays = |depth: usize| {
             format!("{}1{}\n", "[".repeat(depth), "]".repeat(depth)).into_bytes()
         };
-        assert!(looks_like_json(&arrays(250)));
-        assert!(!looks_like_json(&arrays(251)));
+        assert!(says_json(&arrays(250)));
+        assert!(!says_json(&arrays(251)));
 
         let objects = |depth: usize| {
             format!("{}1{}\n", "{\"a\":".repeat(depth), "}".repeat(depth)).into_bytes()
         };
-        assert!(looks_like_json(&objects(250)));
-        assert!(!looks_like_json(&objects(251)));
+        assert!(says_json(&objects(250)));
+        assert!(!says_json(&objects(251)));
 
         let mixed = |arrays: usize| {
             format!("{}{{\"a\":1}}{}\n", "[".repeat(arrays), "]".repeat(arrays)).into_bytes()
         };
-        assert!(looks_like_json(&mixed(249)));
-        assert!(!looks_like_json(&mixed(250)));
+        assert!(says_json(&mixed(249)));
+        assert!(!says_json(&mixed(250)));
 
         // Depth is open nesting, not sibling count.
         let siblings = format!(
@@ -999,7 +1096,7 @@ mod tests {
             "[".repeat(250),
             "]".repeat(250)
         );
-        assert!(!looks_like_json(siblings.as_bytes()));
+        assert!(!says_json(siblings.as_bytes()));
     }
 
     /// The rework shapes through the command face.
