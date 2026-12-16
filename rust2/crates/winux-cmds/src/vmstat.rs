@@ -1103,18 +1103,18 @@ fn run_partition(io: &mut Io, cfg: &Config) -> CmdResult {
     Ok(0)
 }
 
-fn run_slabs(io: &mut Io, cfg: &Config) -> CmdResult {
-    writeln!(
-        io.stdout,
-        "{:<24} {:>6} {:>6} {:>6} {:>6}",
-        "Cache", "Num", "Total", "Size", "Pages"
-    )?;
-    let mut i = 1i64;
-    while cfg.infinite || i < cfg.num_updates {
-        thread::sleep(Duration::from_secs(cfg.delay));
-        i += 1;
-    }
-    Ok(0)
+/// slabformat(): procps_slabinfo_new() has nothing to read on Windows, the
+/// state of a kernel built without /proc/slabinfo. There the oracle stops
+/// with xerr(EXIT_FAILURE, "Unable to create slabinfo structure") carrying
+/// the ENOENT of the open, and prints nothing.
+fn run_slabs(io: &mut Io, ctx: &Ctx) -> CmdResult {
+    let msg = i18n::text(
+        ctx,
+        "command.vmstat.error.slabinfo",
+        "Unable to create slabinfo structure",
+    );
+    writeln!(io.stderr, "vmstat: {msg}: No such file or directory")?;
+    Ok(1)
 }
 
 /// usage(): the usage block goes to stdout with status 0 (`-h`) or to
@@ -1345,7 +1345,7 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         STAT_SUM => run_stats(io, &cfg),
         STAT_DISK => run_disk(io, &cfg),
         STAT_PARTITION => run_partition(io, &cfg),
-        STAT_SLAB => run_slabs(io, &cfg),
+        STAT_SLAB => run_slabs(io, ctx),
         STAT_DISKSUM => run_disk_sum(io),
         _ => usage(ctx, io, true),
     }
@@ -1385,7 +1385,7 @@ mod tests {
     }
 
     #[test]
-    fn stats_and_forks_and_slabs_modes() {
+    fn stats_and_forks_modes() {
         let (rc, out, _) = run_vmstat(&["-s"]);
         assert_eq!(rc, 0);
         assert!(out.contains("total memory"));
@@ -1396,10 +1396,6 @@ mod tests {
         assert_eq!(rc, 0);
         assert!(out.contains("forks"));
         assert!(!out.contains("procs ---"));
-
-        let (rc, out, _) = run_vmstat(&["-m"]);
-        assert_eq!(rc, 0);
-        assert!(out.contains("Cache"));
     }
 
     #[test]
@@ -1539,6 +1535,20 @@ For more details see vmstat(8).\n";
             s.uptime_seconds >= before / 1000 && s.uptime_seconds <= after / 1000,
             "uptime={} before={before} after={after}",
             s.uptime_seconds
+        );
+    }
+
+    #[test]
+    fn slabs_without_a_slab_source_fail_like_upstream() {
+        // Oracle: on a kernel with no slabinfo the oracle exits 1 with
+        // `vmstat: Unable to create slabinfo structure: No such file or
+        // directory` and prints nothing. Windows has no slab source either.
+        let (rc, out, err) = run_vmstat(&["-m"]);
+        assert_eq!(rc, 1);
+        assert_eq!(out, "");
+        assert_eq!(
+            err,
+            "vmstat: Unable to create slabinfo structure: No such file or directory\n"
         );
     }
 }
