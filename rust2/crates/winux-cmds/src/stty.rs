@@ -283,7 +283,19 @@ mod sys {
     }
 
     pub fn set_console_mode(h: Handle, mode: u32) -> bool {
-        unsafe { SetConsoleMode(h, mode) != 0 }
+        let call_ok = unsafe { SetConsoleMode(h, mode) } != 0;
+        mode_applied(call_ok, get_console_mode(h), mode)
+    }
+
+    /// Whether the console has `mode` now. `SetConsoleMode` answers
+    /// `ERROR_INVALID_PARAMETER` when echo stays on without line input
+    /// (`stty -icanon`, `stty cbreak`) and applies the mode anyway. Probed
+    /// on a real console (conhost 10.0.19044) with the mode at 0x0007:
+    /// `SetConsoleMode (0x0005)` fails with 87 and `GetConsoleMode` reads
+    /// 0x0005 afterwards. GNU gives rc 0 for both settings, so a failed call
+    /// is settled by the read-back, not by the call's word.
+    pub fn mode_applied(call_ok: bool, now: Option<u32>, mode: u32) -> bool {
+        call_ok || now == Some(mode)
     }
 
     pub fn console_window_size(h: Handle) -> Option<(i32, i32)> {
@@ -2567,6 +2579,20 @@ echoke
         );
         // A key the catalog does not carry still renders English.
         assert!(text.contains("discard = ^O; min = 1; time = 0;\n"));
+    }
+
+    /// `stty -icanon` and `stty cbreak` on a real console: `SetConsoleMode`
+    /// fails with 87 for echo without line input and the console has the
+    /// mode anyway, so the setting is a success (GNU: rc 0). The product
+    /// printed `stty: invalid argument '-icanon'` with rc 1 for it.
+    #[cfg(windows)]
+    #[test]
+    fn a_mode_the_console_took_is_a_success() {
+        assert!(sys::mode_applied(true, None, 0x0005));
+        assert!(sys::mode_applied(false, Some(0x0005), 0x0005));
+        // A call that failed and left the mode alone is still a failure.
+        assert!(!sys::mode_applied(false, Some(0x0007), 0x0005));
+        assert!(!sys::mode_applied(false, None, 0x0005));
     }
 
     /// The diagnostics read the catalog too; the setting name is a binding, so
