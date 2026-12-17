@@ -14,7 +14,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use winux_core::{usage_error_in, CmdResult, Ctx, Io, TryHelpFamily};
+use winux_core::{i18n, tr, try_help, usage_error_in, CmdResult, Ctx, Io, TryHelpFamily};
 
 use crate::argopt::{self, OptSpec};
 use crate::fsutil;
@@ -1600,7 +1600,11 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             Err(rc) => return Ok(rc),
         };
     if parsed.has("help") {
-        let _ = write!(io.stdout, "{HELP}");
+        let _ = write!(
+            io.stdout,
+            "{}",
+            i18n::text(ctx, "command.patch.usage", HELP)
+        );
         return Ok(0);
     }
     if parsed.has("version") {
@@ -1668,7 +1672,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let merge = parsed.has("merge");
     let reject_format = parsed.value_of("reject-format").unwrap_or("").to_string();
     if !reject_format.is_empty() && !matches!(reject_format.as_str(), "context" | "unified") {
-        let _ = writeln!(io.stderr, "patch: Try 'patch --help' for more information.");
+        // Oracle: the hint line alone, `common.try_help` with the family prefix.
+        let _ = writeln!(io.stderr, "patch: {}", try_help(ctx, "patch"));
         return Ok(2);
     }
 
@@ -1784,7 +1789,12 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         ctx,
                         io,
                         "patch",
-                        &format!("invalid argument '{opt}' for 'quoting style'"),
+                        &tr!(
+                            ctx,
+                            "command.patch.error.invalid_quoting_style",
+                            "invalid argument '{value}' for 'quoting style'",
+                            value = opt
+                        ),
                         TryHelpFamily::Prefixed,
                     );
                     return Ok(2);
@@ -1794,7 +1804,12 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         ctx,
                         io,
                         "patch",
-                        &format!("ambiguous argument '{opt}' for 'quoting style'"),
+                        &tr!(
+                            ctx,
+                            "command.patch.error.ambiguous_quoting_style",
+                            "ambiguous argument '{value}' for 'quoting style'",
+                            value = opt
+                        ),
                         TryHelpFamily::Prefixed,
                     );
                     return Ok(2);
@@ -1811,7 +1826,13 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if debug_value.parse::<i64>().is_err() {
             let _ = writeln!(
                 io.stderr,
-                "patch: **** debugging option {debug_value} is not a number"
+                "{}",
+                tr!(
+                    ctx,
+                    "command.patch.error.debug_option_not_number",
+                    "patch: **** debugging option {value} is not a number",
+                    value = debug_value
+                )
             );
             return Ok(2);
         }
@@ -1823,8 +1844,13 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if parsed.has("get") && get_value_not_a_number(parsed.value_of("get")) {
         let _ = writeln!(
             io.stderr,
-            "patch: **** get option value {} is not a number",
-            parsed.value_of("get").unwrap_or("")
+            "{}",
+            tr!(
+                ctx,
+                "command.patch.error.get_option_not_number",
+                "patch: **** get option value {value} is not a number",
+                value = parsed.value_of("get").unwrap_or("")
+            )
         );
         return Ok(2);
     }
@@ -2604,7 +2630,14 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             if let Some(command) = version_controlled_command(ctx, &target) {
                 let _ = writeln!(
                     io.stderr,
-                    "patch: **** can't do dry run on nonexistent version-controlled file {target}; invoke '{command}' and try again"
+                    "{}",
+                    tr!(
+                        ctx,
+                        "command.patch.error.get_dry_run_version_controlled",
+                        "patch: **** can't do dry run on nonexistent version-controlled file {file}; invoke '{invoke}' and try again",
+                        file = target,
+                        invoke = command
+                    )
                 );
                 return Ok(2);
             }
@@ -3772,5 +3805,92 @@ mod tests {
         assert_eq!(out, "");
         assert_eq!(err, "patch: Try 'patch --help' for more information.\n");
         assert_eq!(std::fs::read_to_string(sc.path("f")).unwrap(), "a\nb\nc\n");
+    }
+
+    /// The strings #1968 added or changed are reached through their catalog
+    /// keys: an injected entry replaces the English text, while the bindings
+    /// still carry the values. Without a catalog every line is GNU's byte
+    /// for byte (the pins above).
+    #[test]
+    fn catalog_entries_reach_the_keyed_strings() {
+        use winux_core::host::MapHost;
+        use winux_core::{Ctx, MapEnv};
+
+        let sc = ScratchCtx::new("patch-1968-i18n");
+        fx(&sc);
+        std::fs::create_dir_all(sc.path("RCS")).unwrap();
+        std::fs::write(sc.path("RCS/v.c,v"), "").unwrap();
+        std::fs::write(sc.path("v.diff"), "--- v.c\n+++ v.c\n@@ -1 +1 @@\n-a\n+b\n").unwrap();
+        let mut host = MapHost::default();
+        for (key, text) in [
+            ("command.patch.usage", "USAGE-ZH"),
+            ("command.patch.error.debug_option_not_number", "[dbg {value}]"),
+            ("command.patch.error.get_option_not_number", "[get {value}]"),
+            (
+                "command.patch.error.invalid_quoting_style",
+                "[invalid {value}]",
+            ),
+            (
+                "command.patch.error.ambiguous_quoting_style",
+                "[ambiguous {value}]",
+            ),
+            (
+                "command.patch.error.get_dry_run_version_controlled",
+                "[dry {file} -> {invoke}]",
+            ),
+            ("common.try_help", "[try {prog}]"),
+        ] {
+            host.messages.insert(key.to_string(), text.to_string());
+        }
+        let env = MapEnv::new();
+        let ctx = Ctx::with_host(sc.dir.clone(), &env, &host);
+        let run = |args: &[&str]| {
+            let mut io = MemIo::new("");
+            let argv: Vec<OsString> = args.iter().map(Into::into).collect();
+            let rc = patch_cmd(&argv, &mut io.split(), &ctx).unwrap();
+            (rc, io.out(), io.err())
+        };
+        let hint = "patch: [try patch]\n";
+
+        assert_eq!(
+            run(&["--help"]),
+            (0, "USAGE-ZH".to_string(), String::new())
+        );
+        assert_eq!(
+            run(&["-x", "-i", "p.diff"]),
+            (2, String::new(), "[dbg -i]\n".to_string())
+        );
+        assert_eq!(
+            run(&["--get", "-i", "p.diff"]),
+            (2, String::new(), "[get -i]\n".to_string())
+        );
+        assert_eq!(
+            run(&["--quoting-style=bogus", "-i", "p.diff"]),
+            (
+                2,
+                String::new(),
+                format!("patch: [invalid bogus]\n{hint}")
+            )
+        );
+        assert_eq!(
+            run(&["--quoting-style=she", "-i", "p.diff"]),
+            (
+                2,
+                String::new(),
+                format!("patch: [ambiguous she]\n{hint}")
+            )
+        );
+        assert_eq!(
+            run(&["--reject-format=bogus", "-i", "p.diff"]),
+            (2, String::new(), hint.to_string())
+        );
+        assert_eq!(
+            run(&["--get=1", "--dry-run", "v.c", "v.diff"]),
+            (
+                2,
+                String::new(),
+                "[dry v.c -> co -l v.c]\n".to_string()
+            )
+        );
     }
 }
