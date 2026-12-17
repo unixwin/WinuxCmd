@@ -10130,6 +10130,10 @@ hexdump_rows = [
      ["-e", "\"hello\"", "nosuch"]),
     ("hd59-no-consuming-format-bad-length", "strict", "", "", "abc",
      ["-e", "\"hello\"", "-n", "1.5"]),
+    # hd60: a `*` immediately followed by a count is bad format (util-linux
+    # has no `*` marker at all); rc-only like hd47-hd51.
+    ("hd60-star-count", "strict", "", "", "abc",
+     ["-e", "*1 \"%d\" "]),
 ]
 
 install_rows = [
@@ -10493,6 +10497,8 @@ TABLE_NOTES.update({
         "# diagnostics (rc-only rows: stderr is shadowed, not gated).",
         "# hd58-hd59: a program that reads no block still reports its operands",
         "# like util-linux (rc only).",
+        "# hd60: a `*` immediately followed by a count is bad format like",
+        "# util-linux (rc only).",
     ],
     "install": [
         "# install gate cases (#1987 on the #1986 rust2 port), TAB-separated.",

@@ -526,6 +526,15 @@ fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), Fo
             star = true;
             reps_specified = true;
             i += 1;
+            // util-linux has no `*` marker: every spelling of it is bad
+            // format. The port keeps the marker where it always was (a `*`
+            // followed by the byte-count slash or by the quote), but never
+            // reads a count behind it: `*1 "%d "` is `bad format`, rc 1
+            // (probed 2.39.3; `main` exited 1 here as well, and the parser
+            // used to take the count for the marker unit's byte count).
+            if i < bytes.len() && bytes[i].is_ascii_digit() {
+                return Err(badfmt(bytes));
+            }
         } else if bytes[i].is_ascii_digit() {
             reps = parse_c_count(bytes, &mut i).ok_or_else(|| badfmt(bytes))?;
             reps_specified = true;
@@ -2536,5 +2545,45 @@ mod tests {
         let mut args = vec![OsString::from("-e"), OsString::from("\"hello\"")];
         args.extend([OsString::from("-n"), OsString::from("0"), missing.clone()]);
         assert_eq!(run(&args), (0, String::new(), String::new()));
+    }
+
+    #[test]
+    fn star_followed_by_a_count_is_bad_format() {
+        // util-linux has no `*` repetition marker: every spelling of it is
+        // `bad format` with the whole program echoed (probed 2.39.3). The
+        // port keeps its marker where `main` already accepted it; a `*` that
+        // is immediately followed by a count is not such a place. The parser
+        // used to read that count as the marker unit's byte count, so
+        // `*1 "%d "` exited 0 and `*12 "%d "` said `bad byte count`.
+        for fmt in [
+            r#"*1 "%d ""#,
+            r#"*0 "%d ""#,
+            r#"*01 "%d ""#,
+            r#"*2 "%02x ""#,
+            r#"*12 "%d ""#,
+            r#"*4294967297 "%d ""#,
+            r#"1/1 "%02x " *1 "%d ""#,
+        ] {
+            assert_eq!(
+                fmt_err(fmt),
+                format!("hexdump: bad format {{{fmt}}}\n"),
+                "format {fmt:?}"
+            );
+        }
+        let expected: (u32, &[u8], &[u8]) = (1, b"", b"hexdump: bad format {*1 \"%d \"}\n");
+        let check = |args: &[&str], input: &[u8]| {
+            let (rc, out, err) = run_bytes(args, input);
+            assert_eq!(
+                (rc, out.as_slice(), err.as_slice()),
+                expected,
+                "args {args:?}"
+            );
+        };
+        // A second -e program after a valid one.
+        check(&["-e", r#"1/1 "%02x ""#, "-e", r#"*1 "%d ""#], b"abc");
+        // The long option spells the same thing.
+        check(&["--format", r#"*1 "%d ""#], b"abc");
+        // An empty input reports it as well.
+        check(&["-e", r#"*1 "%d ""#], b"");
     }
 }

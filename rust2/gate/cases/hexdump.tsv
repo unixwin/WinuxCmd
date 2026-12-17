@@ -13,6 +13,8 @@
 # diagnostics (rc-only rows: stderr is shadowed, not gated).
 # hd58-hd59: a program that reads no block still reports its operands
 # like util-linux (rc only).
+# hd60: a `*` immediately followed by a count is bad format like
+# util-linux (rc only).
 hd01-default	strict			0123456789abcdefABCDEFGHIJKLMNOP
 hd02-canonical	strict			ABC	-C
 hd03-octal1	strict			abc	-b
@@ -72,3 +74,4 @@ hd56-float-default-size	strict			abc	-e	/ "%e"
 hd57-format-file	strict	printf '/1 "%%d"\n' > fmt			-f	fmt
 hd58-no-consuming-format-missing-operand	strict			abc	-e	"hello"	nosuch
 hd59-no-consuming-format-bad-length	strict			abc	-e	"hello"	-n	1.5
+hd60-star-count	strict			abc	-e	*1 "%d" 
