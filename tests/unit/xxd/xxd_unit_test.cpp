@@ -637,3 +637,128 @@ TEST(xxd, cols_and_group_values_are_int_typed) {
   EXPECT_NE(rmin.stderr_text.find("invalid number of columns"),
             std::string::npos);
 }
+
+// ---- #2204 review follow-up: product-face pins for the three product
+// regressions the #1950 port introduced against the base 7a9bcdc6 product.
+
+// The 1.x product table answered a non-sole --help/--version with the
+// branded text, never a silent rc 0; the first event in argv order wins.
+// The branded text is the product's own (help table now lists -a/-b/-e/-C/-d
+// from 97a51dc9), so the product asserts its shape, not the base 880 bytes.
+TEST(xxd, non_sole_help_and_version_answer_branded) {
+  auto branded_help = [](const std::string &out) {
+    return out.find("Usage: xxd [OPTION]... [FILE]...") != std::string::npos &&
+           out.find("--help") != std::string::npos &&
+           out.find("EXIT STATUS:") != std::string::npos;
+  };
+  auto branded_version = [](const std::string &out) {
+    return out.find("xxd (WinuxCmd) ") == 0 &&
+           out.find("Copyright (C) 2026 WinuxCmd") != std::string::npos &&
+           out.find("Written by WinuxCmd contributors.") != std::string::npos;
+  };
+  const std::vector<std::vector<std::wstring>> help_forms{
+      {L"--help", L"f"},
+      {L"--help", L"--version"},
+      {L"--help", L"-l", L"8"},
+      {L"-l", L"8", L"--help"},
+      {L"f", L"--help"},
+      {L"--help", L"--help"},
+  };
+  for (const auto &argv : help_forms) {
+    Pipeline p;
+    p.add(L"xxd.exe", argv);
+    auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_TRUE(branded_help(r.stdout_text));
+    EXPECT_TRUE(r.stderr_text.empty());
+  }
+  const std::vector<std::vector<std::wstring>> version_forms{
+      {L"--version", L"f"},
+      {L"--version", L"--help"},
+      {L"-r", L"--version"},
+      {L"f", L"--version"},
+  };
+  for (const auto &argv : version_forms) {
+    Pipeline p;
+    p.add(L"xxd.exe", argv);
+    auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_TRUE(branded_version(r.stdout_text));
+    EXPECT_TRUE(r.stderr_text.empty());
+  }
+}
+
+// The 1.x long-option abbreviations the product accepted: --rev/--pl/--up/
+// --in and the single-letter value forms. The head body now answers the
+// same bytes the oracle does.
+TEST(xxd, long_abbreviations_reach_the_body) {
+  auto run_stdin = [](std::initializer_list<std::wstring> args) {
+    Pipeline p;
+    p.set_stdin("hello world 0123456789abcdef");
+    p.add(L"xxd.exe", args);
+    return p.run();
+  };
+  auto plain = run_stdin({L"--pl"});
+  EXPECT_EQ(plain.exit_code, 0);
+  EXPECT_EQ_TEXT(plain.stdout_text, "68656c6c6f20776f726c642030313233343536373839616263646566\n");
+
+  auto up = run_stdin({L"--up"});
+  EXPECT_EQ(up.exit_code, 0);
+  EXPECT_EQ_TEXT(up.stdout_text,
+                 "00000000: 6865 6C6C 6F20 776F 726C 6420 3031 3233  hello world 0123\n"
+                 "00000010: 3435 3637 3839 6162 6364 6566            456789abcdef\n");
+
+  auto c8 = run_stdin({L"--c", L"8"});
+  EXPECT_EQ(c8.exit_code, 0);
+  EXPECT_EQ_TEXT(c8.stdout_text,
+                 "00000000: 6865 6c6c 6f20 776f  hello wo\n"
+                 "00000008: 726c 6420 3031 3233  rld 0123\n"
+                 "00000010: 3435 3637 3839 6162  456789ab\n"
+                 "00000018: 6364 6566            cdef\n");
+
+  auto rev = run_stdin({L"--rev"});
+  EXPECT_EQ(rev.exit_code, 0);
+  EXPECT_TRUE(rev.stdout_text.empty());
+
+  // --ver is the 1.x version abbreviation: branded version text, rc 0.
+  Pipeline v;
+  v.add(L"xxd.exe", {L"--ver"});
+  auto rv = v.run();
+  EXPECT_EQ(rv.exit_code, 0);
+  EXPECT_EQ(rv.stdout_text.find("xxd (WinuxCmd) "), size_t(0));
+}
+
+// The 1.x product rejected malformed inline long values with rc 1; the
+// port regressed them to rc 0 running with defaults.
+TEST(xxd, malformed_inline_long_values_exit_one) {
+  const std::vector<std::vector<std::wstring>> argv_list{
+      {L"--cols=x"},     {L"--cols=8x"},    {L"--cols=0"},
+      {L"--cols="},      {L"--cols=+8"},    {L"--cols=0x8"},
+      {L"--group=x"},    {L"--offset=x"},   {L"--seek=x"},
+      {L"--len=x"},      {L"--len=4x"},     {L"--len="},
+      {L"--help="},      {L"--help=x"},
+  };
+  for (const auto &argv : argv_list) {
+    Pipeline p;
+    p.set_stdin("hello world");
+    p.add(L"xxd.exe", argv);
+    auto r = p.run();
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_TRUE(r.stdout_text.empty());
+    EXPECT_FALSE(r.stderr_text.empty());
+  }
+  // --cols=0 keeps the base wording; the other values report invalid
+  // argument for the option (the 1.x generic parser's message shape).
+  Pipeline zero;
+  zero.add(L"xxd.exe", {L"--cols=0"});
+  auto rz = zero.run();
+  EXPECT_EQ(rz.exit_code, 1);
+  EXPECT_NE(rz.stderr_text.find("xxd: invalid column count"), std::string::npos);
+
+  Pipeline cols;
+  cols.add(L"xxd.exe", {L"--cols=x"});
+  auto rc = cols.run();
+  EXPECT_NE(rc.stderr_text.find("invalid argument 'x' for '--cols'"),
+            std::string::npos);
+  EXPECT_NE(rc.stderr_text.find("Try 'xxd --help'"), std::string::npos);
+}

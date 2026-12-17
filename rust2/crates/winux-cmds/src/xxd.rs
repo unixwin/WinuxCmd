@@ -2442,4 +2442,187 @@ mod tests {
             assert_eq!(run(&["-g", group], input).1, two, "-g {group}");
         }
     }
+
+    // ---- #2204 review follow-up: driver-face pins for the 1.x spellings and
+    // the GNU answers the ababa4fc body got wrong. Every expected value is
+    // a byte capture of the gate oracle for the same argv.
+
+    #[test]
+    fn long_abbreviations_match_vims_two_char_reading() {
+        // `--rev`/`--pl`/`--up`/`--in` are -r/-p/-u/-i in vim's scan; the
+        // single-letter value forms are -c/-g/-l/-s/-o/-n.
+        let (r, out, _) = run(&["--rev"], "00000000: 4142\n");
+        assert_eq!((r, out.as_str()), (0, "AB"));
+
+        let (r, out, _) = run(&["--pl"], "hello");
+        assert_eq!((r, out.as_str()), (0, "68656c6c6f\n"));
+
+        let (r, out, _) = run(&["--up"], "hello");
+        assert_eq!(
+            (r, out.as_str()),
+            (
+                0,
+                "00000000: 6865 6C6C 6F                             hello\n"
+            )
+        );
+
+        let (r, out, _) = run(&["--in"], "hi");
+        assert_eq!((r, out.as_str()), (0, "  0x68, 0x69\n"));
+
+        let (r, out, _) = run(&["--c", "8"], "hello world 0123456789abcdef");
+        assert_eq!(
+            (r, out.as_str()),
+            (
+                0,
+                "00000000: 6865 6c6c 6f20 776f  hello wo\n\
+                 00000008: 726c 6420 3031 3233  rld 0123\n\
+                 00000010: 3435 3637 3839 6162  456789ab\n\
+                 00000018: 6364 6566            cdef\n"
+            )
+        );
+
+        let (r, out, _) = run(&["--g", "4"], "hello world 0123456789abcdef");
+        assert_eq!(
+            (r, out.as_str()),
+            (
+                0,
+                "00000000: 68656c6c 6f20776f 726c6420 30313233  hello world 0123\n\
+                 00000010: 34353637 38396162 63646566           456789abcdef\n"
+            )
+        );
+
+        let (r, out, _) = run(&["--l", "4"], "hello world 0123456789abcdef");
+        assert_eq!(
+            (r, out.as_str()),
+            (
+                0,
+                "00000000: 6865 6c6c                                hell\n"
+            )
+        );
+
+        let (r, out, _) = run(&["--s", "4"], "hello world 0123456789abcdef");
+        assert_eq!(
+            (r, out.as_str()),
+            (
+                0,
+                "00000004: 6f20 776f 726c 6420 3031 3233 3435 3637  o world 01234567\n\
+                 00000014: 3839 6162 6364 6566                      89abcdef\n"
+            )
+        );
+
+        let (r, out, _) = run(&["--o", "4"], "hi");
+        assert_eq!(
+            (r, out.as_str()),
+            (0, "00000004: 6869                                     hi\n")
+        );
+
+        let (r, out, _) = run(&["-i", "--n", "x"], "hi");
+        assert_eq!(
+            (r, out.as_str()),
+            (
+                0,
+                "unsigned char x[] = {\n  0x68, 0x69\n};\nunsigned int x_len = 2;\n"
+            )
+        );
+
+        // Multi-character prefixes of the valued spellings are NOT vim
+        // readings (`--co 8` is `-c o 8`, not cols); the product dispatcher
+        // expands them for the 1.x face only.
+        let (r, _, err) = run(&["--co", "8"], "hello");
+        assert_eq!(r, 1);
+        assert!(err.starts_with("xxd: unrecognized option '--co'"), "{err}");
+    }
+
+    #[test]
+    fn version_family_answers_with_the_oracle_line() {
+        // --ver, --v and the inline `--version=x` all read as -v in vim.
+        // (`--verbose` is NOT one of them on any WinuxCmd face: the 1.x
+        // table rejected it as unrecognized and that base answer stands.)
+        for args in [
+            &["--ver"][..],
+            &["--v"][..],
+            &["--version=x"][..],
+            &["--version"][..],
+        ] {
+            let (r, out, err) = run(args, "hello");
+            assert_eq!(r, 0, "{args:?}");
+            assert!(out.is_empty(), "{args:?}");
+            assert_eq!(
+                err, "xxd 2023-10-25 by Juergen Weigert et al.\n",
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_sole_help_and_help_equals_are_usage_errors() {
+        // `--help f`, `--help --version`: vim's -h usage block, rc 1.
+        for args in [
+            &["--help", "f"][..],
+            &["--help", "--version"][..],
+            &["--help=x"][..],
+            &["--help="][..],
+        ] {
+            let (r, out, err) = run(args, "hello");
+            assert_eq!(r, 1, "{args:?}");
+            assert!(out.is_empty(), "{args:?}");
+            assert!(
+                err.starts_with("Usage:\n       xxd [options] [infile [outfile]]\n"),
+                "{args:?}"
+            );
+            assert_eq!(err.len(), 1439, "{args:?}");
+        }
+        // The sole --help keeps status 0 for the gate's win row xx52.
+        let (r, out, err) = run(&["--help"], "");
+        assert_eq!(r, 0);
+        assert!(out.is_empty());
+        assert_eq!(err.len(), 1439);
+    }
+
+    #[test]
+    fn malformed_inline_long_values_are_usage_errors() {
+        // GNU reads `--opt=value` as a two-char match with strtol: a value
+        // whose digits do not parse leaves 0, which fails the range checks
+        // (--cols=x, --cols=8x, --cols=0, --cols=, --cols=+8, --cols=0x8,
+        // --group=x, --offset=x, --seek=x, --len=x, --len=4x). All answer
+        // the oracle's usage block, rc 1, empty stdout.
+        for args in [
+            &["--cols=x"][..],
+            &["--cols=8x"][..],
+            &["--cols=0"][..],
+            &["--cols="][..],
+            &["--cols=+8"][..],
+            &["--cols=0x8"][..],
+            &["--cols=0x10"][..],
+            &["--group=x"][..],
+            &["--group=0x2"][..],
+            &["--offset=x"][..],
+            &["--offset=+5"][..],
+            &["--seek=x"][..],
+            &["--seek=+5"][..],
+            &["--len=x"][..],
+            &["--len=4x"][..],
+            &["--len="][..],
+        ] {
+            let (r, out, err) = run(args, "hello world");
+            assert_eq!(r, 1, "{args:?}");
+            assert!(out.is_empty(), "{args:?}");
+            assert_eq!(err.len(), 1439, "{args:?}: {err:.40}");
+            assert!(err.starts_with("Usage:\n"), "{args:?}");
+        }
+        // A valid inline decimal keeps the 1.x reading: --cols=010 is ten
+        // columns (not strtol octal 8), and --cols=999 is the oracle's
+        // max-columns error with its wording.
+        let (r, out, _) = run(&["--cols=010"], "hello world 0123456789abcdef");
+        assert_eq!(r, 0);
+        assert!(
+            out.starts_with("00000000: 6865 6c6c 6f20 776f 726c  hello worl\n"),
+            "{out}"
+        );
+        // Ten columns: the 49-char line wraps after ten bytes, three lines.
+        assert_eq!(out.lines().count(), 3);
+        let (r, _, err) = run(&["--cols=999"], "hello");
+        assert_eq!(r, 1);
+        assert_eq!(err, "xxd: invalid number of columns (max. 256).\n");
+    }
 }
