@@ -8660,8 +8660,12 @@ xxd_rows = [
     ("xx117-len-eq-x", "strict", "", "", "hello world", ["--len=x"]),
     ("xx118-len-eq-4x", "strict", "", "", "hello world", ["--len=4x"]),
     ("xx119-len-eq-empty", "strict", "", "", "hello world", ["--len="]),
-    ("xx120-version-abbrev", "strict", "", "", "hello", ["--ver"]),
-    ("xx121-version-abbrev-v", "strict", "", "", "hello", ["--v"]),
+    # `--ver`/`--v` are the 1.x version abbreviations: the 1.x product and
+    # the oracle both exit 0 (the product prints the branded banner on
+    # stdout, the oracle the version line on stderr, so the row is `exit`
+    # mode: status only, stdout platform-form-bound).
+    ("xx120-version-abbrev", "exit", "", "", "hello", ["--ver"]),
+    ("xx121-version-abbrev-v", "exit", "", "", "hello", ["--v"]),
     # ---- branded dispatcher surface (the sole --help/--version stay C++) --
     ("xx52-help", "win", "", "", "", ["--help"]),
     ("xx53-version", "win", "", "", "", ["--version"]),

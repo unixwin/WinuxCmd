@@ -166,7 +166,7 @@ xx116-seek-eq-plus	strict			hello world	--seek=+5
 xx117-len-eq-x	strict			hello world	--len=x
 xx118-len-eq-4x	strict			hello world	--len=4x
 xx119-len-eq-empty	strict			hello world	--len=
-xx120-version-abbrev	strict			hello	--ver
-xx121-version-abbrev-v	strict			hello	--v
+xx120-version-abbrev	exit			hello	--ver
+xx121-version-abbrev-v	exit			hello	--v
 xx52-help	win				--help
 xx53-version	win				--version
