@@ -3824,7 +3824,10 @@ mod tests {
         let mut host = MapHost::default();
         for (key, text) in [
             ("command.patch.usage", "USAGE-ZH"),
-            ("command.patch.error.debug_option_not_number", "[dbg {value}]"),
+            (
+                "command.patch.error.debug_option_not_number",
+                "[dbg {value}]",
+            ),
             ("command.patch.error.get_option_not_number", "[get {value}]"),
             (
                 "command.patch.error.invalid_quoting_style",
@@ -3852,10 +3855,7 @@ mod tests {
         };
         let hint = "patch: [try patch]\n";
 
-        assert_eq!(
-            run(&["--help"]),
-            (0, "USAGE-ZH".to_string(), String::new())
-        );
+        assert_eq!(run(&["--help"]), (0, "USAGE-ZH".to_string(), String::new()));
         assert_eq!(
             run(&["-x", "-i", "p.diff"]),
             (2, String::new(), "[dbg -i]\n".to_string())
@@ -3866,19 +3866,11 @@ mod tests {
         );
         assert_eq!(
             run(&["--quoting-style=bogus", "-i", "p.diff"]),
-            (
-                2,
-                String::new(),
-                format!("patch: [invalid bogus]\n{hint}")
-            )
+            (2, String::new(), format!("patch: [invalid bogus]\n{hint}"))
         );
         assert_eq!(
             run(&["--quoting-style=she", "-i", "p.diff"]),
-            (
-                2,
-                String::new(),
-                format!("patch: [ambiguous she]\n{hint}")
-            )
+            (2, String::new(), format!("patch: [ambiguous she]\n{hint}"))
         );
         assert_eq!(
             run(&["--reject-format=bogus", "-i", "p.diff"]),
@@ -3886,11 +3878,7 @@ mod tests {
         );
         assert_eq!(
             run(&["--get=1", "--dry-run", "v.c", "v.diff"]),
-            (
-                2,
-                String::new(),
-                "[dry v.c -> co -l v.c]\n".to_string()
-            )
+            (2, String::new(), "[dry v.c -> co -l v.c]\n".to_string())
         );
     }
 }
