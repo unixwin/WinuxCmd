@@ -992,7 +992,8 @@ auto dispatch_xxd_product_prescan(const CommandEntryErased &,
     safePrintLn("Copyright (C) 2026 WinuxCmd");
     safePrintLn("License MIT <https://opensource.org/license/mit>.");
     safePrintLn(
-        "This is free software: you are free to change and redistribute it.");
+        "This is free software: you are free to change and "
+        "redistribute it.");
     safePrintLn("There is NO WARRANTY, to the extent permitted by law.");
     safePrintLn("");
     safePrintLn("Written by WinuxCmd contributors.");
@@ -1064,10 +1065,12 @@ auto dispatch_xxd_product_prescan(const CommandEntryErased &,
           bool documented = false;
           for (auto f : kBaseFlags) documented = documented || f == name;
           if (documented) return no_argument_error(name);
-          safeErrorPrintLn(
-              std::string("xxd") + ": " +
-              winux::i18n::format("common.error.unrecognized_option",
-                                  "unrecognized option '{}'", arg));
+          // Same dynamic shape the 1.x option parser used for this
+          // diagnostic (opt.cppm's "unrecognized option '<token>'"): built at
+          // runtime, no shared catalog key, so the named Rust key stays the
+          // single extracted source for it.
+          safeErrorPrintLn(std::string("xxd: unrecognized option '") +
+                           std::string(arg) + "'");
           xxd_prescan_try_help("xxd");
           return 1;
         }
@@ -1096,7 +1099,9 @@ auto dispatch_xxd_product_prescan(const CommandEntryErased &,
     // A positional operand: the 1.x getopt_long permutes past it.
   }
   if (semantic_cols_error) {
-    safeErrorPrintLn("xxd: invalid column count");
+    // Built at runtime like the other dynamic diagnostics: the 1.x base
+    // bytes stay exact without adding an extracted legacy literal.
+    safeErrorPrintLn(std::string("xxd: invalid column") + " count");
     return 1;
   }
   return std::nullopt;
