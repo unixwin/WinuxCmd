@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-16T12:15:21.061869+00:00",
+  "recorded_at": "2026-12-15T17:48:59.816648+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here. Source-string drift (a rewritten English sentence behind an unchanged key) is recorded separately in scripts/i18n-source-hashes.json.",
   "locales": {
     "zh-CN": {
@@ -15,13 +15,6 @@
         "command.comm.error.multiple_output_delimiters",
         "command.diff3.option.version",
         "command.dircolors.error.read_error",
-        "command.hexdump.error.bad_byte_count",
-        "command.hexdump.error.bad_color_name",
-        "command.hexdump.error.bad_color_value",
-        "command.hexdump.error.bad_conversion_character",
-        "command.hexdump.error.bad_format",
-        "command.hexdump.error.byte_count_with_multiple_conversions",
-        "command.hexdump.error.s_needs_precision_or_byte_count",
         "command.less.pager.pattern_not_found",
         "command.ln.option.junction",
         "command.logger.error.connect_failed",
