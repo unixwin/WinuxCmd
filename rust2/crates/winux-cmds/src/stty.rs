@@ -2442,6 +2442,11 @@ echoke
     /// 9.4 for `-a`, `-g`, `size`, `speed` and `rows` on a directory, a
     /// regular file and a piped stdin). The predecessor wrapped every name
     /// in quotes; this pins the three shapes against the probed bytes.
+    ///
+    /// An apostrophe in the name picks the other quote character, the way
+    /// gnulib's quotef does: `stty: "a'b": ...` for a name that is plain
+    /// inside double quotes, `stty: 'a'\''b$c': ...` once a shell-special
+    /// character sits next to the apostrophe (probed the same way).
     #[test]
     fn device_diagnostics_quote_like_quotef() {
         use std::fs;
@@ -2482,6 +2487,21 @@ echoke
         let (rc, _out, err) = run(&["size"]);
         assert_eq!(rc, 1);
         assert_eq!(err, format!("stty: 'standard input'{IOCTL}"));
+        // An apostrophe in the name picks the other quote character.
+        fs::write(sc.path("a'b"), b"data").unwrap();
+        fs::write(sc.path("a'b c"), b"data").unwrap();
+        fs::write(sc.path("a'b$c"), b"data").unwrap();
+        let (rc, _out, err) = run(&["-F", "a'b", "size"]);
+        assert_eq!(rc, 1);
+        assert_eq!(err, format!("stty: \"a'b\"{IOCTL}"));
+        let (rc, _out, err) = run(&["-F", "a'b c", "size"]);
+        assert_eq!(rc, 1);
+        assert_eq!(err, format!("stty: \"a'b c\"{IOCTL}"));
+        // ... unless a character that is special inside double quotes sits
+        // next to it: then single quotes, each `'` spelled `'\''`.
+        let (rc, _out, err) = run(&["-F", "a'b$c", "size"]);
+        assert_eq!(rc, 1);
+        assert_eq!(err, "stty: 'a'\\''b$c': Inappropriate ioctl for device\n");
 
         // The open-failure diagnostic has the same shape. On Windows the
         // device is opened for write access too, so a read-only file is what
