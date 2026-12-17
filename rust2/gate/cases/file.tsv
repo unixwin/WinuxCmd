@@ -46,3 +46,8 @@ fl41-perl-exclude-encoding	strict	printf '#!/usr/bin/perl\nuse strict;\nprint 1;
 fl42-perl-exclude-encoding-full	strict	printf '#!/usr/bin/perl\nuse strict;\nprint 1;\n' > s.pl			-e	encoding	s.pl
 fl43-perl-exclude-encoding-mime	strict	printf '#!/usr/bin/perl\nuse strict;\nprint 1;\n' > s.pl			-b	-i	-e	encoding	s.pl
 fl44-perl-crlf-exclude-encoding	strict	printf '#!/usr/bin/perl\r\nprint 1;\r\n' > s.pl			-b	-e	encoding	s.pl
+# the nesting boundary with an empty innermost container (file 5.45)
+fl45-nesting-251-empty-mime	strict	{ printf '[%.0s' $(seq 251); printf ']%.0s' $(seq 251); printf '\n'; } > deep.txt			-b	-i	deep.txt
+fl46-nesting-252-empty-mime	strict	{ printf '[%.0s' $(seq 252); printf ']%.0s' $(seq 252); printf '\n'; } > deep.txt			-b	-i	deep.txt
+fl47-nesting-251-empty	strict	{ printf '[%.0s' $(seq 251); printf ']%.0s' $(seq 251); printf '\n'; } > deep.txt			-b	deep.txt
+fl48-nesting-251-space-mime	strict	{ printf '[%.0s' $(seq 251); printf ' '; printf ']%.0s' $(seq 251); printf '\n'; } > deep.txt			-b	-i	deep.txt
