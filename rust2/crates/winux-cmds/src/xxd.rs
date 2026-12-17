@@ -965,12 +965,9 @@ pub fn xxd_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 return usage_fail(io);
             }
             if raw_name == "version" {
-                if has_inline {
-                    // GNU's two-character match reads `--version=x` as -v
-                    // (version line, rc 0); the product dispatcher rejects
-                    // the inline value with the 1.x wording instead.
-                    return version_answer(io);
-                }
+                // GNU's two-character match reads `--version=x` as -v too
+                // (version line, rc 0); the product dispatcher keeps the
+                // 1.x "doesn't allow an argument" for the inline spelling.
                 return version_answer(io);
             }
             let name: &str = match resolve_long(raw_name) {
@@ -982,62 +979,21 @@ pub fn xxd_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             };
             match name {
                 "reverse" => {
-                    if has_inline {
-                        let _ = usage_error(
-                            ctx,
-                            io,
-                            "xxd",
-                            &argopt::option_no_argument(ctx, "--reverse"),
-                        );
-                        return Ok(1);
-                    }
                     cfg.reverse = true;
                 }
                 "plain" => {
-                    if has_inline {
-                        let _ = usage_error(
-                            ctx,
-                            io,
-                            "xxd",
-                            &argopt::option_no_argument(ctx, "--plain"),
-                        );
-                        return Ok(1);
-                    }
                     cfg.hextype = HexType::PostScript;
                 }
                 "upper-case" => {
-                    if has_inline {
-                        let _ = usage_error(
-                            ctx,
-                            io,
-                            "xxd",
-                            &argopt::option_no_argument(ctx, "--upper-case"),
-                        );
-                        return Ok(1);
-                    }
                     cfg.upper_case = true;
                 }
                 "include" => {
-                    if has_inline {
-                        let _ = usage_error(
-                            ctx,
-                            io,
-                            "xxd",
-                            &argopt::option_no_argument(ctx, "--include"),
-                        );
-                        return Ok(1);
-                    }
                     cfg.hextype = HexType::CInclude;
                 }
                 "autoskip" | "bits" | "little-endian" | "decimal" | "capitalize" => {
-                    if has_inline {
-                        // The 1.x table never declared these as options, so
-                        // the generic parser reported the whole token as
-                        // unrecognized.
-                        let _ =
-                            usage_error(ctx, io, "xxd", &argopt::unrecognized_option(ctx, &arg));
-                        return Ok(1);
-                    }
+                    // GNU reads `--bits=1` as -b (rc 0); the 1.x product
+                    // table did not declare these at all and its rejection
+                    // is restored by the dispatcher pre-scan.
                     match name {
                         "autoskip" => cfg.autoskip = !cfg.autoskip,
                         "bits" => cfg.hextype = HexType::Bits,
@@ -1118,8 +1074,10 @@ pub fn xxd_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         // to the shared max-columns check with the oracle's
                         // wording.
                         if n < 1 {
-                            let _ = writeln!(io.stderr, "xxd: invalid column count");
-                            return Ok(1);
+                            // GNU `--cols=0` / `--cols=-8` is the usage
+                            // error (rc 1, empty stdout); the 1.x product
+                            // wording is restored by the dispatcher.
+                            return usage_fail(io);
                         }
                         cfg.colsgiven = true;
                         cfg.cols = n as i32 as i64;
