@@ -295,9 +295,11 @@ fn classify_by_shebang(data: &[u8], excl_encoding: bool) -> Option<Classificatio
     Some(cls)
 }
 
-/// Deepest container nesting the file 5.45 JSON test accepts. The oracle
-/// calls 250 nested arrays or objects JSON and 251 plain text; for this
-/// port the bound also caps the recursion of `Parser`.
+/// Deepest level, in open containers, at which the file 5.45 JSON test
+/// still accepts a value. The oracle counts the level when it parses a
+/// value, so a value inside 251 containers is plain text while the
+/// innermost empty container of a document may be the 251st. The bound
+/// also caps the recursion of `Parser`.
 const JSON_MAX_DEPTH: usize = 250;
 
 /// What the JSON test says about a buffer.
@@ -500,7 +502,14 @@ impl<'a> Parser<'a> {
     }
 
     /// value = object | array | string | number | true | false | null
+    ///
+    /// The level check belongs here, not at container entry: the oracle
+    /// rejects a value that sits deeper than `JSON_MAX_DEPTH` open
+    /// containers, and an empty container has no value inside it.
     fn parse_value(&mut self) -> Result<(), ()> {
+        if self.depth > JSON_MAX_DEPTH {
+            return Err(());
+        }
         match self.peek().ok_or(())? {
             b'{' => self.parse_container(b'{', b'}', true),
             b'[' => self.parse_container(b'[', b']', false),
@@ -533,9 +542,6 @@ impl<'a> Parser<'a> {
     fn parse_container(&mut self, open: u8, close: u8, keyed: bool) -> Result<(), ()> {
         self.expect(open)?;
         self.depth += 1;
-        if self.depth > JSON_MAX_DEPTH {
-            return Err(());
-        }
         let parsed = self.container_body(close, keyed);
         self.depth -= 1;
         parsed
@@ -1607,10 +1613,12 @@ mod tests {
         assert_eq!(out, "POSIX shell script executable (binary data)\n");
     }
 
-    /// The oracle accepts 250 open containers and calls 251 plain text,
-    /// counting arrays and objects alike.
+    /// The oracle counts the level when it parses a value and rejects a
+    /// value more than 250 containers deep; the root value is level 0, and
+    /// arrays and objects count alike. An empty container holds no value,
+    /// so the innermost empty container of a document may be the 251st.
     #[test]
-    fn json_nesting_is_capped_at_250_containers() {
+    fn json_nesting_boundary_matches_file_5_45() {
         let arrays = |depth: usize| {
             format!("{}1{}\n", "[".repeat(depth), "]".repeat(depth)).into_bytes()
         };
@@ -1622,6 +1630,43 @@ mod tests {
         };
         assert!(says_json(&objects(250)));
         assert!(!says_json(&objects(251)));
+
+        // The innermost container is empty: it is a value at level 250, so
+        // 251 containers parse and 252 do not.
+        let empty_arrays = |depth: usize| {
+            format!("{}{}\n", "[".repeat(depth), "]".repeat(depth)).into_bytes()
+        };
+        assert!(says_json(&empty_arrays(251)));
+        assert!(!says_json(&empty_arrays(252)));
+        assert!(!says_json(&empty_arrays(5000)));
+
+        let empty_objects = |depth: usize| {
+            format!("{}{}{}\n", "{\"a\":".repeat(depth - 1), "{}", "}".repeat(depth - 1))
+                .into_bytes()
+        };
+        assert!(says_json(&empty_objects(251)));
+        assert!(!says_json(&empty_objects(252)));
+
+        let arrays_around_empty_object = |depth: usize| {
+            format!("{}{}{}\n", "[".repeat(depth - 1), "{}", "]".repeat(depth - 1)).into_bytes()
+        };
+        assert!(says_json(&arrays_around_empty_object(251)));
+        assert!(!says_json(&arrays_around_empty_object(252)));
+
+        // Whitespace leaves the innermost container empty.
+        let padded = |depth: usize| {
+            format!("{} {}{}\n", "[".repeat(depth), " ", "]".repeat(depth)).into_bytes()
+        };
+        assert!(says_json(&padded(251)));
+        assert!(!says_json(&padded(252)));
+
+        // Two values inside count the same as one: they sit one level
+        // deeper than their container.
+        let pairs = |depth: usize| {
+            format!("{}1,2{}\n", "[".repeat(depth), "]".repeat(depth)).into_bytes()
+        };
+        assert!(says_json(&pairs(250)));
+        assert!(!says_json(&pairs(251)));
 
         let mixed = |arrays: usize| {
             format!("{}{{\"a\":1}}{}\n", "[".repeat(arrays), "]".repeat(arrays)).into_bytes()
@@ -1636,6 +1681,28 @@ mod tests {
             "]".repeat(250)
         );
         assert!(!says_json(siblings.as_bytes()));
+
+        // 125 arrays around 125 objects around an empty one: 251 containers.
+        let deep_mixed = format!(
+            "{}{}{}{}{}\n",
+            "[".repeat(125),
+            "{\"a\":".repeat(125),
+            "{}",
+            "}".repeat(125),
+            "]".repeat(125)
+        );
+        assert!(says_json(deep_mixed.as_bytes()));
+
+        // The MIME face follows the same verdict.
+        let sc = ScratchCtx::new("file-json-nesting");
+        fs::write(sc.path("deep.txt"), empty_arrays(251)).unwrap();
+        let (rc, out, _) = run(&sc, &["-b", "-i", "deep.txt"]);
+        assert_eq!(rc, 0);
+        assert_eq!(out, "application/json; charset=us-ascii\n");
+        fs::write(sc.path("deep.txt"), empty_arrays(252)).unwrap();
+        let (rc, out, _) = run(&sc, &["-b", "-i", "deep.txt"]);
+        assert_eq!(rc, 0);
+        assert_eq!(out, "text/plain; charset=us-ascii\n");
     }
 
     /// The rework shapes through the command face.
