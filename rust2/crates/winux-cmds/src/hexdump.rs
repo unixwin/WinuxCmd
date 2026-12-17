@@ -496,8 +496,10 @@ fn has_precision(flags: &str) -> bool {
 /// where ERANGE makes add_fmt report `bad format`. The parser then stores the
 /// value in a C `int`, so a number that fits the `long` is truncated to 32
 /// bits (probed 2.39.3: `/4294967297 "%d"` reads 1-byte ints, while
-/// `/9223372036854775808 "%d"` is `bad format`).
-fn parse_c_count(bytes: &[u8], i: &mut usize) -> Option<i32> {
+/// `/9223372036854775808 "%d"` is `bad format`). The untruncated value is
+/// returned so a rule that must not see the wrap (`*` byte count, 1..8) can
+/// judge it first.
+fn parse_c_count(bytes: &[u8], i: &mut usize) -> Option<i64> {
     let mut value = 0i64;
     while *i < bytes.len() && bytes[*i].is_ascii_digit() {
         value = value
@@ -505,7 +507,7 @@ fn parse_c_count(bytes: &[u8], i: &mut usize) -> Option<i32> {
             .checked_add((bytes[*i] - b'0') as i64)?;
         *i += 1;
     }
-    Some(value as i32)
+    Some(value)
 }
 
 fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), FormatError> {
@@ -536,13 +538,15 @@ fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), Fo
             // Behind a star nothing else is accepted: a count read right
             // after it (`*1 "%d "`; rc 1 on `main` too), a slash without a
             // byte count of 1..8 (`*/ "%d"`, `*/0 "%d"`, `*/9 "%02x "`,
-            // `*/16 "%s"`; rc 1 on `main` as well), and the forms only a
-            // plain unit accepts, as on util-linux (`/ "%d"`, `/16 "%s"`).
+            // `*/16 "%s"`; rc 1 on `main` as well; the value is judged as
+            // written, before the C-int truncation, so `*/4294967297 "%d"`
+            // is bad format too), and the forms only a plain unit accepts,
+            // as on util-linux (`/ "%d"`, `/16 "%s"`).
             if i < bytes.len() && bytes[i].is_ascii_digit() {
                 return Err(badfmt(bytes));
             }
         } else if bytes[i].is_ascii_digit() {
-            reps = parse_c_count(bytes, &mut i).ok_or_else(|| badfmt(bytes))?;
+            reps = parse_c_count(bytes, &mut i).ok_or_else(|| badfmt(bytes))? as i32;
             reps_specified = true;
             // The repetition count must be followed by white space or the
             // byte-count slash, and exactly that one separator is consumed
@@ -572,10 +576,11 @@ fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), Fo
         // on abc prints the default 4-byte int). Behind a `*` the count is
         // the 1..8 that `main` accepted (`*/0 "%d"`, `*/9 "%02x "` and
         // `*/16 "%s"` exited 1 there too); anything else is bad format
-        // there, with util-linux's text.
+        // there, with util-linux's text, judged on the value as written so a
+        // 2^32 wrap cannot turn into a retained count.
         let mut byte_count = 0i32;
         if i < bytes.len() && bytes[i].is_ascii_digit() {
-            byte_count = parse_c_count(bytes, &mut i).ok_or_else(|| badfmt(bytes))?;
+            let raw_count = parse_c_count(bytes, &mut i).ok_or_else(|| badfmt(bytes))?;
             // The byte count must be followed by white space (`/3"%d"` is
             // bad format, probed 2.39.3).
             if i >= bytes.len() || !bytes[i].is_ascii_whitespace() {
@@ -583,9 +588,10 @@ fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), Fo
             }
             i += 1;
             skip_ws(&mut i);
-            if star_slash && !(1..=8).contains(&byte_count) {
+            if star_slash && !(1..=8).contains(&raw_count) {
                 return Err(badfmt(bytes));
             }
+            byte_count = raw_count as i32;
         }
         if i >= bytes.len() || bytes[i] != b'"' {
             return Err(badfmt(bytes));
@@ -2664,5 +2670,56 @@ mod tests {
         let rc = hexdump_cmd(&args, &mut io.split(), &ctx).unwrap();
         let expected: (u32, &[u8], &[u8]) = (1, b"", b"hexdump: bad format {*/ \"%d\"\n}\n");
         assert_eq!((rc, io.out().as_bytes(), io.err().as_bytes()), expected);
+    }
+
+    #[test]
+    fn star_byte_count_is_judged_before_the_c_int_truncation() {
+        // A byte count that fits util-linux's `long` is stored in a C `int`
+        // (truncated to 32 bits) on a plain unit, and the oracle accepts
+        // those (`/16 "%s"`, `/4294967297 "%d"`). Behind a `*` the port keeps
+        // only the byte count 1..8 that `main` accepted, and the bound is
+        // checked on the value as written: 2^32+1, 2^32+8 and 2^33+1 would
+        // wrap to 1, 8 and 1, truncate into that range and exit 0 (probed
+        // 2.39.3: `bad format` on each, and `main` exited 1 on each too).
+        for fmt in [
+            r#"*/4294967297 "%d""#,
+            r#"*/4294967298 "%d ""#,
+            r#"*/8589934593 "%d ""#,
+            r#"*/4294967304 "%d ""#,
+            r#"*/4294967304 "%s""#,
+            r#"*/ 4294967297 "%d ""#,
+            r#"*/4294967297 "%c""#,
+            r#"*/12884901889 "%d ""#,
+            r#"*/8589934594 "%d ""#,
+        ] {
+            assert_eq!(
+                fmt_err(fmt),
+                format!("hexdump: bad format {{{fmt}}}\n"),
+                "format {fmt:?}"
+            );
+        }
+        let check = |args: &[&str], input: &[u8], expected: (u32, &[u8], &[u8])| {
+            let (rc, out, err) = run_bytes(args, input);
+            assert_eq!(
+                (rc, out.as_slice(), err.as_slice()),
+                expected,
+                "args {args:?}"
+            );
+        };
+        // A plain unit keeps the oracle's truncation: /16 is 16 bytes and
+        // 4294967297 reads 1-byte ints.
+        check(
+            &["-e", r#"/16 "%s""#],
+            b"0123456789abcdef",
+            (0, b"0123456789abcdef", b""),
+        );
+        check(
+            &["-e", r#"/4294967297 "%d""#],
+            b"0123456789abcdef",
+            (0, b"48495051525354555657979899100101102", b""),
+        );
+        // The retained count 1..8 and the leading-zero spelling 08 stay.
+        check(&["-e", r#"*/1 "%d ""#], b"abc", (0, b"97 98 99 ", b""));
+        check(&["-e", r#"*/08 "%d ""#], b"abc", (0, b"6513249 ", b""));
     }
 }

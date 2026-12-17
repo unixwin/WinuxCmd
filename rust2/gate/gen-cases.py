@@ -10143,6 +10143,20 @@ hexdump_rows = [
      ["-e", "*/0 \"%d\""]),
     ("hd63-star-large-byte-count", "strict", "", "", "0123456789abcdef",
      ["-e", "*/16 \"%s\""]),
+    # hd64-hd68: a byte count is judged as written, before the C-int wrap;
+    # behind a `*` a count of 32 bits or more is bad format like util-linux,
+    # never the truncated 1..8. hd68 is the plain unit the oracle accepts
+    # (/16 reads 16 bytes; main's old limit of 8 is lifted to the oracle).
+    ("hd64-star-count-wrap", "strict", "", "", "abc",
+     ["-e", "*/4294967297 \"%d\""]),
+    ("hd65-star-count-wrap-space", "strict", "", "", "abc",
+     ["-e", "*/4294967298 \"%d \""]),
+    ("hd66-star-count-wrap-2p33", "strict", "", "", "abc",
+     ["-e", "*/8589934593 \"%d \""]),
+    ("hd67-star-count-wrap-big", "strict", "", "", "abc",
+     ["-e", "*/12884901889 \"%d \""]),
+    ("hd68-plain-byte-count-16", "strict", "", "", "0123456789abcdef",
+     ["-e", "/16 \"%s\""]),
 ]
 
 install_rows = [
@@ -10510,6 +10524,8 @@ TABLE_NOTES.update({
         "# util-linux (rc only).",
         "# hd61-hd63: behind a `*` the slash must carry the byte count 1..8",
         "# that main accepted (bad format like util-linux; rc only).",
+        "# hd64-hd68: count range judged before the C-int wrap; hd64-hd67 are",
+        "# star rows (bad format), hd68 a plain unit the oracle accepts (rc only).",
     ],
     "install": [
         "# install gate cases (#1987 on the #1986 rust2 port), TAB-separated.",
