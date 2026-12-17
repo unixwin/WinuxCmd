@@ -271,11 +271,16 @@ fn classify_by_shebang(data: &[u8], excl_encoding: bool) -> Option<Classificatio
         _ => return None,
     };
     if excl_encoding {
-        cls.description = cls
-            .description
-            .replace(", ASCII text executable", " executable (binary data)")
-            .replace(", ASCII text", " (binary data)")
-            .replace(" text executable", " executable (binary data)");
+        // Only the labels the oracle's own text test produces take the
+        // suffix. Perl's label comes from its magic file and is printed as
+        // it stands, with or without a charset.
+        if !verbatim {
+            cls.description = cls
+                .description
+                .replace(", ASCII text executable", " executable (binary data)")
+                .replace(", ASCII text", " (binary data)")
+                .replace(" text executable", " executable (binary data)");
+        }
         cls.mime = match cls.mime {
             "text/x-shellscript; charset=us-ascii" => "text/x-shellscript; charset=binary",
             "text/x-script.python; charset=us-ascii" => "text/x-script.python; charset=binary",
@@ -1564,6 +1569,42 @@ mod tests {
             "POSIX shell script executable (binary data)\n\
              POSIX shell script executable (binary data)\n"
         );
+    }
+
+    /// The oracle prints Perl's label from its magic file as it stands:
+    /// `-e encoding` neither drops `text` nor appends `(binary data)`, for
+    /// every shebang form and whatever the terminators and the bytes are.
+    #[test]
+    fn perl_script_keeps_its_label_when_encoding_is_excluded() {
+        let sc = ScratchCtx::new("file-perl-excl");
+        let cases: &[(&str, &[u8])] = &[
+            ("p.pl", b"#!/usr/bin/perl\nuse strict;\nprint 1;\n"),
+            ("p.crlf", b"#!/usr/bin/perl\nprint 1;\r\n"),
+            ("p.w", b"#!/usr/bin/perl -w\nprint 1;\n"),
+            ("p.env", b"#!/usr/bin/env perl\nprint 1;\n"),
+            ("p.utf8", b"#!/usr/bin/perl\nprint \"\xc3\xa9\n\";\n"),
+        ];
+        for (name, bytes) in cases {
+            fs::write(sc.path(name), bytes).unwrap();
+            let (rc, out, err) = run(&sc, &["-b", "-e", "encoding", name]);
+            assert_eq!(rc, 0, "{name}: err={err}");
+            assert_eq!(out, "Perl script text executable\n", "{name}");
+        }
+        let (rc, out, _) = run(&sc, &["-e", "encoding", "p.pl"]);
+        assert_eq!(rc, 0);
+        assert_eq!(out, "p.pl: Perl script text executable\n");
+        let (rc, out, _) = run(&sc, &["-b", "-i", "-e", "encoding", "p.pl"]);
+        assert_eq!(rc, 0);
+        assert_eq!(out, "text/x-perl; charset=binary\n");
+        let (rc, out, _) = run(&sc, &["-b", "--mime-encoding", "-e", "encoding", "p.pl"]);
+        assert_eq!(rc, 0);
+        assert_eq!(out, "binary\n");
+
+        // The label the oracle's own text test produces still takes the suffix.
+        fs::write(sc.path("s.sh"), b"#!/bin/sh\necho hi\n").unwrap();
+        let (rc, out, _) = run(&sc, &["-b", "-e", "encoding", "s.sh"]);
+        assert_eq!(rc, 0);
+        assert_eq!(out, "POSIX shell script executable (binary data)\n");
     }
 
     /// The oracle accepts 250 open containers and calls 251 plain text,
