@@ -41,3 +41,8 @@ fl37-one-byte	strict	printf 'a' > one.b			-b	one.b
 fl38-one-byte-mime	strict	printf 'a' > one.b			-b	-i	one.b
 fl39-script-crlf	strict	printf '#!/bin/sh\r\necho hi\r\n' > s.sh			-b	s.sh
 fl40-script-crlf-and-lf	strict	printf '#!/bin/sh\r\necho hi\n' > s.sh			-b	s.sh
+# Perl's label under -e encoding (file 5.45)
+fl41-perl-exclude-encoding	strict	printf '#!/usr/bin/perl\nuse strict;\nprint 1;\n' > s.pl			-b	-e	encoding	s.pl
+fl42-perl-exclude-encoding-full	strict	printf '#!/usr/bin/perl\nuse strict;\nprint 1;\n' > s.pl			-e	encoding	s.pl
+fl43-perl-exclude-encoding-mime	strict	printf '#!/usr/bin/perl\nuse strict;\nprint 1;\n' > s.pl			-b	-i	-e	encoding	s.pl
+fl44-perl-crlf-exclude-encoding	strict	printf '#!/usr/bin/perl\r\nprint 1;\r\n' > s.pl			-b	-e	encoding	s.pl
