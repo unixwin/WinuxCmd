@@ -569,13 +569,23 @@ fn preserve_timestamps(_ctx: &Ctx, _source: &str, _dest: &str) -> Result<(), Str
 /// so the bare spelling (and its unambiguous abbreviations, `--con` upwards)
 /// is rewritten to `-Z`, which is what GNU treats it as; the attached form
 /// reaches the parser unchanged.
+///
+/// Only option positions are rewritten. getopt hands the word after a
+/// value-taking option to that option whatever it looks like, so in
+/// `--backup=simple -S --context src dst` the suffix is `--context` and the
+/// backup is `dst--context` (probed 9.4); a pre-existing `dst-Z` is not
+/// touched. The pass used to rewrite that word too, and the backup became
+/// `dst-Z` (#2202 review); `-m --context` was reported as `-Z` as well.
 fn normalize_optional_long_args(args: &[OsString]) -> Vec<OsString> {
     let mut out = Vec::with_capacity(args.len());
     let mut after_dd = false;
+    let mut value_next = false;
     for arg in args {
         let s = arg.to_string_lossy();
-        if after_dd {
+        if after_dd || value_next {
+            // Past `--`, or the word that belongs to the option before it.
             out.push(arg.clone());
+            value_next = false;
             continue;
         }
         if s == "--" {
@@ -595,9 +605,44 @@ fn normalize_optional_long_args(args: &[OsString]) -> Vec<OsString> {
                 }
             }
         }
+        value_next = takes_next_word(&s);
         out.push(arg.clone());
     }
     out
+}
+
+/// Whether the word after `token` is that option's argument: a long option
+/// with a value and none attached (`--suffix x`, an abbreviation included),
+/// or a short one ending a cluster (`-S x`, `-vg x`). `--backup` and
+/// `--context` never are: their argument is optional and attached only.
+fn takes_next_word(token: &str) -> bool {
+    if let Some(rest) = token.strip_prefix("--") {
+        if rest.is_empty() || rest.contains('=') {
+            return false;
+        }
+        return OPTS.iter().any(|o| {
+            o.takes_value
+                && !o.long.is_empty()
+                && o.long != "backup"
+                && o.long != "context"
+                && o.long.starts_with(rest)
+        });
+    }
+    let Some(short) = token.strip_prefix('-') else {
+        return false;
+    };
+    if short.is_empty() {
+        return false;
+    }
+    let mut chars = short.chars();
+    while let Some(c) = chars.next() {
+        match OPTS.iter().find(|o| o.short == Some(c)) {
+            Some(o) if o.takes_value => return chars.next().is_none(),
+            Some(_) => {}
+            None => return false,
+        }
+    }
+    false
 }
 
 /// GNU's `--debug` copy-mechanism line (`emit_debug`, copy.c 9.4), printed
@@ -1540,6 +1585,73 @@ mod tests {
             err,
             "install: WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled\n"
         );
+    }
+
+    /// getopt hands the word after a value-taking option to that option
+    /// whatever it looks like (probed 9.4): `-S --context` is the suffix
+    /// `--context`, so the backup is `d--context` and a pre-existing `d-Z`
+    /// is not touched. The bare-spelling pass used to rewrite that word
+    /// too, and `--backup=simple -S --context` backed up to `d-Z`, removing
+    /// what was there (#2202 review).
+    #[test]
+    fn a_value_word_is_never_rewritten_as_the_bare_option() {
+        let sc = ScratchCtx::new("install_value_words");
+        for (s, d) in [("s", "d"), ("s2", "d2"), ("s3", "d3"), ("s5", "d5")] {
+            fs::write(sc.path(s), b"s\n").unwrap();
+            fs::write(sc.path(d), b"d\n").unwrap();
+        }
+        fs::write(sc.path("d-Z"), b"z\n").unwrap();
+
+        let (rc, out, err) = run_in(
+            &sc,
+            &["-v", "--backup=simple", "-S", "--context", "s", "d"],
+            "",
+        );
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "'s' -> 'd' (backup: 'd--context')\n");
+        assert_eq!(fs::read(sc.path("d--context")).unwrap(), b"d\n");
+        assert_eq!(
+            fs::read(sc.path("d-Z")).unwrap(),
+            b"z\n",
+            "a pre-existing d-Z is not the backup"
+        );
+
+        let (rc, out, err) = run_in(&sc, &["-v", "-b", "-S", "--backup", "s2", "d2"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "'s2' -> 'd2' (backup: 'd2--backup')\n");
+
+        let (rc, out, err) = run_in(
+            &sc,
+            &["-v", "--backup=simple", "--suf", "--context", "s3", "d3"],
+            "",
+        );
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "'s3' -> 'd3' (backup: 'd3--context')\n");
+
+        // `--` itself can be that word.
+        let (rc, out, err) = run_in(&sc, &["-v", "--backup=simple", "-S", "--", "s5", "d5"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "'s5' -> 'd5' (backup: 'd5--')\n");
+
+        // The diagnostics name the word the option was given.
+        for (args, message) in [
+            (
+                vec!["-m", "--context", "s", "d"],
+                "install: invalid mode '--context'\n",
+            ),
+            (
+                vec!["-vg", "--context", "s", "d"],
+                "install: invalid group '--context'\n",
+            ),
+            (
+                vec!["-t", "--backup", "s"],
+                "install: failed to access '--backup': No such file or directory\n",
+            ),
+        ] {
+            let (rc, _out, err) = run_in(&sc, &args, "");
+            assert_eq!(rc, 1, "{args:?}: err={err}");
+            assert_eq!(err, message, "{args:?}");
+        }
     }
 
     #[test]

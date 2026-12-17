@@ -10197,6 +10197,20 @@ install_rows = [
     # silence is pinned by the unit test and gate/stderr-check.sh.
     ("in57-compare-true-skip-verbose", "strict", "printf A > s; printf A > d; chmod 644 d", "", "", ["-C", "-v", "-m", "644", "s", "d"]),
     ("in58-compare-true-skip-default", "strict", "printf A > s; printf A > d; chmod 755 d", "", "", ["-C", "-v", "s", "d"]),
+    # getopt hands the word after a value-taking option to that option,
+    # whatever it looks like (probed 9.4, #2202 review): `-S --context` is
+    # the suffix `--context` and the backup is `d--context`; a pre-existing
+    # `d-Z` stays. The port's bare-spelling pass used to rewrite that word
+    # as the option (`--context` to -Z, `--backup` to -b), so the backup
+    # became `d-Z` / `d-b`. The strict rows carry the arrow line; the rows
+    # whose face is a diagnostic keep the verdict on stdout + rc and put the
+    # diagnostic in the shadow-stderr ledger.
+    ("in59-suffix-value-bare-context", "strict", "printf A > s; printf B > d; printf Z > d-Z", "", "", ["-v", "--backup=simple", "-S", "--context", "s", "d"]),
+    ("in60-suffix-value-bare-backup", "strict", "printf A > s; printf B > d", "", "", ["-v", "-b", "-S", "--backup", "s", "d"]),
+    ("in61-suffix-abbrev-value-bare-context", "strict", "printf A > s; printf B > d", "", "", ["-v", "--backup=simple", "--suf", "--context", "s", "d"]),
+    ("in62-suffix-value-dd", "strict", "printf A > s; printf B > d", "", "", ["-v", "--backup=simple", "-S", "--", "s", "d"]),
+    ("in63-mode-value-bare-context", "strict", "printf A > s", "", "", ["-m", "--context", "s", "d"]),
+    ("in64-t-value-bare-backup", "strict", "printf A > s", "", "", ["-t", "--backup", "s"]),
 ]
 
 patch_rows = [
