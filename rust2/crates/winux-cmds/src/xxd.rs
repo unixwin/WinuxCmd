@@ -86,47 +86,51 @@ fn version_answer(io: &mut Io) -> CmdResult {
     Ok(0)
 }
 
-/// The 1.x generic parser validated a WinuxCmd `--opt=value` inline value
-/// with `std::from_chars(std::int64_t)`: an optional '-', decimal digits
-/// only, the whole token consumed — no '+', no 0x/octal prefix, no blanks.
-/// The documented long spellings keep that reading (so `--cols=010` is ten
-/// columns, `--cols=+8` and `--cols=0x8` are errors); a separate token
-/// (`--cols 010`, `--cols x`) keeps the oracle's strtol base-0 reading.
-fn inline_decimal(s: &str) -> Option<i64> {
-    let bytes = s.as_bytes();
-    let (neg, digits) = match bytes.first() {
-        Some(b'-') => (true, &bytes[1..]),
-        _ => (false, bytes),
-    };
-    if digits.is_empty() {
-        return None;
-    }
-    let mut acc: u64 = 0;
-    for &c in digits {
-        if !c.is_ascii_digit() {
-            return None;
-        }
-        acc = acc.checked_mul(10)?.checked_add(u64::from(c - b'0'))?;
-    }
-    let max = i64::MAX as u64;
-    if neg {
-        if acc > max + 1 {
-            None
-        } else if acc == max + 1 {
-            Some(i64::MIN)
-        } else {
-            Some(-(acc as i64))
-        }
-    } else if acc > max {
-        None
-    } else {
-        Some(acc as i64)
-    }
-}
-
 /// The four flag spellings the 1.x `XXD_OPTIONS` table declared (the
 /// dispatcher expands a non-empty prefix of these to the full name).
 pub(crate) const BASE_LONG_FLAGS: [&str; 4] = ["reverse", "plain", "upper-case", "include"];
+
+/// Resolve a WinuxCmd long spelling: an exact documented or added (`#1950`)
+/// name, or a non-empty proper prefix of a documented name (`--rev`, `--co`,
+/// `--l`, `--c 8`). The five added spellings take part in exact form only:
+/// the documented first letters are distinct, so every accepted prefix is
+/// unambiguous and `--l` stays `--len`, never `--little-endian`.
+fn resolve_long(raw: &str) -> Option<&'static str> {
+    const DOCUMENTED: [&str; 10] = [
+        "reverse",
+        "plain",
+        "upper-case",
+        "include",
+        "name",
+        "len",
+        "seek",
+        "offset",
+        "cols",
+        "group",
+    ];
+    const ADDED: [&str; 5] = [
+        "autoskip",
+        "bits",
+        "little-endian",
+        "decimal",
+        "capitalize",
+    ];
+    if let Some(found) = DOCUMENTED
+        .iter()
+        .chain(BASE_LONG_FLAGS.iter())
+        .chain(ADDED.iter())
+        .find(|n| **n == raw)
+    {
+        return Some(found);
+    }
+    if raw.is_empty() {
+        return None;
+    }
+    DOCUMENTED
+        .iter()
+        .copied()
+        .find(|n| n.len() > raw.len() && n.starts_with(raw))
+}
 
 /// vim xxd.c: `#define COLS 256`.
 const COLS_MAX: i64 = 256;
@@ -934,29 +938,15 @@ pub fn xxd_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             continue;
         }
         if let Some(long) = arg.strip_prefix("--") {
-            // WinuxCmd-documented long spellings (the vim oracle has none).
+            // WinuxCmd-documented long spellings as the 1.x table read them
+            // (vim's own scan has none: its `--xxx` token drops the second
+            // '-' and is read as a short option — the driver face keeps
+            // that reading, the product dispatcher expands the full table
+            // before the body runs).
             let (raw_name, inline) = match long.split_once('=') {
                 Some((n, v)) => (n, Some(v.to_string())),
                 None => (long, None),
             };
-            // Vim xxd has no long options: it strips the second '-' and
-            // matches two characters, so any `--v...` token is `-v`
-            // (`--ver`, `--version=x`, `--verbose` -> version, rc 0), any
-            // `--h...` token other than the exact `--help` is an unknown
-            // option (usage, rc 1), and `--help=x` strips to `-h` too.
-            // The driver face keeps vim's answer here; the product face
-            // expands the 1.x table in the dispatcher before the body runs.
-            if raw_name != "help" && raw_name != "version" && raw_name.starts_with('v') {
-                return version_answer(io);
-            }
-            if raw_name != "help" && raw_name.starts_with('h') {
-                return usage_fail(io);
-            }
-            if raw_name == "help" && inline.is_some() {
-                return usage_fail(io);
-            }
-            // Documented spelling, added (`#1950`) spelling, or an
-            // abbreviation of a documented one (`--rev`, `--pl`, `--c 8`).
             let name: &str = match raw_name {
                 "help" | "version" => raw_name,
                 other => resolve_long(other).unwrap_or(other),
