@@ -10134,6 +10134,15 @@ hexdump_rows = [
     # has no `*` marker at all); rc-only like hd47-hd51.
     ("hd60-star-count", "strict", "", "", "abc",
      ["-e", "*1 \"%d\" "]),
+    # hd61-hd63: behind a `*` the slash must carry the byte count 1..8 that
+    # main accepted; no count, `/0` or a count above 8 there is bad format
+    # like util-linux (rc-only like hd60).
+    ("hd61-star-bare-slash", "strict", "", "", "abc",
+     ["-e", "*/ \"%d\""]),
+    ("hd62-star-zero-byte-count", "strict", "", "", "abc",
+     ["-e", "*/0 \"%d\""]),
+    ("hd63-star-large-byte-count", "strict", "", "", "0123456789abcdef",
+     ["-e", "*/16 \"%s\""]),
 ]
 
 install_rows = [
@@ -10499,6 +10508,8 @@ TABLE_NOTES.update({
         "# like util-linux (rc only).",
         "# hd60: a `*` immediately followed by a count is bad format like",
         "# util-linux (rc only).",
+        "# hd61-hd63: behind a `*` the slash must carry the byte count 1..8",
+        "# that main accepted (bad format like util-linux; rc only).",
     ],
     "install": [
         "# install gate cases (#1987 on the #1986 rust2 port), TAB-separated.",

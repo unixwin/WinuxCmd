@@ -15,6 +15,8 @@
 # like util-linux (rc only).
 # hd60: a `*` immediately followed by a count is bad format like
 # util-linux (rc only).
+# hd61-hd63: behind a `*` the slash must carry the byte count 1..8
+# that main accepted (bad format like util-linux; rc only).
 hd01-default	strict			0123456789abcdefABCDEFGHIJKLMNOP
 hd02-canonical	strict			ABC	-C
 hd03-octal1	strict			abc	-b
@@ -75,3 +77,6 @@ hd57-format-file	strict	printf '/1 "%%d"\n' > fmt			-f	fmt
 hd58-no-consuming-format-missing-operand	strict			abc	-e	"hello"	nosuch
 hd59-no-consuming-format-bad-length	strict			abc	-e	"hello"	-n	1.5
 hd60-star-count	strict			abc	-e	*1 "%d" 
+hd61-star-bare-slash	strict			abc	-e	*/ "%d"
+hd62-star-zero-byte-count	strict			abc	-e	*/0 "%d"
+hd63-star-large-byte-count	strict			0123456789abcdef	-e	*/16 "%s"

@@ -527,11 +527,17 @@ fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), Fo
             reps_specified = true;
             i += 1;
             // util-linux has no `*` marker: every spelling of it is bad
-            // format. The port keeps the marker where it always was (a `*`
-            // followed by the byte-count slash or by the quote), but never
-            // reads a count behind it: `*1 "%d "` is `bad format`, rc 1
-            // (probed 2.39.3; `main` exited 1 here as well, and the parser
-            // used to take the count for the marker unit's byte count).
+            // format. The port keeps the marker where `main` (7a9bcdc6) had
+            // it: `*"<fmt>"`, the quote right after the star (`*"%d "`,
+            // `*"hello"`), and `*/N "<fmt>"` with a byte count N of 1..8 and
+            // white space allowed around it (`*/1 "%d "`, `*/2 "%d "`,
+            // `*/8 "%d "`, `*/1 "%02x "`, `*/ 1 "%d "`, `*/1  "%d "`) exit 0
+            // on `main` and here (util-linux 2.39.3: `bad format` on each).
+            // Behind a star nothing else is accepted: a count read right
+            // after it (`*1 "%d "`; rc 1 on `main` too), a slash without a
+            // byte count of 1..8 (`*/ "%d"`, `*/0 "%d"`, `*/9 "%02x "`,
+            // `*/16 "%s"`; rc 1 on `main` as well), and the forms only a
+            // plain unit accepts, as on util-linux (`/ "%d"`, `/16 "%s"`).
             if i < bytes.len() && bytes[i].is_ascii_digit() {
                 return Err(badfmt(bytes));
             }
@@ -548,14 +554,25 @@ fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), Fo
             i += 1;
             skip_ws(&mut i);
         }
+        // The byte-count slash. Behind a `*` it must carry a byte count, as
+        // on `main` (`*/ "fmt"` exited 1 there); without one it is valid on a
+        // plain unit only, as on util-linux 2.39.3.
+        let mut star_slash = false;
         if i < bytes.len() && bytes[i] == b'/' {
             i += 1;
             skip_ws(&mut i);
+            star_slash = star;
+            if star_slash && (i >= bytes.len() || !bytes[i].is_ascii_digit()) {
+                return Err(badfmt(bytes));
+            }
         }
         // Optional byte count. A count of 0 (also spelled `/0`) means
         // "unspecified" and falls back to each conversion's default size,
         // exactly like util-linux's zero tfu->bcnt (probed 2.39.3: `/0 "%d"`
-        // on abc prints the default 4-byte int).
+        // on abc prints the default 4-byte int). Behind a `*` the count is
+        // the 1..8 that `main` accepted (`*/0 "%d"`, `*/9 "%02x "` and
+        // `*/16 "%s"` exited 1 there too); anything else is bad format
+        // there, with util-linux's text.
         let mut byte_count = 0i32;
         if i < bytes.len() && bytes[i].is_ascii_digit() {
             byte_count = parse_c_count(bytes, &mut i).ok_or_else(|| badfmt(bytes))?;
@@ -566,6 +583,9 @@ fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), Fo
             }
             i += 1;
             skip_ws(&mut i);
+            if star_slash && !(1..=8).contains(&byte_count) {
+                return Err(badfmt(bytes));
+            }
         }
         if i >= bytes.len() || bytes[i] != b'"' {
             return Err(badfmt(bytes));
@@ -2585,5 +2605,64 @@ mod tests {
         check(&["--format", r#"*1 "%d ""#], b"abc");
         // An empty input reports it as well.
         check(&["-e", r#"*1 "%d ""#], b"");
+    }
+
+    #[test]
+    fn star_slash_without_a_count_is_bad_format() {
+        // Behind a `*` the port keeps only what `main` accepted: the quote
+        // right behind the star, or the byte-count slash and a byte count of
+        // 1..8. The bare-slash rule above (`/ "%d"` is the default size, as
+        // on util-linux) and the byte counts above 8 (`/16 "%s"`, as on
+        // util-linux) must not reach a star unit: there every `*` is `bad
+        // format` with the program echoed (probed 2.39.3), and `main` exited
+        // 1 on each of these. The count rework had let `*/ "%d"`, `*/0 "%d"`
+        // and `*/16 "%s"` through at rc 0.
+        for fmt in [
+            r#"*/ "%d""#,
+            r#"*/ "%d\n""#,
+            r#"*/"%d""#,
+            r#"*/0 "%d""#,
+            r#"*/00 "%d""#,
+            r#"*/0 "%02x ""#,
+            r#"*/ "hello""#,
+            r#"*/9 "hello""#,
+            r#"*/12 "hello""#,
+            r#"*/010 "%d""#,
+        ] {
+            assert_eq!(
+                fmt_err(fmt),
+                format!("hexdump: bad format {{{fmt}}}\n"),
+                "format {fmt:?}"
+            );
+        }
+        let check = |args: &[&str], input: &[u8], expected: (u32, &[u8], &[u8])| {
+            let (rc, out, err) = run_bytes(args, input);
+            assert_eq!(
+                (rc, out.as_slice(), err.as_slice()),
+                expected,
+                "args {args:?}"
+            );
+        };
+        // A second -e program after a valid one, with data to print.
+        check(
+            &["-e", r#"1/1 "%02x ""#, "-e", r#"*/ "%d""#],
+            b"abc",
+            (1, b"", b"hexdump: bad format {*/ \"%d\"}\n"),
+        );
+        // A byte count that a plain unit accepts, behind a star.
+        check(
+            &["-e", r#"*/16 "%s""#],
+            b"0123456789abcdef",
+            (1, b"", b"hexdump: bad format {*/16 \"%s\"}\n"),
+        );
+        // A -f line is echoed with its terminator, as in the other -f errors.
+        let sc = ScratchCtx::new("hexdump-star-slash");
+        let ctx = sc.ctx();
+        std::fs::write(sc.path("fmt"), b"*/ \"%d\"\n").unwrap();
+        let args = vec![OsString::from("-f"), sc.path("fmt").into_os_string()];
+        let mut io = MemIo::new("abc");
+        let rc = hexdump_cmd(&args, &mut io.split(), &ctx).unwrap();
+        let expected: (u32, &[u8], &[u8]) = (1, b"", b"hexdump: bad format {*/ \"%d\"\n}\n");
+        assert_eq!((rc, io.out().as_bytes(), io.err().as_bytes()), expected);
     }
 }
