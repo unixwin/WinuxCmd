@@ -86,42 +86,35 @@ fn version_answer(io: &mut Io) -> CmdResult {
     Ok(0)
 }
 
-/// The four flag spellings the 1.x `XXD_OPTIONS` table declared (the
-/// dispatcher expands a non-empty prefix of these to the full name).
-const BASE_LONG_FLAGS: [&str; 4] = ["reverse", "plain", "upper-case", "include"];
-
-/// Resolve a WinuxCmd long spelling: an exact documented or added (`#1950`)
-/// name, or a non-empty proper prefix of a documented name (`--rev`, `--co`,
-/// `--l`, `--c 8`). The five added spellings take part in exact form only:
-/// the documented first letters are distinct, so every accepted prefix is
-/// unambiguous and `--l` stays `--len`, never `--little-endian`.
+/// Resolve a WinuxCmd long spelling for the driver face. Exact names cover
+/// the ten base-table spellings, the five #1950 additions and `version`.
+/// Prefixes follow what vim's own two-character reading accepts: the four
+/// flag spellings (`--rev` is `-r`), the `--v...` version family (`--ver`,
+/// `--v`) and the single-letter value forms (`--c 8`, `--g 2`, ...). The
+/// longer value prefixes the 1.x table also accepted (`--co`, `--col`) are
+/// expanded by the product dispatcher before the body runs, not here.
 fn resolve_long(raw: &str) -> Option<&'static str> {
-    const DOCUMENTED: [&str; 11] = [
-        "reverse",
-        "plain",
-        "upper-case",
-        "include",
-        "name",
-        "len",
-        "seek",
-        "offset",
-        "cols",
-        "group",
-        "version",
-    ];
+    const FLAGS: [&str; 4] = ["reverse", "plain", "upper-case", "include"];
+    const VALUED: [&str; 6] = ["cols", "group", "len", "seek", "offset", "name"];
     const ADDED: [&str; 5] = ["autoskip", "bits", "little-endian", "decimal", "capitalize"];
-    if let Some(found) = DOCUMENTED
-        .iter()
-        .chain(BASE_LONG_FLAGS.iter())
-        .chain(ADDED.iter())
-        .find(|n| **n == raw)
-    {
+    if raw == "version" {
+        return Some("version");
+    }
+    if let Some(found) = VALUED.iter().chain(ADDED.iter()).find(|n| **n == raw) {
         return Some(found);
     }
     if raw.is_empty() {
         return None;
     }
-    DOCUMENTED
+    if raw.len() < "version".len() && "version".starts_with(raw) {
+        return Some("version");
+    }
+    if raw.len() == 1 {
+        if let Some(found) = VALUED.iter().find(|n| n.starts_with(raw)) {
+            return Some(found);
+        }
+    }
+    FLAGS
         .iter()
         .copied()
         .find(|n| n.len() > raw.len() && n.starts_with(raw))
@@ -1148,9 +1141,10 @@ pub fn xxd_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         cfg.octspergrp = Some(c_int_strtol0(&v));
                     }
                 }
+                "version" => return version_answer(io),
                 _ => {
-                    // resolve_long returns only the names matched above.
-                    return usage_fail(io);
+                    let _ = usage_error(ctx, io, "xxd", &argopt::unrecognized_option(ctx, &arg));
+                    return Ok(1);
                 }
             }
             idx += 1;
