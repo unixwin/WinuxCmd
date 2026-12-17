@@ -16,7 +16,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::argopt;
-use winux_core::{i18n, usage_error, CmdResult, Ctx, Io};
+use winux_core::{i18n, tr, usage_error, CmdResult, Ctx, Io};
 
 /// procps-ng release the port's output is pinned to (measured: `vmstat
 /// --version` on the oracle prints exactly `vmstat from procps-ng 4.0.4`).
@@ -1117,7 +1117,16 @@ fn run_slabs(io: &mut Io, ctx: &Ctx) -> CmdResult {
         "command.vmstat.error.slabinfo",
         "Unable to create slabinfo structure",
     );
-    writeln!(io.stderr, "vmstat: {msg}: No such file or directory")?;
+    writeln!(
+        io.stderr,
+        "{}",
+        tr!(
+            ctx,
+            "command.vmstat.error.slabinfo_unavailable",
+            "vmstat: {message}: No such file or directory",
+            message = msg
+        )
+    )?;
     Ok(1)
 }
 
@@ -1554,6 +1563,33 @@ For more details see vmstat(8).\n";
             err,
             "vmstat: Unable to create slabinfo structure: No such file or directory\n"
         );
+    }
+
+    /// The `-m` failure line is reached through its catalog key, with the
+    /// translated fragment as its binding.
+    #[test]
+    fn catalog_entries_reach_the_slab_failure() {
+        use winux_core::host::MapHost;
+        use winux_core::{Ctx, MapEnv};
+
+        let sc = ScratchCtx::new("vmstat-i18n");
+        let mut host = MapHost::default();
+        host.messages.insert(
+            "command.vmstat.error.slabinfo".to_string(),
+            "SLAB-ZH".to_string(),
+        );
+        host.messages.insert(
+            "command.vmstat.error.slabinfo_unavailable".to_string(),
+            "[vmstat: {message}: ERRNO]".to_string(),
+        );
+        let env = MapEnv::new();
+        let ctx = Ctx::with_host(sc.dir.clone(), &env, &host);
+        let owned: Vec<OsString> = ["-m"].iter().map(Into::into).collect();
+        let mut io = MemIo::new("");
+        let rc = vmstat_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        assert_eq!(rc, 1);
+        assert_eq!(io.out(), "");
+        assert_eq!(io.err(), "[vmstat: SLAB-ZH: ERRNO]\n");
     }
 
     fn fake_disks(n: i32) -> Vec<DiskStats> {
