@@ -846,6 +846,261 @@ auto append_rewrite_hook(CommandBehavior &behavior, ArgsRewriteHook hook)
   }
 }
 
+// [vim] #1950 follow-up (#2204 review): the wired rust2 xxd owns its whole
+// argv (all_args_are_positionals, command_context.cppm), so the generic
+// abbreviation and --help/--version pre-passes never see its tokens. The 1.x
+// option table still owns the PRODUCT face: it expanded every proper prefix
+// of its long spellings, answered any (also non-sole) --help/--version with
+// the branded text, and rejected malformed inline long values with rc 1. The
+// hook and pre-scan below restore exactly those product answers on the raw
+// argv; the sole --help/--version keep the existing interception (branded
+// text, rc 0), and the rust2 body keeps the GNU-facing driver answer.
+auto rewrite_xxd_long_abbreviations(std::span<std::string_view> args)
+    -> std::optional<std::vector<std::string>> {
+  static constexpr std::string_view kDocumented[] = {
+      "reverse", "plain",   "cols",    "len",     "seek",
+      "offset",  "upper-case", "group", "include", "name"};
+  static constexpr std::string_view kImplicit[] = {"version"};
+  auto takes_value = [](std::string_view name) {
+    return name == "cols" || name == "len" || name == "seek" ||
+           name == "offset" || name == "group" || name == "name";
+  };
+  std::vector<std::string> out;
+  out.reserve(args.size());
+  bool changed = false;
+  bool end_of_options = false;
+  for (size_t i = 0; i < args.size(); ++i) {
+    const std::string_view arg = args[i];
+    if (end_of_options) {
+      out.emplace_back(arg);
+      continue;
+    }
+    if (arg == "--") {
+      end_of_options = true;
+      out.emplace_back(arg);
+      continue;
+    }
+    if (arg.size() > 2 && arg[0] == '-' && arg[1] == '-') {
+      const size_t eq = arg.find('=');
+      const std::string_view name =
+          eq == std::string_view::npos ? arg.substr(2) : arg.substr(2, eq - 2);
+      const std::string_view suffix =
+          eq == std::string_view::npos ? std::string_view{} : arg.substr(eq);
+      bool exact = false;
+      for (auto candidate : kDocumented) exact = exact || candidate == name;
+      for (auto candidate : kImplicit) exact = exact || candidate == name;
+      if (!exact) {
+        std::string_view target;
+        size_t matches = 0;
+        auto consider = [&](std::string_view candidate) {
+          if (candidate.size() > name.size() && candidate.starts_with(name)) {
+            target = candidate;
+            ++matches;
+          }
+        };
+        for (auto candidate : kDocumented) consider(candidate);
+        for (auto candidate : kImplicit) consider(candidate);
+        if (matches == 1) {
+          out.emplace_back("--" + std::string(target) + std::string(suffix));
+          changed = true;
+          if (eq == std::string_view::npos && takes_value(target) &&
+              i + 1 < args.size()) {
+            out.emplace_back(args[++i]);
+          }
+          continue;
+        }
+      }
+      out.emplace_back(arg);
+      if (eq == std::string_view::npos && exact && takes_value(name) &&
+          i + 1 < args.size()) {
+        out.emplace_back(args[++i]);
+      }
+      continue;
+    }
+    if (arg.size() == 2 && arg[0] == '-' &&
+        (arg[1] == 'c' || arg[1] == 'l' || arg[1] == 's' || arg[1] == 'o' ||
+         arg[1] == 'g' || arg[1] == 'n') &&
+        i + 1 < args.size()) {
+      out.emplace_back(arg);
+      out.emplace_back(args[++i]);
+      continue;
+    }
+    out.emplace_back(arg);
+  }
+  if (!changed) return std::nullopt;
+  return out;
+}
+
+// The 1.x generic parser validated a long option's value with
+// std::from_chars(std::int64_t): optional '-', decimal digits, whole token.
+auto xxd_inline_is_int(std::string_view value) -> bool {
+  if (value.empty()) return false;
+  size_t i = (value[0] == '-') ? 1 : 0;
+  if (i >= value.size()) return false;
+  for (size_t k = i; k < value.size(); ++k) {
+    if (value[k] < '0' || value[k] > '9') return false;
+  }
+  int64_t parsed = 0;
+  auto [ptr, ec] = std::from_chars(value.data(), value.data() + value.size(),
+                                   parsed);
+  return ec == std::errc() && ptr == value.data() + value.size();
+}
+
+auto xxd_prescan_try_help(std::string_view cmd_name) -> void {
+  safeErrorPrintLn(winux::i18n::format(
+      "common.try_help", "Try '{} --help' for more information.", cmd_name));
+}
+
+auto dispatch_xxd_product_prescan(const CommandEntryErased &,
+                                  std::span<std::string_view> args)
+    -> std::optional<int> {
+  // Sole --help/--version keep the existing branded interception unchanged.
+  if (args.size() == 1 && (args[0] == "--help" || args[0] == "--version")) {
+    return std::nullopt;
+  }
+  auto is_int_valued = [](std::string_view n) {
+    return n == "--cols" || n == "--len" || n == "--seek" ||
+           n == "--offset" || n == "--group";
+  };
+  auto is_string_valued = [](std::string_view n) { return n == "--name"; };
+  auto is_flag = [](std::string_view n) {
+    return n == "--reverse" || n == "--plain" || n == "--upper-case" ||
+           n == "--include" || n == "--autoskip" || n == "--bits" ||
+           n == "--little-endian" || n == "--decimal" || n == "--capitalize";
+  };
+  auto no_argument_error = [](std::string_view option) -> int {
+    safeErrorPrintLn(
+        std::string("xxd") + ": " +
+        winux::i18n::format("common.error.option_no_argument",
+                            "option '{}' doesn't allow an argument", option));
+    xxd_prescan_try_help("xxd");
+    return 1;
+  };
+  auto invalid_argument_error = [](std::string_view value,
+                                   std::string_view option) -> int {
+    safeErrorPrintLn(
+        std::string("xxd") + ": " +
+        winux::i18n::format("common.error.invalid_argument",
+                            "invalid argument '{}'", value) +
+        " for '" + std::string(option) + "'");
+    xxd_prescan_try_help("xxd");
+    return 1;
+  };
+  auto branded_version = []() -> int {
+    safePrintLn(std::string("xxd") + " (WinuxCmd) " +
+                std::string(WinuxCmd::VERSION_STRING));
+    safePrintLn("Copyright (C) 2026 WinuxCmd");
+    safePrintLn("License MIT <https://opensource.org/license/mit>.");
+    safePrintLn(
+        "This is free software: you are free to change and redistribute it.");
+    safePrintLn("There is NO WARRANTY, to the extent permitted by law.");
+    safePrintLn("");
+    safePrintLn("Written by WinuxCmd contributors.");
+    return 0;
+  };
+  // `semantic_cols_error`: `--cols=<n>` with n <= 0 is a range check the
+  // 1.x code ran after the option loop, so a later --help/--version still
+  // wins and only a completed parse reports it.
+  bool semantic_cols_error = false;
+  bool end_of_options = false;
+  for (size_t i = 0; i < args.size(); ++i) {
+    const std::string_view arg = args[i];
+    if (end_of_options) continue;
+    if (arg == "--") {
+      end_of_options = true;
+      continue;
+    }
+    if (arg.size() > 2 && arg[0] == '-' && arg[1] == '-') {
+      const size_t eq = arg.find('=');
+      const std::string_view name =
+          eq == std::string_view::npos ? arg : arg.substr(0, eq);
+      const bool has_inline = eq != std::string_view::npos;
+      const std::string_view inline_value =
+          has_inline ? arg.substr(eq + 1) : std::string_view{};
+      if (name == "--help") {
+        if (has_inline) return no_argument_error("--help");
+        cmd::meta::Registry::print_help("xxd");
+        return 0;
+      }
+      if (name == "--version") {
+        if (has_inline) return no_argument_error("--version");
+        return branded_version();
+      }
+      if (is_int_valued(name)) {
+        if (!has_inline) {
+          // A separate token is the value (`--cols 8`, `--cols x`): the
+          // 1.x table read it with strtol base 0 exactly like the body, and
+          // the #1950 body follows GNU on it, so the body judges the value.
+          if (i + 1 >= args.size()) return std::nullopt;  // body reports it
+          ++i;
+          continue;
+        }
+        if (!xxd_inline_is_int(inline_value)) {
+          return invalid_argument_error(inline_value, name);
+        }
+        if (name == "--cols") {
+          int64_t parsed = 0;
+          std::from_chars(inline_value.data(),
+                          inline_value.data() + inline_value.size(), parsed);
+          if (parsed <= 0) semantic_cols_error = true;
+        }
+        continue;
+      }
+      if (is_string_valued(name)) {
+        if (i + 1 < args.size()) {
+          ++i;
+          continue;
+        }
+        return std::nullopt;
+      }
+      if (is_flag(name)) {
+        if (has_inline) {
+          // 1.x table: the four documented flags reject an inline value
+          // ("option '--reverse' doesn't allow an argument"); the five
+          // #1950 additions were not declared at all, so the whole token is
+          // unrecognized. Both are rc 1 in the base product.
+          static constexpr std::string_view kBaseFlags[] = {
+              "--reverse", "--plain", "--upper-case", "--include"};
+          bool documented = false;
+          for (auto f : kBaseFlags) documented = documented || f == name;
+          if (documented) return no_argument_error(name);
+          safeErrorPrintLn(
+              std::string("xxd") + ": " +
+              winux::i18n::format("common.error.unrecognized_option",
+                                  "unrecognized option '{}'", arg));
+          xxd_prescan_try_help("xxd");
+          return 1;
+        }
+        continue;
+      }
+      // Unknown long token: the body answers it (rc 1); a later help token
+      // is never reached in the 1.x parser either (#1581).
+      return std::nullopt;
+    }
+    if (arg.size() >= 2 && arg[0] == '-') {
+      const char c = arg[1];
+      const bool known =
+          c == 'r' || c == 'p' || c == 'c' || c == 'l' || c == 's' ||
+          c == 'o' || c == 'u' || c == 'g' || c == 'i' || c == 'n' ||
+          c == 'a' || c == 'b' || c == 'e' || c == 'C' || c == 'd' ||
+          c == 'v';
+      if (!known) return std::nullopt;  // unknown short: prefix parse error
+      if (arg.size() == 2 &&
+          (c == 'c' || c == 'l' || c == 's' || c == 'o' || c == 'g' ||
+           c == 'n')) {
+        // A short value option takes the NEXT token; the body judges it.
+        if (i + 1 < args.size()) ++i;
+      }
+      continue;
+    }
+    // A positional operand: the 1.x getopt_long permutes past it.
+  }
+  if (semantic_cols_error) {
+    safeErrorPrintLn("xxd: invalid column count");
+    return 1;
+  }
+  return std::nullopt;
+}
 auto behavior_for(std::string_view name) -> CommandBehavior {
   CommandBehavior behavior;
   behavior.standard_interception_enabled =
@@ -893,6 +1148,8 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
   // replaced by the WinuxCmd-branded --help.
   if (name == "xxd") {
     behavior.help_version_only_when_sole_argument = true;
+    append_rewrite_hook(behavior, rewrite_xxd_long_abbreviations);
+    behavior.special_dispatch = dispatch_xxd_product_prescan;
   }
 
   if (name == "head") {
