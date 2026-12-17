@@ -3289,8 +3289,8 @@ TEST(wpm, wpm_install_json_prints_payload_only) {
       "  ],\n"
       "  \"schema\": 1,\n"
       "  \"user_path\": {\n"
-      "    \"action\": \"added\",\n"
-      "    \"changed\": true,\n"
+      "    \"action\": \"skipped_declined\",\n"
+      "    \"changed\": false,\n"
       "    \"entry\": \"" +
       entry_json +
       "\"\n"
