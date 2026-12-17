@@ -100,7 +100,12 @@ fn resolve_long(raw: &str) -> Option<&'static str> {
     if raw == "version" {
         return Some("version");
     }
-    if let Some(found) = VALUED.iter().chain(ADDED.iter()).find(|n| **n == raw) {
+    if let Some(found) = FLAGS
+        .iter()
+        .chain(VALUED.iter())
+        .chain(ADDED.iter())
+        .find(|n| **n == raw)
+    {
         return Some(found);
     }
     if raw.is_empty() {
