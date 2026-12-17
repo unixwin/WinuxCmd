@@ -41,6 +41,93 @@ use winux_core::{tr, usage_error, CmdResult, Ctx, Io};
 /// 9.2.1417 build differs in the date only (`xxd 2026-06-16`).
 const VERSION: &str = "xxd 2023-10-25 by Juergen Weigert et al.";
 
+/// The gate oracle's `exit_with_usage()` block, byte for byte (stderr,
+/// 1439 bytes): `--help`, any `--h...` token, an unknown option and a
+/// malformed `--opt=value` all print this and exit 1. The 9.2.1417 build
+/// adds the `-t` line and is 1502 bytes; the gate oracle is the one pinned.
+const USAGE: &str = r#"Usage:
+       xxd [options] [infile [outfile]]
+    or
+       xxd -r [-s [-]offset] [-c cols] [-ps] [infile [outfile]]
+Options:
+    -a          toggle autoskip: A single '*' replaces nul-lines. Default off.
+    -b          binary digit dump (incompatible with -ps,-i). Default hex.
+    -C          capitalize variable names in C include file style (-i).
+    -c cols     format <cols> octets per line. Default 16 (-i: 12, -ps: 30).
+    -E          show characters in EBCDIC. Default ASCII.
+    -e          little-endian dump (incompatible with -ps,-i,-r).
+    -g bytes    number of octets per group in normal output. Default 2 (-e: 4).
+    -h          print this summary.
+    -i          output in C include file style.
+    -l len      stop after <len> octets.
+    -n name     set the variable name used in C include output (-i).
+    -o off      add <off> to the displayed file position.
+    -ps         output in postscript plain hexdump style.
+    -r          reverse operation: convert (or patch) hexdump into binary.
+    -r -s off   revert with <off> added to file positions found in hexdump.
+    -d          show offset in decimal instead of hex.
+    -s [+][-]seek  start at <seek> bytes abs. (or +: rel.) infile offset.
+    -u          use upper case hex letters.
+    -R when     colorize the output; <when> can be 'always', 'auto' or 'never'. Default: 'auto'.
+    -v          show version: "xxd 2023-10-25 by Juergen Weigert et al.".
+"#;
+
+/// `exit_with_usage()`: the usage block on stderr, rc 1.
+fn usage_fail(io: &mut Io) -> CmdResult {
+    let _ = io.stderr.write_all(USAGE.as_bytes());
+    Ok(1)
+}
+
+/// `-v` (and the `--v...` tokens vim xxd reads as `-v`): version line on
+/// stderr, rc 0.
+fn version_answer(io: &mut Io) -> CmdResult {
+    let _ = writeln!(io.stderr, "{VERSION}");
+    let _ = io.stderr.flush();
+    Ok(0)
+}
+
+/// The 1.x generic parser validated a WinuxCmd `--opt=value` inline value
+/// with `std::from_chars(std::int64_t)`: an optional '-', decimal digits
+/// only, the whole token consumed — no '+', no 0x/octal prefix, no blanks.
+/// The documented long spellings keep that reading (so `--cols=010` is ten
+/// columns, `--cols=+8` and `--cols=0x8` are errors); a separate token
+/// (`--cols 010`, `--cols x`) keeps the oracle's strtol base-0 reading.
+fn inline_decimal(s: &str) -> Option<i64> {
+    let bytes = s.as_bytes();
+    let (neg, digits) = match bytes.first() {
+        Some(b'-') => (true, &bytes[1..]),
+        _ => (false, bytes),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    for &c in digits {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add(u64::from(c - b'0'))?;
+    }
+    let max = i64::MAX as u64;
+    if neg {
+        if acc > max + 1 {
+            None
+        } else if acc == max + 1 {
+            Some(i64::MIN)
+        } else {
+            Some(-(acc as i64))
+        }
+    } else if acc > max {
+        None
+    } else {
+        Some(acc as i64)
+    }
+}
+
+/// The four flag spellings the 1.x `XXD_OPTIONS` table declared (the
+/// dispatcher expands a non-empty prefix of these to the full name).
+pub(crate) const BASE_LONG_FLAGS: [&str; 4] = ["reverse", "plain", "upper-case", "include"];
+
 /// vim xxd.c: `#define COLS 256`.
 const COLS_MAX: i64 = 256;
 
@@ -106,6 +193,113 @@ fn take_val(inline: Option<String>, args: &[OsString], idx: &mut usize) -> Optio
         return Some(args[*idx].to_string_lossy().into_owned());
     }
     None
+}
+
+/// A long option that needs a value got none. The 1.x table's wording (the
+/// same `option requires an argument` + Try line the body printed before
+/// #1950's long-option follow-up): base and oracle agree on rc 1.
+fn missing_long(ctx: &Ctx, io: &mut Io, option: &str) -> CmdResult {
+    let _ = usage_error(
+        ctx,
+        io,
+        "xxd",
+        &argopt::option_requires_argument(ctx, option),
+    );
+    Ok(1)
+}
+
+/// The 1.x generic parser validated a WinuxCmd `--opt=value` inline value
+/// with `std::from_chars(std::int64_t)`: an optional '-', decimal digits,
+/// the whole token consumed. That is also what the GNU oracle does: vim's
+/// two-character match reads `--cols=8x` as `-c ols=8x`, strtol returns 0
+/// and the option re-defaults — one of the faces the dispatcher rejects so
+/// the product keeps the 1.x behavior (`--cols=8x` rc 1).
+fn inline_decimal(s: &str) -> Option<i64> {
+    let bytes = s.as_bytes();
+    let (neg, digits) = match bytes.first() {
+        Some(b'-') => (true, &bytes[1..]),
+        _ => (false, bytes),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    for &c in digits {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add(u64::from(c - b'0'))?;
+    }
+    let max = i64::MAX as u64;
+    if neg {
+        if acc > max + 1 {
+            None
+        } else if acc == max + 1 {
+            Some(i64::MIN)
+        } else {
+            Some(-(acc as i64))
+        }
+    } else if acc > max {
+        None
+    } else {
+        Some(acc as i64)
+    }
+}
+
+/// A long valued option's value, both spellings on the oracle's own terms.
+/// `--opt=value` keeps the 1.x inline reading ([`inline_decimal`], plain
+/// decimal, optional '-'); a separate token keeps vim's strtol base-0
+/// reading (`--cols 0x10` is 16, `--cols 010` is 8, `--cols x` is 0 and
+/// re-defaults). A value the 1.x inline parse rejects is rc 1 with the
+/// oracle's usage block.
+fn long_value(io: &mut Io, value: &str, inline: &Option<String>) -> Result<i64, u32> {
+    if inline.is_some() {
+        return inline_decimal(value).ok_or_else(|| {
+            let _ = io.stderr.write_all(USAGE.as_bytes());
+            1
+        });
+    }
+    Ok(strtol0_or_zero(value))
+}
+
+/// vim's `strtol(..., NULL, 0)`: leading blanks, optional sign, 0x hex,
+/// leading-0 octal, else decimal; a token with no digits is 0 (glibc's
+/// value, and vim re-defaults on it).
+fn strtol0_or_zero(s: &str) -> i64 {
+    let t = s.trim_start();
+    let b = t.as_bytes();
+    let mut i = 0usize;
+    let mut neg = false;
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        neg = b[i] == b'-';
+        i += 1;
+    }
+    let base: u32;
+    if i + 1 < b.len() && b[i] == b'0' && (b[i + 1] | 0x20) == b'x' {
+        if i + 2 < b.len() && (b[i + 2] as char).is_ascii_hexdigit() {
+            i += 2;
+            base = 16;
+        } else {
+            return 0;
+        }
+    } else if i < b.len() && b[i] == b'0' {
+        base = 8;
+    } else {
+        base = 10;
+    }
+    let mut acc: u64 = 0;
+    while i < b.len() {
+        let d = match (b[i] as char).to_digit(base) {
+            Some(d) => d as u64,
+            None => break,
+        };
+        acc = acc.saturating_mul(u64::from(base)).saturating_add(d);
+        i += 1;
+    }
+    if neg {
+        acc = acc.wrapping_neg();
+    }
+    acc as i64
 }
 
 /// glibc `strtoul(..., NULL, 0)`: leading whitespace skipped, optional
@@ -741,94 +935,182 @@ pub fn xxd_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
         if let Some(long) = arg.strip_prefix("--") {
             // WinuxCmd-documented long spellings (the vim oracle has none).
-            let (name, inline) = match long.split_once('=') {
+            let (raw_name, inline) = match long.split_once('=') {
                 Some((n, v)) => (n, Some(v.to_string())),
                 None => (long, None),
             };
+            // Vim xxd has no long options: it strips the second '-' and
+            // matches two characters, so any `--v...` token is `-v`
+            // (`--ver`, `--version=x`, `--verbose` -> version, rc 0), any
+            // `--h...` token other than the exact `--help` is an unknown
+            // option (usage, rc 1), and `--help=x` strips to `-h` too.
+            // The driver face keeps vim's answer here; the product face
+            // expands the 1.x table in the dispatcher before the body runs.
+            if raw_name != "help" && raw_name != "version" && raw_name.starts_with('v') {
+                return version_answer(io);
+            }
+            if raw_name != "help" && raw_name.starts_with('h') {
+                return usage_fail(io);
+            }
+            if raw_name == "help" && inline.is_some() {
+                return usage_fail(io);
+            }
+            // Documented spelling, added (`#1950`) spelling, or an
+            // abbreviation of a documented one (`--rev`, `--pl`, `--c 8`).
+            let name: &str = match raw_name {
+                "help" | "version" => raw_name,
+                other => resolve_long(other).unwrap_or(other),
+            };
             match name {
-                "reverse" => cfg.reverse = true,
-                "plain" => cfg.hextype = HexType::PostScript,
-                "upper-case" => cfg.upper_case = true,
-                "include" => cfg.hextype = HexType::CInclude,
-                "autoskip" => cfg.autoskip = !cfg.autoskip,
-                "bits" => cfg.hextype = HexType::Bits,
-                "little-endian" => cfg.hextype = HexType::LittleEndian,
-                "decimal" => cfg.decimal_offset = true,
-                "capitalize" => cfg.capitalize = true,
-                "name" => {
-                    let Some(v) = take_val(inline, args, &mut idx) else {
+                "reverse" => {
+                    if inline.is_some() {
                         let _ = usage_error(
                             ctx,
                             io,
                             "xxd",
-                            &argopt::option_requires_argument(ctx, "--name"),
+                            &argopt::option_no_argument(ctx, "--reverse"),
                         );
                         return Ok(1);
+                    }
+                    cfg.reverse = true;
+                }
+                "plain" => {
+                    if inline.is_some() {
+                        let _ = usage_error(
+                            ctx,
+                            io,
+                            "xxd",
+                            &argopt::option_no_argument(ctx, "--plain"),
+                        );
+                        return Ok(1);
+                    }
+                    cfg.hextype = HexType::PostScript;
+                }
+                "upper-case" => {
+                    if inline.is_some() {
+                        let _ = usage_error(
+                            ctx,
+                            io,
+                            "xxd",
+                            &argopt::option_no_argument(ctx, "--upper-case"),
+                        );
+                        return Ok(1);
+                    }
+                    cfg.upper_case = true;
+                }
+                "include" => {
+                    if inline.is_some() {
+                        let _ = usage_error(
+                            ctx,
+                            io,
+                            "xxd",
+                            &argopt::option_no_argument(ctx, "--include"),
+                        );
+                        return Ok(1);
+                    }
+                    cfg.hextype = HexType::CInclude;
+                }
+                "autoskip" | "bits" | "little-endian" | "decimal" | "capitalize" => {
+                    if inline.is_some() {
+                        // The 1.x table never declared these as options, so
+                        // the generic parser reported the whole token as
+                        // unrecognized.
+                        let _ = usage_error(
+                            ctx,
+                            io,
+                            "xxd",
+                            &argopt::unrecognized_option(ctx, &arg),
+                        );
+                        return Ok(1);
+                    }
+                    match name {
+                        "autoskip" => cfg.autoskip = !cfg.autoskip,
+                        "bits" => cfg.hextype = HexType::Bits,
+                        "little-endian" => cfg.hextype = HexType::LittleEndian,
+                        "decimal" => cfg.decimal_offset = true,
+                        _ => cfg.capitalize = true,
+                    }
+                }
+                "name" => {
+                    let Some(v) = take_val(inline, args, &mut idx) else {
+                        return missing_long(ctx, io, "--name");
                     };
                     cfg.name = Some(v);
                 }
                 "len" => {
                     let Some(v) = take_val(inline, args, &mut idx) else {
-                        let _ = usage_error(
-                            ctx,
-                            io,
-                            "xxd",
-                            &argopt::option_requires_argument(ctx, "--len"),
-                        );
-                        return Ok(1);
+                        return missing_long(ctx, io, "--len");
                     };
-                    cfg.length = Some(c_strtol0(&v));
+                    cfg.length = Some(match long_value(io, "--len", &v, &inline) { Ok(n) => n, Err(rc) => return Ok(rc) });
                 }
                 "seek" => {
                     let Some(v) = take_val(inline, args, &mut idx) else {
-                        let _ = usage_error(
-                            ctx,
-                            io,
-                            "xxd",
-                            &argopt::option_requires_argument(ctx, "--seek"),
-                        );
-                        return Ok(1);
+                        return missing_long(ctx, io, "--seek");
                     };
-                    parse_seek(&v, &mut cfg);
+                    let n = match long_value(io, "--seek", &v, &inline) { Ok(n) => n, Err(rc) => return Ok(rc) };
+                    if inline.is_some() {
+                        // A 1.x inline int: a signed absolute seek (fseek
+                        // SEEK_SET), no +rel / -from-end grammar.
+                        cfg.relseek = false;
+                        cfg.negseek = false;
+                        cfg.seekoff = n;
+                    } else {
+                        parse_seek(&v, &mut cfg);
+                    }
                 }
                 "offset" => {
                     let Some(v) = take_val(inline, args, &mut idx) else {
-                        let _ = usage_error(
-                            ctx,
-                            io,
-                            "xxd",
-                            &argopt::option_requires_argument(ctx, "--offset"),
-                        );
-                        return Ok(1);
+                        return missing_long(ctx, io, "--offset");
                     };
-                    cfg.displayoff = c_strtoul0(v.strip_prefix('+').unwrap_or(&v));
+                    let n = match long_value(io, "--offset", &v, &inline) { Ok(n) => n, Err(rc) => return Ok(rc) };
+                    cfg.displayoff = if inline.is_some() {
+                        n as u64
+                    } else {
+                        c_strtoul0(v.strip_prefix('+').unwrap_or(&v))
+                    };
                 }
                 "cols" => {
                     let Some(v) = take_val(inline, args, &mut idx) else {
-                        let _ = usage_error(
-                            ctx,
-                            io,
-                            "xxd",
-                            &argopt::option_requires_argument(ctx, "--cols"),
-                        );
-                        return Ok(1);
+                        return missing_long(ctx, io, "--cols");
                     };
-                    cfg.colsgiven = true;
-                    cfg.cols = c_int_strtol0(&v);
+                    let n = match long_value(io, "--cols", &v, &inline) { Ok(n) => n, Err(rc) => return Ok(rc) };
+                    if inline.is_some() {
+                        // 1.x inline int: 1..=256 straight, 0 or negative is
+                        // the old "invalid column count" error.
+                        if !(1..=COLS_MAX).contains(&n) {
+                            let _ = writeln!(io.stderr, "xxd: invalid column count");
+                            return Ok(1);
+                        }
+                        cfg.colsgiven = true;
+                        cfg.cols = n;
+                    } else {
+                        cfg.colsgiven = true;
+                        cfg.cols = c_int_strtol0(&v);
+                    }
                 }
                 "group" => {
                     let Some(v) = take_val(inline, args, &mut idx) else {
-                        let _ = usage_error(
-                            ctx,
-                            io,
-                            "xxd",
-                            &argopt::option_requires_argument(ctx, "--group"),
-                        );
-                        return Ok(1);
+                        return missing_long(ctx, io, "--group");
                     };
-                    cfg.octspergrp = Some(c_int_strtol0(&v));
+                    let n = match long_value(io, "--group", &v, &inline) { Ok(n) => n, Err(rc) => return Ok(rc) };
+                    if inline.is_some() {
+                        // 1.x inline int: a value >= 1 is the group width,
+                        // 0 and negatives fall back to the default 2.
+                        cfg.octspergrp = Some(if n < 1 { 2 } else { n });
+                    } else {
+                        cfg.octspergrp = Some(c_int_strtol0(&v));
+                    }
                 }
-                "help" | "version" => return Ok(0),
+                "help" | "version" => {
+                    // Only the product dispatcher answers the sole spellings
+                    // (brand text); reaching the body means the token was
+                    // not sole. The oracle's answers: version line rc 0,
+                    // usage rc 1. Never a silent rc 0.
+                    if name == "version" {
+                        return version_answer(io);
+                    }
+                    return usage_fail(io);
+                }
                 _ => {
                     let _ = usage_error(ctx, io, "xxd", &argopt::unrecognized_option(ctx, &arg));
                     return Ok(1);
