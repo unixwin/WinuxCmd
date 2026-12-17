@@ -30,7 +30,12 @@
 #         rc 255 cannot-revert, infile rc 2, outfile rc 3, and
 #         the outfile operand for every dump type (the gate
 #         scores stdout+rc; the patched outfile bytes are pinned
-#         by the rust2 unit tests and the lane probe set).
+#         by the rust2 unit tests and the lane probe set). The
+#         -r outfile rows xx76-xx79, xx91, xx92 run the
+#         two-operand form `xxd -r [opts] - pre`; there only the
+#         rc 5 rows (xx79, xx91) and the rc 3 row (xx92) differ
+#         from the 7a9bcdc6 base on stdout+rc; the patched
+#         bytes are pinned by the rust2 unit tests only.
 # win   = --help/--version keep the branded dispatcher answer.
 xx01-default-stdin	strict			hello world 0123456789abcdef
 xx02-default-file	strict	printf 'hello world 0123456789abcdef' > f			f
@@ -117,10 +122,12 @@ xx72-rev-garbage-rewinds	strict			@ESC@garbage here\n00000000: 4142 43  hello\n 
 xx73-rev-nodata-empty	strict			00000064: zz	-r
 xx74-rev-negative-address	strict			fffffffffffffff0: 41	-r
 xx75-rev-sneg-negative	strict			00000000: 4142	-r	-s	-4
-xx76-rev-outfile-gap	strict	printf 'xxxxxxxx' > pre			0	0	0	0	0	0	0	0	:	 	4	1	4	2
-xx77-rev-outfile-back	strict	printf 'xxxxxxxx' > pre			@	E	S	C	@	0	0	0	0	0	0	0	4	:	 	4	1	\	n	0	0	0	0	0	0	0	0	:	 	4	2	\	n
-xx78-rev-outfile-nodata	strict	printf 'xxxxxxxx' > pre			0	0	0	0	0	0	6	4	:	 	z	z
-xx79-rev-outfile-sneg	strict	printf 'xxxxxxxx' > pre			0	0	0	0	0	0	0	0	:	 	4	1	4	2
+xx76-rev-outfile-gap	strict	printf 'xxxxxxxx' > pre		00000002: 4344	-r	-	pre
+xx77-rev-outfile-back	strict	printf 'xxxxxxxx' > pre		@ESC@00000004: 41\n00000000: 42\n	-r	-	pre
+xx78-rev-outfile-nodata	strict	printf 'xxxxxxxx' > pre		00000064: zz	-r	-	pre
+xx79-rev-outfile-sneg	strict	printf 'xxxxxxxx' > pre		00000000: 4142	-r	-s	-4	-	pre
+xx91-rev-outfile-negaddr	strict	printf 'xxxxxxxx' > pre		fffffffffffffff0: 41	-r	-	pre
+xx92-rev-outfile-create-fail	strict			00000000: 4142	-r	-	nodir/out
 xx80-s-plus-minus	strict			hello world	-s	+-5
 xx81-s-plus-minus-attached	strict			hello world	-s+-5
 xx82-s-plus-minus-zero	strict			hello	-s	+-0

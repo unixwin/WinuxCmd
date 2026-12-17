@@ -562,7 +562,12 @@ TABLE_NOTES = {
         '#         rc 255 cannot-revert, infile rc 2, outfile rc 3, and',
         '#         the outfile operand for every dump type (the gate',
         '#         scores stdout+rc; the patched outfile bytes are pinned',
-        '#         by the rust2 unit tests and the lane probe set).',
+        '#         by the rust2 unit tests and the lane probe set). The',
+        '#         -r outfile rows xx76-xx79, xx91, xx92 run the',
+        '#         two-operand form `xxd -r [opts] - pre`; there only the',
+        '#         rc 5 rows (xx79, xx91) and the rc 3 row (xx92) differ',
+        '#         from the 7a9bcdc6 base on stdout+rc; the patched',
+        '#         bytes are pinned by the rust2 unit tests only.',
         '# win   = --help/--version keep the branded dispatcher answer.',
     ],
 }
@@ -8567,17 +8572,26 @@ xxd_rows = [
      "fffffffffffffff0: 41", ["-r"]),
     ("xx75-rev-sneg-negative", "strict", "", "", "00000000: 4142",
      ["-r", "-s", "-4"]),
-    # The outfile operand is a real file: its gaps and rewinds are real
-    # seeks. The gate scores the empty stdout and rc; the patched bytes
-    # are pinned by the rust2 unit tests and the lane probe set.
-    ("xx76-rev-outfile-gap", "strict", "printf 'xxxxxxxx' > pre", "", "",
-     "00000000: 4142", ["-r", "pre"]),
-    ("xx77-rev-outfile-back", "strict", "printf 'xxxxxxxx' > pre", "", "",
-     "@ESC@00000004: 41\\n00000000: 42\\n", ["-r", "pre"]),
-    ("xx78-rev-outfile-nodata", "strict", "printf 'xxxxxxxx' > pre", "", "",
-     "00000064: zz", ["-r", "pre"]),
-    ("xx79-rev-outfile-sneg", "strict", "printf 'xxxxxxxx' > pre", "", "",
-     "00000000: 4142", ["-r", "-s", "-4", "pre"]),
+    # The outfile operand on the reverse path takes the two-operand form
+    # `xxd -r [opts] - pre`: with a single operand -r reads it as the
+    # INFILE. The gate scores stdout and rc only, so these rows pin the
+    # exit code and the empty stdout - rc 0 for a gap, a rewind and an
+    # address without data (rows the base passes as well), rc 5 for a
+    # target below 0 (xx79, xx91) and rc 3 when the outfile cannot be
+    # created (xx92). The patched bytes of `pre` are pinned by the rust2
+    # unit test reverse_patches_the_outfile_in_place, not by the gate.
+    ("xx76-rev-outfile-gap", "strict", "printf 'xxxxxxxx' > pre", "",
+     "00000002: 4344", ["-r", "-", "pre"]),
+    ("xx77-rev-outfile-back", "strict", "printf 'xxxxxxxx' > pre", "",
+     "@ESC@00000004: 41\\n00000000: 42\\n", ["-r", "-", "pre"]),
+    ("xx78-rev-outfile-nodata", "strict", "printf 'xxxxxxxx' > pre", "",
+     "00000064: zz", ["-r", "-", "pre"]),
+    ("xx79-rev-outfile-sneg", "strict", "printf 'xxxxxxxx' > pre", "",
+     "00000000: 4142", ["-r", "-s", "-4", "-", "pre"]),
+    ("xx91-rev-outfile-negaddr", "strict", "printf 'xxxxxxxx' > pre", "",
+     "fffffffffffffff0: 41", ["-r", "-", "pre"]),
+    ("xx92-rev-outfile-create-fail", "strict", "", "",
+     "00000000: 4142", ["-r", "-", "nodir/out"]),
     # ---- -s sign faces (item 5): `+-N` is fseek(-N, SEEK_CUR) on an input
     # still at position 0 - never reached, rc 4; `++N` is N from the start
     # and `-+N` N bytes before the end.
