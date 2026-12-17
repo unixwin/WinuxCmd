@@ -83,3 +83,9 @@ st71-F-reg-size	strict	printf data > reg			-F	reg	size
 st72-F-dir-with-space	strict	mkdir 'my dir'			-F	my dir	size
 st73-file-eq-reg-all	strict	printf data > reg			--file=reg	-a
 st74-Freg-save	strict	printf data > reg			-Freg	-g
+st75-F-apostrophe	strict	printf data > "a'b"			-F	a'b	size
+st76-F-apostrophe-blank	strict	printf data > "a'b c"			-F	a'b c	size
+st77-F-apostrophe-dollar	strict	printf data > 'a'\''b$c'			-F	a'b$c	size
+st78-version-then-bogus	strict				--version	--bogus
+st79-bogus-then-version	strict				--bogus	--version
+st80-help-then-bogus	strict				--help	--bogus

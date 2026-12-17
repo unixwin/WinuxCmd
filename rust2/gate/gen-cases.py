@@ -8048,6 +8048,20 @@ stty_rows = [
     ("st72-F-dir-with-space", "strict", "mkdir 'my dir'", "", "", ["-F", "my dir", "size"]),
     ("st73-file-eq-reg-all", "strict", "printf data > reg", "", "", ["--file=reg", "-a"]),
     ("st74-Freg-save", "strict", "printf data > reg", "", "", ["-Freg", "-g"]),
+    # An apostrophe in the device name picks the other quote character in
+    # GNU quotef (`"a'b"`), and a character that is special inside double
+    # quotes next to it the `'\''` spelling (`'a'\''b$c'`). Verdict and
+    # ledger as for st71-st74.
+    ("st75-F-apostrophe", "strict", 'printf data > "a\'b"', "", "", ["-F", "a'b", "size"]),
+    ("st76-F-apostrophe-blank", "strict", 'printf data > "a\'b c"', "", "", ["-F", "a'b c", "size"]),
+    ("st77-F-apostrophe-dollar", "strict", "printf data > 'a'\\''b$c'", "", "", ["-F", "a'b$c", "size"]),
+    # --help/--version are answered wherever they stand in argv (coreutils
+    # 9.4, probed: `stty --bogus --version` prints the version with rc 0).
+    # Strict: stdout carries the version/usage block. The product used to
+    # judge the other token first (#2202 review); these rows are its pin.
+    ("st78-version-then-bogus", "strict", "", "", "", ["--version", "--bogus"]),
+    ("st79-bogus-then-version", "strict", "", "", "", ["--bogus", "--version"]),
+    ("st80-help-then-bogus", "strict", "", "", "", ["--help", "--bogus"]),
 ]
 
 
