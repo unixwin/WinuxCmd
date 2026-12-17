@@ -8,7 +8,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
 
-use winux_core::{CmdResult, Ctx, Io};
+use winux_core::{tr, CmdResult, Ctx, Io};
 
 use crate::argopt::{self, OptSpec};
 use crate::childproc::{self, ChildResolve};
@@ -621,13 +621,39 @@ fn normalize_optional_long_args(args: &[OsString]) -> Vec<OsString> {
 /// gate therefore scores the debug faces whose stdout carries the line in
 /// `exit` mode (the line's placement is unit-pinned instead), and the
 /// failed-copy face — `unknown` on both sides — strictly.
-const COPY_DEBUG_LINE: &str =
-    "copy offload: unsupported, reflink: unsupported, sparse detection: no";
+///
+/// The three fields are bindings of one catalogued sentence, as they are
+/// three arguments of one `printf` in GNU.
+fn copy_mechanism_line(copied: bool, ctx: &Ctx) -> String {
+    // `unknown` throughout when the copy failed before any data moved
+    // (probed 9.4: `install --debug s nodir/d`).
+    let (offload, reflink, sparse) = if copied {
+        ("unsupported", "unsupported", "no")
+    } else {
+        ("unknown", "unknown", "unknown")
+    };
+    tr!(
+        ctx,
+        "command.install.debug.copy_mechanism",
+        "copy offload: {offload}, reflink: {reflink}, sparse detection: {sparse}",
+        offload = offload,
+        reflink = reflink,
+        sparse = sparse
+    )
+}
 
-/// The same line when the copy failed before any data moved: GNU prints it
-/// with every field still `unknown` (probed 9.4: `install --debug s nodir/d`).
-const COPY_DEBUG_UNKNOWN: &str =
-    "copy offload: unknown, reflink: unknown, sparse detection: unknown";
+/// `error (0, errno, _("cannot create regular file %s"), quoteaf (dst_path))`
+/// (install.c 9.4): the catalogued sentence, the system reason after it, the
+/// program name in front - the three parts GNU's `error` prints too.
+fn cannot_create_regular_file(dest: &str, reason: &str, ctx: &Ctx) -> String {
+    let message = tr!(
+        ctx,
+        "command.install.error.cannot_create_regular_file",
+        "cannot create regular file '{dest}'",
+        dest = dest
+    );
+    format!("install: {message}: {reason}")
+}
 
 pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let norm_args = normalize_optional_long_args(args);
@@ -652,13 +678,23 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             "context" => {
                 let _ = writeln!(
                     io.stderr,
-                    "install: warning: ignoring --context; it requires an SELinux-enabled kernel"
+                    "install: {}",
+                    tr!(
+                        ctx,
+                        "command.install.warning.ignoring_context",
+                        "warning: ignoring --context; it requires an SELinux-enabled kernel"
+                    )
                 );
             }
             "preserve-context" => {
                 let _ = writeln!(
                     io.stderr,
-                    "install: WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled"
+                    "install: {}",
+                    tr!(
+                        ctx,
+                        "command.install.warning.ignoring_preserve_context",
+                        "WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled"
+                    )
                 );
             }
             // GNU's getopt loop exits at the first --help/--version it meets,
@@ -1107,8 +1143,8 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             if let Err(e) = copy_stdin_to_dest(ctx, io, &dest) {
                 let _ = writeln!(
                     io.stderr,
-                    "install: cannot create regular file '{dest}': {}",
-                    fsutil::reason(&e)
+                    "{}",
+                    cannot_create_regular_file(&dest, &fsutil::reason(&e), ctx)
                 );
                 false
             } else {
@@ -1121,20 +1157,15 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 Err(e) => {
                     let _ = writeln!(
                         io.stderr,
-                        "install: cannot create regular file '{dest}': {}",
-                        fsutil::reason(&e)
+                        "{}",
+                        cannot_create_regular_file(&dest, &fsutil::reason(&e), ctx)
                     );
                     false
                 }
             }
         };
         if parsed.has("debug") {
-            let line = if copied {
-                COPY_DEBUG_LINE
-            } else {
-                COPY_DEBUG_UNKNOWN
-            };
-            let _ = writeln!(io.stdout, "{line}");
+            let _ = writeln!(io.stdout, "{}", copy_mechanism_line(copied, ctx));
         }
         if !copied {
             had_failure = true;
@@ -1273,7 +1304,7 @@ mod tests {
     /// (`unknown` throughout when the copy fails). The successful-copy line
     /// carries this port's copy facts instead of the oracle's
     /// `copy offload: yes`, which reports WSL's kernel offload for a
-    /// regular-file source and not Win32 `CopyFileExW` (`COPY_DEBUG_LINE`
+    /// regular-file source and not Win32 `CopyFileExW` (`copy_mechanism_line`
     /// says why).
     #[test]
     fn debug_prints_the_copy_mechanism_line_per_copy() {
@@ -1354,6 +1385,68 @@ mod tests {
         assert_eq!(rc, 1, "out={out}");
         assert_eq!(out, "");
         assert!(err.contains("'s' and 's' are the same file"), "err={err}");
+    }
+
+    /// The strings #1987 added to install go through the catalog seam
+    /// (`command.install.warning.*`, `command.install.debug.*`,
+    /// `command.install.error.*`): a translation replaces the sentence and
+    /// nothing else. The `install: ` prefix, the system reason and the exit
+    /// status stay the port's, as GNU's `error` keeps them.
+    #[test]
+    fn catalog_entries_reach_the_new_install_strings() {
+        use winux_core::host::MapHost;
+        use winux_core::{Ctx, MapEnv};
+
+        let sc = ScratchCtx::new("install_i18n");
+        fs::write(sc.path("s"), b"A").unwrap();
+        let mut host = MapHost::default();
+        for (key, text) in [
+            (
+                "command.install.warning.ignoring_context",
+                "[ctx] ignoring --context",
+            ),
+            (
+                "command.install.warning.ignoring_preserve_context",
+                "[preserve] ignoring --preserve-context",
+            ),
+            (
+                "command.install.debug.copy_mechanism",
+                "[mechanism] {offload}/{reflink}/{sparse}",
+            ),
+            (
+                "command.install.error.cannot_create_regular_file",
+                "[failed] {dest}",
+            ),
+        ] {
+            host.messages.insert(key.to_string(), text.to_string());
+        }
+        let env = MapEnv::new();
+        let ctx = Ctx::with_host(sc.dir.clone(), &env, &host);
+        let run = |args: &[&str]| {
+            let owned: Vec<OsString> = args.iter().map(OsString::from).collect();
+            let mut io = MemIo::new("");
+            let rc = install_cmd(&owned, &mut io.split(), &ctx).unwrap();
+            (rc, io.out(), io.err())
+        };
+
+        let (rc, out, err) = run(&["--context=x", "--preserve-context", "--debug", "s", "d"]);
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(
+            err,
+            "install: [ctx] ignoring --context\ninstall: [preserve] ignoring --preserve-context\n"
+        );
+        assert_eq!(out, "'s' -> 'd'\n[mechanism] unsupported/unsupported/no\n");
+
+        let (rc, out, err) = run(&["--debug", "s", "nodir/d"]);
+        assert_eq!(rc, 1, "err={err}");
+        assert_eq!(
+            out,
+            "'s' -> 'nodir/d'\n[mechanism] unknown/unknown/unknown\n"
+        );
+        assert!(
+            err.starts_with("install: [failed] nodir/d: "),
+            "the reason follows the translated sentence: {err}"
+        );
     }
 
     /// The SELinux faces carry GNU's per-form wording on a kernel without

@@ -1,7 +1,7 @@
 {
   "format": 1,
   "hash": "sha256-16",
-  "recorded_at": "2026-12-16T12:50:26.423659+00:00",
+  "recorded_at": "2026-12-17T01:15:09.704556+00:00",
   "note": "sha256-16 of every extracted English source string, recorded when the drift baseline was written. The source_changed bucket fails the run when a recorded key's current source hashes differently, and when a key in the source has no record here at all; the locale buckets in i18n-drift-baseline.json are structural and cannot see a rewritten sentence whose placeholders did not change. Re-running scripts/check_i18n_drift.py --update-baseline accepts the new hashes deliberately and makes the change visible in review - growth in this file is deliberate; do not record it without the catalogs it affects.",
   "keys": {
     "command.[.description": "ae59a841ae93cfd8",
@@ -1363,7 +1363,9 @@
     "command.infocmp.option.1": "986f20edf7b5e8b9",
     "command.infocmp.option.V": "ada85928fed8ecc6",
     "command.infocmp.synopsis": "a6a85874ec0762b5",
+    "command.install.debug.copy_mechanism": "3bb87cea62a7b631",
     "command.install.description": "9d6bc2542386cfe0",
+    "command.install.error.cannot_create_regular_file": "fe55ee4c5f1b3743",
     "command.install.option.D": "b5e25a58ca5a11d7",
     "command.install.option.Z": "ad46992015e886cb",
     "command.install.option.b": "a1bfbb8aa6df52a7",
@@ -1385,6 +1387,8 @@
     "command.install.option.target-directory": "6c2a19744f230a01",
     "command.install.option.verbose": "095a136e6df058dc",
     "command.install.synopsis": "6a5d942166d12923",
+    "command.install.warning.ignoring_context": "3eabb418b1a2493a",
+    "command.install.warning.ignoring_preserve_context": "0fd9aaa1da29e63c",
     "command.join.description": "1e44217c5419c054",
     "command.join.error.both_stdin": "3fe4297a980f4a19",
     "command.join.error.conflicting_empty_field": "8f9c9a7f46b60c7b",
