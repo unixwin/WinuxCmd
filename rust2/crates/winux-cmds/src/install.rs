@@ -1144,7 +1144,7 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 let _ = writeln!(
                     io.stderr,
                     "{}",
-                    cannot_create_regular_file(&dest, &fsutil::reason(&e), ctx)
+                    cannot_create_regular_file(&dest, fsutil::reason(&e), ctx)
                 );
                 false
             } else {
@@ -1158,7 +1158,7 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     let _ = writeln!(
                         io.stderr,
                         "{}",
-                        cannot_create_regular_file(&dest, &fsutil::reason(&e), ctx)
+                        cannot_create_regular_file(&dest, fsutil::reason(&e), ctx)
                     );
                     false
                 }
