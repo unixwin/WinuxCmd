@@ -927,8 +927,8 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 cfg.suffix_start_explicit = *explicit;
             }
             Err(e) => {
-                let _ = writeln!(io.stderr, "split: {}", e.message);
-                return Ok(e.code);
+                let _ = writeln!(io.stderr, "split: {e}");
+                return Ok(1);
             }
         }
     }
