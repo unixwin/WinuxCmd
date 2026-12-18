@@ -556,12 +556,17 @@ struct Config {
 /// the `x` is then read as an option letter). A leading `+` is NOT a
 /// number. On failure the cursor is left at the first character of the
 /// would-be value, because GNU resumes scanning there — that rescan is
-/// what makes `-z abc` warn about `-b` as well. Overflow saturates
-/// (GNU's separate "Number too large" warning is not emitted, as
-/// before).
+/// what makes `-z abc` warn about `-b` as well. A magnitude past
+/// `i32::MAX` is GNU's NUM_ERR_OVERFLOW ("Number too large in ..."):
+/// the value is not stored, but the digits are consumed.
+#[derive(Clone, Copy, PartialEq)]
 enum NumErr {
     Missing,
     Negative,
+    /// Past C `int` range: GNU's `lstrtoic` fails and `getnumc`
+    /// reports NUM_ERR_OVERFLOW without storing the value — but the
+    /// digits ARE consumed, so callers resume after them (no rescan).
+    Overflow,
 }
 
 fn getnumc(chars: &[char], pos: &mut usize, neg_ok: bool) -> Result<i64, NumErr> {
@@ -590,6 +595,10 @@ fn getnumc(chars: &[char], pos: &mut usize, neg_ok: bool) -> Result<i64, NumErr>
     if i == digits_start {
         *pos = start;
         return Err(NumErr::Missing);
+    }
+    if val > i64::from(i32::MAX) {
+        *pos = i;
+        return Err(NumErr::Overflow);
     }
     *pos = i;
     Ok(if neg { -val } else { val })
@@ -663,6 +672,10 @@ struct LessScan {
     missing_value_desc: Option<&'static str>,
     flags: Vec<&'static str>,
     show_line_numbers: bool,
+    quit_at_eof: bool,
+    quit_first_eof: bool,
+    ignore_case: bool,
+    ignore_case_all: bool,
     window: Option<i64>,
     line_num_width: Option<i64>,
     rscroll: Option<String>,
@@ -713,6 +726,10 @@ struct Scanner<'a, 'e> {
     outcome: ScanOutcome,
     flags: Vec<&'static str>,
     show_line_numbers: bool,
+    quit_at_eof: bool,
+    quit_first_eof: bool,
+    ignore_case: bool,
+    ignore_case_all: bool,
     window: Option<i64>,
     line_num_width: Option<i64>,
     rscroll: Option<String>,
@@ -756,6 +773,10 @@ impl<'a, 'e> Scanner<'a, 'e> {
             outcome: ScanOutcome::Ok,
             flags: Vec::new(),
             show_line_numbers: false,
+            quit_at_eof: false,
+            quit_first_eof: false,
+            ignore_case: false,
+            ignore_case_all: false,
             window: None,
             line_num_width: None,
             rscroll: None,
@@ -793,7 +814,26 @@ impl<'a, 'e> Scanner<'a, 'e> {
                     "Negative number not allowed in {option}",
                     option = printopt
                 ),
+                NumErr::Overflow => tr!(
+                    self.ctx,
+                    "command.less.error.number_too_large",
+                    "Number too large in {option}",
+                    option = printopt
+                ),
             }
+        );
+    }
+
+    fn warn_value(&self, io: &mut Io, printopt: &str) {
+        let _ = writeln!(
+            io.stderr,
+            "{}",
+            tr!(
+                self.ctx,
+                "command.less.error.value_required",
+                "Value is required after {option}",
+                option = printopt
+            )
         );
     }
 
@@ -830,6 +870,31 @@ impl<'a, 'e> Scanner<'a, 'e> {
                 self.show_line_numbers = true;
                 false
             }
+            // GNU's O_TRIPLE pairs share ONE variable per pair
+            // (opttbl.c: &quit_at_eof, &caseless): a later spelling
+            // replaces the earlier one outright, across the LESS ->
+            // argv boundary too — the flags Vec must not accumulate
+            // both spellings.
+            "quit-at-eof" => {
+                self.quit_at_eof = true;
+                self.quit_first_eof = false;
+                false
+            }
+            "QUIT-AT-EOF" => {
+                self.quit_first_eof = true;
+                self.quit_at_eof = false;
+                false
+            }
+            "ignore-case" => {
+                self.ignore_case = true;
+                self.ignore_case_all = false;
+                false
+            }
+            "IGNORE-CASE" => {
+                self.ignore_case_all = true;
+                self.ignore_case = false;
+                false
+            }
             long => {
                 if !self.flags.contains(&long) {
                     self.flags.push(long);
@@ -839,10 +904,29 @@ impl<'a, 'e> Scanner<'a, 'e> {
         }
     }
 
-    fn apply_number(&mut self, def: OptDef, value: i64) {
+    fn apply_number(&mut self, io: &mut Io, def: OptDef, value: i64) {
         match def.long {
             "window" => self.window = Some(value),
-            "line-num-width" => self.line_num_width = Some(value),
+            "line-num-width" => {
+                // GNU's opt_linenum_width handler (optfunc.c): a
+                // stored width over MAX_LINENUM_WIDTH (16) is
+                // rejected with a warning and reset to the default
+                // (MIN_LINENUM_WIDTH, 7).
+                if value > 16 {
+                    let _ = writeln!(
+                        io.stderr,
+                        "{}",
+                        tr!(
+                            self.ctx,
+                            "command.less.error.line_num_width_too_large",
+                            "Line number width must not be larger than 16"
+                        )
+                    );
+                    self.line_num_width = Some(7);
+                } else {
+                    self.line_num_width = Some(value);
+                }
+            }
             _ => {}
         }
     }
@@ -862,7 +946,7 @@ impl<'a, 'e> Scanner<'a, 'e> {
                 let def = self.defs[idx];
                 match def.kind {
                     OptKind::Number { neg_ok } => match getnumc_str(s, neg_ok) {
-                        Ok(n) => self.apply_number(def, n),
+                        Ok(n) => self.apply_number(io, def, n),
                         Err(e) => self.warn_number(io, e, def.desc),
                     },
                     OptKind::Str => self.apply_string(def, s),
@@ -881,6 +965,22 @@ impl<'a, 'e> Scanner<'a, 'e> {
     /// Feed one string to the scan: the whole `LESS` value (top =
     /// false) or one argv token (top = true).
     fn scan(&mut self, io: &mut Io, s: &str, top: bool) {
+        if top && s == "--" {
+            // GNU's main loop checks the exact `--` token BEFORE the
+            // pending-option check (main.c): it is never consumed as
+            // a pending value and never becomes an operand itself —
+            // it only ends option scanning, and a second one is
+            // swallowed the same way.
+            self.after_dd = true;
+            return;
+        }
+        if top && self.after_dd {
+            // Past the marker every token is an operand, even while
+            // an option is still pending (GNU checks end_opts first;
+            // the dangling option is reported by finish()).
+            self.files.push(s.to_string());
+            return;
+        }
         if self.pending.is_some() {
             self.consume_pending(io, s);
             return;
@@ -889,12 +989,8 @@ impl<'a, 'e> Scanner<'a, 'e> {
             return;
         }
         if top {
-            if self.after_dd || !s.starts_with('-') || s == "-" {
+            if !s.starts_with('-') || s == "-" {
                 self.files.push(s.to_string());
-                return;
-            }
-            if s == "--" {
-                self.after_dd = true;
                 return;
             }
         }
@@ -987,64 +1083,72 @@ impl<'a, 'e> Scanner<'a, 'e> {
             }
             OptKind::Number { neg_ok } => {
                 // The value is read from the rest of this string
-                // (after '=' or after blanks); at the very end the
-                // option goes pending for the next string instead.
+                // (after '=' or after blanks). The pending carry is
+                // decided by GNU's `*s == '\0'` check on the character
+                // immediately after the name/'=' — BEFORE getnumc
+                // skips blanks: only a string that ends right there
+                // carries; a blanks-only remainder fails inside this
+                // string instead ("Number is required after window ").
                 let vstart = if has_eq {
                     let v = j + 1;
-                    if v >= chars.len() || chars[v] == ' ' || chars[v] == '\t' {
+                    if v >= chars.len() {
                         self.pending = Some(Pending::Real(idx));
                         return Flow::Abandon;
                     }
                     v
                 } else {
-                    let mut probe = j;
-                    while probe < chars.len()
-                        && (chars[probe] == ' ' || chars[probe] == '\t')
-                    {
-                        probe += 1;
-                    }
-                    if probe >= chars.len() {
+                    if j >= chars.len() {
                         self.pending = Some(Pending::Real(idx));
                         return Flow::Abandon;
                     }
-                    probe
+                    j
                 };
                 let mut pos = vstart;
                 match getnumc(chars, &mut pos, neg_ok) {
                     Ok(n) => {
-                        self.apply_number(def, n);
+                        self.apply_number(io, def, n);
                         *i = pos;
                         Flow::Continue
                     }
                     Err(e) => {
                         self.warn_number(io, e, &rest);
-                        *i = vstart;
+                        if e == NumErr::Overflow {
+                            // The digits were consumed; resume
+                            // after them, do not rescan them.
+                            *i = pos;
+                            return Flow::Continue;
+                        }
+                        *i = pos;
                         self.rescan_tail(io, chars, i)
                     }
                 }
             }
             OptKind::Str => {
+                // Same carry rule as the number path; after the
+                // blanks, GNU's optstring fails with "Value is
+                // required" when nothing is left (no carry then).
                 let vstart = if has_eq {
                     let v = j + 1;
-                    if v >= chars.len() || chars[v] == ' ' || chars[v] == '\t' {
+                    if v >= chars.len() {
                         self.pending = Some(Pending::Real(idx));
                         return Flow::Abandon;
                     }
                     v
                 } else {
-                    let mut probe = j;
-                    while probe < chars.len()
-                        && (chars[probe] == ' ' || chars[probe] == '\t')
-                    {
-                        probe += 1;
-                    }
-                    if probe >= chars.len() {
+                    if j >= chars.len() {
                         self.pending = Some(Pending::Real(idx));
                         return Flow::Abandon;
                     }
-                    probe
+                    j
                 };
                 let mut k = vstart;
+                while k < chars.len() && (chars[k] == ' ' || chars[k] == '\t') {
+                    k += 1;
+                }
+                if k >= chars.len() {
+                    self.warn_value(io, &rest);
+                    return Flow::Abandon;
+                }
                 let word = read_word(chars, &mut k);
                 self.apply_string(def, &word);
                 *i = k;
@@ -1096,6 +1200,14 @@ impl<'a, 'e> Scanner<'a, 'e> {
         i: &mut usize,
         mut first: bool,
     ) -> Flow {
+        // Freshly typed letters vs a failed value's rescanned tail:
+        // the rescan follows GNU's option-table classes silently,
+        // while a fresh letter this port does not implement warns
+        // (item 6's compromise) and abandons the string — it must
+        // not swallow a following operand as its value. A number
+        // failure inside this run switches the rest of the run to
+        // rescan mode.
+        let mut fresh_letters = first;
         while *i < chars.len() && chars[*i] != ' ' && chars[*i] != '\t' {
             if self.outcome != ScanOutcome::Ok {
                 return Flow::Stop;
@@ -1128,7 +1240,14 @@ impl<'a, 'e> Scanner<'a, 'e> {
                     }
                 }
             }
-            if let Some(idx) = self.defs.iter().position(|d| d.short == Some(c)) {
+            // The virtual help entry answers only the first-letter
+            // rule above; a non-first `h` must fall through to
+            // gnu_letter's numeric --max-back-scroll.
+            if let Some(idx) = self
+                .defs
+                .iter()
+                .position(|d| d.short == Some(c) && d.long != "help")
+            {
                 let def = self.defs[idx];
                 match def.kind {
                     OptKind::Flag => {
@@ -1140,33 +1259,36 @@ impl<'a, 'e> Scanner<'a, 'e> {
                     }
                     OptKind::Number { neg_ok } => {
                         // The value is read from the rest of the
-                        // string; the letter at the very end goes
-                        // pending for the next string instead.
-                        let mut probe = *i + 1;
-                        while probe < chars.len()
-                            && (chars[probe] == ' ' || chars[probe] == '\t')
-                        {
-                            probe += 1;
-                        }
-                        if probe >= chars.len() {
+                        // string. GNU's pending carry turns on the
+                        // character immediately after the letter
+                        // (`*s == '\0'`), before blanks are skipped:
+                        // only a letter at the very end of the string
+                        // goes pending; a blanks-only remainder fails
+                        // here instead of eating the next string.
+                        if *i + 1 >= chars.len() {
                             self.pending = Some(Pending::Real(idx));
                             *i = chars.len();
                             return Flow::Continue;
                         }
-                        let mut pos = probe;
+                        let mut pos = *i + 1;
                         match getnumc(chars, &mut pos, neg_ok) {
                             Ok(n) => {
-                                self.apply_number(def, n);
+                                self.apply_number(io, def, n);
                                 *i = pos;
                                 continue;
                             }
                             Err(e) => {
                                 self.warn_number(io, e, &format!("-{c}"));
-                                *i = probe;
-                                if chars[*i] == '-' {
+                                if e == NumErr::Overflow {
+                                    *i = pos;
+                                    continue;
+                                }
+                                *i = pos;
+                                if *i < chars.len() && chars[*i] == '-' {
                                     return Flow::Continue;
                                 }
                                 // Rescan the failed value as letters.
+                                fresh_letters = false;
                                 continue;
                             }
                         }
@@ -1176,6 +1298,13 @@ impl<'a, 'e> Scanner<'a, 'e> {
                         continue;
                     }
                 }
+            }
+            if fresh_letters && c != 'h' {
+                // (A non-first `h` is exempt: it is GNU's numeric
+                // --max-back-scroll by the rule documented at this
+                // function's head, not an unsupported fresh letter.)
+                self.warn_no_such(io, &format!("-{c}"));
+                return Flow::Abandon;
             }
             match gnu_letter(c) {
                 GnuLetter::Silent => {
@@ -1192,18 +1321,15 @@ impl<'a, 'e> Scanner<'a, 'e> {
                     return Flow::Continue;
                 }
                 GnuLetter::Number(desc) => {
-                    let mut probe = *i + 1;
-                    while probe < chars.len()
-                        && (chars[probe] == ' ' || chars[probe] == '\t')
-                    {
-                        probe += 1;
-                    }
-                    if probe >= chars.len() {
+                    // Same carry rule as the defs number path: only
+                    // a letter at the very end of the string goes
+                    // pending; a blanks-only remainder fails here.
+                    if *i + 1 >= chars.len() {
                         self.pending = Some(Pending::DiscardNumber(desc));
                         *i = chars.len();
                         return Flow::Continue;
                     }
-                    let mut pos = probe;
+                    let mut pos = *i + 1;
                     match getnumc(chars, &mut pos, true) {
                         Ok(_) => {
                             *i = pos;
@@ -1211,8 +1337,12 @@ impl<'a, 'e> Scanner<'a, 'e> {
                         }
                         Err(e) => {
                             self.warn_number(io, e, &format!("-{c}"));
-                            *i = probe;
-                            if chars[*i] == '-' {
+                            if e == NumErr::Overflow {
+                                *i = pos;
+                                continue;
+                            }
+                            *i = pos;
+                            if *i < chars.len() && chars[*i] == '-' {
                                 return Flow::Continue;
                             }
                             continue;
@@ -1241,6 +1371,10 @@ impl<'a, 'e> Scanner<'a, 'e> {
             missing_value_desc,
             flags: self.flags,
             show_line_numbers: self.show_line_numbers,
+            quit_at_eof: self.quit_at_eof,
+            quit_first_eof: self.quit_first_eof,
+            ignore_case: self.ignore_case,
+            ignore_case_all: self.ignore_case_all,
             window: self.window,
             line_num_width: self.line_num_width,
             rscroll: self.rscroll,
@@ -1296,10 +1430,19 @@ fn read_file_content(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(format!("{filename}: {}", fsutil::reason(&e)));
         }
-        // Windows device names (NUL & friends) cannot be described by
-        // metadata() at all ("Invalid argument"); they open fine but
-        // are certainly not regular files.
-        Err(_) if !force => return Err(not_regular()),
+        // A metadata failure by itself establishes nothing about
+        // regularity, so any other error keeps its filesystem reason
+        // (an invalid name, a permission failure, ...). The one
+        // exception is the narrowly identified Windows device class:
+        // a resolved path whose final component is a bare DOS device
+        // name (NUL & friends) cannot be described by metadata() at
+        // all, opens fine, and is certainly not a regular file.
+        Err(_) if !force && is_bare_device_path(&resolved) => {
+            return Err(not_regular());
+        }
+        Err(e) if !force => {
+            return Err(format!("{filename}: {}", fsutil::reason(&e)));
+        }
         Err(_) => {}
     }
     let mut f = File::open(&resolved)
@@ -1307,6 +1450,16 @@ fn read_file_content(
     f.read_to_end(&mut buf)
         .map_err(|_| tr!(ctx, "common.error.read_file", "error reading from file"))?;
     Ok(buf)
+}
+
+/// Whether the resolved path's final component is exactly one of the
+/// reserved DOS device names (the class `metadata()` cannot describe).
+fn is_bare_device_path(resolved: &std::path::Path) -> bool {
+    let Some(name) = resolved.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let upper = name.to_ascii_uppercase();
+    winux_core::path::DOS_DEVICES.contains(&upper.as_str())
 }
 
 /// Split a document into display lines, GNU-style: a trailing newline does
@@ -1345,7 +1498,16 @@ fn split_lines(content: &[u8]) -> Vec<Vec<u8>> {
 /// consults a UTF-8 boundary — a multibyte line chopped mid-sequence is
 /// valid output because the bytes are copied, not re-encoded.
 fn render_line(cfg: &Config, line_index: usize, line: &[u8], width: usize) -> Vec<u8> {
-    let mut rendered = Vec::with_capacity(line.len() + cfg.line_num_width + 2);
+    // Reserve the number field only when numbering is on: an unused
+    // (and possibly huge) width must not drive the allocation.
+    let mut rendered = Vec::with_capacity(
+        line.len()
+            + if cfg.show_line_numbers {
+                cfg.line_num_width + 2
+            } else {
+                0
+            },
+    );
     if cfg.show_line_numbers {
         let num = (line_index + 1).to_string();
         for _ in num.len()..cfg.line_num_width {
@@ -1661,6 +1823,72 @@ fn read_colon_command(io: &mut Io, number: usize) -> Option<PagerExit> {
 
 /// The interactive pager for one document.
 #[allow(clippy::too_many_arguments)]
+/// Byte offset in `content` just past the end of display line `idx`
+/// (0-based), counting that line's terminating newline; a final
+/// unterminated line ends at the content length. GNU's `%bB` in the
+/// equals message is this through-the-bottom-line offset.
+fn byte_offset_after_line(content: &[u8], idx: usize) -> usize {
+    let mut line = 0usize;
+    let mut i = 0usize;
+    while i < content.len() {
+        if content[i] == b'\n' {
+            i += 1;
+            if line == idx {
+                return i;
+            }
+            line += 1;
+        } else {
+            i += 1;
+        }
+    }
+    content.len()
+}
+
+/// GNU 710's equals message — what `=` and Ctrl-G print (prompt.c's
+/// `e_proto`, expanded with the values this pager knows): the file
+/// name (unless the input is stdin), the position in the file list,
+/// the visible line range over the total, the byte offset through
+/// the bottom line over the file size, and finally `(END)` at end of
+/// file or the percentage otherwise. Oracle pty captures: first
+/// screen `big.txt lines 1-29/200 byte 194/1492 13%`; at EOF
+/// `big.txt lines 172-200/200 byte 1492/1492 (END)`; empty file
+/// `empty.txt byte 0/0 (END)` (no lines segment).
+fn eq_status_text(
+    name: &str,
+    file_index: usize,
+    file_count: usize,
+    top_line: usize,
+    bottom_line: usize,
+    total_lines: usize,
+    byte_through_bottom: usize,
+    size: usize,
+    at_eof: bool,
+) -> String {
+    let mut out = String::new();
+    if name != "-" {
+        out.push_str(name);
+        out.push(' ');
+    }
+    if file_count > 1 {
+        out.push_str(&format!("(file {} of {}) ", file_index + 1, file_count));
+    }
+    if total_lines > 0 {
+        out.push_str(&format!(
+            "lines {}-{}/{} ",
+            top_line + 1,
+            bottom_line + 1,
+            total_lines
+        ));
+    }
+    out.push_str(&format!("byte {byte_through_bottom}/{size}"));
+    if at_eof {
+        out.push_str(" (END)");
+    } else if size > 0 {
+        out.push_str(&format!(" {}%", byte_through_bottom * 100 / size));
+    }
+    out
+}
+
 fn run_pager(
     ctx: &Ctx,
     cfg: &Config,
@@ -1704,6 +1932,10 @@ fn run_pager(
     // the search-miss notice, #2151): drawn once, then cleared, so it stays
     // on screen until the next key — GNU's shape.
     let mut status_msg: Option<String> = None;
+    // One-shot FULL prompt replacement for the next draw: the equals
+    // message (`=` / Ctrl-G), which in GNU is a prompt-shaped line of
+    // its own, not a suffix on the standing prompt.
+    let mut status_prompt: Option<String> = None;
 
     loop {
         if follow && name != "-" {
@@ -1770,6 +2002,9 @@ fn run_pager(
         if let Some(msg) = status_msg.take() {
             prompt.extend_from_slice(b"  ");
             prompt.extend_from_slice(msg.as_bytes());
+        }
+        if let Some(full) = status_prompt.take() {
+            prompt = full.into_bytes();
         }
         let _ = io.stdout.write_all(&prompt);
 
@@ -1911,7 +2146,25 @@ fn run_pager(
                 eof_count = 0;
             }
             b'=' | 0x07 => {
-                // Status: the prompt already carries file/line/byte state.
+                // Status: GNU answers with the equals message — the
+                // file position as its own prompt-shaped line (see
+                // eq_status_text). The standing prompt stays
+                // position-free (item 14); the position is reported
+                // only when the user asks for it.
+                let bottom = (top_line + page_size)
+                    .min(lines.len())
+                    .saturating_sub(1);
+                status_prompt = Some(eq_status_text(
+                    name,
+                    file_index,
+                    file_count,
+                    top_line,
+                    bottom,
+                    lines.len(),
+                    byte_offset_after_line(&owned, bottom),
+                    owned.len(),
+                    at_eof,
+                ));
                 eof_count = 0;
             }
             b':' => {
@@ -2078,11 +2331,11 @@ fn less_with_console(
     }
 
     let cfg = Config {
-        quit_at_eof: scan.flags.contains(&"quit-at-eof"),
-        quit_first_eof: scan.flags.contains(&"QUIT-AT-EOF"),
+        quit_at_eof: scan.quit_at_eof,
+        quit_first_eof: scan.quit_first_eof,
         quit_one_screen: scan.flags.contains(&"quit-if-one-screen"),
-        ignore_case: scan.flags.contains(&"ignore-case"),
-        ignore_case_all: scan.flags.contains(&"IGNORE-CASE"),
+        ignore_case: scan.ignore_case,
+        ignore_case_all: scan.ignore_case_all,
         // #1999 item 1 (less 710 oracle): line numbers are OFF by
         // default, `-N` (--LINE-NUMBERS) turns them on, and `-n`
         // (--line-numbers) SUPPRESSES them — the scanner applies the
@@ -2127,8 +2380,15 @@ fn less_with_console(
         for f in &cfg.files {
             match read_file_content(ctx, io, f, cfg.force) {
                 Ok(bytes) => {
-                    let _ = io.stdout.write_all(&bytes);
-                    any_ok = true;
+                    // any_ok is earned only by a write stdout
+                    // accepted: it routes later diagnostics to
+                    // stdout and makes the exit status 0. A failed
+                    // write (broken pipe) leaves the file unshown,
+                    // so diagnostics keep to stderr and rc stays 1.
+                    // An empty file's empty write still counts.
+                    if io.stdout.write_all(&bytes).is_ok() {
+                        any_ok = true;
+                    }
                 }
                 Err(e) => {
                     if any_ok {
@@ -2159,9 +2419,11 @@ fn less_with_console(
     let mut index = 0usize;
     while index < total {
         let (name, bytes) = &docs[index];
-        let next_name = docs
-            .get(index + 1)
-            .map(|(n, _)| if *n == "-" { "" } else { *n });
+        // The Next segment names the next operand as given — `-`
+        // for stdin stays `-` (GNU's prompt.c uses the operand's
+        // filename verbatim); only the CURRENT stdin document hides
+        // its own name (in run_pager's prompt construction).
+        let next_name = docs.get(index + 1).map(|(n, _)| *n);
         let exit = run_pager(ctx, &cfg, name, bytes, index, total, next_name, size, io);
         match exit {
             PagerExit::Quit => break,
@@ -3005,6 +3267,425 @@ mod tests {
         assert!(
             out.ends_with("row1\nrow2\nrow3\nn.txt"),
             "Home should return to top: {out:?}"
+        );
+    }
+
+    /// REWORK (CodeRabbit Major-adjacent Minor 2): GNU's main loop checks
+    /// for the exact `--` token BEFORE the pending-option check, so a
+    /// dangling value option is never fed `--` as its value; the option
+    /// stays pending and the run ends with "Value is required" (rc 1,
+    /// nothing shown). A second `--` is swallowed the same way (main.c
+    /// checks every argv token), never treated as an operand.
+    #[test]
+    fn dashdash_is_never_a_pending_value() {
+        let sc = ScratchCtx::new("less_dd_pending");
+        fs::write(sc.path("f.txt"), b"alpha\nbeta\n").unwrap();
+
+        let mut io = MemIo::new("");
+        let rc = less_cmd(&osv(&["-z", "--", "f.txt"]), &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 1);
+        assert_eq!(io.out(), "");
+        assert_eq!(io.err(), "Value is required after -z (--window)\n");
+
+        let mut io = MemIo::new("");
+        let rc = less_cmd(&osv(&["--", "--", "f.txt"]), &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(io.out(), "alpha\nbeta\n");
+        assert_eq!(io.err(), "");
+
+        // A satisfied pending option before `--` is unaffected.
+        let mut io = MemIo::new("");
+        let rc = less_cmd(&osv(&["-z", "5", "--", "f.txt"]), &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(io.out(), "alpha\nbeta\n");
+        assert_eq!(io.err(), "");
+    }
+
+    /// REWORK (Minor 3): GNU decides the pending carry on the character
+    /// immediately after the option (`*s == '\0'` in option.c), BEFORE
+    /// getnumc skips blanks. A value option followed only by blanks
+    /// therefore fails inside its own string — warning, no carry — and
+    /// the next argv token stays an operand. Bare end-of-string still
+    /// carries (pinned by less_env_var_is_scanned_before_argv).
+    #[test]
+    fn trailing_blanks_do_not_carry_a_pending_value() {
+        let sc = ScratchCtx::new("less_trailblank");
+        fs::write(sc.path("f.txt"), b"alpha\nbeta\n").unwrap();
+        let run = |less: &str| {
+            let mut env = MapEnv::new();
+            env.set("LESS", less);
+            let ctx = Ctx::new(sc.path(""), &env);
+            let mut io = MemIo::new("");
+            let rc = less_cmd(&osv(&["f.txt"]), &mut io.split(), &ctx).unwrap();
+            (rc, io.out(), io.err())
+        };
+        let (rc, out, err) = run("-z ");
+        assert_eq!(rc, 0);
+        assert_eq!(out, "alpha\nbeta\n");
+        assert_eq!(err, "Number is required after -z\n");
+
+        let (rc, out, err) = run("--window ");
+        assert_eq!(rc, 0);
+        assert_eq!(out, "alpha\nbeta\n");
+        assert_eq!(err, "Number is required after window \n");
+
+        let (rc, out, err) = run("--rscroll ");
+        assert_eq!(rc, 0);
+        assert_eq!(out, "alpha\nbeta\n");
+        assert_eq!(err, "Value is required after rscroll \n");
+
+        // Same shape as an argv token (a quoted "-z " is one token).
+        let mut io = MemIo::new("");
+        let rc = less_cmd(&osv(&["-z ", "f.txt"]), &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(io.out(), "alpha\nbeta\n");
+        assert_eq!(io.err(), "Number is required after -z\n");
+    }
+
+    /// REWORK (Minor 4): the virtual help entry may only answer a
+    /// cluster's FIRST letter (item 15's preserved hijack). A non-first
+    /// `h` is GNU's numeric --max-back-scroll: `-Nh f.txt` consumes
+    /// f.txt as its value and warns, exactly like the 710 oracle.
+    #[test]
+    fn non_first_h_is_max_back_scroll_not_help() {
+        let sc = ScratchCtx::new("less_nh");
+        fs::write(sc.path("f.txt"), b"alpha\nbeta\n").unwrap();
+        let mut io = MemIo::new("");
+        let rc = less_cmd(&osv(&["-Nh", "f.txt"]), &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(io.out(), "");
+        assert_eq!(io.err(), "Number is required after -h (--max-back-scroll)\n");
+
+        // First-letter `-h` keeps the port's help face (item 15).
+        let mut io = MemIo::new("");
+        let rc = less_cmd(&osv(&["-h"]), &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0);
+        assert!(io.out().contains("Display this help"), "{:?}", io.out());
+    }
+
+    /// REWORK (Minor 5): a freshly typed short option this port does not
+    /// implement warns per item 6 and abandons its string — it must not
+    /// silently swallow the following operand as its value (the way the
+    /// failed-value rescan does, whose behaviour is pinned separately by
+    /// invalid_window_value_warns_and_continues).
+    #[test]
+    fn fresh_unsupported_short_options_warn_and_keep_operands() {
+        let sc = ScratchCtx::new("less_fresh_unsupported");
+        fs::write(sc.path("f.txt"), b"alpha\nbeta\n").unwrap();
+        for (argv, err) in [
+            (
+                &["-p", "f.txt"][..],
+                "There is no -p option (\"less --help\" for help)\n",
+            ),
+            (
+                &["-X", "f.txt"][..],
+                "There is no -X option (\"less --help\" for help)\n",
+            ),
+            (
+                &["-Np", "f.txt"][..],
+                "There is no -p option (\"less --help\" for help)\n",
+            ),
+        ] {
+            let mut io = MemIo::new("");
+            let rc = less_cmd(&osv(argv), &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rc, 0, "{argv:?}");
+            assert_eq!(io.out(), "alpha\nbeta\n", "{argv:?}");
+            assert_eq!(io.err(), err, "{argv:?}");
+        }
+        // `-b` warns too; its would-be value `5` then stands as an
+        // operand in its own right (and is reported missing), while the
+        // real file still displays.
+        let mut io = MemIo::new("");
+        let rc = less_cmd(&osv(&["-b", "5", "f.txt"]), &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(io.out(), "alpha\nbeta\n");
+        assert_eq!(
+            io.err(),
+            "There is no -b option (\"less --help\" for help)\n5: No such file or directory\n"
+        );
+    }
+
+    /// REWORK (Minor 1): -e/-E and -i/-I are single tri-state settings in
+    /// GNU (opttbl.c: one ovar per pair); a later spelling REPLACES the
+    /// earlier one across the LESS -> argv boundary, it does not add to
+    /// it. Pinned behaviourally: with a file that exactly fills one
+    /// screen, -E quits before reading any key, -e does not.
+    #[test]
+    fn triple_pairs_replace_across_less_and_argv() {
+        let sc = ScratchCtx::new("less_triple");
+        fs::write(sc.path("f.txt"), b"l1\nl2\nl3\nl4\nl5\n").unwrap();
+        let run = |less: &str, argv: &[&str]| {
+            let mut env = MapEnv::new();
+            env.set("LESS", less);
+            let ctx = Ctx::new(sc.path(""), &env);
+            let mut io = MemIo::new("j");
+            less_with_console(
+                &osv(argv),
+                &mut io.split(),
+                &ctx,
+                &tty(),
+                ConsoleSize::new(80, 6),
+            )
+            .unwrap();
+            io.input.position()
+        };
+        // LESS=-E replaced by argv -e: the pager reads the `j` key.
+        assert_eq!(run("-E", &["-e", "f.txt"]), 1);
+        // LESS=-e replaced by argv -E: quits at first EOF, key unread.
+        assert_eq!(run("-e", &["-E", "f.txt"]), 0);
+    }
+
+    /// REWORK (Minor 1, search half): LESS=-I replaced by argv -i means
+    /// smart case: an uppercase pattern no longer matches lowercase text.
+    #[test]
+    fn triple_pair_search_case_replacement() {
+        let sc = ScratchCtx::new("less_triple_search");
+        fs::write(sc.path("f.txt"), b"alpha\nbeta\n").unwrap();
+        let mut env = MapEnv::new();
+        env.set("LESS", "-I");
+        let ctx = Ctx::new(sc.path(""), &env);
+        let mut io = MemIo::new("/ALPHA\rq");
+        less_with_console(
+            &osv(&["-i", "f.txt"]),
+            &mut io.split(),
+            &ctx,
+            &tty(),
+            ConsoleSize::new(80, 24),
+        )
+        .unwrap();
+        assert!(
+            io.out().contains("Pattern not found"),
+            "smart-case -i must not match ALPHA against alpha: {:?}",
+            io.out()
+        );
+    }
+
+    /// REWORK (Minor 6): a metadata failure that is not "not found" and
+    /// does not identify a Windows device keeps its filesystem reason;
+    /// the not-a-regular-file refusal is only for confirmed non-regular
+    /// files and narrowly identified devices.
+    #[test]
+    fn metadata_errors_keep_reason_unless_device() {
+        let sc = ScratchCtx::new("less_meta_reason");
+        fs::create_dir(sc.path("adir")).unwrap();
+        // An invalid filename character: metadata fails with
+        // ERROR_INVALID_NAME on Windows — not a device, not a
+        // non-regular file; GNU's face is the reason string.
+        #[cfg(windows)]
+        {
+            let mut io = MemIo::new("");
+            let rc = less_cmd(&osv(&["foo|bar"]), &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rc, 1);
+            assert_eq!(io.out(), "");
+            assert_eq!(io.err(), "foo|bar: Invalid argument\n");
+            // A device name in a non-final position still refuses.
+            let mut io = MemIo::new("");
+            let rc = less_cmd(&osv(&["adir/NUL"]), &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rc, 1);
+            assert_eq!(
+                io.err(),
+                "adir/NUL is not a regular file (use -f to see it)\n"
+            );
+        }
+    }
+
+    /// REWORK (Minor 7): `=` and Ctrl-G report the file position in GNU
+    /// 710's equals-message shape (prompt.c e_proto), separately from
+    /// the short prompt: name, file position in the list, line range,
+    /// byte range, then (END) at EOF or the percentage otherwise.
+    /// Oracle captures (pty, 80x30): first screen of a 200-line file
+    /// "big.txt lines 1-29/200 byte 194/1492 13%", at EOF
+    /// "big.txt lines 172-200/200 byte 1492/1492 (END)".
+    #[test]
+    fn eq_key_reports_file_position() {
+        let sc = ScratchCtx::new("less_eq");
+        let body: String = (1..=60).map(|i| format!("line{i}\n")).collect();
+        fs::write(sc.path("many.txt"), body.as_bytes()).unwrap();
+
+        let mut io = MemIo::new("=q");
+        less_with_console(
+            &osv(&["many.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 30),
+        )
+        .unwrap();
+        assert!(
+            io.out().contains("many.txt lines 1-29/60 byte 194/411 47%"),
+            "{:?}",
+            io.out()
+        );
+
+        let mut io = MemIo::new("G=q");
+        less_with_console(
+            &osv(&["many.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 30),
+        )
+        .unwrap();
+        assert!(
+            io.out().contains("many.txt lines 32-60/60 byte 411/411 (END)"),
+            "{:?}",
+            io.out()
+        );
+    }
+
+    /// REWORK (Minor 7, constructor pins): the equals message's exact
+    /// composition, including the segments GNU omits — no name for
+    /// stdin, no lines segment for an empty file.
+    #[test]
+    fn eq_status_text_shapes() {
+        assert_eq!(
+            super::eq_status_text("a.txt", 0, 2, 0, 2, 3, 17, 17, true),
+            "a.txt (file 1 of 2) lines 1-3/3 byte 17/17 (END)"
+        );
+        assert_eq!(
+            super::eq_status_text("big.txt", 0, 1, 0, 28, 200, 194, 1492, false),
+            "big.txt lines 1-29/200 byte 194/1492 13%"
+        );
+        assert_eq!(
+            super::eq_status_text("empty.txt", 0, 1, 0, 0, 0, 0, 0, true),
+            "empty.txt byte 0/0 (END)"
+        );
+        assert_eq!(
+            super::eq_status_text("-", 0, 1, 0, 2, 3, 17, 17, true),
+            "lines 1-3/3 byte 17/17 (END)"
+        );
+        // Byte offsets run through each line's newline; a final
+        // unterminated line ends at the content length.
+        let content = b"a\nbb\nccc";
+        assert_eq!(super::byte_offset_after_line(content, 0), 2);
+        assert_eq!(super::byte_offset_after_line(content, 1), 5);
+        assert_eq!(super::byte_offset_after_line(content, 2), 8);
+        assert_eq!(super::byte_offset_after_line(b"", 0), 0);
+    }
+
+    /// REWORK (Minor 8): GNU's getnumc rejects a number past INT_MAX
+    /// ("Number too large in ...") and does not store it; the
+    /// --line-num-width handler additionally resets a stored width over
+    /// 16 to the default 7 with its own warning (optfunc.c). And
+    /// rendering must not reserve line-number padding capacity when
+    /// numbering is off.
+    #[test]
+    fn oversized_numbers_are_rejected_gnu_style() {
+        let sc = ScratchCtx::new("less_bignum");
+        fs::write(sc.path("f.txt"), b"alpha\nbeta\n").unwrap();
+        for (argv, err) in [
+            (
+                &["--line-num-width=999999999999999999999", "f.txt"][..],
+                "Number too large in line-num-width=999999999999999999999\n",
+            ),
+            (
+                &["--line-num-width", "999999999999999999999", "f.txt"][..],
+                "Number too large in --line-num-width\n",
+            ),
+            (
+                &["-z", "999999999999999999999", "f.txt"][..],
+                "Number too large in -z (--window)\n",
+            ),
+        ] {
+            let mut io = MemIo::new("");
+            let rc = less_cmd(&osv(argv), &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rc, 0, "{argv:?}");
+            assert_eq!(io.out(), "alpha\nbeta\n", "{argv:?}");
+            assert_eq!(io.err(), err, "{argv:?}");
+        }
+
+        // Width 20 is stored by getnumc but reset to the default 7 by
+        // the option handler, with GNU's warning; rendering uses 7.
+        let body: String = (1..=30).map(|i| format!("line{i}\n")).collect();
+        fs::write(sc.path("n.txt"), body.as_bytes()).unwrap();
+        let mut io = MemIo::new("q");
+        less_with_console(
+            &osv(&["-N", "--line-num-width=20", "n.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 24),
+        )
+        .unwrap();
+        assert_eq!(
+            io.err(),
+            "Line number width must not be larger than 16\n"
+        );
+        assert_eq!(io.out().split('\n').next(), Some("      1 line1"));
+
+        // render_line with numbering off must not reserve the width.
+        let cfg = super::Config {
+            quit_at_eof: false,
+            quit_first_eof: false,
+            quit_one_screen: false,
+            ignore_case: false,
+            ignore_case_all: false,
+            show_line_numbers: false,
+            chop_long_lines: false,
+            window_size: 0,
+            file_size: false,
+            line_num_width: usize::MAX,
+            rscroll: ">".to_string(),
+            force: false,
+            default_stdin: false,
+            files: vec![],
+        };
+        assert_eq!(super::render_line(&cfg, 0, b"raw", 80), b"raw".to_vec());
+    }
+
+    /// REWORK (Minor 9): `any_ok` (which routes later diagnostics to
+    /// stdout and makes rc 0) may only be set after stdout actually
+    /// accepted the file. With a broken stdout, the missing-file
+    /// diagnostic stays on stderr and rc stays 1 — the pre-#2213 face.
+    #[test]
+    fn stdout_failure_does_not_flip_diagnostic_routing() {
+        struct FailWrite;
+        impl std::io::Write for FailWrite {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "closed",
+                ))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sc = ScratchCtx::new("less_broken_stdout");
+        fs::write(sc.path("good.txt"), b"alpha\nbeta\n").unwrap();
+        let mut stdin = std::io::Cursor::new(Vec::new());
+        let mut out = FailWrite;
+        let mut err: Vec<u8> = Vec::new();
+        let mut io = winux_core::Io::new(&mut stdin, &mut out, &mut err);
+        let rc = less_cmd(&osv(&["good.txt", "missing.txt"]), &mut io, &sc.ctx()).unwrap();
+        assert_eq!(rc, 1);
+        assert_eq!(
+            String::from_utf8_lossy(&err),
+            "missing.txt: No such file or directory\n"
+        );
+    }
+
+    /// REWORK (Minor 10): the EOF prompt's Next segment names the next
+    /// operand as given — `-` for stdin stays `-` (GNU prompt.c uses
+    /// the operand's filename); only the CURRENT stdin document hides
+    /// its own name.
+    #[test]
+    fn next_operand_dash_is_shown_verbatim() {
+        let sc = ScratchCtx::new("less_next_dash");
+        fs::write(sc.path("a.txt"), b"one\ntwo\nthree\n").unwrap();
+        let mut io = MemIo::new("stdin\n");
+        less_with_console(
+            &osv(&["a.txt", "-"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 24),
+        )
+        .unwrap();
+        assert!(
+            io.out().contains("a.txt (file 1 of 2) (END) - Next: -"),
+            "{:?}",
+            io.out()
         );
     }
 }

@@ -1,7 +1,7 @@
 {
   "format": 1,
   "hash": "sha256-16",
-  "recorded_at": "2026-12-18T13:10:30.881212+00:00",
+  "recorded_at": "2026-12-18T14:48:39.175810+00:00",
   "note": "sha256-16 of every extracted English source string, recorded when the drift baseline was written. The source_changed bucket fails the run when a recorded key's current source hashes differently, and when a key in the source has no record here at all; the locale buckets in i18n-drift-baseline.json are structural and cannot see a rewritten sentence whose placeholders did not change. Re-running scripts/check_i18n_drift.py --update-baseline accepts the new hashes deliberately and makes the change visible in review - growth in this file is deliberate; do not record it without the catalogs it affects.",
   "keys": {
     "command.[.description": "ae59a841ae93cfd8",
@@ -1515,11 +1515,13 @@
     "command.ldd.synopsis": "39a83445ffb12630",
     "command.less.description": "7920948e05ab26d6",
     "command.less.error.is_a_directory": "c8eefffbe9e849a0",
+    "command.less.error.line_num_width_too_large": "2c818dac2424707a",
     "command.less.error.missing_filename": "d9afc71c7ef8b170",
     "command.less.error.negative_number": "f398c99f8c95bf84",
     "command.less.error.no_such_option": "9a8d41015a39411c",
     "command.less.error.not_regular_file": "1cbe505440059ee6",
     "command.less.error.number_required": "9ee1fff31c500444",
+    "command.less.error.number_too_large": "9686b323f707c78f",
     "command.less.error.should_not_be_followed_by_eq": "c56af0d1b3562990",
     "command.less.error.value_required": "cf3edca6c4212168",
     "command.less.option.IGNORE-CASE": "b2f73979fea0ad17",
