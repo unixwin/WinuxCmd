@@ -1466,6 +1466,190 @@ TEST(wpm, wpm_install_tar_gz_with_directory_mapping) {
   EXPECT_EQ(tmp.read("runtime/lang.txt"), "runtime file\n");
 }
 
+// --- #2207: extractor bootstrap fixtures ---------------------------------
+// A minimal .tar.xz (one file, xzdata.txt, "xz fixture payload\n"), made
+// once with a real xz encoder and embedded here: the System32 tar available
+// to these tests can read xz but cannot write it, so the archive cannot be
+// produced at test time.
+auto xz_fixture_archive_bytes() -> std::string {
+  static const unsigned char kBytes[] = {
+    0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x04, 0xe6, 0xd6, 0xb4, 0x46,
+    0x02, 0x00, 0x21, 0x01, 0x16, 0x00, 0x00, 0x00, 0x74, 0x2f, 0xe5, 0xa3,
+    0xe0, 0x27, 0xff, 0x00, 0x6e, 0x5d, 0x00, 0x3c, 0x1e, 0x88, 0xab, 0x88,
+    0x65, 0xcf, 0x50, 0x08, 0xd0, 0xa6, 0xf6, 0x0c, 0x25, 0x48, 0x26, 0xf2,
+    0x27, 0x91, 0x32, 0xbc, 0x9d, 0x02, 0x53, 0x32, 0x51, 0xbb, 0x25, 0x38,
+    0x11, 0xc6, 0x1c, 0x0a, 0xb3, 0x58, 0x22, 0xc2, 0xc8, 0x25, 0x36, 0x53,
+    0xd8, 0x82, 0x60, 0xf2, 0x9b, 0x28, 0xbd, 0x36, 0x84, 0xc4, 0xb9, 0x47,
+    0x7f, 0x27, 0xea, 0xad, 0x02, 0x97, 0xc0, 0x13, 0x46, 0xdc, 0x21, 0xb5,
+    0x24, 0x35, 0xc3, 0x0c, 0x77, 0xc9, 0xdf, 0xe5, 0x59, 0x91, 0x0f, 0x03,
+    0xd7, 0x2e, 0x26, 0x8d, 0x85, 0xfb, 0xc6, 0xf7, 0xc3, 0xc7, 0xf6, 0xce,
+    0x84, 0x5c, 0x2c, 0x06, 0x6c, 0x15, 0xe1, 0xf5, 0x17, 0x32, 0x7b, 0x7e,
+    0x98, 0x66, 0x02, 0xeb, 0xd3, 0x21, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x1e, 0x6a, 0x9c, 0xd7, 0x28, 0x80, 0xf5, 0xc5, 0x00, 0x01, 0x8a, 0x01,
+    0x80, 0x50, 0x00, 0x00, 0x58, 0x52, 0xfb, 0xc0, 0xb1, 0xc4, 0x67, 0xfb,
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x04, 0x59, 0x5a,
+  };
+  return {reinterpret_cast<const char*>(kBytes), sizeof(kBytes)};
+}
+
+auto system_tar_path() -> std::filesystem::path {
+  wchar_t dir[MAX_PATH];
+  GetSystemDirectoryW(dir, MAX_PATH);
+  return std::filesystem::path(dir) / L"tar.exe";
+}
+
+// One archive-typed package entry for an extractor fixture index.
+auto archive_package_json(const std::string& name, const std::string& type,
+                          const std::filesystem::path& archive,
+                          const std::string& payload_name) -> std::string {
+  return ",\n    {\"name\":\"" + name +
+         "\",\"version\":\"1.0.0\","
+         "\"description\":\"archive fixture\",\"kind\":\"external\","
+         "\"commands\":[\"" +
+         name + "\"],\"artifacts\":{\"" + current_arch_key() +
+         "\":{\"type\":\"" + type +
+         "\",\"size\":" + std::to_string(std::filesystem::file_size(archive)) +
+         ",\"sha256\":\"" + sha256_file_hex(archive) + "\",\"urls\":[\"" +
+         file_url(archive) + "\"],\"files\":[{\"from\":\"" + payload_name +
+         "\",\"to\":\"" + payload_name + "\"}]}}}";
+}
+
+// An index whose bsdtar entry mirrors the real one — a single-file exe
+// exposed as both bsdtar.exe and tar.exe — plus caller-supplied packages.
+// The bsdtar artifact is a copy of the System32 tar: it reads every format
+// these fixtures use, which is all a managed extractor needs to do.
+auto extractor_index_json(const std::filesystem::path& bsdtar_artifact,
+                          const std::string& extra_packages) -> std::string {
+  return "{\n"
+         "  \"schema\": 1,\n"
+         "  \"name\": \"fixture\",\n"
+         "  \"version\": \"fixture-extractor\",\n"
+         "  \"packages\": [\n"
+         "    {\"name\":\"bsdtar\",\"version\":\"3.8.1\","
+         "\"description\":\"extractor fixture\",\"kind\":\"external\","
+         "\"commands\":[\"bsdtar\",\"tar\"],\"artifacts\":{\"" +
+         current_arch_key() +
+         "\":{\"type\":\"exe\",\"size\":" +
+         std::to_string(std::filesystem::file_size(bsdtar_artifact)) +
+         ",\"sha256\":\"" + sha256_file_hex(bsdtar_artifact) +
+         "\",\"urls\":[\"" + file_url(bsdtar_artifact) +
+         "\"],\"files\":[{\"from\":\"tarfixture.exe\",\"to\":\"bsdtar.exe\"},"
+         "{\"from\":\"tarfixture.exe\",\"to\":\"tar.exe\"}]}}}" +
+         extra_packages +
+         "\n  ]\n"
+         "}\n";
+}
+
+// Copies the System32 tar into the temp dir as the bsdtar fixture artifact.
+auto stage_bsdtar_fixture(const TempDir& tmp) -> std::filesystem::path {
+  const auto artifact = tmp.path / L"tarfixture.exe";
+  std::filesystem::copy_file(system_tar_path(), artifact);
+  return artifact;
+}
+
+TEST(wpm, wpm_install_tar_xz_bootstraps_managed_extractor) {
+  TempDir tmp;
+  const auto bsdtar_artifact = stage_bsdtar_fixture(tmp);
+  tmp.write("xzpkg.tar.xz", xz_fixture_archive_bytes());
+  const auto archive_path = tmp.path / L"xzpkg.tar.xz";
+  tmp.write(".wpm/indexes/official.json",
+            extractor_index_json(bsdtar_artifact,
+                                 archive_package_json("xzpkg", "tar.xz",
+                                                      archive_path,
+                                                      "xzdata.txt")));
+
+  Pipeline install;
+  install.add(L"winuxcmd.exe",
+              {L"wpm", L"install", L"xzpkg", L"--root", tmp.wpath()});
+  auto result = install.run();
+
+  EXPECT_EQ(result.exit_code, 0);
+  // The .tar.xz install had to secure a managed extractor first: bsdtar is
+  // now a normally installed package in the root.
+  EXPECT_TRUE(result.stdout_text.find("installing 'bsdtar'") !=
+              std::string::npos);
+  EXPECT_TRUE(std::filesystem::exists(tmp.path / L".wpm" / L"installed" /
+                                      L"bsdtar.json"));
+  EXPECT_TRUE(std::filesystem::exists(tmp.path / L"usr" / L"bin" /
+                                      L"tar.exe"));
+  EXPECT_EQ(tmp.read("usr/bin/xzdata.txt"), "xz fixture payload\n");
+}
+
+TEST(wpm, wpm_install_retries_with_managed_extractor_when_system_tar_fails) {
+  TempDir tmp;
+  TempDir stub;
+  // Create the zip with the real system tar before the stub shadows it.
+  tmp.write("payload/zdata.txt", "zip fixture payload\n");
+  const auto archive_path = tmp.path / L"zpkg.zip";
+  auto zip_result = run_command(
+      L"tar.exe", {L"--format", L"zip", L"-cf", archive_path.wstring(), L"-C",
+                   (tmp.path / L"payload").wstring(), L"zdata.txt"});
+  EXPECT_EQ(zip_result.exit_code, 0);
+  if (zip_result.exit_code != 0) return;
+  const auto bsdtar_artifact = stage_bsdtar_fixture(tmp);
+  tmp.write(".wpm/indexes/official.json",
+            extractor_index_json(bsdtar_artifact,
+                                 archive_package_json("zpkg", "zip",
+                                                      archive_path,
+                                                      "zdata.txt")));
+  // A winuxcmd.exe copy named tar.exe answers every invocation with
+  // "command not found: tar" (127): the system-tar attempt cannot succeed
+  // while the working directory carries it, because CreateProcessW searches
+  // the working directory before System32.
+  std::filesystem::copy_file(build_winuxcmd_path(), stub.path / L"tar.exe");
+  const auto old_cwd = std::filesystem::current_path();
+  std::filesystem::current_path(stub.path);
+  Pipeline install;
+  install.add(L"winuxcmd.exe",
+              {L"wpm", L"install", L"zpkg", L"--root", tmp.wpath()});
+  auto result = install.run();
+  std::filesystem::current_path(old_cwd);
+
+  EXPECT_EQ(result.exit_code, 0);
+  EXPECT_TRUE(std::filesystem::exists(tmp.path / L".wpm" / L"installed" /
+                                      L"bsdtar.json"));
+  EXPECT_EQ(tmp.read("usr/bin/zdata.txt"), "zip fixture payload\n");
+}
+
+TEST(wpm, wpm_install_tar_xz_without_extractor_package_still_fails) {
+  TempDir tmp;
+  TempDir stub;
+  tmp.write("xzpkg.tar.xz", xz_fixture_archive_bytes());
+  const auto archive_path = tmp.path / L"xzpkg.tar.xz";
+  // No bsdtar in this index: nothing to bootstrap, so a tar that cannot
+  // read xz keeps the historical failure (and nothing half-installs).
+  tmp.write(".wpm/indexes/official.json",
+            "{\n"
+            "  \"schema\": 1,\n"
+            "  \"name\": \"fixture\",\n"
+            "  \"version\": \"fixture-extractor-less\",\n"
+            "  \"packages\": [\n"
+            "    {\"name\":\"xzpkg\",\"version\":\"1.0.0\","
+            "\"description\":\"archive fixture\",\"kind\":\"external\","
+            "\"commands\":[\"xzpkg\"],\"artifacts\":{\"" +
+                current_arch_key() +
+                "\":{\"type\":\"tar.xz\",\"size\":" +
+                std::to_string(std::filesystem::file_size(archive_path)) +
+                ",\"sha256\":\"" + sha256_file_hex(archive_path) +
+                "\",\"urls\":[\"" + file_url(archive_path) +
+                "\"],\"files\":[{\"from\":\"xzdata.txt\",\"to\":\"xzdata.txt\"}"
+                "]}}}"
+                "\n  ]\n"
+                "}\n");
+  std::filesystem::copy_file(build_winuxcmd_path(), stub.path / L"tar.exe");
+  const auto old_cwd = std::filesystem::current_path();
+  std::filesystem::current_path(stub.path);
+  Pipeline install;
+  install.add(L"winuxcmd.exe",
+              {L"wpm", L"install", L"xzpkg", L"--root", tmp.wpath()});
+  auto result = install.run();
+  std::filesystem::current_path(old_cwd);
+
+  EXPECT_NE(result.exit_code, 0);
+  EXPECT_FALSE(std::filesystem::exists(tmp.path / L"usr" / L"bin" /
+                                       L"xzdata.txt"));
+}
+
 TEST(wpm, wpm_clean_dry_run_preserves_transient_state) {
   TempDir tmp;
   tmp.write(".wpm/cache/tool.exe", "cached tool\n");
