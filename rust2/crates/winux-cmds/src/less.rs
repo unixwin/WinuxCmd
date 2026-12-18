@@ -43,7 +43,7 @@ use std::io::Read;
 
 use winux_core::{tr, CmdResult, ConsoleSize, Ctx, Io, StdioMeta};
 
-use crate::argopt::{self, OptSpec};
+use crate::argopt::OptSpec;
 use crate::{fsutil, glob};
 
 const OPTS: &[OptSpec] = &[
@@ -161,6 +161,11 @@ const OPTS: &[OptSpec] = &[
         short: None,
         long: "rscroll",
         takes_value: true,
+    },
+    OptSpec {
+        short: Some('f'),
+        long: "force",
+        takes_value: false,
     },
     OptSpec {
         short: Some('V'),
@@ -540,122 +545,725 @@ struct Config {
     file_size: bool,
     line_num_width: usize,
     rscroll: String,
+    force: bool,
     default_stdin: bool,
     files: Vec<String>,
 }
 
-/// `-NUM` is `-z NUM` (GNU option.c: "more" compatibility). Only a pure
-/// digit run rewrites, so `-50abc` stays an option token for the parser, and
-/// the token that is already the VALUE of a preceding value option is never
-/// rewritten (`-z -5` keeps `-5` as the value; GNU reads it as a negative
-/// window).
-fn normalize_num_args(args: &[OsString]) -> Vec<OsString> {
-    const VALUE_OPTS: [&str; 4] = ["-z", "--window", "--rscroll", "--line-num-width"];
-    let mut out = Vec::with_capacity(args.len() * 2);
-    let mut after_dd = false;
-    let mut expect_value = false;
-    for arg in args {
-        let s = arg.to_string_lossy();
-        if after_dd {
-            out.push(arg.clone());
-            continue;
+/// GNU less 710's number reader (`option.c` `getnumc`): skip blanks, an
+/// optional `-` when the option allows it, then one or more digits;
+/// trailing junk is left for the scanner to rescan (`-z 5x` is 5, and
+/// the `x` is then read as an option letter). A leading `+` is NOT a
+/// number. On failure the cursor is left at the first character of the
+/// would-be value, because GNU resumes scanning there — that rescan is
+/// what makes `-z abc` warn about `-b` as well. Overflow saturates
+/// (GNU's separate "Number too large" warning is not emitted, as
+/// before).
+enum NumErr {
+    Missing,
+    Negative,
+}
+
+fn getnumc(chars: &[char], pos: &mut usize, neg_ok: bool) -> Result<i64, NumErr> {
+    let mut i = *pos;
+    while i < chars.len() && (chars[i] == ' ' || chars[i] == '\t') {
+        i += 1;
+    }
+    let start = i;
+    let mut neg = false;
+    if i < chars.len() && chars[i] == '-' {
+        if !neg_ok {
+            *pos = start;
+            return Err(NumErr::Negative);
         }
-        if s == "--" {
-            after_dd = true;
-            out.push(arg.clone());
-            continue;
+        neg = true;
+        i += 1;
+    }
+    let digits_start = i;
+    let mut val: i64 = 0;
+    while i < chars.len() && chars[i].is_ascii_digit() {
+        val = val
+            .saturating_mul(10)
+            .saturating_add(chars[i] as i64 - '0' as i64);
+        i += 1;
+    }
+    if i == digits_start {
+        *pos = start;
+        return Err(NumErr::Missing);
+    }
+    *pos = i;
+    Ok(if neg { -val } else { val })
+}
+
+fn getnumc_str(s: &str, neg_ok: bool) -> Result<i64, NumErr> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut pos = 0;
+    getnumc(&chars, &mut pos, neg_ok)
+}
+
+fn read_word(chars: &[char], i: &mut usize) -> String {
+    let start = *i;
+    while *i < chars.len() && chars[*i] != ' ' && chars[*i] != '\t' {
+        *i += 1;
+    }
+    chars[start..*i].iter().collect()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum OptKind {
+    Flag,
+    Number { neg_ok: bool },
+    Str,
+}
+
+#[derive(Clone, Copy)]
+struct OptDef {
+    short: Option<char>,
+    long: &'static str,
+    kind: OptKind,
+    /// GNU's `opt_desc`: how the option is named when its value arrived
+    /// (or failed to arrive) through the pending carry.
+    desc: &'static str,
+}
+
+/// What a dangling value option at the end of a scan string consumes
+/// from the next string.
+#[derive(Clone, Copy)]
+enum Pending {
+    /// One of this port's value options (index into `Scanner::defs`).
+    Real(usize),
+    /// A GNU number option this port does not implement: the value is
+    /// parsed (and its failure reported, under this `opt_desc`) and
+    /// discarded.
+    DiscardNumber(&'static str),
+    /// A GNU string option this port does not implement: the value is
+    /// discarded unread.
+    DiscardStr,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ScanOutcome {
+    Ok,
+    Help,
+    Version,
+}
+
+/// How a scan fragment ended: keep going, abandon the rest of this
+/// string (GNU's behaviour after an unknown option), or stop scanning
+/// entirely (help/version were reached).
+#[derive(Clone, Copy, PartialEq)]
+enum Flow {
+    Continue,
+    Abandon,
+    Stop,
+}
+
+struct LessScan {
+    outcome: ScanOutcome,
+    missing_value_desc: Option<&'static str>,
+    flags: Vec<&'static str>,
+    show_line_numbers: bool,
+    window: Option<i64>,
+    line_num_width: Option<i64>,
+    rscroll: Option<String>,
+    files: Vec<String>,
+}
+
+/// GNU 710 `opttbl.c` classes for the letters this port does not
+/// implement. They are reachable in fresh clusters and when the scanner
+/// rescans a failed number's tail: silent entries are tri-state or
+/// boolean toggles with no output, number entries demand a number of
+/// their own, string entries swallow the rest of the string.
+enum GnuLetter {
+    Silent,
+    Number(&'static str),
+    Str,
+    Unknown,
+}
+
+fn gnu_letter(c: char) -> GnuLetter {
+    match c {
+        // TRIPLE (with their case flips) and BOOL entries.
+        'a' | 'A' | 'B' | 'c' | 'C' | 'd' | 'J' | 'L' | 'm' | 'M' | 's' | 'u' | 'U'
+        | 'w' | 'W' | 'X' | '~' => GnuLetter::Silent,
+        'b' => GnuLetter::Number("-b (--buffers)"),
+        'h' => GnuLetter::Number("-h (--max-back-scroll)"),
+        'y' => GnuLetter::Number("-y (--max-forw-scroll)"),
+        'D' | 'j' | 'k' | 'o' | 'O' | 'p' | 'P' | 't' | 'T' | 'x' | '"' | '#' => {
+            GnuLetter::Str
         }
-        if expect_value {
-            expect_value = false;
-            out.push(arg.clone());
-            continue;
+        _ => GnuLetter::Unknown,
+    }
+}
+
+/// The scanner proper (#1999 items 6-9, 11). One instance walks the
+/// `LESS` string and then every argv token as a single continuous scan,
+/// exactly like GNU's `scan_option` + `pendopt` pair: warnings are
+/// written to stderr as they happen, an unknown option abandons only
+/// the rest of its string, and a value option left dangling at the end
+/// of one string silently consumes the next string whole. The shared
+/// getopt-shaped `argopt` cannot express any of this (it hard-fails
+/// unknown options), so less no longer uses it; item 15's `-h` hijack
+/// is preserved by the first-letter rule in `scan_letters`.
+struct Scanner<'a, 'e> {
+    ctx: &'a Ctx<'e>,
+    defs: Vec<OptDef>,
+    pending: Option<Pending>,
+    after_dd: bool,
+    outcome: ScanOutcome,
+    flags: Vec<&'static str>,
+    show_line_numbers: bool,
+    window: Option<i64>,
+    line_num_width: Option<i64>,
+    rscroll: Option<String>,
+    files: Vec<String>,
+}
+
+impl<'a, 'e> Scanner<'a, 'e> {
+    fn new(ctx: &'a Ctx<'e>) -> Self {
+        // The scanner's option universe is the port's own OPTS table
+        // (plus the virtual `help` the shared parser used to inject):
+        // kinds refine `takes_value` per option.
+        let mut defs: Vec<OptDef> = OPTS
+            .iter()
+            .map(|spec| {
+                let (kind, desc) = match spec.long {
+                    "window" => (OptKind::Number { neg_ok: true }, "-z (--window)"),
+                    "line-num-width" => (OptKind::Number { neg_ok: false }, "--line-num-width"),
+                    "rscroll" => (OptKind::Str, "--rscroll"),
+                    _ if spec.takes_value => (OptKind::Str, ""),
+                    _ => (OptKind::Flag, ""),
+                };
+                OptDef {
+                    short: spec.short,
+                    long: spec.long,
+                    kind,
+                    desc,
+                }
+            })
+            .collect();
+        defs.push(OptDef {
+            short: Some('h'),
+            long: "help",
+            kind: OptKind::Flag,
+            desc: "",
+        });
+        Scanner {
+            ctx,
+            defs,
+            pending: None,
+            after_dd: false,
+            outcome: ScanOutcome::Ok,
+            flags: Vec::new(),
+            show_line_numbers: false,
+            window: None,
+            line_num_width: None,
+            rscroll: None,
+            files: Vec::new(),
         }
-        if VALUE_OPTS.contains(&s.as_ref()) {
-            expect_value = true;
-            out.push(arg.clone());
-            continue;
+    }
+
+    fn warn_no_such(&self, io: &mut Io, printopt: &str) {
+        let _ = writeln!(
+            io.stderr,
+            "{}",
+            tr!(
+                self.ctx,
+                "command.less.error.no_such_option",
+                "There is no {option} option (\"less --help\" for help)",
+                option = printopt
+            )
+        );
+    }
+
+    fn warn_number(&self, io: &mut Io, err: NumErr, printopt: &str) {
+        let _ = writeln!(
+            io.stderr,
+            "{}",
+            match err {
+                NumErr::Missing => tr!(
+                    self.ctx,
+                    "command.less.error.number_required",
+                    "Number is required after {option}",
+                    option = printopt
+                ),
+                NumErr::Negative => tr!(
+                    self.ctx,
+                    "command.less.error.negative_number",
+                    "Negative number not allowed in {option}",
+                    option = printopt
+                ),
+            }
+        );
+    }
+
+    fn warn_eq(&self, io: &mut Io, printopt: &str) {
+        let _ = writeln!(
+            io.stderr,
+            "{}",
+            tr!(
+                self.ctx,
+                "command.less.error.should_not_be_followed_by_eq",
+                "The {option} option should not be followed by =",
+                option = printopt
+            )
+        );
+    }
+
+    /// Apply a flag option. Returns true when scanning must stop
+    /// (help/version reached — GNU validates nothing after them).
+    fn apply_flag(&mut self, def: OptDef) -> bool {
+        match def.long {
+            "help" => {
+                self.outcome = ScanOutcome::Help;
+                true
+            }
+            "version" => {
+                self.outcome = ScanOutcome::Version;
+                true
+            }
+            "line-numbers" => {
+                self.show_line_numbers = false;
+                false
+            }
+            "LINE-NUMBERS" => {
+                self.show_line_numbers = true;
+                false
+            }
+            long => {
+                if !self.flags.contains(&long) {
+                    self.flags.push(long);
+                }
+                false
+            }
         }
-        if let Some(rest) = s.strip_prefix('-') {
-            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-                out.push(OsString::from("-z"));
-                out.push(OsString::from(rest));
+    }
+
+    fn apply_number(&mut self, def: OptDef, value: i64) {
+        match def.long {
+            "window" => self.window = Some(value),
+            "line-num-width" => self.line_num_width = Some(value),
+            _ => {}
+        }
+    }
+
+    fn apply_string(&mut self, def: OptDef, value: &str) {
+        if def.long == "rscroll" {
+            self.rscroll = Some(value.to_string());
+        }
+    }
+
+    /// The whole next string is the pending option's value; a failure
+    /// here is reported under the option's `opt_desc` and the value is
+    /// NOT rescanned (GNU consumes it as-is).
+    fn consume_pending(&mut self, io: &mut Io, s: &str) {
+        match self.pending.take() {
+            Some(Pending::Real(idx)) => {
+                let def = self.defs[idx];
+                match def.kind {
+                    OptKind::Number { neg_ok } => match getnumc_str(s, neg_ok) {
+                        Ok(n) => self.apply_number(def, n),
+                        Err(e) => self.warn_number(io, e, def.desc),
+                    },
+                    OptKind::Str => self.apply_string(def, s),
+                    OptKind::Flag => {}
+                }
+            }
+            Some(Pending::DiscardNumber(desc)) => {
+                if let Err(e) = getnumc_str(s, true) {
+                    self.warn_number(io, e, desc);
+                }
+            }
+            Some(Pending::DiscardStr) | None => {}
+        }
+    }
+
+    /// Feed one string to the scan: the whole `LESS` value (top =
+    /// false) or one argv token (top = true).
+    fn scan(&mut self, io: &mut Io, s: &str, top: bool) {
+        if self.pending.is_some() {
+            self.consume_pending(io, s);
+            return;
+        }
+        if self.outcome != ScanOutcome::Ok {
+            return;
+        }
+        if top {
+            if self.after_dd || !s.starts_with('-') || s == "-" {
+                self.files.push(s.to_string());
+                return;
+            }
+            if s == "--" {
+                self.after_dd = true;
+                return;
+            }
+        }
+        let chars: Vec<char> = s.chars().collect();
+        self.scan_string(io, &chars, top);
+    }
+
+    fn scan_string(&mut self, io: &mut Io, chars: &[char], top: bool) {
+        let mut i = 0usize;
+        while i < chars.len() {
+            if self.outcome != ScanOutcome::Ok {
+                return;
+            }
+            let c = chars[i];
+            if c == ' ' || c == '\t' {
+                i += 1;
                 continue;
             }
-        }
-        out.push(arg.clone());
-    }
-    out
-}
-
-/// GNU less's number reader (`option.c` `getnumc` -> `lstrtoic`; scrutinized
-/// 2026-12-06 against 710): skip leading blanks, an optional `-` when the
-/// option allows it, then one or more digits; trailing junk is ignored
-/// (`-z 5x` is 5). A leading `+` is NOT a number (`-z +5` ->
-/// "Number is required"). `None` is `NUM_ERR_MISSING` — the caller emits
-/// GNU's "Number is required after X" and continues. Overflow saturates (GNU
-/// warns "Number too large in X", a separate message this port does not
-/// emit; that row is `win`, not `strict`).
-fn parse_less_number(s: &str, allow_neg: bool) -> Option<i64> {
-    let t = s.trim_start();
-    let (neg, rest) = match t.strip_prefix('-') {
-        Some(r) if allow_neg => (true, r),
-        Some(_) => return None,
-        None => (false, t),
-    };
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        return None;
-    }
-    let n: i64 = digits.parse().unwrap_or(i64::MAX);
-    Some(if neg { -n } else { n })
-}
-
-/// The token GNU echoes after "Number is required after " (option.c
-/// `opt_desc`/`printopt`), for the shapes less documents:
-///
-/// * `-z VALUE`            -> `-z (--window)`
-/// * `-zabc` (attached)    -> `-z`
-/// * `--window=VALUE`      -> `window=VALUE` (raw, no dashes)
-/// * `--window` / `--window=` -> `-z (--window)`
-///
-/// Called only after the value failed to parse, so the first window token in
-/// argv is the one to blame.
-fn failed_window_option(args: &[OsString]) -> String {
-    const CANONICAL: &str = "-z (--window)";
-    for a in args {
-        let s = a.to_string_lossy();
-        if let Some(rest) = s.strip_prefix("--") {
-            if let Some((name, val)) = rest.split_once('=') {
-                if name == "window" && !val.is_empty() && parse_less_number(val, true).is_none() {
-                    return format!("window={val}");
+            if self.after_dd {
+                let word = read_word(chars, &mut i);
+                if top {
+                    self.files.push(word);
                 }
-                if name == "window" {
-                    return CANONICAL.to_string();
+                continue;
+            }
+            if c != '-' {
+                // A bare word: inside the LESS string it carries no
+                // meaning and is skipped (argv operands are claimed
+                // whole by `scan` before reaching here).
+                let _ = read_word(chars, &mut i);
+                continue;
+            }
+            if i + 1 < chars.len() && chars[i + 1] == '-' {
+                if i + 2 >= chars.len() || chars[i + 2] == ' ' || chars[i + 2] == '\t' {
+                    self.after_dd = true;
+                    i += 2;
+                    continue;
                 }
-            } else if rest == "window" {
-                return CANONICAL.to_string();
+                i += 2;
+                match self.scan_long(io, chars, &mut i) {
+                    Flow::Continue => continue,
+                    Flow::Abandon | Flow::Stop => return,
+                }
+            } else if i + 1 >= chars.len() || chars[i + 1] == ' ' || chars[i + 1] == '\t' {
+                // A lone "-": the stdin operand.
+                if top {
+                    self.files.push("-".to_string());
+                }
+                i += 1;
+            } else {
+                i += 1; // consume '-'
+                match self.scan_letters(io, chars, &mut i, true) {
+                    Flow::Continue => continue,
+                    Flow::Abandon | Flow::Stop => return,
+                }
             }
         }
-        if let Some(rest) = s.strip_prefix("-z") {
-            return if rest.is_empty() {
-                CANONICAL.to_string()
-            } else {
-                "-z".to_string()
-            };
+    }
+
+    /// Scan one long option; `*i` is at the first name character.
+    fn scan_long(&mut self, io: &mut Io, chars: &[char], i: &mut usize) -> Flow {
+        let name_start = *i;
+        let mut j = *i;
+        while j < chars.len() && chars[j] != '=' && chars[j] != ' ' && chars[j] != '\t' {
+            j += 1;
+        }
+        let name: String = chars[name_start..j].iter().collect();
+        // The raw text from the name to the end of the string: GNU's
+        // `printopt` for long-option diagnostics ("--bogus=x",
+        // "window=abc", "line-num-width=abc -N").
+        let rest: String = chars[name_start..].iter().collect();
+        let has_eq = j < chars.len() && chars[j] == '=';
+        let Some(idx) = self.match_long(&name) else {
+            self.warn_no_such(io, &format!("--{rest}"));
+            return Flow::Abandon;
+        };
+        let def = self.defs[idx];
+        match def.kind {
+            OptKind::Flag => {
+                if has_eq {
+                    self.warn_eq(io, &format!("--{rest}"));
+                    return Flow::Abandon;
+                }
+                *i = j;
+                if self.apply_flag(def) {
+                    Flow::Stop
+                } else {
+                    Flow::Continue
+                }
+            }
+            OptKind::Number { neg_ok } => {
+                // The value is read from the rest of this string
+                // (after '=' or after blanks); at the very end the
+                // option goes pending for the next string instead.
+                let vstart = if has_eq {
+                    let v = j + 1;
+                    if v >= chars.len() || chars[v] == ' ' || chars[v] == '\t' {
+                        self.pending = Some(Pending::Real(idx));
+                        return Flow::Abandon;
+                    }
+                    v
+                } else {
+                    let mut probe = j;
+                    while probe < chars.len()
+                        && (chars[probe] == ' ' || chars[probe] == '\t')
+                    {
+                        probe += 1;
+                    }
+                    if probe >= chars.len() {
+                        self.pending = Some(Pending::Real(idx));
+                        return Flow::Abandon;
+                    }
+                    probe
+                };
+                let mut pos = vstart;
+                match getnumc(chars, &mut pos, neg_ok) {
+                    Ok(n) => {
+                        self.apply_number(def, n);
+                        *i = pos;
+                        Flow::Continue
+                    }
+                    Err(e) => {
+                        self.warn_number(io, e, &rest);
+                        *i = vstart;
+                        self.rescan_tail(io, chars, i)
+                    }
+                }
+            }
+            OptKind::Str => {
+                let vstart = if has_eq {
+                    let v = j + 1;
+                    if v >= chars.len() || chars[v] == ' ' || chars[v] == '\t' {
+                        self.pending = Some(Pending::Real(idx));
+                        return Flow::Abandon;
+                    }
+                    v
+                } else {
+                    let mut probe = j;
+                    while probe < chars.len()
+                        && (chars[probe] == ' ' || chars[probe] == '\t')
+                    {
+                        probe += 1;
+                    }
+                    if probe >= chars.len() {
+                        self.pending = Some(Pending::Real(idx));
+                        return Flow::Abandon;
+                    }
+                    probe
+                };
+                let mut k = vstart;
+                let word = read_word(chars, &mut k);
+                self.apply_string(def, &word);
+                *i = k;
+                Flow::Continue
+            }
         }
     }
-    CANONICAL.to_string()
+
+    /// Exact long name, else a unique prefix of one (GNU's own table
+    /// walk; an ambiguous prefix matches nothing).
+    fn match_long(&self, name: &str) -> Option<usize> {
+        if let Some(idx) = self.defs.iter().position(|d| d.long == name) {
+            return Some(idx);
+        }
+        let mut found: Option<usize> = None;
+        for (idx, d) in self.defs.iter().enumerate() {
+            if d.long.starts_with(name) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(idx);
+            }
+        }
+        found
+    }
+
+    /// After a failed in-string number, GNU resumes scanning at the
+    /// failed value itself: a leading '-' starts a fresh option word
+    /// (the caller's main loop handles it), anything else is read as a
+    /// run of option letters.
+    fn rescan_tail(&mut self, io: &mut Io, chars: &[char], i: &mut usize) -> Flow {
+        if *i < chars.len() && chars[*i] != '-' && chars[*i] != ' ' && chars[*i] != '\t' {
+            self.scan_letters(io, chars, i, false)
+        } else {
+            Flow::Continue
+        }
+    }
+
+    /// Scan a run of short-option letters starting at `*i` (just past
+    /// the '-' of a short word, or at a rescanned value when `first`
+    /// is false). `first` marks the letter immediately after a real
+    /// '-': only there does 'h' keep the port's help meaning (item
+    /// 15's hijack, preserved); anywhere else 'h' is GNU's numeric
+    /// --max-back-scroll, as the rescan probes show.
+    fn scan_letters(
+        &mut self,
+        io: &mut Io,
+        chars: &[char],
+        i: &mut usize,
+        mut first: bool,
+    ) -> Flow {
+        while *i < chars.len() && chars[*i] != ' ' && chars[*i] != '\t' {
+            if self.outcome != ScanOutcome::Ok {
+                return Flow::Stop;
+            }
+            let c = chars[*i];
+            let was_first = first;
+            first = false;
+            if c == 'h' && was_first {
+                let idx = self.defs.iter().position(|d| d.long == "help").unwrap();
+                let def = self.defs[idx];
+                self.apply_flag(def);
+                return Flow::Stop;
+            }
+            if c.is_ascii_digit() {
+                if !was_first {
+                    self.warn_no_such(io, &format!("-{c}"));
+                    return Flow::Abandon;
+                }
+                // `-NUM` is `-z NUM` ("more" compatibility).
+                let mut pos = *i;
+                match getnumc(chars, &mut pos, true) {
+                    Ok(n) => {
+                        self.window = Some(n);
+                        *i = pos;
+                        continue;
+                    }
+                    Err(e) => {
+                        self.warn_number(io, e, "-z");
+                        return Flow::Abandon;
+                    }
+                }
+            }
+            if let Some(idx) = self.defs.iter().position(|d| d.short == Some(c)) {
+                let def = self.defs[idx];
+                match def.kind {
+                    OptKind::Flag => {
+                        if self.apply_flag(def) {
+                            return Flow::Stop;
+                        }
+                        *i += 1;
+                        continue;
+                    }
+                    OptKind::Number { neg_ok } => {
+                        // The value is read from the rest of the
+                        // string; the letter at the very end goes
+                        // pending for the next string instead.
+                        let mut probe = *i + 1;
+                        while probe < chars.len()
+                            && (chars[probe] == ' ' || chars[probe] == '\t')
+                        {
+                            probe += 1;
+                        }
+                        if probe >= chars.len() {
+                            self.pending = Some(Pending::Real(idx));
+                            *i = chars.len();
+                            return Flow::Continue;
+                        }
+                        let mut pos = probe;
+                        match getnumc(chars, &mut pos, neg_ok) {
+                            Ok(n) => {
+                                self.apply_number(def, n);
+                                *i = pos;
+                                continue;
+                            }
+                            Err(e) => {
+                                self.warn_number(io, e, &format!("-{c}"));
+                                *i = probe;
+                                if chars[*i] == '-' {
+                                    return Flow::Continue;
+                                }
+                                // Rescan the failed value as letters.
+                                continue;
+                            }
+                        }
+                    }
+                    OptKind::Str => {
+                        *i += 1;
+                        continue;
+                    }
+                }
+            }
+            match gnu_letter(c) {
+                GnuLetter::Silent => {
+                    *i += 1;
+                    continue;
+                }
+                GnuLetter::Str => {
+                    // String options swallow the rest of the string;
+                    // at the very end the next string is the value.
+                    if *i + 1 >= chars.len() {
+                        self.pending = Some(Pending::DiscardStr);
+                    }
+                    *i = chars.len();
+                    return Flow::Continue;
+                }
+                GnuLetter::Number(desc) => {
+                    let mut probe = *i + 1;
+                    while probe < chars.len()
+                        && (chars[probe] == ' ' || chars[probe] == '\t')
+                    {
+                        probe += 1;
+                    }
+                    if probe >= chars.len() {
+                        self.pending = Some(Pending::DiscardNumber(desc));
+                        *i = chars.len();
+                        return Flow::Continue;
+                    }
+                    let mut pos = probe;
+                    match getnumc(chars, &mut pos, true) {
+                        Ok(_) => {
+                            *i = pos;
+                            continue;
+                        }
+                        Err(e) => {
+                            self.warn_number(io, e, &format!("-{c}"));
+                            *i = probe;
+                            if chars[*i] == '-' {
+                                return Flow::Continue;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                GnuLetter::Unknown => {
+                    self.warn_no_such(io, &format!("-{c}"));
+                    return Flow::Abandon;
+                }
+            }
+        }
+        Flow::Continue
+    }
+
+    fn finish(mut self) -> LessScan {
+        // A value option still dangling after the last string is the
+        // scan's one fatal outcome (item 9).
+        let missing_value_desc = match self.pending.take() {
+            Some(Pending::Real(idx)) => Some(self.defs[idx].desc),
+            Some(Pending::DiscardNumber(desc)) => Some(desc),
+            Some(Pending::DiscardStr) | None => None,
+        };
+        LessScan {
+            outcome: self.outcome,
+            missing_value_desc,
+            flags: self.flags,
+            show_line_numbers: self.show_line_numbers,
+            window: self.window,
+            line_num_width: self.line_num_width,
+            rscroll: self.rscroll,
+            files: self.files,
+        }
+    }
 }
 
-/// Read the whole document as bytes. File reads and stdin reads keep the two
-/// shared `common.error.*` payloads the C++ product path already translates.
-fn read_file_content(ctx: &Ctx, io: &mut Io, filename: &str) -> Result<Vec<u8>, String> {
+/// Read the whole document as bytes. The stdin branch keeps the two
+/// shared `common.error.*` payloads the C++ product path already
+/// translates. File operands get GNU's own diagnostics (#1999 items
+/// 3, 4, 10): the returned message is the whole line, with no `less:`
+/// prefix — `<name>: <reason>` for an open failure, `<name> is a
+/// directory` for a directory operand, and a non-regular file is
+/// refused unless `-f`/`--force` was given.
+fn read_file_content(
+    ctx: &Ctx,
+    io: &mut Io,
+    filename: &str,
+    force: bool,
+) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     if filename.is_empty() || filename == "-" {
-        // The two read failures are the shared `common.error.*` payloads the
-        // C++ product path already renders through
-        // `core::pipeline::report_error` (translate_error maps these exact
-        // literals), so one zh-CN entry serves both surfaces.
         io.stdin.read_to_end(&mut buf).map_err(|_| {
             tr!(
                 ctx,
@@ -666,14 +1274,36 @@ fn read_file_content(ctx: &Ctx, io: &mut Io, filename: &str) -> Result<Vec<u8>, 
         return Ok(buf);
     }
     let resolved = fsutil::resolve(ctx, filename);
-    let mut f = File::open(&resolved).map_err(|_| {
+    let not_regular = || {
         tr!(
             ctx,
-            "command.less.error.cannot_open",
-            "cannot open '{file}' for reading",
+            "command.less.error.not_regular_file",
+            "{file} is not a regular file (use -f to see it)",
             file = filename
         )
-    })?;
+    };
+    match std::fs::metadata(&resolved) {
+        Ok(md) if md.is_dir() => {
+            return Err(tr!(
+                ctx,
+                "command.less.error.is_a_directory",
+                "{file} is a directory",
+                file = filename
+            ));
+        }
+        Ok(md) if !md.is_file() && !force => return Err(not_regular()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!("{filename}: {}", fsutil::reason(&e)));
+        }
+        // Windows device names (NUL & friends) cannot be described by
+        // metadata() at all ("Invalid argument"); they open fine but
+        // are certainly not regular files.
+        Err(_) if !force => return Err(not_regular()),
+        Err(_) => {}
+    }
+    let mut f = File::open(&resolved)
+        .map_err(|e| format!("{filename}: {}", fsutil::reason(&e)))?;
     f.read_to_end(&mut buf)
         .map_err(|_| tr!(ctx, "common.error.read_file", "error reading from file"))?;
     Ok(buf)
@@ -722,7 +1352,7 @@ fn render_line(cfg: &Config, line_index: usize, line: &[u8], width: usize) -> Ve
             rendered.push(b' ');
         }
         rendered.extend_from_slice(num.as_bytes());
-        rendered.push(b'\t');
+        rendered.push(b' ');
     }
     rendered.extend_from_slice(line);
     if cfg.chop_long_lines && width > 0 && rendered.len() > width {
@@ -1038,6 +1668,7 @@ fn run_pager(
     content: &[u8],
     file_index: usize,
     file_count: usize,
+    next_name: Option<&str>,
     size: ConsoleSize,
     io: &mut Io,
 ) -> PagerExit {
@@ -1075,7 +1706,7 @@ fn run_pager(
     let mut status_msg: Option<String> = None;
 
     loop {
-        if follow && name != "stdin" {
+        if follow && name != "-" {
             // F re-reads the file by name once per pass and jumps to the new
             // end when it grew. The blocking 250 ms poll is the documented
             // half (no clock in the library).
@@ -1104,38 +1735,38 @@ fn run_pager(
             }
         }
 
-        // Prompt, same fragment order as the predecessor (and the same tr!
-        // keys, so zh-CN translates it unchanged).
-        let top_disp = if lines.is_empty() { 0 } else { top_line + 1 };
-        let bot_disp = if lines.is_empty() {
-            0
-        } else {
-            (top_line + page_size).min(lines.len())
-        };
+        // Prompt (#1999 item 14, GNU 710 shape): the bare filename,
+        // then only the suffixes GNU shows — the position in the file
+        // list, the end-of-file marker, and at EOF the next file's
+        // name. The predecessor's `:name lines a-b/c <key hints>`
+        // prompt has no GNU counterpart; GNU's default prompt carries
+        // no line counter and no hints.
+        let disp = if name == "-" { "" } else { name };
         let mut prompt = Vec::new();
-        prompt.push(b':');
-        if at_eof {
-            prompt.extend_from_slice(tr!(ctx, "command.less.pager.eof", "(END) ").as_bytes());
-        }
-        prompt.extend_from_slice(name.as_bytes());
+        prompt.extend_from_slice(disp.as_bytes());
         if file_count > 1 {
-            prompt.extend_from_slice(format!(" [{}/{}]", file_index + 1, file_count).as_bytes());
+            prompt.extend_from_slice(
+                format!(" (file {} of {})", file_index + 1, file_count).as_bytes(),
+            );
         }
-        prompt.extend_from_slice(b"  ");
-        prompt.extend_from_slice(tr!(ctx, "command.less.pager.lines", "lines ").as_bytes());
-        prompt.extend_from_slice(format!("{top_disp}-{bot_disp}/{}", lines.len()).as_bytes());
+        if at_eof {
+            prompt.extend_from_slice(tr!(ctx, "command.less.pager.eof", " (END)").as_bytes());
+            if let Some(next) = next_name {
+                prompt.extend_from_slice(
+                    tr!(
+                        ctx,
+                        "command.less.pager.next",
+                        " - Next: {file}",
+                        file = next
+                    )
+                    .as_bytes(),
+                );
+            }
+        }
         if cfg.file_size {
             prompt.extend_from_slice(tr!(ctx, "command.less.pager.bytes", "  bytes ").as_bytes());
             prompt.extend_from_slice(format!("{}/{}", owned.len(), owned.len()).as_bytes());
         }
-        prompt.extend_from_slice(
-            tr!(
-                ctx,
-                "command.less.pager.hint",
-                "  SPACE:next  b:back  /:search  :n/:p  g/G  q"
-            )
-            .as_bytes(),
-        );
         if let Some(msg) = status_msg.take() {
             prompt.extend_from_slice(b"  ");
             prompt.extend_from_slice(msg.as_bytes());
@@ -1254,7 +1885,8 @@ fn run_pager(
                 let at = if ch == b'm' {
                     top_line
                 } else {
-                    bot_disp.saturating_sub(1)
+                    // 'M' marks the last displayed line (0-based).
+                    (top_line + page_size).min(lines.len()).saturating_sub(1)
                 };
                 if let Some(letter) = read_key(io) {
                     marks.insert(letter, at);
@@ -1387,87 +2019,58 @@ fn less_with_console(
     stdio: &StdioMeta,
     size: ConsoleSize,
 ) -> CmdResult {
-    let norm = normalize_num_args(args);
-    let parsed = match argopt::parse("less", &norm, OPTS, io, ctx, 1) {
-        Ok(p) => p,
-        Err(rc) => return Ok(rc),
-    };
-
-    if parsed.has("help") {
-        let _ = io.stdout.write_all(HELP.as_bytes());
-        return Ok(0);
+    // #1999 items 6-12: GNU less 710's own scanner walks the LESS
+    // string and then argv as one continuous scan (see `Scanner`):
+    // unknown options and bad numbers are warnings, never parse
+    // failures; the only fatal parse outcome is a value option still
+    // dangling after the last string. The shared getopt-shaped
+    // `argopt` cannot express any of that, so it is no longer used
+    // here (its `-h` -> help hijack, item 15, is preserved by the
+    // scanner's first-letter rule).
+    let mut scanner = Scanner::new(ctx);
+    if let Some(less) = ctx.env.get("LESS") {
+        scanner.scan(io, &less.to_string_lossy(), false);
     }
-    if parsed.has("version") {
-        let _ = io.stdout.write_all(VERSION.as_bytes());
-        return Ok(0);
+    for arg in args {
+        scanner.scan(io, &arg.to_string_lossy(), true);
     }
-
-    let line_num_width: usize = match parsed.value_of("line-num-width") {
-        Some(v) => match parse_less_number(v, false) {
-            Some(n) if n >= 0 => n as usize,
-            _ => {
-                let _ = write!(
-                    io.stderr,
-                    "{}",
-                    tr!(ctx, "command.less.error.prefix", "less: ")
-                );
-                let _ = writeln!(
-                    io.stderr,
-                    "{}",
-                    tr!(
-                        ctx,
-                        "command.less.error.invalid_line_num_width",
-                        "invalid line number width"
-                    )
-                );
-                return Ok(1);
-            }
-        },
-        None => 6,
-    };
-
-    // `-z` invalid values: GNU warns with "Number is required after <opt>"
-    // and continues with no window override (option.c getnumc ->
-    // NUM_ERR_MISSING, rc untouched; probed: `less -z abc FILE` prints the
-    // file, rc 0, that one stderr line; `-zabc` says "-z", `--window=abc`
-    // says "window=abc", `--window=` says "-z (--window)" because an empty
-    // inline value IS the missing-argument case in option.c). A `+` is not a
-    // number to GNU; a negative one is accepted silently (clamped). The old
-    // port fell back to 23 silently, matching neither side (R3c).
-    let window_size: usize = match parsed.value_of("window") {
-        None => 0,
-        Some(v) => match parse_less_number(v, true) {
-            Some(n) if n > 0 => n as usize,
-            Some(_) => 0,
-            None => {
-                let option = failed_window_option(&norm);
-                let _ = writeln!(
-                    io.stderr,
-                    "{}",
-                    tr!(
-                        ctx,
-                        "command.less.error.number_required",
-                        "Number is required after {option}",
-                        option = option
-                    )
-                );
-                0
-            }
-        },
-    };
+    let scan = scanner.finish();
+    if let Some(desc) = scan.missing_value_desc {
+        let _ = writeln!(
+            io.stderr,
+            "{}",
+            tr!(
+                ctx,
+                "command.less.error.value_required",
+                "Value is required after {option}",
+                option = desc
+            )
+        );
+        return Ok(1);
+    }
+    match scan.outcome {
+        ScanOutcome::Help => {
+            let _ = io.stdout.write_all(HELP.as_bytes());
+            return Ok(0);
+        }
+        ScanOutcome::Version => {
+            let _ = io.stdout.write_all(VERSION.as_bytes());
+            return Ok(0);
+        }
+        ScanOutcome::Ok => {}
+    }
 
     let mut files = Vec::new();
-    for pos in &parsed.positionals {
-        let arg = pos.to_string_lossy().into_owned();
-        if glob::contains_wildcard(&arg) {
-            if let Some(expanded) = glob::glob_expand_in(ctx, &arg) {
+    for pos in &scan.files {
+        if glob::contains_wildcard(pos) {
+            if let Some(expanded) = glob::glob_expand_in(ctx, pos) {
                 if !expanded.is_empty() {
                     files.extend(expanded);
                     continue;
                 }
             }
         }
-        files.push(arg);
+        files.push(pos.clone());
     }
     let default_stdin = files.is_empty();
     if default_stdin {
@@ -1475,89 +2078,91 @@ fn less_with_console(
     }
 
     let cfg = Config {
-        quit_at_eof: parsed.has("quit-at-eof"),
-        quit_first_eof: parsed.has("QUIT-AT-EOF"),
-        quit_one_screen: parsed.has("quit-if-one-screen"),
-        ignore_case: parsed.has("ignore-case"),
-        ignore_case_all: parsed.has("IGNORE-CASE"),
-        // #1999 item 1 (less 710 oracle): line numbers are OFF by default,
-        // `-N` (--LINE-NUMBERS) turns them on, and `-n` (--line-numbers)
-        // SUPPRESSES them — the predecessor's less.cpp treated `-n` as
-        // show, and this port faithfully copied that polarity. The flag is
-        // tty-only: the non-tty path is a byte passthrough.
-        show_line_numbers: parsed.has("LINE-NUMBERS"),
-        chop_long_lines: parsed.has("chop-long-lines"),
-        window_size,
-        file_size: parsed.has("file-size"),
-        line_num_width,
-        rscroll: parsed.value_of("rscroll").unwrap_or(">").to_string(),
+        quit_at_eof: scan.flags.contains(&"quit-at-eof"),
+        quit_first_eof: scan.flags.contains(&"QUIT-AT-EOF"),
+        quit_one_screen: scan.flags.contains(&"quit-if-one-screen"),
+        ignore_case: scan.flags.contains(&"ignore-case"),
+        ignore_case_all: scan.flags.contains(&"IGNORE-CASE"),
+        // #1999 item 1 (less 710 oracle): line numbers are OFF by
+        // default, `-N` (--LINE-NUMBERS) turns them on, and `-n`
+        // (--line-numbers) SUPPRESSES them — the scanner applies the
+        // two sequentially, so the last one seen wins, as in GNU.
+        show_line_numbers: scan.show_line_numbers,
+        chop_long_lines: scan.flags.contains(&"chop-long-lines"),
+        window_size: match scan.window {
+            Some(n) if n > 0 => n as usize,
+            _ => 0,
+        },
+        file_size: scan.flags.contains(&"file-size"),
+        // GNU's default width is 7 (item 2).
+        line_num_width: scan.line_num_width.map(|n| n as usize).unwrap_or(7),
+        rscroll: scan.rscroll.clone().unwrap_or_else(|| ">".to_string()),
+        force: scan.flags.contains(&"force"),
         default_stdin,
         files,
     };
 
     if cfg.default_stdin && stdio.is_tty(0) {
+        // Item 12: GNU's one-liner, no usage text.
         let _ = writeln!(
             io.stderr,
             "{}",
             tr!(
                 ctx,
-                "command.less.error.missing_input",
-                "less: missing filename or piped input"
-            )
-        );
-        let _ = writeln!(
-            io.stderr,
-            "{}",
-            tr!(
-                ctx,
-                "command.less.error.usage_line",
-                "Usage: less [OPTION]... [FILE]..."
+                "command.less.error.missing_filename",
+                "Missing filename (\"less --help\" for help)"
             )
         );
         return Ok(1);
     }
 
     if !stdio.is_tty(1) {
+        // Items 3-5: GNU processes every operand; a failure never
+        // aborts the rest. Diagnostics for operands before the first
+        // successfully shown file go to stderr; once one file has
+        // been shown, later diagnostics join stdout behind its
+        // content. The exit status is 0 iff at least one file was
+        // shown (all operands failing keeps rc 1).
+        let mut any_ok = false;
         for f in &cfg.files {
-            match read_file_content(ctx, io, f) {
+            match read_file_content(ctx, io, f, cfg.force) {
                 Ok(bytes) => {
                     let _ = io.stdout.write_all(&bytes);
+                    any_ok = true;
                 }
                 Err(e) => {
-                    let _ = writeln!(
-                        io.stderr,
-                        "{}{}",
-                        tr!(ctx, "command.less.error.prefix", "less: "),
-                        e
-                    );
-                    return Ok(1);
+                    if any_ok {
+                        let _ = writeln!(io.stdout, "{e}");
+                    } else {
+                        let _ = writeln!(io.stderr, "{e}");
+                    }
                 }
             }
         }
-        return Ok(0);
+        return Ok(if any_ok { 0 } else { 1 });
     }
 
-    let mut docs = Vec::with_capacity(cfg.files.len());
+    let mut docs = Vec::new();
     for f in &cfg.files {
-        match read_file_content(ctx, io, f) {
-            Ok(bytes) => docs.push((if f == "-" { "stdin" } else { f.as_str() }, bytes)),
+        match read_file_content(ctx, io, f, cfg.force) {
+            Ok(bytes) => docs.push((f.as_str(), bytes)),
             Err(e) => {
-                let _ = writeln!(
-                    io.stderr,
-                    "{}{}",
-                    tr!(ctx, "command.less.error.prefix", "less: "),
-                    e
-                );
-                return Ok(1);
+                let _ = writeln!(io.stderr, "{e}");
             }
         }
+    }
+    if docs.is_empty() {
+        return Ok(1);
     }
 
     let total = docs.len();
     let mut index = 0usize;
     while index < total {
         let (name, bytes) = &docs[index];
-        let exit = run_pager(ctx, &cfg, name, bytes, index, total, size, io);
+        let next_name = docs
+            .get(index + 1)
+            .map(|(n, _)| if *n == "-" { "" } else { *n });
+        let exit = run_pager(ctx, &cfg, name, bytes, index, total, next_name, size, io);
         match exit {
             PagerExit::Quit => break,
             PagerExit::NextFile(count) => {
@@ -1624,7 +2229,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rc, 0);
-        assert_eq!(io.out(), "  1\tfirst\n  2\tsecond\n");
+        assert_eq!(io.out(), "  1 first\n  2 second\n");
     }
 
     /// #1999 item 1 (less 710 oracle): numbers are OFF by default, `-N`
@@ -1653,24 +2258,28 @@ mod tests {
         };
         assert_eq!(rendered(&[]), "first\nsecond\n");
         assert_eq!(rendered(&["-n"]), "first\nsecond\n");
-        assert_eq!(rendered(&["-N"]), "     1\tfirst\n     2\tsecond\n");
+        assert_eq!(rendered(&["-N"]), "      1 first\n      2 second\n");
         // Both spellings at once: `-N` decides (numbers on), the same
         // deterministic reading as GNU's `-n -N` (last wins) in the order
         // the flags are documented.
         assert_eq!(
             rendered(&["-n", "-N"]),
-            "     1\tfirst\n     2\tsecond\n"
+            "      1 first\n      2 second\n"
         );
     }
 
     #[test]
     fn missing_file_and_bad_width_fail() {
         let sc = ScratchCtx::new("less_err");
+        // Item 3: GNU wording, no "less:" prefix, rc 1.
         let mut io = MemIo::new("");
         let rc = less_cmd(&osv(&["missing.txt"]), &mut io.split(), &sc.ctx()).unwrap();
         assert_eq!(rc, 1);
-        assert!(io.err().contains("cannot open 'missing.txt'"));
+        assert_eq!(io.err(), "missing.txt: No such file or directory\n");
+        assert_eq!(io.out(), "");
 
+        // Item 7: a negative width warns in GNU's words and continues.
+        fs::write(sc.path("a.txt"), b"alpha\nbeta\n").unwrap();
         let mut io2 = MemIo::new("");
         let rc2 = less_cmd(
             &osv(&["--line-num-width=-1", "a.txt"]),
@@ -1678,8 +2287,29 @@ mod tests {
             &sc.ctx(),
         )
         .unwrap();
-        assert_eq!(rc2, 1);
-        assert!(io2.err().contains("invalid line number width"));
+        assert_eq!(rc2, 0);
+        assert_eq!(io2.out(), "alpha\nbeta\n");
+        assert_eq!(
+            io2.err(),
+            "Negative number not allowed in line-num-width=-1\n"
+        );
+
+        // Item 8: a non-numeric width warns twice (the failed value is
+        // rescanned by GNU's scanner and its `b` demands a number too).
+        let mut io3 = MemIo::new("");
+        let rc3 = less_cmd(
+            &osv(&["--line-num-width=abc", "a.txt"]),
+            &mut io3.split(),
+            &sc.ctx(),
+        )
+        .unwrap();
+        assert_eq!(rc3, 0);
+        assert_eq!(io3.out(), "alpha\nbeta\n");
+        assert_eq!(
+            io3.err(),
+            "Number is required after line-num-width=abc\n\
+             Number is required after -b\n"
+        );
     }
 
     /// R3(a): the product `less --version` must print the less block, not a
@@ -1811,7 +2441,7 @@ mod tests {
         )
         .unwrap();
         assert!(io.out().starts_with("l1\nl2\n"), "{:?}", io.out());
-        assert!(io.out().contains(":four.txt"));
+        assert!(io.out().contains("four.txt"));
     }
 
     /// LINES/COLUMNS are the documented fallback when no console size is
@@ -1835,7 +2465,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            io.out().contains(":four.txt"),
+            io.out().contains("four.txt"),
             "LINES=3 must page: {:?}",
             io.out()
         );
@@ -1903,9 +2533,9 @@ mod tests {
         )
         .unwrap();
         assert!(io.out().contains("bbb"), "{:?}", io.out());
-        // The first page shows aaa/bbb, so a wrap must re-draw with ddd's
-        // neighbour visible: the prompt's line counter proves the jump.
-        assert!(io.out().contains("/5"), "{:?}", io.out());
+        // The first page shows aaa/bbb; ddd is only reachable once the
+        // wrap lands on the last match, so its presence proves the jump.
+        assert!(io.out().contains("ddd"), "{:?}", io.out());
     }
 
     /// #2150/#2151: the prompt echoes (`/` plus the typed pattern, as GNU
@@ -1996,12 +2626,13 @@ mod tests {
             ConsoleSize::new(80, 4),
         )
         .unwrap();
+        // The mark jump redraws with row20 at the top and the bare
+        // filename prompt after it (item 14: no line counter any more).
         let out = io.out();
-        let last_prompt = out.rfind("lines ").unwrap();
         assert!(
-            out[last_prompt..].contains("20-"),
+            out.ends_with("row20\nrow21\nrow22\nn.txt"),
             "{:?}",
-            &out[last_prompt..]
+            out
         );
     }
 
@@ -2014,9 +2645,6 @@ mod tests {
         // (args, the token GNU echoes)
         let bad: &[(&[&str], &str)] = &[
             (&["-z", "abc"], "-z (--window)"),
-            (&["--window="], "-z (--window)"),
-            (&["-zabc"], "-z"),
-            (&["--window=abc"], "window=abc"),
             (&["-z", "+5"], "-z (--window)"),
         ];
         for (argv, token) in bad {
@@ -2032,6 +2660,38 @@ mod tests {
                 "{argv:?}"
             );
         }
+        // Attached bad values: GNU's scanner rescans the tail of the
+        // failed argument, so the `b` of "abc" demands a number as well.
+        for (argv, token) in [
+            (&["-zabc"][..], "-z"),
+            (&["--window=abc"][..], "window=abc"),
+        ] {
+            let mut args = osv(argv);
+            args.push(OsString::from("f.txt"));
+            let mut io = MemIo::new("");
+            let rc = less_cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rc, 0, "{argv:?}");
+            assert_eq!(io.out(), "alpha\nbeta\n", "{argv:?}");
+            assert_eq!(
+                io.err(),
+                format!("Number is required after {token}\nNumber is required after -b\n"),
+                "{argv:?}"
+            );
+        }
+        // `--window=` ends the token with a pending option: GNU consumes
+        // the NEXT token as its value, so f.txt is eaten and the (empty)
+        // stdin is what gets shown.
+        let mut io = MemIo::new("");
+        let rc = less_cmd(
+            &osv(&["--window=", "f.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(io.out(), "");
+        assert_eq!(io.err(), "Number is required after -z (--window)\n");
+
         // GNU accepts a negative window silently (option.c allows `-` for
         // `-z`) and ignores trailing junk after the digits (`-z 5x` is 5).
         for ok in [
@@ -2075,6 +2735,254 @@ mod tests {
         assert!(out.contains("\x08 \x08"), "backspace should erase: {out:?}");
     }
 
+    /// Item 6: an unknown option is a warning in GNU's words, never a
+    /// fatal error; the file still displays and rc stays 0.
+    #[test]
+    fn unknown_option_warns_and_continues() {
+        let sc = ScratchCtx::new("less_unknown");
+        fs::write(sc.path("f.txt"), b"alpha\nbeta\n").unwrap();
+        for (argv, msg) in [
+            (&["--bogus"][..], "There is no --bogus option (\"less --help\" for help)\n"),
+            (&["-Y"][..], "There is no -Y option (\"less --help\" for help)\n"),
+        ] {
+            let mut args = osv(argv);
+            args.push(OsString::from("f.txt"));
+            let mut io = MemIo::new("");
+            let rc = less_cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rc, 0, "{argv:?}");
+            assert_eq!(io.out(), "alpha\nbeta\n", "{argv:?}");
+            assert_eq!(io.err(), msg, "{argv:?}");
+        }
+    }
+
+    /// Item 9: a value option left dangling at end of argv is the one
+    /// fatal parse error (rc 1, GNU's "Value is required after ..."),
+    /// and it pre-empts files that were already scanned. A flag given
+    /// an inline `=value` it cannot take is a warning, not help.
+    #[test]
+    fn missing_option_value_is_fatal() {
+        let sc = ScratchCtx::new("less_noval");
+        fs::write(sc.path("f.txt"), b"alpha\nbeta\n").unwrap();
+        for (argv, msg) in [
+            (&["-z"][..], "Value is required after -z (--window)\n"),
+            (&["--window"][..], "Value is required after -z (--window)\n"),
+            (&["--rscroll"][..], "Value is required after --rscroll\n"),
+            (&["--line-num-width"][..], "Value is required after --line-num-width\n"),
+            (&["f.txt", "-z"][..], "Value is required after -z (--window)\n"),
+        ] {
+            let mut io = MemIo::new("");
+            let rc = less_cmd(&osv(argv), &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rc, 1, "{argv:?}");
+            assert_eq!(io.out(), "", "{argv:?}");
+            assert_eq!(io.err(), msg, "{argv:?}");
+        }
+        let mut io = MemIo::new("");
+        let rc = less_cmd(&osv(&["--help=1"]), &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(io.out(), "");
+        assert_eq!(io.err(), "The --help=1 option should not be followed by =\n");
+    }
+
+    /// Item 11: the LESS environment variable is scanned as option text
+    /// before argv (a dangling value option there consumes the first
+    /// argv token, exactly like GNU's continuous scanner).
+    #[test]
+    fn less_env_var_is_scanned_before_argv() {
+        let sc = ScratchCtx::new("less_env");
+        fs::write(sc.path("f.txt"), b"alpha\nbeta\n").unwrap();
+        let run = |less: &str| {
+            let mut env = MapEnv::new();
+            env.set("LESS", less);
+            let ctx = Ctx::new(sc.path(""), &env);
+            let mut io = MemIo::new("");
+            let rc = less_cmd(&osv(&["f.txt"]), &mut io.split(), &ctx).unwrap();
+            (rc, io.out(), io.err())
+        };
+        let (rc, out, err) = run("--bogus");
+        assert_eq!(rc, 0);
+        assert_eq!(out, "alpha\nbeta\n");
+        assert_eq!(err, "There is no --bogus option (\"less --help\" for help)\n");
+
+        let (rc, out, err) = run("-z abc");
+        assert_eq!(rc, 0);
+        assert_eq!(out, "alpha\nbeta\n");
+        assert_eq!(err, "Number is required after -z\nNumber is required after -b\n");
+
+        // f.txt is eaten as the pending -z value; stdin (empty) is shown.
+        let (rc, out, err) = run("-z");
+        assert_eq!(rc, 0);
+        assert_eq!(out, "");
+        assert_eq!(err, "Number is required after -z (--window)\n");
+    }
+
+    /// Items 4+5: multi-operand processing never aborts. Diagnostics for
+    /// operands before the first successful file go to stderr; once one
+    /// file has been shown, later diagnostics join stdout behind the
+    /// content. rc is 0 iff at least one file was shown.
+    #[test]
+    fn multi_file_failures_route_like_gnu() {
+        let sc = ScratchCtx::new("less_multi");
+        fs::write(sc.path("good.txt"), b"alpha\nbeta\n").unwrap();
+        fs::create_dir(sc.path("adir")).unwrap();
+
+        let mut io = MemIo::new("");
+        let rc = less_cmd(&osv(&["good.txt", "missing.txt"]), &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(io.out(), "alpha\nbeta\nmissing.txt: No such file or directory\n");
+        assert_eq!(io.err(), "");
+
+        let mut io = MemIo::new("");
+        let rc = less_cmd(&osv(&["missing.txt", "good.txt"]), &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(io.out(), "alpha\nbeta\n");
+        assert_eq!(io.err(), "missing.txt: No such file or directory\n");
+
+        let mut io = MemIo::new("");
+        let rc = less_cmd(
+            &osv(&["missing.txt", "missing2.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+        )
+        .unwrap();
+        assert_eq!(rc, 1);
+        assert_eq!(io.out(), "");
+        assert_eq!(
+            io.err(),
+            "missing.txt: No such file or directory\nmissing2.txt: No such file or directory\n"
+        );
+
+        let mut io = MemIo::new("");
+        let rc = less_cmd(&osv(&["good.txt", "adir"]), &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(io.out(), "alpha\nbeta\nadir is a directory\n");
+        assert_eq!(io.err(), "");
+    }
+
+    /// Item 4: a lone directory operand gets GNU's sentence, rc 1.
+    #[test]
+    fn directory_operand_message_is_gnu() {
+        let sc = ScratchCtx::new("less_dir");
+        fs::create_dir(sc.path("adir")).unwrap();
+        let mut io = MemIo::new("");
+        let rc = less_cmd(&osv(&["adir"]), &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 1);
+        assert_eq!(io.out(), "");
+        assert_eq!(io.err(), "adir is a directory\n");
+    }
+
+    /// Item 10: a non-regular file is refused unless -f/--force is given.
+    #[test]
+    fn non_regular_file_needs_force() {
+        let sc = ScratchCtx::new("less_nonreg");
+        #[cfg(windows)]
+        let (dev, msg) = ("NUL", "NUL is not a regular file (use -f to see it)\n");
+        #[cfg(not(windows))]
+        let (dev, msg) = (
+            "/dev/null",
+            "/dev/null is not a regular file (use -f to see it)\n",
+        );
+        let mut io = MemIo::new("");
+        let rc = less_cmd(&osv(&[dev]), &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 1);
+        assert_eq!(io.err(), msg);
+        for flag in ["-f", "--force"] {
+            let mut io = MemIo::new("");
+            let rc = less_cmd(&osv(&[flag, dev]), &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rc, 0, "{flag}");
+            assert_eq!(io.out(), "", "{flag}");
+            assert_eq!(io.err(), "", "{flag}");
+        }
+    }
+
+    /// Item 12: no operand on a tty is GNU's one-liner, rc 1, no usage.
+    #[test]
+    fn missing_filename_message_is_gnu() {
+        let sc = ScratchCtx::new("less_noname");
+        let mut io = MemIo::new("");
+        let rc = less_with_console(
+            &osv(&[]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 24),
+        )
+        .unwrap();
+        assert_eq!(rc, 1);
+        assert_eq!(io.out(), "");
+        assert_eq!(io.err(), "Missing filename (\"less --help\" for help)\n");
+    }
+
+    /// Item 14: the first-screen prompt is the bare filename (plus the
+    /// GNU suffixes only): no ':', no line counter, no key hints.
+    #[test]
+    fn prompt_is_gnu_short_form() {
+        let sc = ScratchCtx::new("less_prompt");
+        let body: String = (1..=30).map(|i| format!("line{i}\n")).collect();
+        fs::write(sc.path("n.txt"), body.as_bytes()).unwrap();
+        fs::write(sc.path("a.txt"), b"one\ntwo\nthree\n").unwrap();
+        fs::write(sc.path("b.txt"), b"four\nfive\n").unwrap();
+
+        let mut io = MemIo::new("q");
+        less_with_console(
+            &osv(&["n.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 6),
+        )
+        .unwrap();
+        let out = io.out();
+        assert!(out.ends_with("n.txt"), "{out:?}");
+        assert!(!out.contains("lines "), "{out:?}");
+        assert!(!out.contains(":n.txt"), "{out:?}");
+
+        // Whole file on screen: the prompt gains only " (END)".
+        let mut io = MemIo::new("q");
+        less_with_console(
+            &osv(&["a.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 24),
+        )
+        .unwrap();
+        assert!(io.out().ends_with("a.txt (END)"), "{:?}", io.out());
+
+        // Multi-file at EOF of a non-final file: position and Next join.
+        let mut io = MemIo::new("q");
+        less_with_console(
+            &osv(&["a.txt", "b.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 24),
+        )
+        .unwrap();
+        assert!(
+            io.out().contains("a.txt (file 1 of 2) (END) - Next: b.txt"),
+            "{:?}",
+            io.out()
+        );
+    }
+
+    /// Item 2: a user-set width pads to that width plus one space.
+    #[test]
+    fn line_num_width_four_uses_space_separator() {
+        let sc = ScratchCtx::new("less_width4");
+        fs::write(sc.path("a.txt"), b"first\nsecond\n").unwrap();
+        let mut io = MemIo::new("");
+        let rc = less_with_console(
+            &osv(&["-F", "-N", "--line-num-width=4", "a.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 24),
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(io.out(), "   1 first\n   2 second\n");
+    }
+
     #[test]
     fn command_mode_special_navigation_keys_move() {
         let sc = ScratchCtx::new("less_nav_keys");
@@ -2093,11 +3001,10 @@ mod tests {
         .unwrap();
         let out = io.out();
         assert!(out.contains("row10"), "End should reach last line: {out:?}");
-        let last_prompt = out.rfind("lines ").unwrap();
+        // Home redraws from row1; the draw ends with the bare prompt.
         assert!(
-            out[last_prompt..].contains("1-"),
-            "Home should return to top: {:?}",
-            &out[last_prompt..]
+            out.ends_with("row1\nrow2\nrow3\nn.txt"),
+            "Home should return to top: {out:?}"
         );
     }
 }
