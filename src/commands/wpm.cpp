@@ -3427,6 +3427,7 @@ struct UserPathOutcome {
   UserPathAction action = UserPathAction::Failed;
   fs::path entry;
   bool changed = false;  // a write happened, or (dry-run) would happen
+  size_t pruned = 0;     // stale temp-rooted segments dropped (#2187)
   bool hint = false;     // print the "pass --path" hint with a decline
   std::string error;
 };
@@ -3497,6 +3498,86 @@ auto user_path_with_entry(std::wstring_view current, std::wstring_view entry)
   if (!next.empty() && next.back() != L';') next += L';';
   next += entry;
   return next;
+}
+
+/// Seam: the user's temp directory in comparison form, in both spellings
+/// a stored segment may carry (GetTempPathW can return an 8.3 form such
+/// as ADMINI~1). Empty when the API fails - then nothing is pruned.
+auto user_temp_roots() -> std::vector<std::wstring> {
+  std::vector<std::wstring> roots;
+  wchar_t temp[MAX_PATH + 1];
+  const DWORD len = GetTempPathW(static_cast<DWORD>(std::size(temp)), temp);
+  if (len == 0 || len > MAX_PATH) return roots;
+  roots.push_back(normalize_user_path_segment({temp, len}));
+  wchar_t long_form[MAX_PATH * 4];
+  const DWORD long_len = GetLongPathNameW(
+      temp, long_form, static_cast<DWORD>(std::size(long_form)));
+  if (long_len != 0 && long_len < std::size(long_form)) {
+    auto normalized = normalize_user_path_segment({long_form, long_len});
+    if (normalized != roots.front()) roots.push_back(std::move(normalized));
+  }
+  return roots;
+}
+
+/// Seam: true only when the segment definitely names nothing on disk.
+/// Access denied or a sharing error is not "missing".
+auto user_path_segment_missing(const std::wstring& segment) -> bool {
+  if (GetFileAttributesW(segment.c_str()) != INVALID_FILE_ATTRIBUTES)
+    return false;
+  const DWORD error = GetLastError();
+  return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+}
+
+/// Pure (#2187): `current` without the segments naming a missing
+/// directory under one of `temp_roots` - the residue of throwaway roots
+/// (a test's TempDir, a scratch portable install) whose <root>\bin an
+/// earlier ensure added and nothing removed. Only temp-rooted segments
+/// are candidates: a missing directory elsewhere may be an unplugged
+/// drive or an offline share, and stays the user's to keep. Segments
+/// spelling %VAR% are stored unexpanded and never candidates, nor is
+/// `keep` (the entry being ensured). Every occurrence of a dead segment
+/// is dropped, duplicates included. Survivors, empty segments included,
+/// are preserved byte-for-byte; with nothing pruned the value is
+/// returned unchanged.
+auto user_path_without_stale_temp_entries(
+    std::wstring_view current, const std::vector<std::wstring>& temp_roots,
+    std::wstring_view keep, bool (*missing)(const std::wstring&),
+    size_t& pruned) -> std::wstring {
+  pruned = 0;
+  if (temp_roots.empty()) return std::wstring(current);
+  const std::wstring kept = normalize_user_path_segment(keep);
+  std::wstring next;
+  bool first = true;
+  size_t start = 0;
+  while (start <= current.size()) {
+    const size_t end = current.find(L';', start);
+    const auto segment = current.substr(
+        start, end == std::wstring_view::npos ? end : end - start);
+    bool drop = false;
+    if (!segment.empty() && segment.find(L'%') == std::wstring_view::npos) {
+      const std::wstring normalized = normalize_user_path_segment(segment);
+      if (normalized != kept) {
+        for (const auto& root : temp_roots) {
+          if (normalized.size() > root.size() + 1 &&
+              normalized.compare(0, root.size(), root) == 0 &&
+              normalized[root.size()] == L'\\') {
+            drop = missing(normalized);
+            break;
+          }
+        }
+      }
+    }
+    if (drop) {
+      ++pruned;
+    } else {
+      if (!first) next += L';';
+      next.append(segment);
+      first = false;
+    }
+    if (end == std::wstring_view::npos) break;
+    start = end + 1;
+  }
+  return pruned == 0 ? std::wstring(current) : next;
 }
 
 /// Seam: read HKCU\Environment\Path raw (never expanded - entries may
@@ -3572,23 +3653,32 @@ auto ensure_user_path_entry(const Options& opts, bool requested)
     outcome.error = "failed to read the user PATH";
     return outcome;
   }
-  const auto next = user_path_with_entry(*current, outcome.entry.wstring());
-  if (!next) {
+  // #2187: drop dead temp-rooted segments first, so pollution left by
+  // earlier throwaway roots heals on the next consented ensure.
+  const std::wstring entry = outcome.entry.wstring();
+  const std::wstring pruned_value = user_path_without_stale_temp_entries(
+      *current, user_temp_roots(), entry, user_path_segment_missing,
+      outcome.pruned);
+  const auto next = user_path_with_entry(pruned_value, entry);
+  if (!next && outcome.pruned == 0) {
     outcome.action = UserPathAction::AlreadyPresent;
     return outcome;
   }
   outcome.changed = true;
   if (opts.dry_run) {
+    // A prune-only plan adds nothing: keep the "would add" line honest.
+    outcome.changed = next.has_value();
     outcome.action = UserPathAction::SkippedDryRun;
     return outcome;
   }
-  const LONG status = write_user_path_value(*next);
+  const LONG status = write_user_path_value(next ? *next : pruned_value);
   if (status != ERROR_SUCCESS) {
     outcome.action = UserPathAction::Failed;
     outcome.error = win32_error_text(static_cast<DWORD>(status));
     return outcome;
   }
-  outcome.action = UserPathAction::Added;
+  outcome.action =
+      next ? UserPathAction::Added : UserPathAction::AlreadyPresent;
   return outcome;
 }
 
@@ -3605,6 +3695,7 @@ auto report_user_path(const Options& opts, const UserPathOutcome& outcome,
         {"action", std::string(user_path_action_name(outcome.action))},
         {"changed", outcome.changed}};
     if (!outcome.error.empty()) info["error"] = outcome.error;
+    if (outcome.pruned != 0) info["pruned"] = outcome.pruned;
     (*payload)["user_path"] = std::move(info);
   }
   const std::string entry = outcome.entry.string();

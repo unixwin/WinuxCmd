@@ -3262,9 +3262,13 @@ TEST(wpm, wpm_install_json_prints_payload_only) {
   EXPECT_EQ(r.exit_code, 0);
   // stdout carries exactly one machine-readable payload; human progress
   // belongs on stderr (#1156).
-  // #2013: the payload also reports the user-PATH ensure. The entry is
-  // this test's own <root>\bin (a fresh TempDir entry is always an add),
-  // interpolated - JSON-escaped - because it carries the temp path.
+  // #2013: the payload also reports the user-PATH ensure. Outside a
+  // UserPathFixture the harness declines it (#2187: this test used to
+  // leave its dead <TempDir>\bin on the real HKCU Path), so the report
+  // is skipped_declined; the "added" path is pinned under the fixture by
+  // wpm_user_path_install_json_reports_action_and_is_idempotent. The
+  // entry is interpolated - JSON-escaped - because it carries the temp
+  // path.
   std::string entry_json;
   for (const char c : (tmp.path / L"bin").string()) {
     if (c == '\\') {
@@ -3289,8 +3293,8 @@ TEST(wpm, wpm_install_json_prints_payload_only) {
       "  ],\n"
       "  \"schema\": 1,\n"
       "  \"user_path\": {\n"
-      "    \"action\": \"added\",\n"
-      "    \"changed\": true,\n"
+      "    \"action\": \"skipped_declined\",\n"
+      "    \"changed\": false,\n"
       "    \"entry\": \"" +
       entry_json +
       "\"\n"
@@ -4241,6 +4245,10 @@ class UserPathFixture {
   // pre-existing install/expose test, whose Pipeline::run() takes the
   // same mutex for PATH-writing wpm invocations).
   UserPathLock lock_;
+  // #2187: the one place a test may let wpm persist a user-PATH write -
+  // this fixture restores the original value on scope exit. Everywhere
+  // else Pipeline::run() appends --no-path.
+  UserPathWriteScope allow_writes_;
   std::optional<std::wstring> saved_;
   DWORD saved_type_ = REG_EXPAND_SZ;
 };
@@ -4484,6 +4492,50 @@ TEST(wpm, wpm_user_path_install_json_reports_action_and_is_idempotent) {
   auto still = path.get();
   ASSERT_TRUE(still.has_value());
   EXPECT_TRUE(*still == *after);
+}
+
+// Issue #2187: before ensuring its entry, the install prunes user-PATH
+// segments naming a missing directory under the temp root - residue of
+// throwaway roots - and keeps everything else, including a missing
+// directory outside the temp root (it may be an unplugged drive).
+TEST(wpm, wpm_user_path_install_prunes_stale_temp_entries) {
+  TempDir tmp;
+  const auto artifact_path = tmp.path / L"source" / L"jq.exe";
+  const auto index_path = tmp.path / L"fixture-install-index.json";
+  const auto root_exe = canonical_exe(tmp.path, L"winuxcmd.exe");
+  std::filesystem::create_directories(root_exe.parent_path());
+  std::filesystem::copy_file(build_winuxcmd_path(), root_exe,
+                             std::filesystem::copy_options::overwrite_existing);
+  tmp.write("source/jq.exe", "external exe\n");
+  tmp.write("fixture-install-index.json",
+            install_fixture_index_json(artifact_path));
+  const std::wstring entry = (tmp.path / L"bin").wstring();
+  const std::wstring dead = (tmp.path / L"gone" / L"bin").wstring();
+  UserPathFixture path;
+  ASSERT_TRUE(
+      path.set(L"C:\\Tools;" + dead + L";C:\\nonexistent-2187\\bin"));
+
+  Pipeline add;
+  add.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"add", L"fixture",
+           widen_ascii(file_url(index_path)), L"--root", tmp.wpath()});
+  EXPECT_EQ(add.run().exit_code, 0);
+
+  Pipeline use;
+  use.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"use", L"fixture", L"--root", tmp.wpath()});
+  EXPECT_EQ(use.run().exit_code, 0);
+
+  Pipeline install;
+  install.add(L"winuxcmd.exe",
+              {L"wpm", L"install", L"jq", L"--json", L"--root", tmp.wpath()});
+  auto r = install.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_CONTAINS(r.stdout_text, "\"action\": \"added\"");
+  EXPECT_CONTAINS(r.stdout_text, "\"pruned\": 1");
+  auto after = path.get();
+  ASSERT_TRUE(after.has_value());
+  EXPECT_TRUE(*after == L"C:\\Tools;C:\\nonexistent-2187\\bin;" + entry);
 }
 
 // Issue #2013: --dry-run and --no-path both leave the value untouched,
