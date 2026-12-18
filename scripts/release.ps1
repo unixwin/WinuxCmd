@@ -92,23 +92,18 @@ if ($ReleaseBranch) {
     Write-Host ""
 }
 
-# Update version sources
+# Update version sources. The surfaces themselves (PROJECT_VERSION and
+# the wpm.cpp builtin-index date stamps) are owned by
+# scripts/release/bump-version.ps1, which asserts every edit landed and
+# greps the tree for the old version before returning; this script
+# keeps only the branch/commit/tag flow. The old inline block also
+# carried a regex for a "WinuxCmd core command set" entry in the
+# embedded wpm index; that entry no longer exists (the embedded index
+# ships an empty packages array since the index moved to wpm-source),
+# so the regex had been silently doing nothing.
 Write-Color "Yellow" "Updating version metadata..."
-Set-Content -Path "PROJECT_VERSION" -Value $Version -Encoding ascii -NoNewline
-Write-Color "Green" "  Updated PROJECT_VERSION"
-
-$releaseDate = Get-Date -Format "yyyy-MM-dd"
-$builtinIndexVersion = "builtin-" + $releaseDate.Replace("-", ".")
-$wpmPath = "src\commands\wpm.cpp"
-$wpm = Get-Content $wpmPath -Raw
-$wpm = $wpm -replace '"version": "builtin-\d{4}\.\d{2}\.\d{2}"',
-                    ('"version": "' + $builtinIndexVersion + '"')
-$wpm = $wpm -replace '"updated": "\d{4}-\d{2}-\d{2}"',
-                    ('"updated": "' + $releaseDate + '"')
-$wpm = $wpm -replace '"version": "\d+\.\d+\.\d+",\r?\n      "description": "WinuxCmd core command set"',
-                    ('"version": "' + $Version + '",' + "`n" + '      "description": "WinuxCmd core command set"')
-Set-Content -Path $wpmPath -Value $wpm -Encoding utf8 -NoNewline
-Write-Color "Green" "  Updated WPM builtin index metadata"
+& (Join-Path $PSScriptRoot "release\bump-version.ps1") -Version $Version
+Write-Color "Green" "  Updated PROJECT_VERSION and WPM builtin metadata"
 
 Write-Host ""
 
