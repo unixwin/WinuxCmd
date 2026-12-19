@@ -1034,22 +1034,25 @@ fn unit_byte_count(unit: &FormatUnit, item: &FmtItem) -> usize {
 /// unit with a byte count contributes `byte count * reps` whatever its
 /// conversions (an address unit too), one without contributes the sum of its
 /// conversions' default sizes times its reps. A `*` unit has no count.
+fn effective_unit_byte_count(unit: &FormatUnit) -> i32 {
+    if unit.byte_count != 0 {
+        unit.byte_count
+    } else {
+        let mut bcnt = 0i32;
+        for item in &unit.items {
+            if item.is_conversion && item.kind != ConvKind::Addr {
+                bcnt = bcnt.wrapping_add(unit_byte_count(unit, item).min(i32::MAX as usize) as i32);
+            }
+        }
+        bcnt
+    }
+}
+
 fn fs_block_size(units: &[FormatUnit]) -> i32 {
     let mut cursize = 0i32;
     for unit in units {
         let reps = if unit.star { 0 } else { unit.reps };
-        let per_rep = if unit.byte_count != 0 {
-            unit.byte_count
-        } else {
-            let mut bcnt = 0i32;
-            for item in &unit.items {
-                if item.is_conversion && item.kind != ConvKind::Addr {
-                    bcnt = bcnt
-                        .wrapping_add(unit_byte_count(unit, item).min(i32::MAX as usize) as i32);
-                }
-            }
-            bcnt
-        };
+        let per_rep = effective_unit_byte_count(unit);
         cursize = cursize.wrapping_add(per_rep.wrapping_mul(reps));
     }
     cursize
@@ -1453,18 +1456,25 @@ fn render_string(
             }
             continue;
         }
-        // util-linux repeats the last unit of a format string only while it
-        // consumes data, has no written count, and the string's own block is
-        // shorter than the block size (rewrite_rules).
-        let auto_repeat =
-            is_last && unit.consumes_input && !unit.reps_specified && fs_size < block_size as i32;
+        // util-linux repeats the last unit of a format string only when it has
+        // a positive effective byte count, has no written count, and the string's
+        // own block is shorter than the block size (rewrite_rules), adding only
+        // whole repetitions: (block_size - cursize) / per_rep.
+        let base_reps = unit.reps.max(0) as usize;
+        let per_rep = effective_unit_byte_count(unit);
+        let extra_reps =
+            if is_last && !unit.reps_specified && per_rep > 0 && fs_size < block_size as i32 {
+                ((block_size as i32 - fs_size) / per_rep).max(0) as usize
+            } else {
+                0
+            };
         // A negative count would make util-linux loop past its data (it
         // crashes there); nothing is printed for such a unit instead.
-        let reps = unit.reps.max(0) as usize;
+        let reps = base_reps.saturating_add(extra_reps);
         let mut rep = 0usize;
         let mut rep_width = 0usize;
         let unit_start = out.len();
-        while rep < reps || (auto_repeat && cursor < block.len()) {
+        while rep < reps {
             let before = cursor;
             if !apply_unit(unit, block, block_offset, &mut cursor, color, out) {
                 break;
@@ -2721,5 +2731,26 @@ mod tests {
         // The retained count 1..8 and the leading-zero spelling 08 stay.
         check(&["-e", r#"*/1 "%d ""#], b"abc", (0, b"97 98 99 ", b""));
         check(&["-e", r#"*/08 "%d ""#], b"abc", (0, b"6513249 ", b""));
+    }
+
+    #[test]
+    fn auto_repeat_uses_positive_effective_byte_count_and_whole_reps() {
+        // Zero-byte trailing unit (`%.0s`) must not auto-repeat forever.
+        let (rc, out, err) =
+            run_bytes(&["-e", r#"/1 "%02x" "%.0s""#, "-e", r#"2/1 "%02x""#], b"ab");
+        assert_eq!((rc, out.as_slice(), err.as_slice()), (0, b"616162", b""));
+        // Partial gap (1 byte left for a 2-byte unit) adds zero repetitions.
+        let (rc, out, err) = run_bytes(&["-e", r#"/2 "%x ""#, "-e", r#"3/1 "%x""#], b"abc");
+        assert_eq!(
+            (rc, out.as_slice(), err.as_slice()),
+            (0, b"6261 616263", b"")
+        );
+        // Full gap (2 bytes left for a 2-byte unit) adds one whole repetition
+        // and trims the trailing space of the repeated unit.
+        let (rc, out, err) = run_bytes(&["-e", r#"/2 "%x ""#, "-e", r#"4/1 "%x""#], b"abcd");
+        assert_eq!(
+            (rc, out.as_slice(), err.as_slice()),
+            (0, b"6261 646361626364", b"")
+        );
     }
 }
