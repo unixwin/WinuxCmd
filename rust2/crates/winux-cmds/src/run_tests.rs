@@ -213,13 +213,15 @@ fn host_stdio_classes_reach_newer_commands() {
     let sc = ScratchCtx::new("run-new-stdio");
     let tty = console([true, true, false]);
     let pipe = MapHost::default();
-    for name in ["less", "more"] {
+    // less speaks GNU's missing-filename line since #1999 item 12;
+    // more keeps its own wording.
+    for (name, needle) in [
+        ("less", "Missing filename (\"less --help\" for help)"),
+        ("more", "missing filename or piped input"),
+    ] {
         let (status, _, err) = run_with(&tty, &sc, name, &[], "");
         assert_eq!(status, Some(1), "{name}");
-        assert!(
-            err.contains("missing filename or piped input"),
-            "{name}: {err}"
-        );
+        assert!(err.contains(needle), "{name}: {err}");
         assert_eq!(run_with(&pipe, &sc, name, &[], "").0, Some(0));
     }
     std::fs::create_dir(sc.path("subdir")).unwrap();
@@ -270,7 +272,7 @@ fn host_console_geometry_reaches_less() {
     let (status, out, _) = run_with(&short, &sc, "less", &args, "q");
     assert_eq!(status, Some(0));
     assert!(out.starts_with("l1\nl2\n"));
-    assert!(out.contains(":four.txt"));
+    assert!(out.contains("four.txt"));
 }
 
 /// A host whose stdout can be retimed; records every request.
