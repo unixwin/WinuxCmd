@@ -121,7 +121,7 @@ TEST(wpm, issue1537_directory_mapped_shim_install_registers_payloads) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"toolbox", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"toolbox", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
 
   const auto payload =
@@ -151,7 +151,7 @@ TEST(wpm, issue1537_links_rebuild_registers_directory_mapped_payloads) {
   // winuxcmd.exe and the map does not exist.
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"toolbox", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"toolbox", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
   const auto root_exe = canonical_exe(tmp.path, L"winuxcmd.exe");
   const auto shim = tmp.path / L"usr" / L"bin" / L"tool.exe";

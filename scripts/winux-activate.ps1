@@ -596,9 +596,9 @@ function Update-UserPathEntry {
     }
 
     $filtered = foreach ($part in $parts) {
-        if ($part -ne $BinDir) {
-            $part
-        }
+        if ($part -eq $BinDir) { continue }
+        if ($part -notlike '*%*' -and -not (Test-Path -LiteralPath $part)) { continue }
+        $part
     }
 
     $updated = if ($Present) { @($BinDir) + @($filtered) } else { @($filtered) }

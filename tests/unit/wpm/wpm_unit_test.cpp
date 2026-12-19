@@ -547,7 +547,7 @@ TEST(wpm, wpm_restore_installs_plain_profile_list) {
 
   Pipeline p;
   p.add(L"winuxcmd.exe",
-        {L"wpm", L"restore", (tmp.path / L"packages.txt").wstring(), L"--root",
+        {L"wpm", L"restore", (tmp.path / L"packages.txt").wstring(), L"--no-path", L"--root",
          tmp.wpath()});
   auto r = p.run();
 
@@ -1082,7 +1082,7 @@ TEST(wpm, wpm_install_downloads_local_exe_with_sha256) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"jq", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"jq", L"--no-path", L"--root", tmp.wpath()});
   auto install_result = install.run();
   EXPECT_EQ(install_result.exit_code, 0);
   if (install_result.exit_code != 0) return;
@@ -1119,7 +1119,7 @@ TEST(wpm, wpm_install_success_line_reports_version_and_destination_1363) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"jq", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"jq", L"--no-path", L"--root", tmp.wpath()});
   auto install_result = install.run();
   EXPECT_EQ(install_result.exit_code, 0);
   if (install_result.exit_code != 0) return;
@@ -1131,7 +1131,7 @@ TEST(wpm, wpm_install_success_line_reports_version_and_destination_1363) {
 
   Pipeline again;
   again.add(L"winuxcmd.exe",
-            {L"wpm", L"install", L"jq", L"--root", tmp.wpath()});
+            {L"wpm", L"install", L"jq", L"--no-path", L"--root", tmp.wpath()});
   auto again_result = again.run();
   EXPECT_EQ(again_result.exit_code, 0);
   EXPECT_TRUE(again_result.stdout_text.find("already installed jq") !=
@@ -1183,7 +1183,7 @@ TEST(wpm, wpm_install_failed_download_reports_transport_retry) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"jq", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"jq", L"--no-path", L"--root", tmp.wpath()});
   auto r = install.run();
   EXPECT_NE(r.exit_code, 0);
   EXPECT_TRUE(r.stdout_text.find("retrying via fallback transport") !=
@@ -1247,7 +1247,7 @@ TEST(wpm, wpm_install_existing_package_skips_download) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"jq", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"jq", L"--no-path", L"--root", tmp.wpath()});
   auto install_result = install.run();
 
   EXPECT_EQ(install_result.exit_code, 0);
@@ -1270,7 +1270,7 @@ TEST(wpm, wpm_install_uses_valid_cached_artifact_before_downloading) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"jq", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"jq", L"--no-path", L"--root", tmp.wpath()});
   auto install_result = install.run();
 
   EXPECT_EQ(install_result.exit_code, 0);
@@ -1298,7 +1298,7 @@ TEST(wpm, wpm_install_cache_key_distinguishes_versions) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"jq", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"jq", L"--no-path", L"--root", tmp.wpath()});
   auto install_result = install.run();
 
   EXPECT_EQ(install_result.exit_code, 1);
@@ -1318,7 +1318,7 @@ TEST(wpm, wpm_install_redownloads_when_cached_artifact_sha_mismatches) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe", {L"wpm", L"install", L"jq", L"--verbose",
-                                L"--root", tmp.wpath()});
+                                L"--no-path", L"--root", tmp.wpath()});
   auto install_result = install.run();
 
   EXPECT_EQ(install_result.exit_code, 0);
@@ -1344,7 +1344,7 @@ TEST(wpm, wpm_install_force_after_version_bump_installs_new_artifact) {
 
   Pipeline first;
   first.add(L"winuxcmd.exe",
-            {L"wpm", L"install", L"jq", L"--root", tmp.wpath()});
+            {L"wpm", L"install", L"jq", L"--no-path", L"--root", tmp.wpath()});
   auto first_result = first.run();
   EXPECT_EQ(first_result.exit_code, 0);
   EXPECT_EQ(tmp.read("usr/bin/jq.exe"), "external exe\n");
@@ -1358,7 +1358,7 @@ TEST(wpm, wpm_install_force_after_version_bump_installs_new_artifact) {
 
   Pipeline reinstall;
   reinstall.add(L"winuxcmd.exe", {L"wpm", L"install", L"jq", L"--force",
-                                  L"--root", tmp.wpath()});
+                                  L"--no-path", L"--root", tmp.wpath()});
   auto reinstall_result = reinstall.run();
 
   EXPECT_EQ(reinstall_result.exit_code, 0);
@@ -1397,7 +1397,7 @@ TEST(wpm, wpm_install_single_exe_can_rename_command) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"tealdeer", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"tealdeer", L"--no-path", L"--root", tmp.wpath()});
   auto install_result = install.run();
 
   EXPECT_EQ(install_result.exit_code, 0);
@@ -1456,7 +1456,7 @@ TEST(wpm, wpm_install_tar_gz_with_directory_mapping) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   auto install_result = install.run();
 
   EXPECT_EQ(install_result.exit_code, 0);
@@ -1818,7 +1818,7 @@ TEST(wpm, wpm_install_force_locked_destination_fails_loudly) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"jq", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"jq", L"--no-path", L"--root", tmp.wpath()});
   ASSERT_EQ(install.run().exit_code, 0);
 
   const auto locked = tmp.path / L"usr" / L"bin" / L"jq.exe";
@@ -1830,7 +1830,7 @@ TEST(wpm, wpm_install_force_locked_destination_fails_loudly) {
 
   Pipeline force;
   force.add(L"winuxcmd.exe",
-            {L"wpm", L"install", L"jq", L"--force", L"--root", tmp.wpath()});
+            {L"wpm", L"install", L"jq", L"--force", L"--no-path", L"--root", tmp.wpath()});
   auto r = force.run();
   CloseHandle(hold);
 
@@ -1882,7 +1882,7 @@ TEST(wpm, wpm_install_replaces_a_destination_a_process_runs_from) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"sleeper", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"sleeper", L"--no-path", L"--root", tmp.wpath()});
   auto install_result = install.run();
   ASSERT_EQ(install_result.exit_code, 0);
   if (install_result.exit_code != 0) return;
@@ -1907,7 +1907,7 @@ TEST(wpm, wpm_install_replaces_a_destination_a_process_runs_from) {
 
   Pipeline force;
   force.add(L"winuxcmd.exe", {L"wpm", L"install", L"sleeper", L"--force",
-                              L"--root", tmp.wpath()});
+                              L"--no-path", L"--root", tmp.wpath()});
   auto r = force.run();
 
   TerminateProcess(process.hProcess, 0);
@@ -2192,7 +2192,7 @@ TEST(wpm, wpm_shim_packages_use_the_forwarder_when_present) {
   // behaviour, so an installation that predates the forwarder keeps working.
   Pipeline first;
   first.add(L"winuxcmd.exe",
-            {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+            {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(first.run().exit_code, 0);
   const auto shim = tmp.path / L"usr" / L"bin" / L"tool.exe";
   EXPECT_TRUE(same_file(root_exe, shim));
@@ -2205,7 +2205,7 @@ TEST(wpm, wpm_shim_packages_use_the_forwarder_when_present) {
   tmp.write("usr/bin/winuxcmd-shim.exe", "forwarder stub\n");
   Pipeline again;
   again.add(L"winuxcmd.exe",
-            {L"wpm", L"install", L"tool", L"--force", L"--root", tmp.wpath()});
+            {L"wpm", L"install", L"tool", L"--force", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(again.run().exit_code, 0);
   EXPECT_TRUE(same_file(forwarder, shim));
   EXPECT_CONTAINS(tmp.read(".wpm/shims.map"), "tool=opt");
@@ -2253,7 +2253,7 @@ TEST(wpm, wpm_force_reinstall_reconciles_shim_map_for_current_links) {
   tmp.write(".wpm/indexes/official.json", shim_index_json("tool.exe"));
   Pipeline first;
   first.add(L"winuxcmd.exe",
-            {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+            {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(first.run().exit_code, 0);
   EXPECT_TRUE(std::filesystem::exists(tmp.path / L"opt" / L"tool" /
                                       L"tool.exe"));
@@ -2268,7 +2268,7 @@ TEST(wpm, wpm_force_reinstall_reconciles_shim_map_for_current_links) {
   tmp.write(".wpm/indexes/official.json", shim_index_json("bin/tool.exe"));
   Pipeline reinstall;
   reinstall.add(L"winuxcmd.exe",
-                {L"wpm", L"install", L"tool", L"--force", L"--root",
+                {L"wpm", L"install", L"tool", L"--force", L"--no-path", L"--root",
                  tmp.wpath()});
   const auto reinstall_result = reinstall.run();
   EXPECT_EQ(reinstall_result.exit_code, 0);
@@ -2339,11 +2339,11 @@ TEST(wpm, wpm_adapted_command_entry_link_targets_the_forwarder) {
   tmp.write("usr/bin/winuxcmd-shim.exe", "forwarder stub\n");
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"gawk", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"gawk", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
   Pipeline install_tool;
   install_tool.add(L"winuxcmd.exe",
-                   {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+                   {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install_tool.run().exit_code, 0);
 
   // Adapted command: the PATH entry routes through the forwarder.
@@ -2401,7 +2401,7 @@ TEST(wpm, wpm_uninstall_removes_forwarder_shims_and_map_entries) {
   tmp.write("usr/bin/winuxcmd-shim.exe", "forwarder stub\n");
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
   const auto shim = tmp.path / L"usr" / L"bin" / L"tool.exe";
   EXPECT_TRUE(same_file(forwarder, shim));
@@ -2463,7 +2463,7 @@ TEST(wpm, wpm_uninstall_keeps_a_foreign_shim_file) {
   tmp.write("usr/bin/winuxcmd-shim.exe", "forwarder stub\n");
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
 
   // Replace the shim with a foreign file: unlink the name first, otherwise the
@@ -2538,7 +2538,7 @@ TEST(wpm, wpm_uninstall_removes_shims_that_link_winuxcmd_itself) {
   // No forwarder in this root: the shim is a hardlink of winuxcmd.exe itself.
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
   const auto shim = tmp.path / L"usr" / L"bin" / L"tool.exe";
   const auto entry = tmp.path / L"bin" / L"tool.exe";
@@ -2617,7 +2617,7 @@ TEST(wpm, wpm_uninstall_defers_a_locked_link_and_next_run_prunes_it) {
   EXPECT_EQ(use.run().exit_code, 0);
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
 
   const auto shim = tmp.path / L"usr" / L"bin" / L"tool.exe";
@@ -2715,7 +2715,7 @@ TEST(wpm, wpm_links_rebuild_migrates_legacy_shim_receipts) {
   // The legacy state: the shim links winuxcmd.exe and the map does not exist.
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
   const auto shim = tmp.path / L"usr" / L"bin" / L"tool.exe";
   EXPECT_TRUE(same_file(root_exe, shim));
@@ -2904,7 +2904,7 @@ TEST(wpm, wpm_shim_map_points_at_a_non_conventional_payload) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
 
   const auto map = tmp.read(".wpm/shims.map");
@@ -2927,7 +2927,7 @@ TEST(wpm, wpm_install_follows_a_package_alias) {
   // `wpm install git` installs what `git` forwards to, and says so (#1218).
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"git", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"git", L"--no-path", L"--root", tmp.wpath()});
   auto r = install.run();
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_CONTAINS(r.stdout_text, "is provided by 'target'");
@@ -2953,7 +2953,7 @@ TEST(wpm, wpm_install_rejects_alias_cycles_and_missing_targets) {
 
   Pipeline cycle;
   cycle.add(L"winuxcmd.exe",
-            {L"wpm", L"install", L"loop-a", L"--root", tmp.wpath()});
+            {L"wpm", L"install", L"loop-a", L"--no-path", L"--root", tmp.wpath()});
   auto cycle_result = cycle.run();
   EXPECT_NE(cycle_result.exit_code, 0);
   EXPECT_CONTAINS(cycle_result.stderr_text, "alias cycle");
@@ -2961,7 +2961,7 @@ TEST(wpm, wpm_install_rejects_alias_cycles_and_missing_targets) {
 
   Pipeline dangling;
   dangling.add(L"winuxcmd.exe",
-               {L"wpm", L"install", L"dangling", L"--root", tmp.wpath()});
+               {L"wpm", L"install", L"dangling", L"--no-path", L"--root", tmp.wpath()});
   auto dangling_result = dangling.run();
   EXPECT_NE(dangling_result.exit_code, 0);
   EXPECT_CONTAINS(dangling_result.stderr_text, "is not in the index");
@@ -2992,7 +2992,7 @@ TEST(wpm, wpm_bundle_installs_its_members) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"toolkit", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"toolkit", L"--no-path", L"--root", tmp.wpath()});
   auto r = install.run();
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_CONTAINS(r.stderr_text, "'toolkit' is a bundle: installing alpha, "
@@ -3010,7 +3010,7 @@ TEST(wpm, wpm_bundle_dedupes_repeated_members) {
   // each, in first-seen order.
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"dupkit", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"dupkit", L"--no-path", L"--root", tmp.wpath()});
   auto r = install.run();
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_CONTAINS(r.stdout_text, "requested=2 failed=0");
@@ -3024,12 +3024,12 @@ TEST(wpm, wpm_bundle_skips_members_already_installed) {
 
   Pipeline first;
   first.add(L"winuxcmd.exe",
-            {L"wpm", L"install", L"alpha", L"--root", tmp.wpath()});
+            {L"wpm", L"install", L"alpha", L"--no-path", L"--root", tmp.wpath()});
   ASSERT_EQ(first.run().exit_code, 0);
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"toolkit", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"toolkit", L"--no-path", L"--root", tmp.wpath()});
   auto r = install.run();
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_CONTAINS(r.stdout_text, "already installed alpha");
@@ -3043,7 +3043,7 @@ TEST(wpm, wpm_bundle_nested_bundle_expands) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"outer", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"outer", L"--no-path", L"--root", tmp.wpath()});
   auto r = install.run();
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_CONTAINS(r.stdout_text, "requested=2 failed=0");
@@ -3057,7 +3057,7 @@ TEST(wpm, wpm_bundle_cycle_is_refused) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"cycle-a", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"cycle-a", L"--no-path", L"--root", tmp.wpath()});
   auto r = install.run();
   EXPECT_NE(r.exit_code, 0);
   EXPECT_CONTAINS(r.stderr_text, "bundle cycle");
@@ -3072,7 +3072,7 @@ TEST(wpm, wpm_bundle_missing_member_installs_nothing) {
   // group: nothing from it installs, not even the resolvable members.
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"broken", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"broken", L"--no-path", L"--root", tmp.wpath()});
   auto r = install.run();
   EXPECT_NE(r.exit_code, 0);
   EXPECT_CONTAINS(r.stderr_text, "bundle member not found in index: ghost");
@@ -3086,7 +3086,7 @@ TEST(wpm, wpm_bundle_malformed_installs_list_is_rejected) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"badlist", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"badlist", L"--no-path", L"--root", tmp.wpath()});
   auto r = install.run();
   EXPECT_NE(r.exit_code, 0);
   EXPECT_CONTAINS(r.stderr_text, "malformed 'installs' list");
@@ -3119,7 +3119,7 @@ TEST(wpm, wpm_install_batch_keeps_plain_names_out_of_bundle_expansion) {
   // install_package diagnostic — never as a "bundle member".
   Pipeline install;
   install.add(L"winuxcmd.exe", {L"wpm", L"install", L"toolkit", L"nosuch",
-                                L"--root", tmp.wpath()});
+                                L"--no-path", L"--root", tmp.wpath()});
   auto r = install.run();
   EXPECT_NE(r.exit_code, 0);
   EXPECT_EQ(tmp.read("usr/bin/alpha.exe"), "external exe\n");
@@ -3190,7 +3190,7 @@ TEST(wpm, wpm_outdated_uses_receipt_version_after_index_update) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"jq", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"jq", L"--no-path", L"--root", tmp.wpath()});
   ASSERT_EQ(install.run().exit_code, 0);
 
   // The local index copy moves to 2.0.0; the disk still holds 1.0.0.
@@ -3256,7 +3256,7 @@ TEST(wpm, wpm_install_json_prints_payload_only) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"jq", L"--json", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"jq", L"--json", L"--no-path", L"--root", tmp.wpath()});
   auto r = install.run();
 
   EXPECT_EQ(r.exit_code, 0);
@@ -3289,8 +3289,8 @@ TEST(wpm, wpm_install_json_prints_payload_only) {
       "  ],\n"
       "  \"schema\": 1,\n"
       "  \"user_path\": {\n"
-      "    \"action\": \"added\",\n"
-      "    \"changed\": true,\n"
+      "    \"action\": \"skipped_declined\",\n"
+      "    \"changed\": false,\n"
       "    \"entry\": \"" +
       entry_json +
       "\"\n"
@@ -3301,7 +3301,7 @@ TEST(wpm, wpm_install_json_prints_payload_only) {
 
   Pipeline again;
   again.add(L"winuxcmd.exe",
-            {L"wpm", L"install", L"jq", L"--json", L"--root", tmp.wpath()});
+            {L"wpm", L"install", L"jq", L"--json", L"--no-path", L"--root", tmp.wpath()});
   auto repeat = again.run();
 
   EXPECT_EQ(repeat.exit_code, 0);
@@ -3427,7 +3427,7 @@ TEST(wpm, wpm_rejects_sources_declared_in_cached_index) {
   // though its index and artifact are mutually consistent.
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"evil-tool", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"evil-tool", L"--no-path", L"--root", tmp.wpath()});
   auto install_result = install.run();
   EXPECT_NE(install_result.exit_code, 0);
   EXPECT_CONTAINS(install_result.stderr_text,
@@ -3588,7 +3588,7 @@ TEST(wpm, wpm_loopback_proxy_fallback_off_by_default_opt_in_via_config) {
     }
     Pipeline install;
     install.add(L"winuxcmd.exe",
-                {L"wpm", L"install", L"jq", L"--root", tmp.wpath()});
+                {L"wpm", L"install", L"jq", L"--no-path", L"--root", tmp.wpath()});
     return install.run();
   };
 
@@ -3652,7 +3652,7 @@ TEST(wpm, wpm_expose_and_unexpose_manage_bin_links_without_uninstalling) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
   EXPECT_TRUE(std::filesystem::exists(payload_tool));
   EXPECT_TRUE(std::filesystem::exists(shim_tool));
@@ -3681,7 +3681,7 @@ TEST(wpm, wpm_expose_and_unexpose_manage_bin_links_without_uninstalling) {
   // Real expose restores <root>/bin/tool.exe.
   Pipeline expose;
   expose.add(L"winuxcmd.exe",
-             {L"wpm", L"expose", L"tool", L"--json", L"--root", tmp.wpath()});
+             {L"wpm", L"expose", L"tool", L"--json", L"--no-path", L"--root", tmp.wpath()});
   auto expose_r = expose.run();
   EXPECT_EQ(expose_r.exit_code, 0);
   EXPECT_CONTAINS(expose_r.stdout_text, "\"status\": \"exposed\"");
@@ -3690,7 +3690,7 @@ TEST(wpm, wpm_expose_and_unexpose_manage_bin_links_without_uninstalling) {
   // Uninstalled package fails cleanly.
   Pipeline missing;
   missing.add(L"winuxcmd.exe",
-              {L"wpm", L"expose", L"no-such-pkg", L"--root", tmp.wpath()});
+              {L"wpm", L"expose", L"no-such-pkg", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_NE(missing.run().exit_code, 0);
 }
 
@@ -3743,7 +3743,7 @@ TEST(wpm, wpm_expose_bundled_package_without_receipt) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
   EXPECT_TRUE(std::filesystem::exists(payload_tool));
   EXPECT_TRUE(std::filesystem::exists(bin_tool));
@@ -3758,7 +3758,7 @@ TEST(wpm, wpm_expose_bundled_package_without_receipt) {
 
   Pipeline expose;
   expose.add(L"winuxcmd.exe",
-             {L"wpm", L"expose", L"tool", L"--root", tmp.wpath()});
+             {L"wpm", L"expose", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(expose.run().exit_code, 0);
   EXPECT_TRUE(std::filesystem::exists(bin_tool));
   EXPECT_TRUE(same_file(payload_tool, bin_tool));
@@ -3820,7 +3820,7 @@ TEST(wpm, wpm_expose_and_unexpose_are_idempotent) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
   EXPECT_TRUE(std::filesystem::exists(payload_tool));
   EXPECT_TRUE(std::filesystem::exists(bin_tool));
@@ -3828,7 +3828,7 @@ TEST(wpm, wpm_expose_and_unexpose_are_idempotent) {
 
   Pipeline expose_again;
   expose_again.add(L"winuxcmd.exe",
-                   {L"wpm", L"expose", L"tool", L"--root", tmp.wpath()});
+                   {L"wpm", L"expose", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(expose_again.run().exit_code, 0);
   EXPECT_TRUE(std::filesystem::exists(bin_tool));
 
@@ -3848,7 +3848,7 @@ TEST(wpm, wpm_expose_and_unexpose_are_idempotent) {
 
   Pipeline expose;
   expose.add(L"winuxcmd.exe",
-             {L"wpm", L"expose", L"tool", L"--root", tmp.wpath()});
+             {L"wpm", L"expose", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(expose.run().exit_code, 0);
   EXPECT_TRUE(std::filesystem::exists(bin_tool));
 }
@@ -3900,7 +3900,7 @@ TEST(wpm, wpm_expose_force_overwrites_foreign_target) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
   EXPECT_TRUE(std::filesystem::exists(payload_tool));
   EXPECT_TRUE(std::filesystem::exists(bin_tool));
@@ -3911,7 +3911,7 @@ TEST(wpm, wpm_expose_force_overwrites_foreign_target) {
 
   Pipeline expose;
   expose.add(L"winuxcmd.exe",
-             {L"wpm", L"expose", L"tool", L"--root", tmp.wpath()});
+             {L"wpm", L"expose", L"tool", L"--no-path", L"--root", tmp.wpath()});
   auto expose_r = expose.run();
   EXPECT_NE(expose_r.exit_code, 0);
   EXPECT_CONTAINS(expose_r.stderr_text, "destination exists; use --force");
@@ -3919,7 +3919,7 @@ TEST(wpm, wpm_expose_force_overwrites_foreign_target) {
 
   Pipeline expose_force;
   expose_force.add(L"winuxcmd.exe", {L"wpm", L"expose", L"tool", L"--force",
-                                     L"--root", tmp.wpath()});
+                                     L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(expose_force.run().exit_code, 0);
   EXPECT_TRUE(same_file(payload_tool, bin_tool));
 }
@@ -3974,7 +3974,7 @@ TEST(wpm, wpm_expose_alias_resolves_to_target_commands) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
   EXPECT_TRUE(std::filesystem::exists(payload_tool));
   EXPECT_TRUE(std::filesystem::exists(bin_tool));
@@ -3988,7 +3988,7 @@ TEST(wpm, wpm_expose_alias_resolves_to_target_commands) {
 
   Pipeline expose_alias;
   expose_alias.add(L"winuxcmd.exe",
-                   {L"wpm", L"expose", L"git", L"--root", tmp.wpath()});
+                   {L"wpm", L"expose", L"git", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(expose_alias.run().exit_code, 0);
   EXPECT_TRUE(std::filesystem::exists(bin_tool));
   EXPECT_TRUE(same_file(payload_tool, bin_tool));
@@ -4042,7 +4042,7 @@ TEST(wpm, wpm_unexpose_skips_foreign_same_named_bin_file) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
   EXPECT_TRUE(std::filesystem::exists(payload_tool));
   EXPECT_TRUE(std::filesystem::exists(bin_tool));
@@ -4113,7 +4113,7 @@ TEST(wpm, wpm_unexpose_removes_link_via_receipt_when_payload_missing) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe",
-              {L"wpm", L"install", L"tool", L"--root", tmp.wpath()});
+              {L"wpm", L"install", L"tool", L"--no-path", L"--root", tmp.wpath()});
   EXPECT_EQ(install.run().exit_code, 0);
   EXPECT_TRUE(std::filesystem::exists(payload_tool));
   EXPECT_TRUE(std::filesystem::exists(bin_tool));
@@ -4621,7 +4621,7 @@ TEST(wpm, wpm_scope_machine_errors_without_machine_layer) {
 
   Pipeline install;
   install.add(L"winuxcmd.exe", {L"wpm", L"install", L"jq", L"--scope",
-                                L"machine", L"--root", tmp.wpath()});
+                                L"machine", L"--no-path", L"--root", tmp.wpath()});
   auto install_result = install.run();
   EXPECT_EQ(install_result.exit_code, 1);
   EXPECT_CONTAINS(install_result.stderr_text,
@@ -5078,7 +5078,7 @@ TEST(wpm, wpm_scope_machine_lock_blocks_concurrent_writer) {
   Pipeline install;
   dual.env_into(install);
   install.add(L"winuxcmd.exe", {L"wpm", L"install", L"jq", L"--scope",
-                                L"machine", L"--root",
+                                L"machine", L"--no-path", L"--root",
                                 dual.machine_root().wstring()});
   auto result = install.run();
   OVERLAPPED unlock_ov{};
