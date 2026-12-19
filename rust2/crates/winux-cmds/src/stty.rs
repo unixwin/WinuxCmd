@@ -842,9 +842,14 @@ fn strtol_positive(s: &str) -> Option<usize> {
     } else {
         (10, s)
     };
-    let magnitude = i128::from_str_radix(digits, base).ok()?;
-    let value = if negative { -magnitude } else { magnitude };
-    usize::try_from(value)
+    if digits.is_empty() || !digits.bytes().all(|b| (b as char).is_digit(base)) {
+        return None;
+    }
+    let magnitude = u128::from_str_radix(digits, base).ok()?;
+    if negative {
+        return None;
+    }
+    usize::try_from(magnitude)
         .ok()
         .filter(|&n| n > 0 && n <= i32::MAX as usize)
 }
@@ -2484,9 +2489,17 @@ echoke
         assert_eq!(rc, 1);
         assert_eq!(err, format!("stty: 'my dir'{IOCTL}"));
         // ...and so does the default target, whose name contains a space.
-        let (rc, _out, err) = run(&["size"]);
-        assert_eq!(rc, 1);
-        assert_eq!(err, format!("stty: 'standard input'{IOCTL}"));
+        // Only run the live-stdin probe when stdin is redirected (non-console),
+        // and always verify the quoting directly so interactive runs stay deterministic.
+        assert_eq!(
+            format!("stty: {}{IOCTL}", quotef("standard input")),
+            format!("stty: 'standard input'{IOCTL}")
+        );
+        if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            let (rc, _out, err) = run(&["size"]);
+            assert_eq!(rc, 1);
+            assert_eq!(err, format!("stty: 'standard input'{IOCTL}"));
+        }
         // An apostrophe in the name picks the other quote character.
         fs::write(sc.path("a'b"), b"data").unwrap();
         fs::write(sc.path("a'b c"), b"data").unwrap();
