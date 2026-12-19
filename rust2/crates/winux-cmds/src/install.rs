@@ -8,7 +8,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
 
-use winux_core::{CmdResult, Ctx, Io};
+use winux_core::{tr, CmdResult, Ctx, Io};
 
 use crate::argopt::{self, OptSpec};
 use crate::childproc::{self, ChildResolve};
@@ -561,13 +561,31 @@ fn preserve_timestamps(_ctx: &Ctx, _source: &str, _dest: &str) -> Result<(), Str
     Ok(())
 }
 
+/// GNU's `--context` is an `optional_argument` long option (install.c 9.4): the
+/// BARE spelling never consumes the next word and lands in the `-Z` face
+/// (default context — silent on a kernel without SELinux), while
+/// `--context=CTX` with an attached value, an empty one included, names a
+/// context and warns (#1987 item 9). argopt only models the attached form,
+/// so the bare spelling (and its unambiguous abbreviations, `--con` upwards)
+/// is rewritten to `-Z`, which is what GNU treats it as; the attached form
+/// reaches the parser unchanged.
+///
+/// Only option positions are rewritten. getopt hands the word after a
+/// value-taking option to that option whatever it looks like, so in
+/// `--backup=simple -S --context src dst` the suffix is `--context` and the
+/// backup is `dst--context` (probed 9.4); a pre-existing `dst-Z` is not
+/// touched. The pass used to rewrite that word too, and the backup became
+/// `dst-Z` (#2202 review); `-m --context` was reported as `-Z` as well.
 fn normalize_optional_long_args(args: &[OsString]) -> Vec<OsString> {
     let mut out = Vec::with_capacity(args.len());
     let mut after_dd = false;
+    let mut value_next = false;
     for arg in args {
         let s = arg.to_string_lossy();
-        if after_dd {
+        if after_dd || value_next {
+            // Past `--`, or the word that belongs to the option before it.
             out.push(arg.clone());
+            value_next = false;
             continue;
         }
         if s == "--" {
@@ -582,14 +600,104 @@ fn normalize_optional_long_args(args: &[OsString]) -> Vec<OsString> {
                     continue;
                 }
                 if rest.len() >= 3 && "context".starts_with(rest) {
-                    out.push(OsString::from("--context="));
+                    out.push(OsString::from("-Z"));
                     continue;
                 }
             }
         }
+        value_next = takes_next_word(&s);
         out.push(arg.clone());
     }
     out
+}
+
+/// Whether the word after `token` is that option's argument: a long option
+/// with a value and none attached (`--suffix x`, an abbreviation included),
+/// or a short one ending a cluster (`-S x`, `-vg x`). `--backup` and
+/// `--context` never are: their argument is optional and attached only.
+fn takes_next_word(token: &str) -> bool {
+    if let Some(rest) = token.strip_prefix("--") {
+        if rest.is_empty() || rest.contains('=') {
+            return false;
+        }
+        return OPTS.iter().any(|o| {
+            o.takes_value
+                && !o.long.is_empty()
+                && o.long != "backup"
+                && o.long != "context"
+                && o.long.starts_with(rest)
+        });
+    }
+    let Some(short) = token.strip_prefix('-') else {
+        return false;
+    };
+    if short.is_empty() {
+        return false;
+    }
+    let mut chars = short.chars();
+    while let Some(c) = chars.next() {
+        match OPTS.iter().find(|o| o.short == Some(c)) {
+            Some(o) if o.takes_value => return chars.next().is_none(),
+            Some(_) => {}
+            None => return false,
+        }
+    }
+    false
+}
+
+/// GNU's `--debug` copy-mechanism line (`emit_debug`, copy.c 9.4), printed
+/// on stdout once per data copy. The three fields are what GNU's *runtime
+/// probe* found for the copy it just made, so they are the one part of the
+/// line that is platform- rather than program-shaped:
+///
+/// * `copy offload` — GNU's `yes` means `copy_file_range(2)` carried the
+///   data, which is so whenever the kernel can offload for that source: a
+///   regular file on ext4, or `/dev/stdin` when stdin is one (both probed
+///   9.4); through a pipe it reports `unsupported`. This port copies through
+///   Win32 `CopyFileExW` or a plain read/write loop and never asks for a
+///   kernel offload, which is that same `unsupported` state.
+/// * `reflink` — NTFS has no reflink; GNU prints `unsupported` for ext4
+///   for the same reason.
+/// * `sparse detection` — install never seeks for holes: `no`.
+///
+/// The probed oracle prints `copy offload: yes` for every regular-file copy,
+/// so a byte comparison against it would fail on that one token; claiming
+/// `yes` here would describe WSL's kernel rather than this copy path. The
+/// gate therefore scores the debug faces whose stdout carries the line in
+/// `exit` mode (the line's placement is unit-pinned instead), and the
+/// failed-copy face — `unknown` on both sides — strictly.
+///
+/// The three fields are bindings of one catalogued sentence, as they are
+/// three arguments of one `printf` in GNU.
+fn copy_mechanism_line(copied: bool, ctx: &Ctx) -> String {
+    // `unknown` throughout when the copy failed before any data moved
+    // (probed 9.4: `install --debug s nodir/d`).
+    let (offload, reflink, sparse) = if copied {
+        ("unsupported", "unsupported", "no")
+    } else {
+        ("unknown", "unknown", "unknown")
+    };
+    tr!(
+        ctx,
+        "command.install.debug.copy_mechanism",
+        "copy offload: {offload}, reflink: {reflink}, sparse detection: {sparse}",
+        offload = offload,
+        reflink = reflink,
+        sparse = sparse
+    )
+}
+
+/// `error (0, errno, _("cannot create regular file %s"), quoteaf (dst_path))`
+/// (install.c 9.4): the catalogued sentence, the system reason after it, the
+/// program name in front - the three parts GNU's `error` prints too.
+fn cannot_create_regular_file(dest: &str, reason: &str, ctx: &Ctx) -> String {
+    let message = tr!(
+        ctx,
+        "command.install.error.cannot_create_regular_file",
+        "cannot create regular file '{dest}'",
+        dest = dest
+    );
+    format!("install: {message}: {reason}")
 }
 
 pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
@@ -598,6 +706,48 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Ok(p) => p,
         Err(rc) => return Ok(rc),
     };
+
+    // The SELinux context faces carry GNU's own per-form wording (probed
+    // coreutils 9.4 on a non-SELinux kernel, #1987 item 9), one warning per
+    // occurrence and in argv order, exactly as GNU's getopt loop emits them
+    // while it walks the options — which is why they come before every other
+    // diagnostic below (GNU: `--preserve-context -m bogus` prints the warning
+    // and then `invalid mode`):
+    //   `--context=CTX` with an attached value (an empty one included) names
+    //     a context and warns lowercase;
+    //   a bare `--context` is the `-Z` face (rewritten above) and `-Z` is
+    //     silent: GNU's `is_selinux_enabled()` gate never fires for either;
+    //   `--preserve-context` warns uppercase with its own sentence.
+    for event in &parsed.events {
+        match event.key.as_str() {
+            "context" => {
+                let _ = writeln!(
+                    io.stderr,
+                    "install: {}",
+                    tr!(
+                        ctx,
+                        "command.install.warning.ignoring_context",
+                        "warning: ignoring --context; it requires an SELinux-enabled kernel"
+                    )
+                );
+            }
+            "preserve-context" => {
+                let _ = writeln!(
+                    io.stderr,
+                    "install: {}",
+                    tr!(
+                        ctx,
+                        "command.install.warning.ignoring_preserve_context",
+                        "WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled"
+                    )
+                );
+            }
+            // GNU's getopt loop exits at the first --help/--version it meets,
+            // so an option after it is never processed.
+            "help" | "version" => break,
+            _ => {}
+        }
+    }
 
     if parsed.has("help") {
         let _ = write!(io.stdout, "{HELP}");
@@ -647,9 +797,6 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let verbose = parsed.has("verbose") || parsed.has("debug");
     let create_leading_dirs = parsed.has("D");
     let no_target_directory = parsed.has("no-target-directory");
-    let preserve_context = parsed.has("preserve-context");
-    let default_context = parsed.has("Z");
-    let selinux_context = parsed.value_of("context").unwrap_or("").to_string();
 
     let group = parsed.value_of("group").unwrap_or("").to_string();
     let mode_str = parsed.value_of("mode").unwrap_or("").to_string();
@@ -786,12 +933,6 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
     if !owner.is_empty() {
         let _ = writeln!(io.stderr, "install: warning: --owner is not supported on Windows");
-    }
-    if preserve_context || default_context || !selinux_context.is_empty() {
-        let _ = writeln!(
-            io.stderr,
-            "install: warning: SELinux context options are not supported on Windows"
-        );
     }
 
     if directory_mode {
@@ -941,9 +1082,9 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             && files_match(ctx, source, &dest)
             && dest_mode_matches
         {
-            if verbose {
-                let _ = writeln!(io.stderr, "install: skipping identical destination '{dest}'");
-            }
+            // GNU prints NOTHING for a skipped -C destination, not even
+            // under `-v` (probed 9.4; the old line was the port's own
+            // invention, #1987 item 7).
             continue;
         }
 
@@ -1038,23 +1179,42 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
         }
 
-        if src_is_stdin {
-            if copy_stdin_to_dest(ctx, io, &dest).is_err() {
-                let _ = writeln!(io.stderr, "install: cannot create regular file '{dest}'");
-                had_failure = true;
-                continue;
+        // One data copy, two sources: the stdin aliases read the injected
+        // stdin, everything else is a regular-file copy. GNU reports the copy
+        // mechanism after the copy whether it succeeded or not (#1987 item 6):
+        // the probe's findings once data moved, `unknown` throughout when the
+        // copy failed first.
+        let copied = if src_is_stdin {
+            if let Err(e) = copy_stdin_to_dest(ctx, io, &dest) {
+                let _ = writeln!(
+                    io.stderr,
+                    "{}",
+                    cannot_create_regular_file(&dest, fsutil::reason(&e), ctx)
+                );
+                false
+            } else {
+                true
             }
         } else {
             let resolved_src = fsutil::resolve(ctx, source);
-            if let Err(e) = fs::copy(&resolved_src, &resolved_dest) {
-                let _ = writeln!(
-                    io.stderr,
-                    "install: cannot create regular file '{dest}': {}",
-                    fsutil::reason(&e)
-                );
-                had_failure = true;
-                continue;
+            match fs::copy(&resolved_src, &resolved_dest) {
+                Ok(_) => true,
+                Err(e) => {
+                    let _ = writeln!(
+                        io.stderr,
+                        "{}",
+                        cannot_create_regular_file(&dest, fsutil::reason(&e), ctx)
+                    );
+                    false
+                }
             }
+        };
+        if parsed.has("debug") {
+            let _ = writeln!(io.stdout, "{}", copy_mechanism_line(copied, ctx));
+        }
+        if !copied {
+            had_failure = true;
+            continue;
         }
 
         if strip {
@@ -1158,15 +1318,340 @@ mod tests {
         let sc = ScratchCtx::new("install_cmp_bak");
         fs::write(sc.path("a.txt"), b"same").unwrap();
         fs::write(sc.path("b.txt"), b"same").unwrap();
-        let (rc, _out, err) = run_in(&sc, &["-C", "-v", "a.txt", "b.txt"], "");
+        // A skipped -C destination is silent, even under `-v`: GNU prints
+        // nothing for it (probed 9.4), so the old
+        // "skipping identical destination" line — this test used to pin it —
+        // is gone with it (#1987 item 7). `-m 644` makes the pair a true skip
+        // in GNU's terms as well: the destination already carries the mode
+        // install would apply, which is the condition GNU compares.
+        let (rc, out, err) = run_in(&sc, &["-C", "-v", "-m", "644", "a.txt", "b.txt"], "");
         assert_eq!(rc, 0, "err={err}");
-        assert!(err.contains("skipping identical destination"), "err={err}");
+        assert_eq!(out, "", "a skipped -C destination prints nothing: {out}");
+        assert_eq!(err, "", "a skipped -C destination must be silent: {err}");
+        assert_eq!(fs::read(sc.path("b.txt")).unwrap(), b"same");
 
         fs::write(sc.path("a.txt"), b"updated").unwrap();
         let (rc2, _out2, err2) = run_in(&sc, &["--backup=numbered", "a.txt", "b.txt"], "");
         assert_eq!(rc2, 0, "err={err2}");
         assert_eq!(fs::read(sc.path("b.txt")).unwrap(), b"updated");
         assert_eq!(fs::read(sc.path("b.txt.~1~")).unwrap(), b"same");
+    }
+
+    /// `--debug` is `-v` plus GNU's copy-mechanism line, printed on stdout
+    /// once per data copy after that copy ran (#1987 item 6; placements
+    /// probed on coreutils 9.4: after the arrow, after `-D`'s directory
+    /// lines, for a stdin-alias source, and — with every field `unknown` —
+    /// after a copy that failed). No copy, no line: `-d` only creates
+    /// directories, a skipped `-C` destination never reaches the copy, and
+    /// neither does a directory source or a same-file error.
+    ///
+    /// Expected bytes: the failed-copy line is the oracle's own output
+    /// (`unknown` throughout when the copy fails). The successful-copy line
+    /// carries this port's copy facts instead of the oracle's
+    /// `copy offload: yes`, which reports WSL's kernel offload for a
+    /// regular-file source and not Win32 `CopyFileExW` (`copy_mechanism_line`
+    /// says why).
+    #[test]
+    fn debug_prints_the_copy_mechanism_line_per_copy() {
+        let sc = ScratchCtx::new("install_debug");
+        fs::write(sc.path("s"), b"A").unwrap();
+
+        let (rc, out, err) = run_in(&sc, &["--debug", "s", "d"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(
+            out,
+            "'s' -> 'd'\ncopy offload: unsupported, reflink: unsupported, sparse detection: no\n"
+        );
+        assert_eq!(err, "");
+
+        fs::write(sc.path("d2"), b"B").unwrap();
+        let (rc, out, err) = run_in(&sc, &["--debug", "s", "d2"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "removed 'd2'\n's' -> 'd2'\ncopy offload: unsupported, reflink: unsupported, sparse detection: no\n");
+
+        let (rc, out, err) = run_in(&sc, &["--debug", "-D", "s", "a/b/d"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(
+            out,
+            "install: creating directory 'a'\n\
+             install: creating directory 'a/b'\n\
+             's' -> 'a/b/d'\n\
+             copy offload: unsupported, reflink: unsupported, sparse detection: no\n"
+        );
+
+        fs::write(sc.path("d3"), b"B").unwrap();
+        let (rc, out, err) = run_in(&sc, &["--debug", "-b", "s", "d3"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "'s' -> 'd3' (backup: 'd3~')\ncopy offload: unsupported, reflink: unsupported, sparse detection: no\n");
+
+        // A stdin-alias source is a data copy too (GNU: `'/dev/stdin' -> 'd'`
+        // followed by the line).
+        let (rc, out, err) = run_in(&sc, &["--debug", "/dev/stdin", "d4"], "hi\n");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "'/dev/stdin' -> 'd4'\ncopy offload: unsupported, reflink: unsupported, sparse detection: no\n");
+        assert_eq!(fs::read(sc.path("d4")).unwrap(), b"hi\n");
+
+        // A failed copy still reports, `unknown` throughout.
+        let (rc, out, err) = run_in(&sc, &["--debug", "s", "nodir/d"], "");
+        assert_eq!(rc, 1, "out={out}");
+        assert_eq!(out, "'s' -> 'nodir/d'\ncopy offload: unknown, reflink: unknown, sparse detection: unknown\n");
+        assert!(
+            err.contains("cannot create regular file 'nodir/d': No such file or directory"),
+            "err={err}"
+        );
+        let (rc, out, err) = run_in(&sc, &["--debug", "/dev/stdin", "nodir/d"], "hi\n");
+        assert_eq!(rc, 1, "out={out}");
+        assert_eq!(out, "'/dev/stdin' -> 'nodir/d'\ncopy offload: unknown, reflink: unknown, sparse detection: unknown\n");
+        assert!(
+            err.contains("cannot create regular file 'nodir/d': No such file or directory"),
+            "err={err}"
+        );
+
+        // No copy, no line.
+        let (rc, out, err) = run_in(&sc, &["--debug", "-d", "x/y"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(
+            out,
+            "install: creating directory 'x'\ninstall: creating directory 'x/y'\n"
+        );
+        fs::write(sc.path("same1"), b"A").unwrap();
+        fs::write(sc.path("same2"), b"A").unwrap();
+        let (rc, out, err) = run_in(&sc, &["--debug", "-C", "-m", "644", "same1", "same2"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "");
+        assert_eq!(err, "");
+        let (rc, out, _) = run_in(&sc, &["--debug", "-d", "dirsrc"], "");
+        assert_eq!(rc, 0, "out={out}");
+        let (rc, out, err) = run_in(&sc, &["--debug", "dirsrc", "d"], "");
+        assert_eq!(rc, 1, "out={out}");
+        assert_eq!(out, "");
+        assert!(err.contains("omitting directory 'dirsrc'"), "err={err}");
+        let (rc, out, err) = run_in(&sc, &["--debug", "s", "s"], "");
+        assert_eq!(rc, 1, "out={out}");
+        assert_eq!(out, "");
+        assert!(err.contains("'s' and 's' are the same file"), "err={err}");
+    }
+
+    /// The strings #1987 added to install go through the catalog seam
+    /// (`command.install.warning.*`, `command.install.debug.*`,
+    /// `command.install.error.*`): a translation replaces the sentence and
+    /// nothing else. The `install: ` prefix, the system reason and the exit
+    /// status stay the port's, as GNU's `error` keeps them.
+    #[test]
+    fn catalog_entries_reach_the_new_install_strings() {
+        use winux_core::host::MapHost;
+        use winux_core::{Ctx, MapEnv};
+
+        let sc = ScratchCtx::new("install_i18n");
+        fs::write(sc.path("s"), b"A").unwrap();
+        let mut host = MapHost::default();
+        for (key, text) in [
+            (
+                "command.install.warning.ignoring_context",
+                "[ctx] ignoring --context",
+            ),
+            (
+                "command.install.warning.ignoring_preserve_context",
+                "[preserve] ignoring --preserve-context",
+            ),
+            (
+                "command.install.debug.copy_mechanism",
+                "[mechanism] {offload}/{reflink}/{sparse}",
+            ),
+            (
+                "command.install.error.cannot_create_regular_file",
+                "[failed] {dest}",
+            ),
+        ] {
+            host.messages.insert(key.to_string(), text.to_string());
+        }
+        let env = MapEnv::new();
+        let ctx = Ctx::with_host(sc.dir.clone(), &env, &host);
+        let run = |args: &[&str]| {
+            let owned: Vec<OsString> = args.iter().map(OsString::from).collect();
+            let mut io = MemIo::new("");
+            let rc = install_cmd(&owned, &mut io.split(), &ctx).unwrap();
+            (rc, io.out(), io.err())
+        };
+
+        let (rc, out, err) = run(&["--context=x", "--preserve-context", "--debug", "s", "d"]);
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(
+            err,
+            "install: [ctx] ignoring --context\ninstall: [preserve] ignoring --preserve-context\n"
+        );
+        assert_eq!(out, "'s' -> 'd'\n[mechanism] unsupported/unsupported/no\n");
+
+        let (rc, out, err) = run(&["--debug", "s", "nodir/d"]);
+        assert_eq!(rc, 1, "err={err}");
+        assert_eq!(
+            out,
+            "'s' -> 'nodir/d'\n[mechanism] unknown/unknown/unknown\n"
+        );
+        assert!(
+            err.starts_with("install: [failed] nodir/d: "),
+            "the reason follows the translated sentence: {err}"
+        );
+    }
+
+    /// The SELinux faces carry GNU's per-form wording on a kernel without
+    /// SELinux (#1987 item 9; probed 9.4): `--context=CTX` with an attached
+    /// value — an empty one, or an unambiguous abbreviation — warns lowercase;
+    /// a bare `--context` is the `-Z` face and, like `-Z`, is silent;
+    /// `--preserve-context` warns uppercase with its own sentence. GNU's
+    /// getopt loop emits them, so there is one per occurrence, in argv order,
+    /// and before every later diagnostic; `--help`/`--version` stop the loop.
+    #[test]
+    fn selinux_context_warnings_match_gnu_wording_and_order() {
+        let sc = ScratchCtx::new("install_selinux");
+        fs::write(sc.path("s"), b"A").unwrap();
+
+        for args in [
+            ["--context=foo", "s", "d"],
+            ["--context=", "s", "d"],
+            ["--con=x", "s", "d"],
+        ] {
+            let (rc, _out, err) = run_in(&sc, &args, "");
+            assert_eq!(rc, 0, "{args:?}: err={err}");
+            assert_eq!(
+                err,
+                "install: warning: ignoring --context; it requires an SELinux-enabled kernel\n",
+                "{args:?}"
+            );
+        }
+        for args in [
+            ["--context", "s", "d"],
+            ["--cont", "s", "d"],
+            ["-Z", "s", "d"],
+        ] {
+            let (rc, _out, err) = run_in(&sc, &args, "");
+            assert_eq!(rc, 0, "{args:?}: err={err}");
+            assert_eq!(err, "", "{args:?}: the -Z face is silent");
+        }
+
+        let (rc, _out, err) = run_in(&sc, &["--preserve-context", "s", "d"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(
+            err,
+            "install: WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled\n"
+        );
+
+        // argv order decides the order of the two sentences...
+        let (rc, _, err) = run_in(&sc, &["--preserve-context", "--context=foo", "s", "d"], "");
+        assert_eq!(rc, 0);
+        assert_eq!(err, "install: WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled\ninstall: warning: ignoring --context; it requires an SELinux-enabled kernel\n");
+        let (rc, _, err) = run_in(&sc, &["--context=foo", "--preserve-context", "s", "d"], "");
+        assert_eq!(rc, 0);
+        assert_eq!(err, "install: warning: ignoring --context; it requires an SELinux-enabled kernel\ninstall: WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled\n");
+
+        // ...and every occurrence warns.
+        let (rc, _, err) = run_in(
+            &sc,
+            &["--preserve-context", "--preserve-context", "s", "d"],
+            "",
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(err, "install: WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled\ninstall: WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled\n");
+        let (rc, _, err) = run_in(&sc, &["--context=foo", "--context=bar", "s", "d"], "");
+        assert_eq!(rc, 0);
+        assert_eq!(err, "install: warning: ignoring --context; it requires an SELinux-enabled kernel\ninstall: warning: ignoring --context; it requires an SELinux-enabled kernel\n");
+
+        // The warnings are getopt's: they precede the diagnostics that follow.
+        let (rc, _, err) = run_in(&sc, &["--preserve-context", "-m", "bogus", "s", "d"], "");
+        assert_eq!(rc, 1);
+        assert_eq!(err, "install: WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled\ninstall: invalid mode 'bogus'\n");
+        let (rc, _, err) = run_in(&sc, &["-m", "bogus", "--preserve-context", "s", "d"], "");
+        assert_eq!(rc, 1);
+        assert_eq!(err, "install: WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled\ninstall: invalid mode 'bogus'\n");
+        let (rc, _, err) = run_in(&sc, &["--preserve-context"], "");
+        assert_eq!(rc, 1);
+        assert!(
+            err.starts_with("install: WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled\n")
+                && err.contains("install: missing file operand\n"),
+            "err={err}"
+        );
+
+        // --help ends the option loop: nothing after it is processed.
+        let (rc, out, err) = run_in(&sc, &["--help", "--preserve-context"], "");
+        assert_eq!(rc, 0);
+        assert!(
+            out.starts_with("Usage: install [OPTION]... [-T] SOURCE DEST"),
+            "out={out}"
+        );
+        assert_eq!(err, "");
+        let (rc, _out, err) = run_in(&sc, &["--preserve-context", "--help"], "");
+        assert_eq!(rc, 0);
+        assert_eq!(
+            err,
+            "install: WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled\n"
+        );
+    }
+
+    /// getopt hands the word after a value-taking option to that option
+    /// whatever it looks like (probed 9.4): `-S --context` is the suffix
+    /// `--context`, so the backup is `d--context` and a pre-existing `d-Z`
+    /// is not touched. The bare-spelling pass used to rewrite that word
+    /// too, and `--backup=simple -S --context` backed up to `d-Z`, removing
+    /// what was there (#2202 review).
+    #[test]
+    fn a_value_word_is_never_rewritten_as_the_bare_option() {
+        let sc = ScratchCtx::new("install_value_words");
+        for (s, d) in [("s", "d"), ("s2", "d2"), ("s3", "d3"), ("s5", "d5")] {
+            fs::write(sc.path(s), b"s\n").unwrap();
+            fs::write(sc.path(d), b"d\n").unwrap();
+        }
+        fs::write(sc.path("d-Z"), b"z\n").unwrap();
+
+        let (rc, out, err) = run_in(
+            &sc,
+            &["-v", "--backup=simple", "-S", "--context", "s", "d"],
+            "",
+        );
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "'s' -> 'd' (backup: 'd--context')\n");
+        assert_eq!(fs::read(sc.path("d--context")).unwrap(), b"d\n");
+        assert_eq!(
+            fs::read(sc.path("d-Z")).unwrap(),
+            b"z\n",
+            "a pre-existing d-Z is not the backup"
+        );
+
+        let (rc, out, err) = run_in(&sc, &["-v", "-b", "-S", "--backup", "s2", "d2"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "'s2' -> 'd2' (backup: 'd2--backup')\n");
+
+        let (rc, out, err) = run_in(
+            &sc,
+            &["-v", "--backup=simple", "--suf", "--context", "s3", "d3"],
+            "",
+        );
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "'s3' -> 'd3' (backup: 'd3--context')\n");
+
+        // `--` itself can be that word.
+        let (rc, out, err) = run_in(&sc, &["-v", "--backup=simple", "-S", "--", "s5", "d5"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "'s5' -> 'd5' (backup: 'd5--')\n");
+
+        // The diagnostics name the word the option was given.
+        for (args, message) in [
+            (
+                vec!["-m", "--context", "s", "d"],
+                "install: invalid mode '--context'\n",
+            ),
+            (
+                vec!["-vg", "--context", "s", "d"],
+                "install: invalid group '--context'\n",
+            ),
+            (
+                vec!["-t", "--backup", "s"],
+                "install: failed to access '--backup': No such file or directory\n",
+            ),
+        ] {
+            let (rc, _out, err) = run_in(&sc, &args, "");
+            assert_eq!(rc, 1, "{args:?}: err={err}");
+            assert_eq!(err, message, "{args:?}");
+        }
     }
 
     #[test]

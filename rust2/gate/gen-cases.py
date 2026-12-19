@@ -170,14 +170,17 @@ TABLE_NOTES = {
         "# ORACLE: upstream unix2dos 7.5.4 on the WSL PATH (not coreutils).",
     ],
     "stty": [
-        "# stty gate cases (rust2 port, #1981) — TAB-separated",
+        "# stty gate cases (rust2 port, #1981; help/version owned by the verb",
+        "# since #1985 item 9) — TAB-separated",
         "# Probed against WSL coreutils 9.4 (rust2/target/probe/stty-gate-candidates.sh).",
         "# The harness redirects every stream, so no row has a terminal: each strict",
         "# row is the non-tty contract (option/setting grammar + the diagnostics that",
         "# precede the device read) and stdout is empty on all of them. The console",
         "# faces (-a/-g/bare listings, rows/cols, mode writes) are unit-tested in",
         "# winux-cmds and probed under ConPTY (rust2/target/probe/conpty_*.py).",
-        "# st38/st52/st53 are win: the sole --help/--version reach the product's own handler.",
+        "# st38/st52/st53 are strict: the verb owns --help/--version (the dispatcher",
+        "# own-help group hands the tokens over, so product and driver both print",
+        "# the probed 9.4 blocks) and the sole-spelling bytes equal the oracle's.",
     ],
     "nl": [
         "# nl gate cases (#2029 port + wire) — TAB-separated",
@@ -8007,7 +8010,7 @@ stty_rows = [
     ]),
     ("st36-F-eq-garbage", "strict", "", "", "", ["-F=reg"]),
     ("st37-file-abbrev", "strict", "printf data > reg", "", "", ["--fi", "reg"]),
-    ("st38-help-extra", "win", "", "", "", ["--help", "extra"]),
+    ("st38-help-extra", "strict", "", "", "", ["--help", "extra"]),
     ("st39-long-size", "strict", "", "", "", ["--size"]),
     ("st40-long-speed", "strict", "", "", "", ["--speed"]),
     ("st41-rows-negative", "strict", "", "", "", ["rows", "-1"]),
@@ -8021,9 +8024,14 @@ stty_rows = [
     ("st49-min-value", "strict", "", "", "", ["min", "3"]),
     ("st50-style-twice", "strict", "", "", "", ["-g", "-g"]),
     ("st51-all-twice", "strict", "", "", "", ["-a", "-a"]),
-    # sole --help/--version: the product's own handler (see the note above).
-    ("st52-help", "win", "", "", "", ["--help"]),
-    ("st53-version", "win", "", "", "", ["--version"]),
+    # sole --help/--version: the verb's own handler since #1985 item 9 (the
+    # dispatcher own-help group hands the tokens over), so the bytes compare
+    # with the oracle's like every other spelling.
+    ("st52-help", "strict", "", "", "", ["--help"]),
+    ("st53-version", "strict", "", "", "", ["--version"]),
+    # --version is a getopt flag, not a sole-argument face: it wins even
+    # with a trailing operand (probed 9.4: the version block, rc 0).
+    ("st70-version-extra", "strict", "", "", "", ["--version", "extra"]),
     # Abbreviated long options: GNU's getopt_long resolves --hel/--ver/--he/
     # --ve to help/version (probed: rc 0, the same blocks), so the gate can
     # compare them. The driver prints them byte-for-byte; the product's
@@ -8043,16 +8051,32 @@ stty_rows = [
     ("st67-long-save-eq", "strict", "", "", "", ["--save=x"]),
     ("st68-help-eq", "strict", "", "", "", ["--help=1"]),
     ("st69-version-eq", "strict", "", "", "", ["--version=1"]),
-    # The bare (non-sole) help/version tokens: GNU's getopt_long resolves
-    # them here and prints the block, so the driver's bytes are comparable
-    # only when the token is NOT the sole argument either. `--hel`/`--ver`
-    # are getopt_long abbreviations of --help/--version (probed 9.4: rc 0,
-    # same 160/7-line blocks), so they are `win` in the product (the
-    # dispatcher answers the sole form) but the driver's own body is strict
-    # against the oracle.
     # host-neutral: the piped-stdin ioctl refusal is the same bytes both sides
     ("st56-piped-size", "strict", "", "", "x", ["size"]),
     ("st57-piped-speed", "strict", "", "", "x", ["speed"]),
+    # host-neutral: a -F device that is not a terminal (#1985 items 6-7). The
+    # verdict is stdout+rc (empty, 1) like every non-tty row; the diagnostic
+    # is where item 6 lives, so these rows put it in the shadow-stderr ledger:
+    # GNU names the device with quotef — bare for `reg`, ASCII quotes for
+    # `my dir` (the predecessor and the early port quoted every name).
+    ("st71-F-reg-size", "strict", "printf data > reg", "", "", ["-F", "reg", "size"]),
+    ("st72-F-dir-with-space", "strict", "mkdir 'my dir'", "", "", ["-F", "my dir", "size"]),
+    ("st73-file-eq-reg-all", "strict", "printf data > reg", "", "", ["--file=reg", "-a"]),
+    ("st74-Freg-save", "strict", "printf data > reg", "", "", ["-Freg", "-g"]),
+    # An apostrophe in the device name picks the other quote character in
+    # GNU quotef (`"a'b"`), and a character that is special inside double
+    # quotes next to it the `'\''` spelling (`'a'\''b$c'`). Verdict and
+    # ledger as for st71-st74.
+    ("st75-F-apostrophe", "strict", 'printf data > "a\'b"', "", "", ["-F", "a'b", "size"]),
+    ("st76-F-apostrophe-blank", "strict", 'printf data > "a\'b c"', "", "", ["-F", "a'b c", "size"]),
+    ("st77-F-apostrophe-dollar", "strict", "printf data > 'a'\\''b$c'", "", "", ["-F", "a'b$c", "size"]),
+    # --help/--version are answered wherever they stand in argv (coreutils
+    # 9.4, probed: `stty --bogus --version` prints the version with rc 0).
+    # Strict: stdout carries the version/usage block. The product used to
+    # judge the other token first (#2202 review); these rows are its pin.
+    ("st78-version-then-bogus", "strict", "", "", "", ["--version", "--bogus"]),
+    ("st79-bogus-then-version", "strict", "", "", "", ["--bogus", "--version"]),
+    ("st80-help-then-bogus", "strict", "", "", "", ["--help", "--bogus"]),
 ]
 
 
@@ -10126,8 +10150,13 @@ install_rows = [
     # write bit: 444 and 400, and 644 and 755, collapse to the same value
     # here. Both variants make GNU copy (removed + arrow, rc 0), so in19 asks
     # for -m 644 and in21 chmods the destination 444; a compare that skipped
-    # would still fail. in25 is exit-mode: --debug's copy-mechanism line is
-    # platform-inherent. The VERSION_CONTROL rows also export
+    # would still fail. in25, in53, in54 and in56 are exit-mode: --debug's
+    # copy-mechanism line carries GNU's runtime probe of the copy it just
+    # made (`copy offload: yes` whenever copy_file_range(2) works, which the
+    # ext4 oracle's sources always do), and this port's Win32 copy path never
+    # offloads and reports `unsupported` (#1987 item 6); in55 is strict
+    # because a failed copy reports `unknown` on both sides. The
+    # VERSION_CONTROL rows also export
     # WSLENV=VERSION_CONTROL:LC_ALL:LC_CTYPE:LANG: when the gate itself runs
     # under a WSL bash, WSL interop drops Linux-only variables bound for a
     # Win32 child unless WSLENV names them, so without this the port never
@@ -10185,6 +10214,39 @@ install_rows = [
     ("in49-verbose-failed-create", "strict", "printf A > s", "", "", ["-v", "s", "nodir/d"]),
     ("in50-mode-before-compare-conflict", "strict", "printf A > s", "", "", ["-C", "-p", "-m", "bogus", "s", "d"]),
     ("in51-backup-before-operands", "strict", "", "", "", ["--backup=bogus"]),
+    # --debug placements of GNU's copy-mechanism line (probed 9.4, #1987
+    # item 6): a directory install prints no copy line (in27); -D prints it
+    # after the arrow; an overwrite prints removed + arrow + the line; a
+    # stdin-alias source is a data copy too. Those are exit-mode like in25,
+    # because the line's first field is GNU's runtime probe of the copy it
+    # just made (`copy offload: yes` whenever copy_file_range(2) works on the
+    # source: a regular file, or /dev/stdin when the gate feeds a regular
+    # file; `unsupported` through a pipe), while this port's Win32 copy path
+    # never offloads and always reports `unsupported`. The one strict row is
+    # byte-exact on both sides: a failed copy reports `unknown` throughout.
+    ("in53-debug-D", "exit", "printf A > s", "", "", ["--debug", "-D", "s", "a/b/d"]),
+    ("in54-debug-overwrite", "exit", "printf A > s; printf B > d", "", "", ["--debug", "s", "d"]),
+    ("in55-debug-copy-fails", "strict", "printf A > s", "", "", ["--debug", "s", "nodir/d"]),
+    ("in56-debug-stdin-alias", "exit", "", "", "hello", ["--debug", "/dev/stdin", "d"]),
+    # A skipped -C destination is silent even under -v (#1987 item 7; probed
+    # 9.4: GNU prints nothing). stdout must stay empty here; the stderr
+    # silence is pinned by the unit test and gate/stderr-check.sh.
+    ("in57-compare-true-skip-verbose", "strict", "printf A > s; printf A > d; chmod 644 d", "", "", ["-C", "-v", "-m", "644", "s", "d"]),
+    ("in58-compare-true-skip-default", "strict", "printf A > s; printf A > d; chmod 755 d", "", "", ["-C", "-v", "s", "d"]),
+    # getopt hands the word after a value-taking option to that option,
+    # whatever it looks like (probed 9.4, #2202 review): `-S --context` is
+    # the suffix `--context` and the backup is `d--context`; a pre-existing
+    # `d-Z` stays. The port's bare-spelling pass used to rewrite that word
+    # as the option (`--context` to -Z, `--backup` to -b), so the backup
+    # became `d-Z` / `d-b`. The strict rows carry the arrow line; the rows
+    # whose face is a diagnostic keep the verdict on stdout + rc and put the
+    # diagnostic in the shadow-stderr ledger.
+    ("in59-suffix-value-bare-context", "strict", "printf A > s; printf B > d; printf Z > d-Z", "", "", ["-v", "--backup=simple", "-S", "--context", "s", "d"]),
+    ("in60-suffix-value-bare-backup", "strict", "printf A > s; printf B > d", "", "", ["-v", "-b", "-S", "--backup", "s", "d"]),
+    ("in61-suffix-abbrev-value-bare-context", "strict", "printf A > s; printf B > d", "", "", ["-v", "--backup=simple", "--suf", "--context", "s", "d"]),
+    ("in62-suffix-value-dd", "strict", "printf A > s; printf B > d", "", "", ["-v", "--backup=simple", "-S", "--", "s", "d"]),
+    ("in63-mode-value-bare-context", "strict", "printf A > s", "", "", ["-m", "--context", "s", "d"]),
+    ("in64-t-value-bare-backup", "strict", "printf A > s", "", "", ["-t", "--backup", "s"]),
 ]
 
 patch_rows = [
@@ -10483,8 +10545,13 @@ TABLE_NOTES.update({
         "# write bit: 444 and 400, and 644 and 755, collapse to the same value",
         "# here. Both variants make GNU copy (removed + arrow, rc 0), so in19 asks",
         "# for -m 644 and in21 chmods the destination 444; a compare that skipped",
-        "# would still fail. in25 is exit-mode: --debug's copy-mechanism line is",
-        "# platform-inherent. The VERSION_CONTROL rows also export",
+        "# would still fail. in25, in53, in54 and in56 are exit-mode: --debug's",
+        "# copy-mechanism line carries GNU's runtime probe of the copy it just",
+        "# made (`copy offload: yes` whenever copy_file_range(2) works, which the",
+        "# ext4 oracle's sources always do), and this port's Win32 copy path never",
+        "# offloads and reports `unsupported` (#1987 item 6); in55 is strict",
+        "# because a failed copy reports `unknown` on both sides.",
+        "# The VERSION_CONTROL rows also export",
         "# WSLENV=VERSION_CONTROL:LC_ALL:LC_CTYPE:LANG: when the gate itself runs",
         "# under a WSL bash, WSL interop drops Linux-only variables bound for a",
         "# Win32 child unless WSLENV names them, so without this the port never",
