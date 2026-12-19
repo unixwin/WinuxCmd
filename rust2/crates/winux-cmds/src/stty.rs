@@ -2492,7 +2492,7 @@ echoke
         // Only run the live-stdin probe when stdin is redirected (non-console),
         // and always verify the quoting directly so interactive runs stay deterministic.
         assert_eq!(
-            format!("stty: {}{IOCTL}", quotef("standard input")),
+            format!("stty: {}{IOCTL}", fsutil::quotef("standard input")),
             format!("stty: 'standard input'{IOCTL}")
         );
         if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
