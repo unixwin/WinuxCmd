@@ -2867,8 +2867,69 @@ auto quote(const fs::path& p) -> std::wstring {
   return out;
 }
 
-auto extract_archive(const fs::path& archive, const fs::path& dest,
-                     std::string_view type, bool json) -> bool {
+// Extractor resolution (#2207). Extraction used to invoke a bare `tar.exe`,
+// which CreateProcessW resolves through System32 before PATH — and the
+// tar.exe that ships with Windows 10 is a bsdtar whose libarchive was built
+// without liblzma, so every .tar.xz package was uninstallable there no
+// matter what the user put on PATH. The index already carries a capable
+// extractor: the `bsdtar` package (libarchive with liblzma), and its
+// artifact is a single-file `exe`, so installing it never needs extraction
+// itself and the bootstrap cannot chicken-and-egg. Resolution order:
+//   1. the wpm-managed tar (the bsdtar package installed in this root),
+//   2. for .tar.xz, bootstrap the bsdtar package first, then (1),
+//   3. the system `tar.exe` (the historical behavior),
+//   4. if (3) fails, bootstrap bsdtar and retry once with (1).
+auto install_package(const Options& opts, std::string_view package_name,
+                     nlohmann::json* json_result) -> int;
+auto package_has_receipt(const fs::path& root, std::string_view package)
+    -> bool;
+
+/// The tar.exe the bsdtar package placed in this root, when wpm installed it.
+auto managed_tar_path(const fs::path& root) -> std::optional<fs::path> {
+  if (!package_has_receipt(root, "bsdtar")) return std::nullopt;
+  const auto tar = canonical_bin_dir(root) / "tar.exe";
+  std::error_code ec;
+  if (!fs::is_regular_file(tar, ec)) return std::nullopt;
+  return tar;
+}
+
+bool g_extractor_bootstrap_active = false;
+
+/// Install the bsdtar package through the normal install path so its tar
+/// becomes the managed extractor. Returns true when a managed tar is
+/// available afterwards. Never runs during a dry run (extraction is part of
+/// a dry run's rehearsal, but installing a real package is not), never for
+/// the bsdtar package itself, and never recursively — the guard also covers
+/// a future bsdtar artifact that is itself an archive.
+auto ensure_managed_tar(const Options& opts, bool json,
+                        std::string_view package_name) -> bool {
+  if (managed_tar_path(opts.root)) return true;
+  if (opts.dry_run || g_extractor_bootstrap_active ||
+      package_name == "bsdtar") {
+    return false;
+  }
+  const auto index = load_index(opts.root);
+  if (!find_package(index, "bsdtar")) return false;
+  auto progress = [json](std::string_view line) {
+    if (json) {
+      safeErrorPrintLn(line);
+    } else {
+      safePrintLn(line);
+    }
+  };
+  progress(wpm_text(
+      "command.wpm.status.installing_extractor",
+      "wpm: installing 'bsdtar' (a tar able to unpack this archive)"));
+  g_extractor_bootstrap_active = true;
+  nlohmann::json scratch;
+  const int rc = install_package(opts, "bsdtar", json ? &scratch : nullptr);
+  g_extractor_bootstrap_active = false;
+  return rc == 0 && managed_tar_path(opts.root).has_value();
+}
+
+auto extract_archive(const Options& opts, const fs::path& archive,
+                     const fs::path& dest, std::string_view type,
+                     std::string_view package_name, bool json) -> bool {
   std::error_code ec;
   fs::create_directories(dest, ec);
   // --json keeps stdout pure JSON; progress goes to stderr (#1156).
@@ -2881,17 +2942,48 @@ auto extract_archive(const fs::path& archive, const fs::path& dest,
   };
   progress(wpm_text("command.wpm.status.extracting", "wpm: extracting {}",
                     archive.filename().string()));
-  std::wstring command =
-      L"tar.exe -xf " + quote(archive) + L" -C " + quote(dest);
-  int code = run_process(command);
-  if (code != 0) {
-    safeErrorPrintLn(wpm_text("command.wpm.error.extract_failed",
-                              "wpm: {} extraction failed; Windows tar.exe "
+  auto attempt = [&archive, &dest](const std::optional<fs::path>& tar) -> int {
+    const std::wstring command =
+        (tar ? quote(*tar) : std::wstring(L"tar.exe")) + L" -xf " +
+        quote(archive) + L" -C " + quote(dest);
+    return run_process(command);
+  };
+  auto fail_managed = [&type](int code) -> bool {
+    safeErrorPrintLn(wpm_text("command.wpm.error.extract_failed_managed",
+                              "wpm: {} extraction failed; wpm's bsdtar "
                               "returned {}",
                               type, code));
     return false;
+  };
+  // .tar.xz is the format the Windows 10 system tar cannot read: secure a
+  // managed tar up front instead of burning a doomed system attempt.
+  auto managed = managed_tar_path(opts.root);
+  if (!managed && type == "tar.xz" &&
+      ensure_managed_tar(opts, json, package_name)) {
+    managed = managed_tar_path(opts.root);
   }
-  return true;
+  if (managed) {
+    const int code = attempt(managed);
+    if (code == 0) return true;
+    return fail_managed(code);
+  }
+  const int code = attempt(std::nullopt);
+  if (code == 0) return true;
+  // The system tar could not read this archive. If a managed tar can be
+  // bootstrapped, clear the partial extraction and retry once with it.
+  if (ensure_managed_tar(opts, json, package_name)) {
+    managed = managed_tar_path(opts.root);
+    fs::remove_all(dest, ec);
+    fs::create_directories(dest, ec);
+    const int retry = attempt(managed);
+    if (retry == 0) return true;
+    return fail_managed(retry);
+  }
+  safeErrorPrintLn(wpm_text("command.wpm.error.extract_failed",
+                            "wpm: {} extraction failed; Windows tar.exe "
+                            "returned {}",
+                            type, code));
+  return false;
 }
 
 auto trim_trailing_separators(std::string value) -> std::string {
@@ -4884,7 +4976,9 @@ auto install_package(const Options& opts, std::string_view package_name,
 
   std::string type = artifact->value("type", "exe");
   if (archive_artifact_type(type)) {
-    if (!extract_archive(*downloaded, extracted, type, json)) {
+    if (!extract_archive(opts, *downloaded, extracted, type,
+                         pkg->value("name", std::string(package_name)),
+                         json)) {
       return finish(false, "error");
     }
   } else if (type == "exe") {
@@ -5469,7 +5563,8 @@ auto update_winuxcmd(const Options& opts, MachineWriteLock* lock) -> int {
 
   std::string type = artifact->value("type", "zip");
   if (archive_artifact_type(type)) {
-    if (!extract_archive(*downloaded, extracted, type, opts.json)) {
+    if (!extract_archive(opts, *downloaded, extracted, type, "winuxcmd",
+                         opts.json)) {
       abandon_staging();
       return 1;
     }
