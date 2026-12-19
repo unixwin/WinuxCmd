@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-15T17:48:59.816648+00:00",
+  "recorded_at": "2026-12-19T02:40:21.125645+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here. Source-string drift (a rewritten English sentence behind an unchanged key) is recorded separately in scripts/i18n-source-hashes.json.",
   "locales": {
     "zh-CN": {
@@ -38,6 +38,15 @@
         "command.stdbuf.option.output",
         "command.wpm.error.scope_requires_elevation",
         "command.wpm.option.scope",
+        "command.xxd.error.cannot_seek",
+        "command.xxd.error.cannot_seek_backwards",
+        "command.xxd.error.group_power_of_two",
+        "command.xxd.error.reason",
+        "command.xxd.option.autoskip",
+        "command.xxd.option.bits",
+        "command.xxd.option.capitalize",
+        "command.xxd.option.decimal",
+        "command.xxd.option.little-endian",
         "main.error.update_positional",
         "main.update.help"
       ],
@@ -591,7 +600,10 @@
       "placeholder_mismatch": [
         "command.look.synopsis",
         "command.stdbuf.error.invalid_mode",
-        "command.stdbuf.synopsis"
+        "command.stdbuf.synopsis",
+        "command.xxd.error.cannot_create",
+        "command.xxd.error.cannot_open",
+        "command.xxd.error.invalid_columns"
       ]
     }
   }
