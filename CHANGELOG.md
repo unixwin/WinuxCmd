@@ -6,9 +6,56 @@ repository release tags.
 
 ## [Unreleased]
 
+## [1.2.9] - 2026-12-18
+
+### Added
+
+- Allow unvalidated targets for -j/--junction matching mklink /j (#2082)
+- Port cmp to std-only rust2, wire via rust2_bridge, and add gate table (#2092)
+- Port kill to std-only rust2, wire via rust2_bridge, and add gate table (#2094)
+- Port column to std-only rust2, wire via rust2_bridge, and add gate table (#2095)
+- A real deactivate for the activation lifecycle, with a byte-identical restore (#2117)
+- Port vmstat to std-only rust2, wire via rust2_bridge, and add gate table (#2174)
+- Add HostServices::expand_wildcards opt-out for shell hosts (#2192)
+
 ### Fixed
 
 - **env launches shebang-less script operands through /bin/sh (#1848)**: the residual face of the native-launcher git-hook contract — after #1623/#1628 taught env to re-read `#!` lines, a hook script with no shebang at all (or a bare `#!`) still died at the resolver's BadFormat verdict (126 "Exec format error"; CreateProcess's ERROR_BAD_EXE_FORMAT → "Permission denied" on 1.2.1). glibc's execvp — and Cygwin's — retry such a file through /bin/sh with the script as the first argument (probed WSL GNU: a shebang-less text file runs, an empty file exits 0), and env now makes the same retry: the shell resolves through the same chain a shebang interpreter takes (native spelling, shell-namespace mapper, PATH leaf), so the real host shell (the rubash-provided sh.exe) picks the script up; a host with no sh at all keeps the historical 126. Other spawners (timeout/xargs/…) keep their documented BadFormat boundary for now.
+- Align -s/-c validation with procps 4.0.4 (#2097)
+- First terminal event wins; reject --opt=value for no-arg options (#2099)
+- Dangling-symlink handling matches GNU 9.4 (#2101)
+- Close the remaining patch gaps against GNU patch 2.7.6 (#2111)
+- Uninstall the shim package's links instead of protecting them (#2115)
+- Installed refuses the global flags it cannot honour (#2118)
+- Accept -V as the short --version for killall, pkill, pgrep and namei (#2121)
+- --version prints the GNU banner in every mode; whereis -V derives the product version (#2125)
+- Support 0b/0B binary prefix and silent empty numeric arg (#2135)
+- Fix --backup=existing numbering and -n symlink-to-dir handling (#2157)
+- Touch -h dangling link, rmdir -p chain, rm read_dir errors, mkdir -p diagnostic (#2158)
+- Preserve nav key identity across bridge and handle UTF-8 prompt echo/backspace (#2162)
+- Map Win32 sharing/directory/symlink errors and trailing-slash dirs (#2163)
+- Stream stdin instead of slurping whole input (#2164)
+- Surface stdout write errors (ENOSPC) and add /dev/zero & /dev/full tests (#2172)
+- Switch -m character decoding by LC_CTYPE/LC_ALL locale (#2173)
+- Align interval validation with procps (#2178)
+- Reject non-positive -w width and share stdin for '- -' (#2179)
+- Make iflag=fullblock loop short reads on piped stdin (#2181)
+- Correct in-process priority handling for niu.exe targets (#2183)
+- Advance empty matches by characters, not bytes (#2184)
+- Honour umask on the file-creation layer (#2186)
+- Map broken pipe Outcome::Io to SIGPIPE status 141 (#2191)
+- Stream tr input in chunks, with a broken-pipe regression pin (#2193)
+- Fix functional gaps across patch, hexdump, sort, xargs, time, pgrep, pkill, chmod, ls and find (#2195)
+- Three small product gaps - tree --dirsfirst, diff invented options, more $MORE (#2196)
+- Three verified small gaps - locale POSIX fallback, less -n polarity, diff3 version banner (#2197)
+
+### Changed
+
+- Ship-gate table and baseline maintenance (3 PRs): #2112, #2116, #2189
+- GNU option audit and unclaimed small gaps (#2090)
+- Gate pins for +NUM after -- (#2096)
+- Pin the cross-width -i backref fold matrix; close stale-audit issue #2142 (#2182)
+- Sync drift baseline with the #2101 chgrp/chmod strings (#2185)
 
 ## [1.2.6] - 2026-12-09
 

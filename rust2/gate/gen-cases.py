@@ -307,13 +307,28 @@ TABLE_NOTES = {
         '#         not comparable; the Rust-vs-C++ pair IS the contract (the',
         '#         product path must render the same 710 text), and the 710',
         '#         bytes themselves are pinned by less.rs unit tests.',
-        '#       * `--help=1`/`--version=1` carry a no-argument diagnostic in both',
-        '#         product faces, worded the same on both (win), where GNU 710',
-        "#         says 'The --help=1 option should not be followed by =' rc 0.",
-        '#       * the missing-file and unknown-option faces carry the',
-        "#         predecessor's wording, not GNU's; both faces agree, which is",
-        '#         the win contract, and the wording gap is the documented',
-        "#         predecessor-gap list, not this table's target.",
+        '#       * `--help=1`/`--version=1`: since the #1999 fix the Rust face',
+        '#         follows GNU (warn "should not be followed by =", continue,',
+        '#         rc 0), which the 590 oracle shares on stdout+rc, so ls38/',
+        '#         ls39 are strict now; the C++ face still errors rc 1.',
+        '#   strict — the ERROR faces, GNU-shaped since the #1999 fix (items',
+        '#     3-9, 11): missing files and directory operands carry GNU',
+        '#     wording, multi-operand runs never abort (rc 0 when any file',
+        '#     shows; pre-success diagnostics on stderr, later ones appended',
+        '#     to stdout), unknown options and bad numbers warn and continue.',
+        '#     stderr is shadow-compared only, so the rows gate stdout+rc;',
+        '#     the exact diagnostic bytes are unit-pinned in less.rs. The',
+        '#     C++ face keeps the predecessor wording and abort-on-error',
+        '#     behaviour — a documented Rust-ahead divergence, so these rows',
+        '#     left `win` with the fix. Four of them (ls40, ls41, ls52,',
+        '#     ls53) cannot be strict either: the gate oracle is less 590,',
+        '#     whose non-tty error face routes every diagnostic to stdout',
+        '#     and exits 0 even when all operands fail, while 710 (and the',
+        '#     port) routes pre-success diagnostics to stderr and exits 1',
+        '#     when nothing could be shown. Those four are notes, like',
+        '#     ls50/ls51; the rows where a success comes first (ls42,',
+        '#     ls54) agree across versions and are strict, as are the',
+        '#     warning-only faces (ls43-ls47, ls55-ls57).',
         '#   note — three shapes where the two oracles themselves disagree and',
         "#     the port follows 710 (the review's oracle): `-z` and `--rscroll`",
         "#     with no value exit 1 on 710 but 0 on the distro's 590, and bare",
@@ -9459,21 +9474,21 @@ less_rows = [
     _ls("ls35-version-abbrev", "win", ["--ver"]),
     _ls("ls36-help", "win", ["--help"]),
     _ls("ls37-help-abbrev", "win", ["--hel"]),
-    # GNU less does not permute a stray --help=1/--version=1 either: it reads
-    # `--help=1` as "no argument allowed" rc 0 (less 710: "The --help=1 option
-    # should not be followed by ="). The port's argopt reports it as a usage
-    # error rc 1. Both faces agree (win), GNU differs -> documented here.
-    _ls("ls38-help-inline-value", "win", ["--help=1", "two.txt"], LESS_TWO),
-    _ls("ls39-version-inline-value", "win", ["--version=1", "two.txt"], LESS_TWO),
-    # ---- win: predecessor-wording faces (both product faces agree) ----
-    _ls("ls40-missing-file", "win", ["nosuch.txt"]),
-    _ls("ls41-directory-operand", "win", ["adir"], "mkdir adir"),
-    _ls("ls42-multi-with-missing", "win", ["two.txt", "nosuch.txt"], LESS_TWO),
-    _ls("ls43-unknown-long", "win", ["--bogus", "two.txt"], LESS_TWO),
-    _ls("ls44-unknown-short", "win", ["-Y", "two.txt"], LESS_TWO),
-    _ls("ls45-lnw-negative", "win", ["--line-num-width=-1", "two.txt"], LESS_TWO),
-    _ls("ls46-lnw-bad", "win", ["--line-num-width=abc", "two.txt"], LESS_TWO),
-    _ls("ls47-lnw-plus", "win", ["--line-num-width=+3", "two.txt"], LESS_TWO),
+    # GNU less reads `--help=1` as a flag wrongly given a value: it warns
+    # "The --help=1 option should not be followed by =" and continues, rc 0
+    # (710, probed; 590 agrees on stdout+rc). The Rust face follows GNU
+    # since the #1999 scanner; the C++ face still usage-errors rc 1.
+    _ls("ls38-help-inline-value", "strict", ["--help=1", "two.txt"], LESS_TWO),
+    _ls("ls39-version-inline-value", "strict", ["--version=1", "two.txt"], LESS_TWO),
+    # ---- strict: GNU error faces (#1999 items 3-8, fixed) ----
+    _ls("ls40-missing-file", "note", ["nosuch.txt"]),
+    _ls("ls41-directory-operand", "note", ["adir"], "mkdir adir"),
+    _ls("ls42-multi-with-missing", "strict", ["two.txt", "nosuch.txt"], LESS_TWO),
+    _ls("ls43-unknown-long", "strict", ["--bogus", "two.txt"], LESS_TWO),
+    _ls("ls44-unknown-short", "strict", ["-Y", "two.txt"], LESS_TWO),
+    _ls("ls45-lnw-negative", "strict", ["--line-num-width=-1", "two.txt"], LESS_TWO),
+    _ls("ls46-lnw-bad", "strict", ["--line-num-width=abc", "two.txt"], LESS_TWO),
+    _ls("ls47-lnw-plus", "strict", ["--line-num-width=+3", "two.txt"], LESS_TWO),
     # bare -h is argopt's framework -h -> --help hijack (#1970 R3e, shared
     # across the suite; the review names it and asks not to fix it in
     # less.rs). GNU 710 reads -h as --max-back-scroll and wants a value (rc 1
@@ -9491,6 +9506,27 @@ less_rows = [
     # `-z` at end of argv with no value: same 710-vs-590 split (710 rc 1,
     # 590 rc 0); the port follows 710.
     _ls("ls51-z-bare", "note", ["-z"]),
+    # ---- strict: multi-operand routing (#1999 item 5) ----
+    # Missing first: the diagnostic precedes any success, so it lands on
+    # stderr (shadow) and stdout is exactly the good file, rc 0.
+    _ls("ls52-multi-missing-first", "note", ["nosuch.txt", "two.txt"], LESS_TWO),
+    # All operands missing: nothing is shown, rc 1 on both sides.
+    _ls("ls53-multi-all-missing", "note", ["nosuch.txt", "nosuch2.txt"]),
+    # A directory after a good file: its diagnostic joins stdout behind
+    # the content, rc 0 — the stdout bytes themselves pin the routing.
+    _ls("ls54-multi-good-and-dir", "strict", ["two.txt", "adir"],
+        LESS_TWO + "; mkdir adir"),
+    # ---- strict: the LESS environment scan (#1999 item 11) ----
+    ("ls55-env-unknown", "strict", LESS_TWO, "LESS=--bogus", "", ["two.txt"]),
+    ("ls56-env-z-bad", "strict", LESS_TWO, "LESS=-z abc", "", ["two.txt"]),
+    # A dangling value option in LESS consumes the first argv token as
+    # its value: two.txt is eaten, the (empty) stdin is shown, rc 0.
+    ("ls57-env-pendopt-eats-file", "strict", "", "LESS=-z", "", ["two.txt"]),
+    # ---- note: non-regular files are a platform shape (#1999 item 10) ----
+    # NUL is the Windows device; the WSL oracle has no such operand (it
+    # reads "NUL" as a missing file), so the pair is recorded, not gated.
+    _ls("ls58-nonregular-nul", "note", ["NUL"]),
+    _ls("ls59-nonregular-nul-force", "note", ["-f", "NUL"]),
 ]
 
 
