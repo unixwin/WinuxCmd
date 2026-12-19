@@ -27,13 +27,28 @@
 #         not comparable; the Rust-vs-C++ pair IS the contract (the
 #         product path must render the same 710 text), and the 710
 #         bytes themselves are pinned by less.rs unit tests.
-#       * `--help=1`/`--version=1` carry a no-argument diagnostic in both
-#         product faces, worded the same on both (win), where GNU 710
-#         says 'The --help=1 option should not be followed by =' rc 0.
-#       * the missing-file and unknown-option faces carry the
-#         predecessor's wording, not GNU's; both faces agree, which is
-#         the win contract, and the wording gap is the documented
-#         predecessor-gap list, not this table's target.
+#       * `--help=1`/`--version=1`: since the #1999 fix the Rust face
+#         follows GNU (warn "should not be followed by =", continue,
+#         rc 0), which the 590 oracle shares on stdout+rc, so ls38/
+#         ls39 are strict now; the C++ face still errors rc 1.
+#   strict — the ERROR faces, GNU-shaped since the #1999 fix (items
+#     3-9, 11): missing files and directory operands carry GNU
+#     wording, multi-operand runs never abort (rc 0 when any file
+#     shows; pre-success diagnostics on stderr, later ones appended
+#     to stdout), unknown options and bad numbers warn and continue.
+#     stderr is shadow-compared only, so the rows gate stdout+rc;
+#     the exact diagnostic bytes are unit-pinned in less.rs. The
+#     C++ face keeps the predecessor wording and abort-on-error
+#     behaviour — a documented Rust-ahead divergence, so these rows
+#     left `win` with the fix. Four of them (ls40, ls41, ls52,
+#     ls53) cannot be strict either: the gate oracle is less 590,
+#     whose non-tty error face routes every diagnostic to stdout
+#     and exits 0 even when all operands fail, while 710 (and the
+#     port) routes pre-success diagnostics to stderr and exits 1
+#     when nothing could be shown. Those four are notes, like
+#     ls50/ls51; the rows where a success comes first (ls42,
+#     ls54) agree across versions and are strict, as are the
+#     warning-only faces (ls43-ls47, ls55-ls57).
 #   note — three shapes where the two oracles themselves disagree and
 #     the port follows 710 (the review's oracle): `-z` and `--rscroll`
 #     with no value exit 1 on 710 but 0 on the distro's 590, and bare
@@ -81,17 +96,25 @@ ls34-version-V	win				-V
 ls35-version-abbrev	win				--ver
 ls36-help	win				--help
 ls37-help-abbrev	win				--hel
-ls38-help-inline-value	win	printf 'alpha\nbeta\n' > two.txt			--help=1	two.txt
-ls39-version-inline-value	win	printf 'alpha\nbeta\n' > two.txt			--version=1	two.txt
-ls40-missing-file	win				nosuch.txt
-ls41-directory-operand	win	mkdir adir			adir
-ls42-multi-with-missing	win	printf 'alpha\nbeta\n' > two.txt			two.txt	nosuch.txt
-ls43-unknown-long	win	printf 'alpha\nbeta\n' > two.txt			--bogus	two.txt
-ls44-unknown-short	win	printf 'alpha\nbeta\n' > two.txt			-Y	two.txt
-ls45-lnw-negative	win	printf 'alpha\nbeta\n' > two.txt			--line-num-width=-1	two.txt
-ls46-lnw-bad	win	printf 'alpha\nbeta\n' > two.txt			--line-num-width=abc	two.txt
-ls47-lnw-plus	win	printf 'alpha\nbeta\n' > two.txt			--line-num-width=+3	two.txt
+ls38-help-inline-value	strict	printf 'alpha\nbeta\n' > two.txt			--help=1	two.txt
+ls39-version-inline-value	strict	printf 'alpha\nbeta\n' > two.txt			--version=1	two.txt
+ls40-missing-file	note				nosuch.txt
+ls41-directory-operand	note	mkdir adir			adir
+ls42-multi-with-missing	strict	printf 'alpha\nbeta\n' > two.txt			two.txt	nosuch.txt
+ls43-unknown-long	strict	printf 'alpha\nbeta\n' > two.txt			--bogus	two.txt
+ls44-unknown-short	strict	printf 'alpha\nbeta\n' > two.txt			-Y	two.txt
+ls45-lnw-negative	strict	printf 'alpha\nbeta\n' > two.txt			--line-num-width=-1	two.txt
+ls46-lnw-bad	strict	printf 'alpha\nbeta\n' > two.txt			--line-num-width=abc	two.txt
+ls47-lnw-plus	strict	printf 'alpha\nbeta\n' > two.txt			--line-num-width=+3	two.txt
 ls48-h-bare	note				-h
 ls49-h-with-value	note	printf 'alpha\nbeta\n' > two.txt			-h	5	two.txt
 ls50-rscroll-bare	note				--rscroll
 ls51-z-bare	note				-z
+ls52-multi-missing-first	note	printf 'alpha\nbeta\n' > two.txt			nosuch.txt	two.txt
+ls53-multi-all-missing	note				nosuch.txt	nosuch2.txt
+ls54-multi-good-and-dir	strict	printf 'alpha\nbeta\n' > two.txt; mkdir adir			two.txt	adir
+ls55-env-unknown	strict	printf 'alpha\nbeta\n' > two.txt	LESS=--bogus		two.txt
+ls56-env-z-bad	strict	printf 'alpha\nbeta\n' > two.txt	LESS=-z abc		two.txt
+ls57-env-pendopt-eats-file	strict		LESS=-z		two.txt
+ls58-nonregular-nul	note				NUL
+ls59-nonregular-nul-force	note				-f	NUL
