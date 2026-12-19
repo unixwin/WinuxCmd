@@ -1459,23 +1459,35 @@ fn get_value_not_a_number(value: Option<&str>) -> bool {
 }
 
 /// GNU version_controlled(): the master of a missing `name` is looked up as
-/// RCS/<base>,v or <base>,v next to it (fetched with `co -l`) or as
-/// SCCS/s.<base> (fetched with `get -e`). The oracle's message names the
-/// fetch command, so the command is what is returned.
+/// RCS/<base>,v, RCS/<base>, or <base>,v next to it (fetched with `co -l`) or
+/// as SCCS/s.<base> / s.<base> (fetched with `get -e`). The oracle's message
+/// names the fetch command, so the command is what is returned.
 fn version_controlled_command(ctx: &Ctx, name: &str) -> Option<String> {
     let path = Path::new(name);
     let base = path.file_name()?.to_string_lossy().into_owned();
+    let dir = path.parent().unwrap_or(Path::new(""));
     let in_dir = |relative: &str| -> String {
-        let dir = path.parent().unwrap_or(Path::new(""));
         dir.join(relative).to_string_lossy().replace('\\', "/")
     };
-    for master in [format!("RCS/{base},v"), format!("{base},v")] {
+    for master in [
+        format!("RCS/{base},v"),
+        format!("RCS/{base}"),
+        format!("{base},v"),
+    ] {
         if file_exists(ctx, &in_dir(&master)) {
             return Some(format!("co -l {name}"));
         }
     }
-    if file_exists(ctx, &in_dir(&format!("SCCS/s.{base}"))) {
-        return Some(format!("get -e ./SCCS/s.{base}"));
+    for master in [format!("SCCS/s.{base}"), format!("s.{base}")] {
+        let resolved = in_dir(&master);
+        if file_exists(ctx, &resolved) {
+            let display = if dir.as_os_str().is_empty() {
+                format!("./{master}")
+            } else {
+                resolved
+            };
+            return Some(format!("get -e {display}"));
+        }
     }
     None
 }
