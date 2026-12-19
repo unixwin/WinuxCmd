@@ -1,7 +1,7 @@
 {
   "format": 1,
   "hash": "sha256-16",
-  "recorded_at": "2026-12-18T14:48:39.175810+00:00",
+  "recorded_at": "2026-12-19T06:04:40.665196+00:00",
   "note": "sha256-16 of every extracted English source string, recorded when the drift baseline was written. The source_changed bucket fails the run when a recorded key's current source hashes differently, and when a key in the source has no record here at all; the locale buckets in i18n-drift-baseline.json are structural and cannot see a rewritten sentence whose placeholders did not change. Re-running scripts/check_i18n_drift.py --update-baseline accepts the new hashes deliberately and makes the change visible in review - growth in this file is deliberate; do not record it without the catalogs it affects.",
   "keys": {
     "command.[.description": "ae59a841ae93cfd8",
@@ -2133,6 +2133,11 @@
     "command.paste.option.zero-terminated": "42c10ec5c0708d65",
     "command.paste.synopsis": "d325fc184192ef71",
     "command.patch.description": "d8ba30e0aa4ea98d",
+    "command.patch.error.ambiguous_quoting_style": "9bdf9dc8ea659240",
+    "command.patch.error.debug_option_not_number": "9b8a59c738f0338b",
+    "command.patch.error.get_dry_run_version_controlled": "8623a517f66884d2",
+    "command.patch.error.get_option_not_number": "965a84662487d7e8",
+    "command.patch.error.invalid_quoting_style": "3bfa10bdf8e6aef9",
     "command.patch.option.backup": "1725fce41a88ffde",
     "command.patch.option.backup-if-mismatch": "150cd21022777dbe",
     "command.patch.option.basename-prefix": "c375f3e7d1c16688",
@@ -2171,6 +2176,7 @@
     "command.patch.option.verbose": "667cf0d01123c61c",
     "command.patch.option.version-control": "e919b3e944d80e63",
     "command.patch.synopsis": "2099be9c7da8a415",
+    "command.patch.usage": "04f53a0076198b01",
     "command.pathchk.description": "336de5301bb6bb08",
     "command.pathchk.option.P": "3e299213aa36eb78",
     "command.pathchk.option.p": "7aa97f935c8618fe",

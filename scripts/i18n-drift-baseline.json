@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-18T14:48:39.175380+00:00",
+  "recorded_at": "2026-12-19T06:04:40.664491+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here. Source-string drift (a rewritten English sentence behind an unchanged key) is recorded separately in scripts/i18n-source-hashes.json.",
   "locales": {
     "zh-CN": {
@@ -41,6 +41,12 @@
         "command.look.error.bad_usage",
         "command.look.error.invalid_argument",
         "command.look.error.no_such_device",
+        "command.patch.error.ambiguous_quoting_style",
+        "command.patch.error.debug_option_not_number",
+        "command.patch.error.get_dry_run_version_controlled",
+        "command.patch.error.get_option_not_number",
+        "command.patch.error.invalid_quoting_style",
+        "command.patch.usage",
         "command.stdbuf.error.failed_to_run",
         "command.stdbuf.error.line_buffering_stdin",
         "command.stdbuf.option.error",
