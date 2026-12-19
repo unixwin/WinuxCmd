@@ -22,7 +22,7 @@ TEST(ls, merged_stream_emits_diagnostic_before_entries_issue2209) {
   TempDir tmp;
   tmp.write("zz.txt", "");
 
-  const auto ls_exe = detect_bin_dir() / L"ls.exe";
+  const auto ls_exe = ProjectPaths::exe(L"ls.exe");
   const std::wstring inner =
       L"\"" + ls_exe.wstring() + L"\" zz.txt missing_xyz zz.txt 2>&1";
 
