@@ -184,8 +184,14 @@ TEST(less, p2c_options_accepted_in_passthrough) {
   EXPECT_EQ_TEXT(r.stdout_text, "alpha\nbeta\n");
 }
 
-// [refs #1127] A negative --line-num-width is a usage error.
-TEST(less, negative_line_num_width_rejected) {
+// [refs #1127] A negative --line-num-width was originally pinned here as
+// a usage error (rc 1). GNU less 710 measured behaviour overturns that
+// expectation (#1999 items 7/8, captain-adjudicated): the value warns in
+// GNU's words and the file is still displayed, rc 0. The space-separated
+// form reports the option under its `--line-num-width` desc; the `=`
+// form's wording ("Negative number not allowed in line-num-width=-1")
+// is pinned on the Rust side.
+TEST(less, negative_line_num_width_warns_and_continues) {
   TempDir tmp;
   tmp.write("doc.txt", "alpha\n");
 
@@ -195,5 +201,8 @@ TEST(less, negative_line_num_width_rejected) {
 
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stderr_text,
+                 "Negative number not allowed in --line-num-width\n");
+  EXPECT_EQ_TEXT(r.stdout_text, "alpha\n");
 }
