@@ -203,6 +203,49 @@ enum FormatError {
 }
 
 impl FormatError {
+    fn write_stderr(&self, ctx: &Ctx, stderr: &mut dyn Write) {
+        const SENTINEL: &str = "\x1eRAW_BYTES\x1f";
+        match self {
+            FormatError::BadFormat(bytes) => {
+                let tpl = tr!(
+                    ctx,
+                    "command.hexdump.error.bad_format",
+                    "bad format {{{text}}}",
+                    text = SENTINEL
+                );
+                let _ = stderr.write_all(b"hexdump: ");
+                if let Some((prefix, suffix)) = tpl.split_once(SENTINEL) {
+                    let _ = stderr.write_all(prefix.as_bytes());
+                    let _ = stderr.write_all(bytes);
+                    let _ = stderr.write_all(suffix.as_bytes());
+                } else {
+                    let _ = stderr.write_all(tpl.as_bytes());
+                }
+                let _ = stderr.write_all(b"\n");
+            }
+            FormatError::BadConversion(bytes) => {
+                let tpl = tr!(
+                    ctx,
+                    "command.hexdump.error.bad_conversion_character",
+                    "bad conversion character %{text}",
+                    text = SENTINEL
+                );
+                let _ = stderr.write_all(b"hexdump: ");
+                if let Some((prefix, suffix)) = tpl.split_once(SENTINEL) {
+                    let _ = stderr.write_all(prefix.as_bytes());
+                    let _ = stderr.write_all(bytes);
+                    let _ = stderr.write_all(suffix.as_bytes());
+                } else {
+                    let _ = stderr.write_all(tpl.as_bytes());
+                }
+                let _ = stderr.write_all(b"\n");
+            }
+            _ => {
+                let _ = writeln!(stderr, "hexdump: {}", self.message(ctx));
+            }
+        }
+    }
+
     fn message(&self, ctx: &Ctx) -> String {
         // The English fallbacks are util-linux 2.39.3's texts.
         match self {
@@ -1087,7 +1130,9 @@ fn parse_printf_spec(flags: &str) -> (bool, bool, bool, bool, bool, usize, Optio
     }
     let mut width = 0usize;
     while i < bytes.len() && bytes[i].is_ascii_digit() {
-        width = width * 10 + ((bytes[i] - b'0') as usize);
+        width = width
+            .saturating_mul(10)
+            .saturating_add((bytes[i] - b'0') as usize);
         i += 1;
     }
     let mut prec = None;
@@ -1095,7 +1140,9 @@ fn parse_printf_spec(flags: &str) -> (bool, bool, bool, bool, bool, usize, Optio
         i += 1;
         let mut p = 0usize;
         while i < bytes.len() && bytes[i].is_ascii_digit() {
-            p = p * 10 + ((bytes[i] - b'0') as usize);
+            p = p
+                .saturating_mul(10)
+                .saturating_add((bytes[i] - b'0') as usize);
             i += 1;
         }
         prec = Some(p);
@@ -1704,8 +1751,8 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 if trimmed.is_empty() || trimmed.starts_with('#') {
                     continue;
                 }
-                if let Err(e) = parse_format_string(line, &mut program) {
-                    let _ = writeln!(io.stderr, "hexdump: {}", e.message(ctx));
+                if let Err(e) = parse_format_string(trimmed, &mut program) {
+                    e.write_stderr(ctx, &mut io.stderr);
                     return Ok(1);
                 }
             }
@@ -1715,7 +1762,7 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             if let Err(e) = parse_format_string(val, &mut program) {
                 // The parse errors carry util-linux's diagnostic text
                 // ("bad conversion character %q", "bad format {..}", ...).
-                let _ = writeln!(io.stderr, "hexdump: {}", e.message(ctx));
+                e.write_stderr(ctx, &mut io.stderr);
                 return Ok(1);
             }
         }
@@ -2738,19 +2785,22 @@ mod tests {
         // Zero-byte trailing unit (`%.0s`) must not auto-repeat forever.
         let (rc, out, err) =
             run_bytes(&["-e", r#"/1 "%02x" "%.0s""#, "-e", r#"2/1 "%02x""#], b"ab");
-        assert_eq!((rc, out.as_slice(), err.as_slice()), (0, b"616162", b""));
+        assert_eq!(
+            (rc, out.as_slice(), err.as_slice()),
+            (0, b"616162".as_slice(), b"".as_slice())
+        );
         // Partial gap (1 byte left for a 2-byte unit) adds zero repetitions.
         let (rc, out, err) = run_bytes(&["-e", r#"/2 "%x ""#, "-e", r#"3/1 "%x""#], b"abc");
         assert_eq!(
             (rc, out.as_slice(), err.as_slice()),
-            (0, b"6261 616263", b"")
+            (0, b"6261 616263".as_slice(), b"".as_slice())
         );
         // Full gap (2 bytes left for a 2-byte unit) adds one whole repetition
         // and trims the trailing space of the repeated unit.
         let (rc, out, err) = run_bytes(&["-e", r#"/2 "%x ""#, "-e", r#"4/1 "%x""#], b"abcd");
         assert_eq!(
             (rc, out.as_slice(), err.as_slice()),
-            (0, b"6261 646361626364", b"")
+            (0, b"6261 646361626364".as_slice(), b"".as_slice())
         );
     }
 }
