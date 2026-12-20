@@ -110,7 +110,11 @@ jobs:
           if ("${{ github.ref }}" -match "^refs/tags/v(\d+\.\d+\.\d+)") {
             $version = $matches[1]
           } else {
-            $version = (Select-String -Path "CMakeLists.txt" -Pattern "VERSION (\d+\.\d+\.\d+)").Matches.Groups[1].Value
+            # PROJECT_VERSION is the authoritative source. (This fallback used
+            # to regex CMakeLists.txt and returned cmake_minimum_required's
+            # 3.30.0 -- the CMake tool version, not the product version.)
+            $version = (Get-Content -Path "PROJECT_VERSION" -Raw).Trim()
+            if ($version -notmatch "^\d+\.\d+\.\d+$") { throw "PROJECT_VERSION does not hold a bare X.Y.Z version: '$version'" }
           }
           echo "project_version=$version" >> $env:GITHUB_OUTPUT
 

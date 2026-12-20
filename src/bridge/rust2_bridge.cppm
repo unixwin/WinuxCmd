@@ -177,6 +177,18 @@ auto write_error_status(const char* name) -> int {
   return 1;
 }
 
+// [GNU] Issue #2209: coreutils 9.4 `ls` (and `dir` / `vdir`) writes operand
+// diagnostics to unbuffered stderr while buffering stdout, so on a merged
+// stream (`2>&1`) diagnostics appear before listed entries:
+//   ls zz.txt missing_xyz zz.txt 2>&1
+//   -> ls: cannot access 'missing_xyz': No such file or directory
+//      zz.txt
+//      zz.txt
+auto drains_stderr_before_stdout(const char* name) -> bool {
+  const std::string_view view(name);
+  return view == "ls" || view == "dir" || view == "vdir";
+}
+
 // Shared drain for both ABI entries: the closed-stdout contract, the raw
 // writers, and the buffer release. `status` is whatever the ABI entry
 // returned (v2 may hand back the 124 host-stopped-feeding status here).
@@ -207,6 +219,11 @@ auto drain_result(const char* name, int status, winuxcmd_cbuf& out,
   // and the legacy catalog lookup in the translating writers would key on
   // the whole payload 闂?command data (a basename result, an env value)
   // must reach the handle byte-for-byte (#1488; see console.cppm).
+  const bool stderr_first = drains_stderr_before_stdout(name);
+  if (stderr_first && err.ptr != nullptr && err.len > 0) {
+    safeErrorPrintRaw(
+        std::string_view(reinterpret_cast<const char*>(err.ptr), err.len));
+  }
   if (out.ptr != nullptr && out.len > 0) {
     safePrintRaw(
         std::string_view(reinterpret_cast<const char*>(out.ptr), out.len));
@@ -232,7 +249,7 @@ auto drain_result(const char* name, int status, winuxcmd_cbuf& out,
       return write_error_status(name);
     }
   }
-  if (err.ptr != nullptr && err.len > 0) {
+  if (!stderr_first && err.ptr != nullptr && err.len > 0) {
     safeErrorPrintRaw(
         std::string_view(reinterpret_cast<const char*>(err.ptr), err.len));
   }
@@ -338,7 +355,63 @@ struct LiveWriteState {
   HANDLE handle;
   bool failed = false;
   bool is_stdout = false;
+  std::string utf8_pending;
 };
+
+// Return the byte count of an incomplete trailing UTF-8 sequence (0..3).
+// Only holds back valid 2-, 3-, or 4-byte lead bytes that lack continuation
+// bytes so split multi-byte characters across live console writes decode
+// cleanly instead of turning into U+FFFD replacement pairs.
+inline size_t incomplete_utf8_tail(std::string_view sv) noexcept {
+  const size_t n = sv.size();
+  const size_t max_check = std::min<size_t>(n, 3);
+  for (size_t back = 1; back <= max_check; ++back) {
+    const unsigned char b = static_cast<unsigned char>(sv[n - back]);
+    if ((b & 0xC0u) == 0x80u) continue;  // continuation byte
+    size_t need = 0;
+    if ((b & 0xE0u) == 0xC0u)
+      need = 2;
+    else if ((b & 0xF0u) == 0xE0u)
+      need = 3;
+    else if ((b & 0xF8u) == 0xF0u)
+      need = 4;
+    if (need > back) return back;
+    break;
+  }
+  return 0;
+}
+
+inline bool write_console_utf8(LiveWriteState* state, std::string_view utf8) {
+  if (utf8.empty()) return true;
+  const std::wstring wide = utf8_to_wstring(utf8);
+  size_t done = 0;
+  while (done < wide.size()) {
+    DWORD written = 0;
+    const DWORD want = static_cast<DWORD>(std::min<size_t>(
+        wide.size() - done, std::numeric_limits<DWORD>::max()));
+    if (!WriteConsoleW(state->handle, wide.data() + done, want, &written,
+                       nullptr)) {
+      return false;
+    }
+    done += written;
+  }
+  return true;
+}
+
+inline void flush_live_console(LiveWriteState& state) noexcept {
+  if (state.utf8_pending.empty() || state.failed) return;
+  try {
+    if (handle_is_console(state.handle)) {
+      if (!write_console_utf8(&state, state.utf8_pending)) {
+        state.failed = true;
+        if (state.is_stdout) note_failed_stdout_write();
+      }
+    }
+    state.utf8_pending.clear();
+  } catch (...) {
+    state.failed = true;
+  }
+}
 
 auto live_stream_write_impl(void* user_data, const unsigned char* buf,
                             size_t len) -> long long {
@@ -373,19 +446,26 @@ auto live_stream_write_impl(void* user_data, const unsigned char* buf,
     // A console decodes WriteFile bytes with its output code page,
     // which setupConsoleForUnicode deliberately leaves non-UTF-8 for
     // consoles; take the safePrintRaw path instead: UTF-16 through
-    // WriteConsoleW.
-    const std::wstring wide = utf8_to_wstring(
-        std::string_view(reinterpret_cast<const char*>(buf), len));
-    size_t done = 0;
-    while (done < wide.size()) {
-      DWORD written = 0;
-      const DWORD want = static_cast<DWORD>(std::min<size_t>(
-          wide.size() - done, std::numeric_limits<DWORD>::max()));
-      if (!WriteConsoleW(state->handle, wide.data() + done, want, &written,
-                         nullptr)) {
-        return fail();
-      }
-      done += written;
+    // WriteConsoleW. Hold back any incomplete trailing UTF-8 sequence
+    // until the next write (or end-of-run flush) so split characters
+    // are not replaced with U+FFFD.
+    const std::string_view incoming(reinterpret_cast<const char*>(buf), len);
+    std::string combined;
+    std::string_view data = incoming;
+    if (!state->utf8_pending.empty()) {
+      combined.reserve(state->utf8_pending.size() + incoming.size());
+      combined.append(state->utf8_pending);
+      combined.append(incoming);
+      state->utf8_pending.clear();
+      data = combined;
+    }
+    const size_t tail = incomplete_utf8_tail(data);
+    if (tail > 0) {
+      state->utf8_pending.assign(data.substr(data.size() - tail));
+      data.remove_suffix(tail);
+    }
+    if (!write_console_utf8(state, data)) {
+      return fail();
     }
     return static_cast<long long>(len);
   }
@@ -418,6 +498,12 @@ struct RunShape {
   void* stdin_user_data = nullptr;
   // Both streams live (the pager: screen and prompts ARE the run).
   bool live = false;
+  // Live stdout for streaming-class applets (e.g. tr, #2194): output flows
+  // straight to the real stdout handle as produced so pipelines (`yes | tr
+  // y n | head -1`) deliver early bytes and stop reading on broken pipe
+  // instead of buffering until EOF. stderr stays captured and drains at run
+  // end.
+  bool live_stdout = false;
   // Live stdout when the run follows a DISK stdin (tail -f -): a
   // follow never returns, so captured output would never drain.
   bool follow_live = false;
@@ -446,7 +532,8 @@ auto run_v4(const char* name, std::span<std::string_view> args,
 
   HostCall call(args);
   HostFactsState facts_state = compute_host_facts();
-  const bool live_out = shape.live || shape.childproc_live ||
+  const bool live_out = shape.live || shape.live_stdout ||
+                        shape.childproc_live ||
                         (shape.follow_live && facts_state.facts.stdin_kind ==
                                                   WINUXCMD_STDIN_DISK);
   const bool live_err =
@@ -469,6 +556,8 @@ auto run_v4(const char* name, std::span<std::string_view> args,
       call.cwd.c_str(), shape.stdin_buf, shape.stdin_len, shape.stdin_read,
       shape.stdin_user_data, &facts_state.facts, &out, &err, shape.page,
       shape.names, shape.page_user_data);
+  if (live_out) flush_live_console(out_state);
+  if (live_err) flush_live_console(err_state);
   // S5: a contained Rust panic ends as 125 with both capture slots untouched.
   // Say why, through the raw writer (the message is data, not catalog text).
   if (status == kAbiFailureStatus) {
@@ -800,10 +889,12 @@ auto pager_feed_read(void* user_data, unsigned char* buf,
 // through the command instead of a host-side pre-check).
 auto run_with_stdin_source(const char* name, std::span<std::string_view> args,
                            winuxcmd_stream_read_fn* stdin_read,
-                           void* stdin_user_data) noexcept -> int {
+                           void* stdin_user_data,
+                           bool live_stdout = false) noexcept -> int {
   RunShape shape;
   shape.stdin_read = stdin_read;
   shape.stdin_user_data = stdin_user_data;
+  shape.live_stdout = live_stdout;
   // Name-level wiring, same style as write_error_status: tail is the
   // one streaming command that can follow its stdin, rm/mv are
   // the ones whose tty facts newly enable synchronous prompts, and
@@ -1030,6 +1121,22 @@ int run_command_with_stdin_streaming(
     const char* name, std::span<std::string_view> args) noexcept {
   StdinFeedState state;
   return run_with_stdin_source(name, args, &stdin_feed_read, &state);
+}
+
+/// Run a streaming-class rust2 command with both streaming stdin and live
+/// stdout (#2194): fd 0 is pulled in chunks through `stdin_feed_read` and
+/// stdout bytes flow straight to the real stdout handle via
+/// `live_stream_write` as produced (stderr stays captured and drains at run
+/// end). A closed downstream pipe fails the live write immediately so the
+/// command stops reading stdin instead of accumulating output in memory.
+///
+/// Applets opt in explicitly in their command shim (starting with `tr`),
+/// paralleling `run_command_with_stdin_streaming` and `run_command_pager`.
+int run_command_streaming(const char* name,
+                          std::span<std::string_view> args) noexcept {
+  StdinFeedState state;
+  return run_with_stdin_source(name, args, &stdin_feed_read, &state,
+                               /*live_stdout=*/true);
 }
 
 /// Run an interactive screen command (less/more, #2127): real host

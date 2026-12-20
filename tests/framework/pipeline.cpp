@@ -150,30 +150,41 @@ UserPathLock::~UserPathLock() {
   }
 }
 
-// Does this pipeline invoke a wpm verb that can write the user PATH
+// ---------------- User PATH write opt-in (#2187) ----------------
+
+static int g_user_path_write_scopes = 0;
+
+UserPathWriteScope::UserPathWriteScope() { ++g_user_path_write_scopes; }
+
+UserPathWriteScope::~UserPathWriteScope() { --g_user_path_write_scopes; }
+
+// Does this command invoke a wpm verb that can write the user PATH
 // through the #2013 ensure? install/expose/restore (also reached via
 // install --from), and links rebuild only with the --path opt-in.
 // --dry-run plans instead of writing and --no-path declines, so neither
-// takes the lock; every other verb leaves PATH alone.
+// writes; every other verb leaves PATH alone.
+static bool command_writes_user_path(const PipelineCommand &cmd) {
+  if (cmd.args.size() < 2 || cmd.args[0] != L"wpm") return false;
+  bool dry_run = false;
+  bool no_path = false;
+  bool path = false;
+  for (size_t i = 2; i < cmd.args.size(); ++i) {
+    if (cmd.args[i] == L"--dry-run") dry_run = true;
+    if (cmd.args[i] == L"--no-path") no_path = true;
+    if (cmd.args[i] == L"--path") path = true;
+  }
+  if (dry_run || no_path) return false;
+  const std::wstring &verb = cmd.args[1];
+  if (verb == L"install" || verb == L"expose" || verb == L"restore")
+    return true;
+  return verb == L"links" && cmd.args.size() >= 3 &&
+         cmd.args[2] == L"rebuild" && path;
+}
+
 static bool pipeline_writes_user_path(
     const std::vector<PipelineCommand> &cmds) {
   for (const auto &cmd : cmds) {
-    if (cmd.args.size() < 2 || cmd.args[0] != L"wpm") continue;
-    bool dry_run = false;
-    bool no_path = false;
-    bool path = false;
-    for (size_t i = 2; i < cmd.args.size(); ++i) {
-      if (cmd.args[i] == L"--dry-run") dry_run = true;
-      if (cmd.args[i] == L"--no-path") no_path = true;
-      if (cmd.args[i] == L"--path") path = true;
-    }
-    if (dry_run || no_path) continue;
-    const std::wstring &verb = cmd.args[1];
-    if (verb == L"install" || verb == L"expose" || verb == L"restore")
-      return true;
-    if (verb == L"links" && cmd.args.size() >= 3 &&
-        cmd.args[2] == L"rebuild" && path)
-      return true;
+    if (command_writes_user_path(cmd)) return true;
   }
   return false;
 }
@@ -196,6 +207,17 @@ static bool pipeline_writes_user_path(
 CommandResult Pipeline::run() {
   // Validate pipeline has commands
   if (cmds_.empty()) throw std::runtime_error("Pipeline: no commands");
+
+  // #2187: a test's --root is a TempDir, so the entry the ensure would
+  // persist (<TempDir>\bin) is dead as soon as the test ends. Outside a
+  // UserPathWriteScope (held only by the restoring UserPathFixture),
+  // decline the write; the child's own behaviour is otherwise unchanged.
+  // Idempotent: a re-run sees --no-path and no longer matches.
+  if (g_user_path_write_scopes == 0) {
+    for (auto &cmd : cmds_) {
+      if (command_writes_user_path(cmd)) cmd.args.emplace_back(L"--no-path");
+    }
+  }
 
   // Serialize PATH-writing wpm invocations against the wpm_user_path
   // pins (whose fixtures hold the same mutex for the whole test body)
