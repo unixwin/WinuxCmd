@@ -38,6 +38,14 @@ auto constexpr WATCH_OPTIONS = std::array{
     OPTION("-w", "--no-wrap", "turn off line wrapping"),
     OPTION("-x", "--exec",
            "execute the command directly instead of via the shell"),
+    // [GNU] procps watch's own -h/--help and -v/--version spellings;
+    // without table entries the context parse rejected both before
+    // the body could answer (wt02/wt05 gate rows). The dispatcher
+    // interception is disabled for watch (see behavior_for), so the
+    // -v pairing declared here does not re-route -v to the branded
+    // version block.
+    OPTION("-h", "--help", "display this help and exit"),
+    OPTION("-v", "--version", "output version information and exit"),
     OPTION("", "--count", "number of times to run the command", INT_TYPE)};
 
 REGISTER_COMMAND(
