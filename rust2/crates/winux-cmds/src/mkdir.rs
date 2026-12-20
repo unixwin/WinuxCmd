@@ -248,6 +248,18 @@ fn create_parents(
             root = parent;
         }
         fs_comps.reverse();
+        // Path::parent/file_name normalizes away `.` segments; drop matching
+        // display prefixes so offset stays aligned with fs_comps (e.g.
+        // `C:\f1\.\z` reports `C:\f1`, not `C:\f1\.`).
+        let both = is_drive_absolute(shown_name);
+        shown.retain(|p| {
+            let seg = if both {
+                p.rsplit(['/', '\\']).next().unwrap_or(p.as_str())
+            } else {
+                p.rsplit('/').next().unwrap_or(p.as_str())
+            };
+            seg != "."
+        });
         return create_parents_walk(root, fs_comps, &shown, mode, umask, verbose, io);
     }
     let fs_comps: Vec<String> = split_slashes(fs_name)
@@ -811,5 +823,21 @@ mod tests {
         }
         assert_eq!(crate::fs_win::acl_mode_path(&sc.path("d")), Some(0o644));
         assert_eq!(crate::modemap::current_mode(&sc.path("d")), 0o644);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn parents_drive_absolute_dot_segment_names_failing_component() {
+        let sc = ScratchCtx::new("mkdir_dot_enotdir");
+        let file = sc.path("f1");
+        std::fs::write(&file, b"x").unwrap();
+        let target = format!("{}\\.\\z", file.display());
+        let (rc, _out, err) = run_mkdir_io(&sc, &["-p", &target]);
+        assert_eq!(rc, 1, "{err}");
+        assert!(
+            err.contains(&format!("cannot create directory '{}':", file.display())),
+            "expected failing component {}, got: {err}",
+            file.display()
+        );
     }
 }
