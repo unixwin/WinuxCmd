@@ -177,6 +177,18 @@ auto write_error_status(const char* name) -> int {
   return 1;
 }
 
+// [GNU] Issue #2209: coreutils 9.4 `ls` (and `dir` / `vdir`) writes operand
+// diagnostics to unbuffered stderr while buffering stdout, so on a merged
+// stream (`2>&1`) diagnostics appear before listed entries:
+//   ls zz.txt missing_xyz zz.txt 2>&1
+//   -> ls: cannot access 'missing_xyz': No such file or directory
+//      zz.txt
+//      zz.txt
+auto drains_stderr_before_stdout(const char* name) -> bool {
+  const std::string_view view(name);
+  return view == "ls" || view == "dir" || view == "vdir";
+}
+
 // Shared drain for both ABI entries: the closed-stdout contract, the raw
 // writers, and the buffer release. `status` is whatever the ABI entry
 // returned (v2 may hand back the 124 host-stopped-feeding status here).
@@ -207,6 +219,11 @@ auto drain_result(const char* name, int status, winuxcmd_cbuf& out,
   // and the legacy catalog lookup in the translating writers would key on
   // the whole payload 闂?command data (a basename result, an env value)
   // must reach the handle byte-for-byte (#1488; see console.cppm).
+  const bool stderr_first = drains_stderr_before_stdout(name);
+  if (stderr_first && err.ptr != nullptr && err.len > 0) {
+    safeErrorPrintRaw(
+        std::string_view(reinterpret_cast<const char*>(err.ptr), err.len));
+  }
   if (out.ptr != nullptr && out.len > 0) {
     safePrintRaw(
         std::string_view(reinterpret_cast<const char*>(out.ptr), out.len));
@@ -232,7 +249,7 @@ auto drain_result(const char* name, int status, winuxcmd_cbuf& out,
       return write_error_status(name);
     }
   }
-  if (err.ptr != nullptr && err.len > 0) {
+  if (!stderr_first && err.ptr != nullptr && err.len > 0) {
     safeErrorPrintRaw(
         std::string_view(reinterpret_cast<const char*>(err.ptr), err.len));
   }
