@@ -418,6 +418,12 @@ struct RunShape {
   void* stdin_user_data = nullptr;
   // Both streams live (the pager: screen and prompts ARE the run).
   bool live = false;
+  // Live stdout for streaming-class applets (e.g. tr, #2194): output flows
+  // straight to the real stdout handle as produced so pipelines (`yes | tr
+  // y n | head -1`) deliver early bytes and stop reading on broken pipe
+  // instead of buffering until EOF. stderr stays captured and drains at run
+  // end.
+  bool live_stdout = false;
   // Live stdout when the run follows a DISK stdin (tail -f -): a
   // follow never returns, so captured output would never drain.
   bool follow_live = false;
@@ -446,7 +452,8 @@ auto run_v4(const char* name, std::span<std::string_view> args,
 
   HostCall call(args);
   HostFactsState facts_state = compute_host_facts();
-  const bool live_out = shape.live || shape.childproc_live ||
+  const bool live_out = shape.live || shape.live_stdout ||
+                        shape.childproc_live ||
                         (shape.follow_live && facts_state.facts.stdin_kind ==
                                                   WINUXCMD_STDIN_DISK);
   const bool live_err =
@@ -800,10 +807,12 @@ auto pager_feed_read(void* user_data, unsigned char* buf,
 // through the command instead of a host-side pre-check).
 auto run_with_stdin_source(const char* name, std::span<std::string_view> args,
                            winuxcmd_stream_read_fn* stdin_read,
-                           void* stdin_user_data) noexcept -> int {
+                           void* stdin_user_data,
+                           bool live_stdout = false) noexcept -> int {
   RunShape shape;
   shape.stdin_read = stdin_read;
   shape.stdin_user_data = stdin_user_data;
+  shape.live_stdout = live_stdout;
   // Name-level wiring, same style as write_error_status: tail is the
   // one streaming command that can follow its stdin, rm/mv are
   // the ones whose tty facts newly enable synchronous prompts, and
@@ -1030,6 +1039,22 @@ int run_command_with_stdin_streaming(
     const char* name, std::span<std::string_view> args) noexcept {
   StdinFeedState state;
   return run_with_stdin_source(name, args, &stdin_feed_read, &state);
+}
+
+/// Run a streaming-class rust2 command with both streaming stdin and live
+/// stdout (#2194): fd 0 is pulled in chunks through `stdin_feed_read` and
+/// stdout bytes flow straight to the real stdout handle via
+/// `live_stream_write` as produced (stderr stays captured and drains at run
+/// end). A closed downstream pipe fails the live write immediately so the
+/// command stops reading stdin instead of accumulating output in memory.
+///
+/// Applets opt in explicitly in their command shim (starting with `tr`),
+/// paralleling `run_command_with_stdin_streaming` and `run_command_pager`.
+int run_command_streaming(const char* name,
+                          std::span<std::string_view> args) noexcept {
+  StdinFeedState state;
+  return run_with_stdin_source(name, args, &stdin_feed_read, &state,
+                               /*live_stdout=*/true);
 }
 
 /// Run an interactive screen command (less/more, #2127): real host
