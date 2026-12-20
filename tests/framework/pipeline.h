@@ -162,3 +162,25 @@ class UserPathLock {
   void *handle_ = nullptr;  ///< HANDLE to the named mutex (void* keeps
                             ///< this header free of <windows.h>)
 };
+
+/**
+ * @brief RAII opt-in that lets wpm invocations persist a user-PATH write.
+ *
+ * Outside such a scope, Pipeline::run() appends `--no-path` to every wpm
+ * invocation that would write HKCU\Environment\Path through the #2013
+ * ensure (#2187). Such a write names <root>\bin, the root is a TempDir,
+ * and TempDir teardown deletes the directory but never the PATH entry,
+ * so every run left a dead `%TEMP%\wct-*\bin` segment on the account
+ * (289 of 291 entries on one dev machine).
+ *
+ * Held by: UserPathFixture only, because it restores the original value
+ * on scope exit. A test that must observe a real write belongs under that
+ * fixture, not here. Process-local, single-threaded (gtest), not a lock.
+ */
+class UserPathWriteScope {
+ public:
+  UserPathWriteScope();
+  ~UserPathWriteScope();
+  UserPathWriteScope(const UserPathWriteScope &) = delete;
+  UserPathWriteScope &operator=(const UserPathWriteScope &) = delete;
+};

@@ -51,6 +51,14 @@ using ArgsValidationHook =
 using SpecialDispatchHook = std::optional<int> (*)(const CommandEntryErased &,
                                                    std::span<std::string_view>);
 using StandardInterceptionHook = bool (*)(std::span<std::string_view>);
+// A command's own prefix-termination rule for the interception scan:
+// true when the tokens before a help/version event already hit a
+// terminating event in the body's argv-order parse that the structural
+// parser cannot see (a value-domain failure, a mutually exclusive
+// option pair). Registered per command in behavior_for.
+using PrefixTerminalEventHook =
+    bool (*)(std::string_view, std::span<std::string_view>,
+             std::span<const cmd::meta::OptionMeta>);
 
 constexpr size_t kMaxRewriteHooks = 5;
 
@@ -66,6 +74,7 @@ struct CommandBehavior {
   size_t rewrite_hook_count = 0;
   SpecialDispatchHook special_dispatch = nullptr;
   StandardInterceptionHook standard_interception_enabled = nullptr;
+  PrefixTerminalEventHook prefix_terminal_event = nullptr;
   // [GNU] printf, test and [ never call getopt: they recognize --help and
   // --version only as the sole command-line argument (printf.c/test.c use
   // `argc == 2`); anywhere else the token is an operand or format string.
@@ -114,30 +123,36 @@ auto rewrite_head_obsolete_args(std::span<std::string_view> args)
 
   std::string count(first.substr(1, suffix_pos - 1));
   std::string mode = "-n";
-  std::string value = count;
+  std::string mult;
   std::vector<std::string> flags;
 
+  // [GNU] head.c's parse_obsolete_option assigns per letter: c/b/k/m
+  // select byte mode (b/k/m also install their multiplier char), l
+  // selects line mode but does NOT clear an installed multiplier --
+  // the count string keeps the last b/k/m seen, so "-2bl" parses as
+  // "2b" in lines mode (1024 lines), not "-n 2". The old per-letter
+  // (mode, value) overwrite let a trailing 'l' discard the
+  // multiplier and answered 2 lines (hd39 gate row).
   for (size_t i = suffix_pos; i < first.size(); ++i) {
     switch (first[i]) {
       case 'l':
         mode = "-n";
-        value = count;
         break;
       case 'c':
         mode = "-c";
-        value = count;
+        mult.clear();
         break;
       case 'b':
         mode = "-c";
-        value = count + "b";
+        mult = "b";
         break;
       case 'k':
         mode = "-c";
-        value = count + "K";
+        mult = "K";
         break;
       case 'm':
         mode = "-c";
-        value = count + "M";
+        mult = "M";
         break;
       case 'q':
         flags.emplace_back("-q");
@@ -154,6 +169,8 @@ auto rewrite_head_obsolete_args(std::span<std::string_view> args)
         return std::nullopt;
     }
   }
+
+  std::string value = count + mult;
 
   std::vector<std::string> rewritten;
   rewritten.reserve(args.size() + flags.size() + 1);
@@ -779,6 +796,23 @@ auto command_declares_version_short(
     return option.short_name == name && option.long_name == "--version";
   });
 }
+
+// True when `arg` is exactly the short spelling of an option the
+// command's own table pairs with --help or --version, other than the
+// spellings the interception scan itself owns (--help/--version and
+// the -v/-V version shorts). Such spellings (col's -H, a procps -h)
+// are acted on by the command body in argv order: the body exits
+// there, so later tokens are never judged at all.
+auto is_declared_help_version_short(
+    std::string_view arg,
+    std::span<const cmd::meta::OptionMeta> options) -> bool {
+  if (arg.size() < 2 || arg[0] != '-' || arg[1] == '-') return false;
+  if (arg == "-v" || arg == "-V") return false;
+  return std::ranges::any_of(options, [arg](const auto &option) {
+    return option.short_name == arg &&
+           (option.long_name == "--help" || option.long_name == "--version");
+  });
+}
 // [GNU] echo.c never uses getopt: --help/--version are honored only as the
 // sole argument, and the POSIX literal mode never recognizes them at all.
 // The leading-[-neE] flag scan itself lives in the wired rust2 body
@@ -846,6 +880,19 @@ auto append_rewrite_hook(CommandBehavior &behavior, ArgsRewriteHook hook)
   }
 }
 
+// Prefix-termination hooks are defined with the interception scan
+// below (they share its prefix-parse helpers); behavior_for only
+// registers them, so declare them here.
+auto head_tail_prefix_terminal_event(
+    std::string_view, std::span<std::string_view>,
+    std::span<const cmd::meta::OptionMeta>) -> bool;
+auto strings_prefix_terminal_event(
+    std::string_view, std::span<std::string_view>,
+    std::span<const cmd::meta::OptionMeta>) -> bool;
+auto df_prefix_terminal_event(std::string_view,
+                              std::span<std::string_view>,
+                              std::span<const cmd::meta::OptionMeta>) -> bool;
+
 auto behavior_for(std::string_view name) -> CommandBehavior {
   CommandBehavior behavior;
   behavior.standard_interception_enabled =
@@ -887,11 +934,13 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
 
   if (name == "head") {
     behavior.validate_args = head_invalid_obsolete_count_context;
+    behavior.prefix_terminal_event = head_tail_prefix_terminal_event;
     behavior.validation_prefix = "head";
     behavior.validation_uses_trailing_option_wording = true;
     append_rewrite_hook(behavior, rewrite_head_obsolete_args);
   } else if (name == "tail") {
     behavior.validate_args = tail_invalid_obsolete_count_context;
+    behavior.prefix_terminal_event = head_tail_prefix_terminal_event;
     behavior.validation_prefix = "tail";
     append_rewrite_hook(behavior, rewrite_tail_obsolete_args);
   } else if (name == "chmod") {
@@ -918,6 +967,28 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
     behavior.standard_interception_enabled = echo_standard_interception_enabled;
   } else if (name == "wpm") {
     behavior.special_dispatch = dispatch_wpm_help_version;
+  }
+
+  // [GNU] strings and df terminate their own parses on value-domain
+  // grounds the structural parser cannot judge (a bad -t radix or -n
+  // integer, the -i/--output mutex pair); the interception scan
+  // consults their registered prefix rules before letting a later
+  // --help/--version token win.
+  if (name == "strings") {
+    behavior.prefix_terminal_event = strings_prefix_terminal_event;
+  } else if (name == "df") {
+    behavior.prefix_terminal_event = df_prefix_terminal_event;
+  }
+
+  // [GNU] hostname (net-tools lineage) and watch (procps) own their
+  // whole argv in the wired rust2 bodies, like find/less/diff3 above:
+  // their --help/--version and short spellings are answered
+  // byte-for-byte by the bodies -- hostname's help block even exits
+  // 255 -- so the branded metadata interception must not preempt the
+  // verb (hn19/wt02/wt05 gate rows).
+  if (name == "hostname" || name == "watch") {
+    behavior.standard_interception_enabled =
+        command_owned_help_interception_disabled;
   }
 
   // [GNU] printf/test/[ recognize --help/--version only when one of them
@@ -1296,6 +1367,201 @@ auto argv_prefix_has_parse_error(
   return !parsed.ok;
 }
 
+// #1956: getopt's own scan terminates at its first terminal event in
+// argv order (the rust2 body's scan_head_verdict replays it): -T /
+// --test returns 4 on sight, an unknown -s / --shell value is a parse
+// error (rc 2), and -h / -V answer at their position. None of these
+// is an option-parse error in the registry model (-T is a plain flag
+// and -s takes any string), so argv_prefix_has_parse_error cannot
+// see them, yet a --help / --version token AFTER one must not
+// intercept: GNU has already decided the run (`getopt -T --help`
+// exits 4 with no output; `getopt -s nonsense --help` exits 2).
+// Value swallowing is already settled by classify_args_for_dispatch
+// (roles), so the walk only reads Option tokens plus the value an
+// -s consumes.
+auto getopt_prefix_has_terminal_event(
+    std::span<std::string_view> prefix,
+    std::span<const ArgRole> roles) -> bool {
+  const auto known_shell = [](std::string_view v) {
+    return v == "bash" || v == "sh" || v == "tcsh" || v == "csh";
+  };
+  for (size_t i = 0; i < prefix.size(); ++i) {
+    if (roles[i] != ArgRole::Option) continue;
+    const std::string_view arg = prefix[i];
+    if (arg == "--") break;
+    if (arg == "-T" || arg == "--test" || arg == "-h" ||
+        arg == "--help" || arg == "-V" || arg == "--version") {
+      return true;
+    }
+    if (arg == "-s" || arg == "--shell") {
+      if (i + 1 >= prefix.size() || !known_shell(prefix[i + 1])) {
+        return true;
+      }
+      continue;
+    }
+    if (arg.starts_with("--shell=")) {
+      if (!known_shell(arg.substr(8))) return true;
+      continue;
+    }
+    if (arg.size() > 1 && arg[0] == '-' && arg[1] != '-') {
+      // Short cluster, walked in order like getopt_long: a
+      // value-taking letter swallows the rest of its cluster (or
+      // the next token), so `-oT` tests nothing while `-qT` exits 4.
+      for (size_t j = 1; j < arg.size(); ++j) {
+        const char c = arg[j];
+        if (c == 'T' || c == 'h' || c == 'V') return true;
+        if (c == 'o' || c == 'l' || c == 'n' || c == 's') {
+          if (c == 's') {
+            if (j + 1 < arg.size()) {
+              if (!known_shell(arg.substr(j + 1))) return true;
+            } else if (i + 1 >= prefix.size() ||
+                       !known_shell(prefix[i + 1])) {
+              return true;
+            }
+          }
+          break;
+        }
+        if (c != 'q' && c != 'Q' && c != 'u' && c != 'a') break;
+      }
+    }
+  }
+  return false;
+}
+
+// Occurrences of a prefix under the command's own structural parse,
+// shared by the prefix-termination hooks below. A prefix that fails
+// the structural parse is argv_prefix_has_parse_error's case, not a
+// hook's, so an unparseable prefix yields no occurrences here.
+auto prefix_occurrences(
+    std::string_view cmd_name, std::span<std::string_view> prefix,
+    std::span<const cmd::meta::OptionMeta> options)
+    -> std::vector<OptionOccurrence> {
+  const auto parsed = parse_command_runtime(
+      prefix, options, option_policy_for_command(cmd_name));
+  if (!parsed.ok) return {};
+  return {parsed.options.occurrences().begin(),
+          parsed.options.occurrences().end()};
+}
+
+// [GNU] xdectoumax's value grammar (the coreutils count syntax for
+// head/tail -n/-c): an optional sign, digits, and at most one size
+// suffix; a lone suffix char is also a valid count ("K" == 1K).
+// Anything else is the body's "invalid number" diagnostic, which the
+// structural parser cannot judge because the value is a well-formed
+// string token.
+auto gnu_count_value_ok(std::string_view value) -> bool {
+  size_t i = 0;
+  if (i < value.size() && (value[i] == '+' || value[i] == '-')) ++i;
+  const std::string_view rest = value.substr(i);
+  if (rest.empty()) return false;
+  static constexpr std::string_view kSuffixes = "bkmgtpezyrqKMGTPEZYRQ";
+  if (rest.size() == 1 && kSuffixes.contains(rest[0])) return true;
+  size_t digits = 0;
+  while (digits < rest.size() &&
+         std::isdigit(static_cast<unsigned char>(rest[digits])) != 0) {
+    ++digits;
+  }
+  if (digits == 0) return false;
+  if (digits == rest.size()) return true;
+  return digits + 1 == rest.size() && kSuffixes.contains(rest[digits]);
+}
+
+// [GNU] head.c/tail.c validate each -n/-c value as getopt returns it,
+// before any later token is judged: `head -n x --help` is "invalid
+// number of lines: 'x'" (rc 1), not help; the --help token is only
+// reached when every earlier value parsed. The dispatcher's
+// structural prefix check cannot see the failure, so the scan
+// consults this registered rule (hd36/tl93 gate rows; WSL coreutils
+// 9.4 probes: -n x, --lines=x, -nx, -c x all rc 1 before --help).
+auto head_tail_prefix_terminal_event(
+    std::string_view cmd_name, std::span<std::string_view> prefix,
+    std::span<const cmd::meta::OptionMeta> options) -> bool {
+  for (const auto &occurrence :
+       prefix_occurrences(cmd_name, prefix, options)) {
+    const auto &meta = options[occurrence.index];
+    if (meta.long_name != "--lines" && meta.long_name != "--bytes") {
+      continue;
+    }
+    if (const auto *value = std::get_if<std::string>(&occurrence.value)) {
+      if (!gnu_count_value_ok(*value)) return true;
+    }
+  }
+  return false;
+}
+
+// strtoul(optarg, &p, 0) with p != optarg and *p == '\0': the integer
+// grammar binutils strings applies to -n in its getopt loop.
+auto binutils_int_value_ok(std::string_view value) -> bool {
+  size_t i = 0;
+  if (i < value.size() && (value[i] == '+' || value[i] == '-')) ++i;
+  if (i >= value.size()) return false;
+  if (value[i] == '0' && i + 1 < value.size() &&
+      (value[i + 1] == 'x' || value[i + 1] == 'X')) {
+    size_t j = i + 2;
+    size_t digits = 0;
+    while (j < value.size() &&
+           std::isxdigit(static_cast<unsigned char>(value[j])) != 0) {
+      ++j;
+      ++digits;
+    }
+    return digits > 0 && j == value.size();
+  }
+  if (value[i] == '0') {
+    size_t j = i;
+    while (j < value.size() && value[j] >= '0' && value[j] <= '7') ++j;
+    return j == value.size();
+  }
+  size_t j = i;
+  while (j < value.size() &&
+         std::isdigit(static_cast<unsigned char>(value[j])) != 0) {
+    ++j;
+  }
+  return j > i && j == value.size();
+}
+
+// [GNU] binutils strings validates -t's radix (only d/o/x) and -n's
+// integer in its getopt loop, before a later --help is reached:
+// `strings -t q --help` and `strings -n x --help` are rc 1, not help
+// (sg22 gate row; WSL binutils 2.42 probes). -e's value is NOT
+// validated before --help (`strings -e q --help` prints help, rc 0),
+// so it is deliberately absent here.
+auto strings_prefix_terminal_event(
+    std::string_view cmd_name, std::span<std::string_view> prefix,
+    std::span<const cmd::meta::OptionMeta> options) -> bool {
+  for (const auto &occurrence :
+       prefix_occurrences(cmd_name, prefix, options)) {
+    const auto &meta = options[occurrence.index];
+    const auto *value = std::get_if<std::string>(&occurrence.value);
+    if (value == nullptr) continue;
+    if (meta.long_name == "--radix" && *value != "d" && *value != "o" &&
+        *value != "x") {
+      return true;
+    }
+    if (meta.long_name == "--bytes" && !binutils_int_value_ok(*value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// [GNU] df.c rejects -i/--inodes combined with --output before any
+// later token is judged: `df -i --output=source --help` is "options
+// -i and --output are mutually exclusive" (rc 1), not help (df50
+// gate row; WSL coreutils 9.4 probe, either option order).
+auto df_prefix_terminal_event(
+    std::string_view cmd_name, std::span<std::string_view> prefix,
+    std::span<const cmd::meta::OptionMeta> options) -> bool {
+  bool inodes = false;
+  bool output = false;
+  for (const auto &occurrence :
+       prefix_occurrences(cmd_name, prefix, options)) {
+    const auto &meta = options[occurrence.index];
+    if (meta.long_name == "--inodes") inodes = true;
+    if (meta.long_name == "--output") output = true;
+  }
+  return inodes && output;
+}
+
 // #1581: abbreviation candidates for a "--" token, over the same set the
 // abbreviation pass in run() uses: the command's declared long options
 // plus the implicit --help/--version. Only proper prefixes count; an
@@ -1610,6 +1876,28 @@ class RegistryImpl {
         for (size_t i = 0; i < effective_args.size(); ++i) {
           if (roles[i] != ArgRole::Option) continue;
           const std::string_view arg = effective_args[i];
+          // A declared help/version spelling the scan does not own
+          // (col's -H) terminates the body's own parse in argv
+          // order: the body exits there, so tokens after it must not
+          // be pre-judged by the handler's structural context parse
+          // (`col -H -q` is help, rc 0, because col answers -H before
+          // -q is ever seen; WSL util-linux 2.39.3 probe). With a
+          // clean prefix, hand the handler the argv truncated at
+          // that token; with a dirty one, the scan falls through and
+          // the first error stays the handler's to report.
+          if (is_declared_help_version_short(arg, options) &&
+              !argv_prefix_has_parse_error(cmdName,
+                                           effective_args.first(i),
+                                           options)) {
+            std::vector<std::string> kept;
+            kept.reserve(i + 1);
+            for (size_t k = 0; k <= i; ++k) {
+              kept.emplace_back(effective_args[k]);
+            }
+            effective_args = replace_effective_args(
+                std::move(kept), rewritten_storage, rewritten_views);
+            break;
+          }
           enum class Event { None, Help, Version, NoArgHelp, NoArgVersion };
           Event event = Event::None;
           if (arg == "--help") {
@@ -1641,6 +1929,25 @@ class RegistryImpl {
                                           options)) {
             // An earlier option already terminates the parse with an
             // error: no interception, the handler reports it.
+            break;
+          }
+          if (cmdName == "getopt" &&
+              getopt_prefix_has_terminal_event(
+                  effective_args.first(i),
+                  std::span<const ArgRole>{roles}.first(i))) {
+            // #1956: getopt's own scan already terminated on an
+            // earlier argv token (-T, a bad -s shell, -h/-V): no
+            // interception, the wired body answers like GNU
+            // (gate rows go40-go42).
+            break;
+          }
+          if (behavior.prefix_terminal_event != nullptr &&
+              behavior.prefix_terminal_event(
+                  cmdName, effective_args.first(i), options)) {
+            // The prefix already hit a terminating event in the
+            // command's own value-domain semantics (an invalid
+            // count, a bad radix, a mutually exclusive pair): no
+            // interception, the handler reports it in argv order.
             break;
           }
           switch (event) {
