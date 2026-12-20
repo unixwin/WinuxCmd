@@ -1226,6 +1226,86 @@ TEST(winuxcmd, winuxcmd_mkdir_ambiguous_abbrev_before_version_issue1581) {
   EXPECT_TRUE(r.stderr_text.find("is ambiguous") != std::string::npos);
 }
 
+
+// #1956 (gate rows go40-go42): GNU getopt's own getopt_long scan
+// terminates at the first terminal event in argv order, so a
+// --help/--version token after -T or a bad -s shell is never
+// reached. WSL util-linux 2.39.3 probes: `getopt -T --help` exits
+// 4 with no output, `getopt -T --version` exits 4 with no output,
+// `getopt -s nonsense --help` exits 2 with the unknown-shell
+// diagnostic. The dispatcher's interception used to win over all
+// three (branded help/version, rc 0) because -T and a bad -s value
+// are not parse errors in the registry model; the wired rust2 body
+// replays GNU's scan and answers once the interception stands down.
+TEST(winuxcmd, winuxcmd_getopt_test_before_help_exits_4_issue1956) {
+  Pipeline p;
+  p.add(L"winuxcmd.exe", {L"getopt", L"-T", L"--help"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 4);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_TRUE(r.stderr_text.empty());
+}
+
+TEST(winuxcmd, winuxcmd_getopt_test_before_version_exits_4_issue1956) {
+  Pipeline p;
+  p.add(L"winuxcmd.exe", {L"getopt", L"-T", L"--version"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 4);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_TRUE(r.stderr_text.empty());
+}
+
+TEST(winuxcmd, winuxcmd_getopt_bad_shell_before_help_is_error_issue1956) {
+  Pipeline p;
+  p.add(L"winuxcmd.exe", {L"getopt", L"-s", L"nonsense", L"--help"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 2);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_TRUE(r.stderr_text.find("unknown shell after -s or "
+                                 "--shell argument") != std::string::npos);
+}
+
+// The boundary stays: with --help first (gate row go31's shape) the
+// run is still answered as help, and the sole spellings (go34/go38)
+// keep the dispatcher's branded answers -- those rows stay
+// baselined product debt, this fix only stands the interception
+// down when getopt's own scan terminated earlier.
+TEST(winuxcmd, winuxcmd_getopt_help_before_test_still_answers_issue1956) {
+  Pipeline p;
+  p.add(L"winuxcmd.exe", {L"getopt", L"--help", L"-T"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stdout_text.find("Usage: getopt") != std::string::npos);
+}
+
+TEST(winuxcmd, winuxcmd_getopt_sole_spellings_still_intercepted_issue1956) {
+  {
+    Pipeline p;
+    p.add(L"winuxcmd.exe", {L"getopt", L"--help"});
+
+    auto r = p.run();
+
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_TRUE(r.stdout_text.find("Usage: getopt") != std::string::npos);
+  }
+  {
+    Pipeline p;
+    p.add(L"winuxcmd.exe", {L"getopt", L"-V"});
+
+    auto r = p.run();
+
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_TRUE(r.stdout_text.rfind("getopt (WinuxCmd) ", 0) == 0);
+  }
+}
 // #1714: the dispatcher used to rewrite -V to --version for every applet.
 // GNU coreutils registers only the long --version spelling, so cksum,
 // readlink, uniq, comm, join (and the rest of the coreutils surface)
