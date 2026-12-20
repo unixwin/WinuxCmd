@@ -1124,7 +1124,7 @@ pub fn xxd_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             break;
         }
 
-        match &arg[..2] {
+        match arg.get(..2).unwrap_or(arg.as_str()) {
             "-a" => cfg.autoskip = !cfg.autoskip,
             "-b" => cfg.hextype = HexType::Bits,
             "-e" => cfg.hextype = HexType::LittleEndian,
@@ -1308,7 +1308,8 @@ pub fn xxd_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
     if octspergrp < 1 || octspergrp > cfg.cols {
         octspergrp = cfg.cols;
-    } else if cfg.hextype == HexType::LittleEndian && octspergrp & (octspergrp - 1) != 0 {
+    }
+    if cfg.hextype == HexType::LittleEndian && octspergrp & (octspergrp - 1) != 0 {
         let _ = writeln!(
             io.stderr,
             "{}",
