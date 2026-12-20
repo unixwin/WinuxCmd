@@ -338,7 +338,63 @@ struct LiveWriteState {
   HANDLE handle;
   bool failed = false;
   bool is_stdout = false;
+  std::string utf8_pending;
 };
+
+// Return the byte count of an incomplete trailing UTF-8 sequence (0..3).
+// Only holds back valid 2-, 3-, or 4-byte lead bytes that lack continuation
+// bytes so split multi-byte characters across live console writes decode
+// cleanly instead of turning into U+FFFD replacement pairs.
+inline size_t incomplete_utf8_tail(std::string_view sv) noexcept {
+  const size_t n = sv.size();
+  const size_t max_check = std::min<size_t>(n, 3);
+  for (size_t back = 1; back <= max_check; ++back) {
+    const unsigned char b = static_cast<unsigned char>(sv[n - back]);
+    if ((b & 0xC0u) == 0x80u) continue;  // continuation byte
+    size_t need = 0;
+    if ((b & 0xE0u) == 0xC0u)
+      need = 2;
+    else if ((b & 0xF0u) == 0xE0u)
+      need = 3;
+    else if ((b & 0xF8u) == 0xF0u)
+      need = 4;
+    if (need > back) return back;
+    break;
+  }
+  return 0;
+}
+
+inline bool write_console_utf8(LiveWriteState* state, std::string_view utf8) {
+  if (utf8.empty()) return true;
+  const std::wstring wide = utf8_to_wstring(utf8);
+  size_t done = 0;
+  while (done < wide.size()) {
+    DWORD written = 0;
+    const DWORD want = static_cast<DWORD>(std::min<size_t>(
+        wide.size() - done, std::numeric_limits<DWORD>::max()));
+    if (!WriteConsoleW(state->handle, wide.data() + done, want, &written,
+                       nullptr)) {
+      return false;
+    }
+    done += written;
+  }
+  return true;
+}
+
+inline void flush_live_console(LiveWriteState& state) noexcept {
+  if (state.utf8_pending.empty() || state.failed) return;
+  try {
+    if (handle_is_console(state.handle)) {
+      if (!write_console_utf8(&state, state.utf8_pending)) {
+        state.failed = true;
+        if (state.is_stdout) note_failed_stdout_write();
+      }
+    }
+    state.utf8_pending.clear();
+  } catch (...) {
+    state.failed = true;
+  }
+}
 
 auto live_stream_write_impl(void* user_data, const unsigned char* buf,
                             size_t len) -> long long {
@@ -373,19 +429,26 @@ auto live_stream_write_impl(void* user_data, const unsigned char* buf,
     // A console decodes WriteFile bytes with its output code page,
     // which setupConsoleForUnicode deliberately leaves non-UTF-8 for
     // consoles; take the safePrintRaw path instead: UTF-16 through
-    // WriteConsoleW.
-    const std::wstring wide = utf8_to_wstring(
-        std::string_view(reinterpret_cast<const char*>(buf), len));
-    size_t done = 0;
-    while (done < wide.size()) {
-      DWORD written = 0;
-      const DWORD want = static_cast<DWORD>(std::min<size_t>(
-          wide.size() - done, std::numeric_limits<DWORD>::max()));
-      if (!WriteConsoleW(state->handle, wide.data() + done, want, &written,
-                         nullptr)) {
-        return fail();
-      }
-      done += written;
+    // WriteConsoleW. Hold back any incomplete trailing UTF-8 sequence
+    // until the next write (or end-of-run flush) so split characters
+    // are not replaced with U+FFFD.
+    const std::string_view incoming(reinterpret_cast<const char*>(buf), len);
+    std::string combined;
+    std::string_view data = incoming;
+    if (!state->utf8_pending.empty()) {
+      combined.reserve(state->utf8_pending.size() + incoming.size());
+      combined.append(state->utf8_pending);
+      combined.append(incoming);
+      state->utf8_pending.clear();
+      data = combined;
+    }
+    const size_t tail = incomplete_utf8_tail(data);
+    if (tail > 0) {
+      state->utf8_pending.assign(data.substr(data.size() - tail));
+      data.remove_suffix(tail);
+    }
+    if (!write_console_utf8(state, data)) {
+      return fail();
     }
     return static_cast<long long>(len);
   }
@@ -476,6 +539,8 @@ auto run_v4(const char* name, std::span<std::string_view> args,
       call.cwd.c_str(), shape.stdin_buf, shape.stdin_len, shape.stdin_read,
       shape.stdin_user_data, &facts_state.facts, &out, &err, shape.page,
       shape.names, shape.page_user_data);
+  if (live_out) flush_live_console(out_state);
+  if (live_err) flush_live_console(err_state);
   // S5: a contained Rust panic ends as 125 with both capture slots untouched.
   // Say why, through the raw writer (the message is data, not catalog text).
   if (status == kAbiFailureStatus) {
