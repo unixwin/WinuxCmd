@@ -49,7 +49,13 @@ auto constexpr HOSTNAME_OPTIONS = std::array{
     OPTION("-n", "--node", "network node hostname (not supported on Windows)",
            BOOL_TYPE),
     // [GNU] -V: version shorthand (probed: `hostname -V`).
-    OPTION("-V", "--version", "output version information and exit")};
+    OPTION("-V", "--version", "output version information and exit"),
+    // [GNU] -h, --help: hostname.c lists it beside -V as "print info
+    // and exit" (the help block, exit 255; the rust2 body owns both
+    // spellings, see the #1488 note below). Without a table entry
+    // the context parse rejected --help before the body ran (hn19
+    // gate row).
+    OPTION("-h", "--help", "display this help and exit", BOOL_TYPE)};
 
 REGISTER_COMMAND(hostname, "hostname", "hostname [OPTION]...",
                  "Print or set system name.\n"

@@ -22,7 +22,11 @@ using cmd::meta::OptionType;
 auto constexpr UPTIME_OPTIONS = std::array{
     OPTION("-p", "--pretty", "show uptime in pretty format", BOOL_TYPE),
     OPTION("-s", "--since", "system up since", BOOL_TYPE),
-    OPTION("-V", "--version", "output version information and exit")};
+    OPTION("-V", "--version", "output version information and exit"),
+    // [GNU] procps uptime's -h is its --help spelling; without a
+    // table entry the context parse rejected it before the body
+    // could answer (up20 gate row).
+    OPTION("-h", "--help", "display this help and exit")};
 
 REGISTER_COMMAND(
     uptime, "uptime", "uptime [OPTION]...",
