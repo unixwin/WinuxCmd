@@ -1296,6 +1296,67 @@ auto argv_prefix_has_parse_error(
   return !parsed.ok;
 }
 
+// #1956: getopt's own scan terminates at its first terminal event in
+// argv order (the rust2 body's scan_head_verdict replays it): -T /
+// --test returns 4 on sight, an unknown -s / --shell value is a parse
+// error (rc 2), and -h / -V answer at their position. None of these
+// is an option-parse error in the registry model (-T is a plain flag
+// and -s takes any string), so argv_prefix_has_parse_error cannot
+// see them, yet a --help / --version token AFTER one must not
+// intercept: GNU has already decided the run (`getopt -T --help`
+// exits 4 with no output; `getopt -s nonsense --help` exits 2).
+// Value swallowing is already settled by classify_args_for_dispatch
+// (roles), so the walk only reads Option tokens plus the value an
+// -s consumes.
+auto getopt_prefix_has_terminal_event(
+    std::span<std::string_view> prefix,
+    std::span<const ArgRole> roles) -> bool {
+  const auto known_shell = [](std::string_view v) {
+    return v == "bash" || v == "sh" || v == "tcsh" || v == "csh";
+  };
+  for (size_t i = 0; i < prefix.size(); ++i) {
+    if (roles[i] != ArgRole::Option) continue;
+    const std::string_view arg = prefix[i];
+    if (arg == "--") break;
+    if (arg == "-T" || arg == "--test" || arg == "-h" ||
+        arg == "--help" || arg == "-V" || arg == "--version") {
+      return true;
+    }
+    if (arg == "-s" || arg == "--shell") {
+      if (i + 1 >= prefix.size() || !known_shell(prefix[i + 1])) {
+        return true;
+      }
+      continue;
+    }
+    if (arg.starts_with("--shell=")) {
+      if (!known_shell(arg.substr(8))) return true;
+      continue;
+    }
+    if (arg.size() > 1 && arg[0] == '-' && arg[1] != '-') {
+      // Short cluster, walked in order like getopt_long: a
+      // value-taking letter swallows the rest of its cluster (or
+      // the next token), so `-oT` tests nothing while `-qT` exits 4.
+      for (size_t j = 1; j < arg.size(); ++j) {
+        const char c = arg[j];
+        if (c == 'T' || c == 'h' || c == 'V') return true;
+        if (c == 'o' || c == 'l' || c == 'n' || c == 's') {
+          if (c == 's') {
+            if (j + 1 < arg.size()) {
+              if (!known_shell(arg.substr(j + 1))) return true;
+            } else if (i + 1 >= prefix.size() ||
+                       !known_shell(prefix[i + 1])) {
+              return true;
+            }
+          }
+          break;
+        }
+        if (c != 'q' && c != 'Q' && c != 'u' && c != 'a') break;
+      }
+    }
+  }
+  return false;
+}
+
 // #1581: abbreviation candidates for a "--" token, over the same set the
 // abbreviation pass in run() uses: the command's declared long options
 // plus the implicit --help/--version. Only proper prefixes count; an
@@ -1641,6 +1702,16 @@ class RegistryImpl {
                                           options)) {
             // An earlier option already terminates the parse with an
             // error: no interception, the handler reports it.
+            break;
+          }
+          if (cmdName == "getopt" &&
+              getopt_prefix_has_terminal_event(
+                  effective_args.first(i),
+                  std::span<const ArgRole>{roles}.first(i))) {
+            // #1956: getopt's own scan already terminated on an
+            // earlier argv token (-T, a bad -s shell, -h/-V): no
+            // interception, the wired body answers like GNU
+            // (gate rows go40-go42).
             break;
           }
           switch (event) {
