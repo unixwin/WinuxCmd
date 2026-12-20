@@ -1226,6 +1226,86 @@ TEST(winuxcmd, winuxcmd_mkdir_ambiguous_abbrev_before_version_issue1581) {
   EXPECT_TRUE(r.stderr_text.find("is ambiguous") != std::string::npos);
 }
 
+
+// #1956 (gate rows go40-go42): GNU getopt's own getopt_long scan
+// terminates at the first terminal event in argv order, so a
+// --help/--version token after -T or a bad -s shell is never
+// reached. WSL util-linux 2.39.3 probes: `getopt -T --help` exits
+// 4 with no output, `getopt -T --version` exits 4 with no output,
+// `getopt -s nonsense --help` exits 2 with the unknown-shell
+// diagnostic. The dispatcher's interception used to win over all
+// three (branded help/version, rc 0) because -T and a bad -s value
+// are not parse errors in the registry model; the wired rust2 body
+// replays GNU's scan and answers once the interception stands down.
+TEST(winuxcmd, winuxcmd_getopt_test_before_help_exits_4_issue1956) {
+  Pipeline p;
+  p.add(L"winuxcmd.exe", {L"getopt", L"-T", L"--help"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 4);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_TRUE(r.stderr_text.empty());
+}
+
+TEST(winuxcmd, winuxcmd_getopt_test_before_version_exits_4_issue1956) {
+  Pipeline p;
+  p.add(L"winuxcmd.exe", {L"getopt", L"-T", L"--version"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 4);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_TRUE(r.stderr_text.empty());
+}
+
+TEST(winuxcmd, winuxcmd_getopt_bad_shell_before_help_is_error_issue1956) {
+  Pipeline p;
+  p.add(L"winuxcmd.exe", {L"getopt", L"-s", L"nonsense", L"--help"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 2);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_TRUE(r.stderr_text.find("unknown shell after -s or "
+                                 "--shell argument") != std::string::npos);
+}
+
+// The boundary stays: with --help first (gate row go31's shape) the
+// run is still answered as help, and the sole spellings (go34/go38)
+// keep the dispatcher's branded answers -- those rows stay
+// baselined product debt, this fix only stands the interception
+// down when getopt's own scan terminated earlier.
+TEST(winuxcmd, winuxcmd_getopt_help_before_test_still_answers_issue1956) {
+  Pipeline p;
+  p.add(L"winuxcmd.exe", {L"getopt", L"--help", L"-T"});
+
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stdout_text.find("Usage: getopt") != std::string::npos);
+}
+
+TEST(winuxcmd, winuxcmd_getopt_sole_spellings_still_intercepted_issue1956) {
+  {
+    Pipeline p;
+    p.add(L"winuxcmd.exe", {L"getopt", L"--help"});
+
+    auto r = p.run();
+
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_TRUE(r.stdout_text.find("Usage: getopt") != std::string::npos);
+  }
+  {
+    Pipeline p;
+    p.add(L"winuxcmd.exe", {L"getopt", L"-V"});
+
+    auto r = p.run();
+
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_TRUE(r.stdout_text.rfind("getopt (WinuxCmd) ", 0) == 0);
+  }
+}
 // #1714: the dispatcher used to rewrite -V to --version for every applet.
 // GNU coreutils registers only the long --version spelling, so cksum,
 // readlink, uniq, comm, join (and the rest of the coreutils surface)
@@ -1387,4 +1467,168 @@ TEST(winuxcmd, update_verb_rejects_positional_package_argument) {
   EXPECT_NE(r.exit_code, 0);
   EXPECT_TRUE(r.stderr_text.find("unexpected argument 'ripgrep'") !=
               std::string::npos);
+}
+
+// A-group cluster 2 (#2220): a help/version token is only the first
+// terminal event when nothing before it already terminated the
+// command's own argv-order parse. GNU expectations probed on this
+// machine's WSL oracles (coreutils 9.4, util-linux 2.39.3, binutils
+// 2.42, procps-ng 4.0.4, hostname 3.23).
+TEST(winuxcmd, head_invalid_count_before_help_is_not_intercepted) {
+  // GNU: `head -n x --help` -> "invalid number of lines: 'x'", rc 1,
+  // empty stdout; the --help token is never reached.
+  Pipeline p;
+  p.add(L"head.exe", {L"-n", L"x", L"--help"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stdout_text.empty());
+}
+
+TEST(winuxcmd, head_invalid_lines_long_form_before_help_is_not_intercepted) {
+  Pipeline p;
+  p.add(L"head.exe", {L"--lines=x", L"--help"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stdout_text.empty());
+}
+
+TEST(winuxcmd, head_valid_count_before_help_still_intercepts) {
+  // A well-formed count is not a terminal event: help still wins.
+  Pipeline p;
+  p.add(L"head.exe", {L"-n", L"2b", L"--help"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(!r.stdout_text.empty());
+}
+
+TEST(winuxcmd, tail_invalid_count_before_help_is_not_intercepted) {
+  Pipeline p;
+  p.add(L"tail.exe", {L"-n", L"x", L"--help"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stdout_text.empty());
+}
+
+TEST(winuxcmd, tail_invalid_bytes_before_help_is_not_intercepted) {
+  Pipeline p;
+  p.add(L"tail.exe", {L"-c", L"x", L"--help"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stdout_text.empty());
+}
+
+TEST(winuxcmd, strings_bad_radix_before_help_is_not_intercepted) {
+  // GNU: `strings -t q --help` -> rc 1 (usage on stderr).
+  Pipeline p;
+  p.add(L"strings.exe", {L"-t", L"q", L"--help"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stdout_text.empty());
+}
+
+TEST(winuxcmd, strings_bad_bytes_before_help_is_not_intercepted) {
+  Pipeline p;
+  p.add(L"strings.exe", {L"-n", L"x", L"--help"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stdout_text.empty());
+}
+
+TEST(winuxcmd, strings_unvalidated_encoding_before_help_still_intercepts) {
+  // GNU does NOT validate -e's value before --help: help, rc 0.
+  Pipeline p;
+  p.add(L"strings.exe", {L"-e", L"q", L"--help"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(!r.stdout_text.empty());
+}
+
+TEST(winuxcmd, df_inodes_output_mutex_before_help_is_not_intercepted) {
+  // GNU: "options -i and --output are mutually exclusive", rc 1.
+  Pipeline p;
+  p.add(L"df.exe", {L"-i", L"--output=source", L"--help"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stdout_text.empty());
+}
+
+TEST(winuxcmd, df_output_without_inodes_before_help_still_intercepts) {
+  Pipeline p;
+  p.add(L"df.exe", {L"--output=source", L"--help"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(!r.stdout_text.empty());
+}
+
+TEST(winuxcmd, col_help_short_before_unrecognized_still_answers_help) {
+  // GNU util-linux col: -H IS --help and short-circuits in argv
+  // order, so the later unknown -q is never judged: help, rc 0.
+  // The stdin EOF is load-bearing for now: the col body answers
+  // -H only after stdin reaches EOF (a body-layer residual the
+  // captain's report carries; the gate harness feeds EOF too).
+  Pipeline p;
+  p.set_stdin("");
+  p.add(L"col.exe", {L"-H", L"-q"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stdout_text.find("Usage:") != std::string::npos);
+  EXPECT_TRUE(r.stdout_text.find("col [options]") != std::string::npos);
+}
+
+TEST(winuxcmd, col_unrecognized_before_help_short_still_errors) {
+  // The mirror order keeps the first error: -q is judged first.
+  Pipeline p;
+  p.add(L"col.exe", {L"-q", L"-H"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+}
+
+TEST(winuxcmd, hostname_help_is_owned_by_the_body) {
+  // GNU hostname (net-tools lineage): --help prints its own help
+  // block and exits 255; the branded interception must not answer.
+  Pipeline p;
+  p.add(L"hostname.exe", {L"--help"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 255);
+  EXPECT_TRUE(!r.stdout_text.empty());
+}
+
+TEST(winuxcmd, uptime_dash_h_is_help) {
+  // GNU procps uptime: -h is its --help spelling, rc 0.
+  Pipeline p;
+  p.add(L"uptime.exe", {L"-h"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(!r.stdout_text.empty());
+}
+
+TEST(winuxcmd, watch_dash_h_is_help) {
+  Pipeline p;
+  p.add(L"watch.exe", {L"-h"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(!r.stdout_text.empty());
+}
+
+TEST(winuxcmd, watch_dash_v_is_body_version) {
+  // GNU procps watch: -v prints "watch from procps-ng ..." from the
+  // body itself, rc 0 -- not the branded version block.
+  Pipeline p;
+  p.add(L"watch.exe", {L"-v"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stdout_text.find("watch from procps-ng") !=
+              std::string::npos);
+}
+
+TEST(winuxcmd, head_obsolete_bl_keeps_multiplier_in_lines_mode) {
+  // GNU head.c parse_obsolete_option: 'l' selects lines mode but
+  // does not clear the 'b' multiplier, so -2bl == -n 2b == 1024
+  // lines: all five stdin lines come through.
+  Pipeline p;
+  p.set_stdin("1\n2\n3\n4\n5\n");
+  p.add(L"head.exe", {L"-2bl"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stdout_text.find("5") != std::string::npos);
 }

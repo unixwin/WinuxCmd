@@ -74,9 +74,9 @@ REGISTER_COMMAND(
   // ctx.raw_args reaches the library verbatim because tr.c parses its own
   // getopt run ("+cCdst"; -A is GNU's undocumented BSD no-op).
   //
-  // stdin shape: tr always reads fd 0, so the handler routes through ABI
-  // v2 STREAMING stdin — 64 KiB segments through the host pull callback
-  // instead of a whole-buffer slurp, with the library owning GNU's
-  // read-error diagnostic (REPLACEMENT-RECIPE §5).
-  return winux::rust2::run_command_with_stdin_streaming("tr", ctx.raw_args);
+  // I/O shape: tr always reads fd 0 and streams transformed chunks to stdout
+  // (#2193, #2194), so the handler opts into streaming stdin + live stdout:
+  // output flows as produced and a broken downstream pipe stops stdin reads
+  // promptly instead of buffering until EOF.
+  return winux::rust2::run_command_streaming("tr", ctx.raw_args);
 }
