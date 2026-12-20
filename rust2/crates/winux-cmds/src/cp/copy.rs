@@ -531,12 +531,19 @@ impl<'a, 'b, 'c> Copier<'a, 'b, 'c> {
             }
             self.verbose(src, dst, backup_name.as_deref());
             if let Err(e) = self.open_dst(dst) {
+                let reason = if dst.is_empty() {
+                    "No such file or directory"
+                } else if dst.ends_with(['/', '\\']) {
+                    "Not a directory"
+                } else {
+                    winfs::reason(e)
+                };
                 let m = tr!(
                     self.ctx,
                     "command.cp.error.cannot_create_regular",
                     "cannot create regular file {dst}: {reason}",
                     dst = q(dst),
-                    reason = winfs::reason(e)
+                    reason = reason
                 );
                 self.fail(&m);
                 return false;
@@ -622,6 +629,8 @@ impl<'a, 'b, 'c> Copier<'a, 'b, 'c> {
                 CopyError::Create(err) => {
                     let reason = if dst.is_empty() {
                         "No such file or directory"
+                    } else if dst.ends_with(['/', '\\']) {
+                        "Not a directory"
                     } else {
                         winfs::reason(err)
                     };

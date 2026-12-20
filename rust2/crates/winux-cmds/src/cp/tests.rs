@@ -1197,3 +1197,23 @@ fn extended_path_preserves_trailing_separator() {
         "did not expect trailing backslash, got: {got_plain}"
     );
 }
+
+#[test]
+fn nonexistent_trailing_slash_dest_reports_enotdir_with_original_operand() {
+    // Issue #2218: cp somefile nodir_xyz/ reports ENOTDIR and keeps the
+    // original operand spelling (GNU coreutils 9.4 parity).
+    let sc = ScratchCtx::new("cp-trailing-slash-enotdir");
+    fs::write(sc.path("src"), b"hello").unwrap();
+    let (rc, _, err) = run(&sc, &["src", "nodir_xyz/"]);
+    assert_eq!(rc, 1, "{err}");
+    assert!(
+        err.contains("cannot create regular file 'nodir_xyz/': Not a directory"),
+        "{err}"
+    );
+    let (rc_attr, _, err_attr) = run(&sc, &["--attributes-only", "src", "nodir_xyz/"]);
+    assert_eq!(rc_attr, 1, "{err_attr}");
+    assert!(
+        err_attr.contains("cannot create regular file 'nodir_xyz/': Not a directory"),
+        "{err_attr}"
+    );
+}
