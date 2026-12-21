@@ -595,12 +595,16 @@ function Update-UserPathEntry {
         $parts = $userPath -split ";" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
     }
 
+    $tempPrefix = [System.IO.Path]::GetTempPath().TrimEnd('\', '/')
     $filtered = foreach ($part in $parts) {
         if ($part -eq $BinDir) { continue }
-        # Only prune dead entries that clearly belong to WinuxCmd (e.g. stale
-        # test temp roots), never disconnected drives or unrelated user paths.
+        # Only prune dead WinuxCmd entries under the user's temp directory
+        # (stale test temp roots), never disconnected drives, offline UNC
+        # shares, or real user installations outside %TEMP%.
         # Keep entries that throw UnauthorizedAccessException instead of aborting.
-        if ($part -notlike '*%*' -and $part -match '(?i)[\\/]winuxcmd[^\\/;]*[\\/]bin[\\/]?$') {
+        $underTemp = $part.StartsWith($tempPrefix + '\', [System.StringComparison]::OrdinalIgnoreCase) -or
+            $part.StartsWith($tempPrefix + '/', [System.StringComparison]::OrdinalIgnoreCase)
+        if ($underTemp -and $part -notlike '*%*' -and $part -match '(?i)[\\/]winuxcmd[^\\/;]*[\\/]bin[\\/]?$') {
             try {
                 if (-not (Test-Path -LiteralPath $part -ErrorAction Stop)) { continue }
             }
