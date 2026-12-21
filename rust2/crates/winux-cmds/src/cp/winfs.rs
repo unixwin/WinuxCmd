@@ -1055,6 +1055,8 @@ pub fn extended_path(path: &str) -> String {
     }
     let trailing = path.ends_with('/') || path.ends_with('\\');
     let mut text = path.replace('/', "\\");
+    let is_unc = text.starts_with(r"\\");
+    let root_parts = if is_unc { 2 } else { 1 };
     // `\\?\` disables the Win32 normalizer, so fold `.`/`..` lexically
     // before crossing the boundary.
     let mut parts: Vec<&str> = Vec::new();
@@ -1062,7 +1064,9 @@ pub fn extended_path(path: &str) -> String {
         match comp {
             "" | "." => {}
             ".." => {
-                parts.pop();
+                if parts.len() > root_parts {
+                    parts.pop();
+                }
             }
             other => parts.push(other),
         }
@@ -1071,8 +1075,8 @@ pub fn extended_path(path: &str) -> String {
     if trailing && !text.is_empty() && !text.ends_with('\\') {
         text.push('\\');
     }
-    if let Some(rest) = text.strip_prefix(r"\\") {
-        format!(r"\\?\UNC\{rest}")
+    if is_unc {
+        format!(r"\\?\UNC\{text}")
     } else {
         format!(r"\\?\{text}")
     }
