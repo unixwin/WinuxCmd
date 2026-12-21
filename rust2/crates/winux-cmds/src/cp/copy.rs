@@ -138,6 +138,33 @@ impl<'a, 'b, 'c> Copier<'a, 'b, 'c> {
     /// Win32 object — /dev/{zero,random,urandom} discard like NUL and
     /// /dev/full reports ENOSPC (112 = ERROR_DISK_FULL, which
     /// winfs::reason spells "No space left on device").
+    /// Map a regular-file creation failure to its GNU diagnostic reason.
+    ///
+    /// For trailing-slash destinations (`cp src missing/`), GNU coreutils
+    /// reports `Not a directory` when the final component is missing, but
+    /// preserves `No such file or directory` when a parent directory is
+    /// missing (`cp src missing/child/`).
+    fn create_regular_reason(&self, dst: &str, err: winfs::DWORD) -> &'static str {
+        if dst.is_empty() {
+            return "No such file or directory";
+        }
+        if dst.ends_with(['/', '\\']) {
+            let trimmed = dst.trim_end_matches(['/', '\\']);
+            let resolved = if std::path::Path::new(trimmed).is_absolute() {
+                std::path::PathBuf::from(trimmed)
+            } else {
+                self.ctx.cwd.join(trimmed)
+            };
+            if let Some(parent) = resolved.parent() {
+                if !parent.as_os_str().is_empty() && !parent.exists() {
+                    return "No such file or directory";
+                }
+            }
+            return "Not a directory";
+        }
+        winfs::reason(err)
+    }
+
     fn open_dst(&self, dst: &str) -> Result<std::fs::File, winfs::DWORD> {
         match winux_core::path::synthesized_device(dst) {
             Some(winux_core::path::SynthesizedDevice::Full) => Err(112),
@@ -531,13 +558,7 @@ impl<'a, 'b, 'c> Copier<'a, 'b, 'c> {
             }
             self.verbose(src, dst, backup_name.as_deref());
             if let Err(e) = self.open_dst(dst) {
-                let reason = if dst.is_empty() {
-                    "No such file or directory"
-                } else if dst.ends_with(['/', '\\']) {
-                    "Not a directory"
-                } else {
-                    winfs::reason(e)
-                };
+                let reason = self.create_regular_reason(dst, e);
                 let m = tr!(
                     self.ctx,
                     "command.cp.error.cannot_create_regular",
@@ -627,13 +648,7 @@ impl<'a, 'b, 'c> Copier<'a, 'b, 'c> {
                     self.fail(&m);
                 }
                 CopyError::Create(err) => {
-                    let reason = if dst.is_empty() {
-                        "No such file or directory"
-                    } else if dst.ends_with(['/', '\\']) {
-                        "Not a directory"
-                    } else {
-                        winfs::reason(err)
-                    };
+                    let reason = self.create_regular_reason(dst, err);
                     let m = tr!(
                         self.ctx,
                         "command.cp.error.cannot_create_regular",
