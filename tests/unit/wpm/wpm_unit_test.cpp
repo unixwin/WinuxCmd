@@ -3446,13 +3446,9 @@ TEST(wpm, wpm_install_json_prints_payload_only) {
   EXPECT_EQ(r.exit_code, 0);
   // stdout carries exactly one machine-readable payload; human progress
   // belongs on stderr (#1156).
-  // #2013: the payload also reports the user-PATH ensure. Outside a
-  // UserPathFixture the harness declines it (#2187: this test used to
-  // leave its dead <TempDir>\bin on the real HKCU Path), so the report
-  // is skipped_declined; the "added" path is pinned under the fixture by
-  // wpm_user_path_install_json_reports_action_and_is_idempotent. The
-  // entry is interpolated - JSON-escaped - because it carries the temp
-  // path.
+  // #2013 / #2187: the payload also reports the user-PATH ensure. With
+  // --no-path, the entry is this test's own <root>\bin (JSON-escaped) and
+  // reports action "skipped_declined" with changed false.
   std::string entry_json;
   for (const char c : (tmp.path / L"bin").string()) {
     if (c == '\\') {

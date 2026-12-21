@@ -597,7 +597,17 @@ function Update-UserPathEntry {
 
     $filtered = foreach ($part in $parts) {
         if ($part -eq $BinDir) { continue }
-        if ($part -notlike '*%*' -and -not (Test-Path -LiteralPath $part)) { continue }
+        # Only prune dead entries that clearly belong to WinuxCmd (e.g. stale
+        # test temp roots), never disconnected drives or unrelated user paths.
+        # Keep entries that throw UnauthorizedAccessException instead of aborting.
+        if ($part -notlike '*%*' -and $part -match '(?i)[\\/]winuxcmd[^\\/;]*[\\/]bin[\\/]?$') {
+            try {
+                if (-not (Test-Path -LiteralPath $part -ErrorAction Stop)) { continue }
+            }
+            catch [System.UnauthorizedAccessException] {
+                # The entry exists but this account cannot inspect it. Keep it.
+            }
+        }
         $part
     }
 
