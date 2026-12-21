@@ -665,14 +665,12 @@ fn link_one(
             *ok = false;
             return false;
         }
-        // [GNU] coreutils 9.4 ln.c: for an existing hard-link target with a
-        // different name and no -f/-b/-i, GNU lets link() fail with EEXIST
-        // ("failed to create hard link 'dst': File exists") rather than
-        // pre-checking same_file (#2219). Same-path (`ln a a`) and -f/-b/-i
-        // still run the same-file check.
+        // [GNU] coreutils 9.4 ln.c: without -f/-b/-i, GNU lets link() fail
+        // with EEXIST ("failed to create hard link 'dst': File exists") rather
+        // than pre-checking same_file — including `ln a a` and `ln a ./a`
+        // (#2219, #2229). Only -f/-b/-i run the same-file pre-check.
         let same_path = resolve(ctx, src) == resolve(ctx, dst);
-        let check_same = !dst_inferred
-            && (same_path || opts.force || opts.backup || opts.interactive);
+        let check_same = !dst_inferred && (opts.force || opts.backup || opts.interactive);
         let same = check_same
             && dst_full.exists()
             && src_full_exists(ctx, src)
@@ -1302,9 +1300,9 @@ mod tests {
 
     #[test]
     fn second_hard_link_same_inode_reports_file_exists() {
-        // GNU 9.4 (#2219): a second `ln target hard` without -f/-b/-i fails
-        // with EEXIST from link(), not the same-file pre-check; `ln a a`
-        // still reports "are the same file".
+        // GNU 9.4 (#2219, #2229): without -f/-b/-i, `ln target hard`,
+        // `ln a a`, and `ln a ./a` all fail with EEXIST from link() rather
+        // than the same-file pre-check.
         let sc = setup("ln-hard-eexist");
         let (r, _, e) = run_sc(&sc, &["a", "hard"], "");
         assert_eq!(r, 0, "err={e}");
@@ -1316,7 +1314,16 @@ mod tests {
         );
         let (r, _, e) = run_sc(&sc, &["a", "a"], "");
         assert_eq!(r, 1);
-        assert!(e.contains("are the same file"), "err={e}");
+        assert!(
+            e.contains("failed to create hard link 'a': File exists"),
+            "err={e}"
+        );
+        let (r, _, e) = run_sc(&sc, &["a", "./a"], "");
+        assert_eq!(r, 1);
+        assert!(
+            e.contains("failed to create hard link './a': File exists"),
+            "err={e}"
+        );
     }
 
     #[test]
