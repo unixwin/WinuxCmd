@@ -75,7 +75,7 @@ REGISTER_COMMAND(sha256sum, "sha256sum", "sha256sum [OPTION]... [FILE]...",
     if (arg == "-") stdin_is_input = true;
   }
   if (stdin_is_input) {
-    return winux::rust2::run_command_with_stdin("sha256sum", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("sha256sum", ctx.raw_args);
   }
   return winux::rust2::run_command("sha256sum", ctx.raw_args);
 }

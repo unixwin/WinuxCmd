@@ -142,7 +142,7 @@ REGISTER_COMMAND(
     if (arg == "-") stdin_is_input = true;
   }
   if (stdin_is_input) {
-    return winux::rust2::run_command_with_stdin("cksum", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("cksum", ctx.raw_args);
   }
   return winux::rust2::run_command("cksum", ctx.raw_args);
 }
