@@ -150,13 +150,20 @@ impl<'a, 'b, 'c> Copier<'a, 'b, 'c> {
         }
         if dst.ends_with(['/', '\\']) {
             let trimmed = dst.trim_end_matches(['/', '\\']);
-            let resolved = if std::path::Path::new(trimmed).is_absolute() {
-                std::path::PathBuf::from(trimmed)
-            } else {
-                self.ctx.cwd.join(trimmed)
-            };
+            let resolved = std::path::PathBuf::from(self.api_write(trimmed));
             if let Some(parent) = resolved.parent() {
                 if !parent.as_os_str().is_empty() && !parent.exists() {
+                    for anc in parent.ancestors() {
+                        if anc.as_os_str().is_empty() {
+                            break;
+                        }
+                        if let Ok(meta) = std::fs::metadata(anc) {
+                            if !meta.is_dir() {
+                                return "Not a directory";
+                            }
+                            break;
+                        }
+                    }
                     return "No such file or directory";
                 }
             }

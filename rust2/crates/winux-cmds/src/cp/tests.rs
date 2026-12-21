@@ -1217,3 +1217,24 @@ fn nonexistent_trailing_slash_dest_reports_enotdir_with_original_operand() {
         "{err_attr}"
     );
 }
+
+#[test]
+fn trailing_slash_dest_distinguishes_missing_parent_and_file_ancestor() {
+    let sc = ScratchCtx::new("cp-trailing-slash-ancestors");
+    fs::write(sc.path("src"), b"hello").unwrap();
+    fs::write(sc.path("blocker"), b"x").unwrap();
+
+    let (rc_miss, _, err_miss) = run(&sc, &["src", "missing/child/"]);
+    assert_eq!(rc_miss, 1, "{err_miss}");
+    assert!(
+        err_miss.contains("cannot create regular file 'missing/child/': No such file or directory"),
+        "{err_miss}"
+    );
+
+    let (rc_blk, _, err_blk) = run(&sc, &["src", "blocker/child/grandchild/"]);
+    assert_eq!(rc_blk, 1, "{err_blk}");
+    assert!(
+        err_blk.contains("cannot create regular file 'blocker/child/grandchild/': Not a directory"),
+        "{err_blk}"
+    );
+}
