@@ -295,16 +295,14 @@ fn create_parents_walk(
                 if std::fs::metadata(&acc).map(|m| m.is_dir()).unwrap_or(false) {
                     continue; // existing dir or symlink-to-dir: silent, not "created"
                 }
-                if i + 1 < fs_comps.len() {
-                    let next_shown_end =
-                        (i + 1 + offset).min(shown_prefixes.len().saturating_sub(1));
-                    let next_shown = shown_prefixes[next_shown_end].as_str();
-                    let err = io::Error::from(io::ErrorKind::NotADirectory);
-                    report_error(io, next_shown, &err);
+                let err = if i + 1 < fs_comps.len() {
+                    // [GNU] coreutils 9.4 mkdir -p names the failing non-directory
+                    // component itself (`exist.txt`), not the child operand (`exist.txt/sub`).
+                    io::Error::from(io::ErrorKind::NotADirectory)
                 } else {
-                    let err = io::Error::from(io::ErrorKind::AlreadyExists);
-                    report_error(io, shown, &err);
-                }
+                    io::Error::from(io::ErrorKind::AlreadyExists)
+                };
+                report_error(io, shown, &err);
                 return Err(());
             }
             Err(_) => match std::fs::create_dir(&acc) {
@@ -367,13 +365,39 @@ mod tests {
              mkdir: created directory 'p/q/r'\n"
         );
 
-        // -p on existing file in the chain: Not a directory style failure
+        // -p on existing file in the chain: Not a directory naming that component (#2217)
         std::fs::write(sc.path("f1"), "x").unwrap();
         let mut io = MemIo::new("");
         let args = ["-p".into(), "f1/z".into()];
         let r = super::mkdir_cmd(&args, &mut io.split(), &ctx).unwrap();
         assert_eq!(r, 1);
-        assert!(io.err().contains("Not a directory"), "err={}", io.err());
+        assert!(
+            io.err().contains("cannot create directory 'f1': Not a directory"),
+            "err={}",
+            io.err()
+        );
+
+        // deeper descendant still names the failing non-directory component
+        let mut io = MemIo::new("");
+        let args = ["-p".into(), "f1/a/b".into()];
+        let r = super::mkdir_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 1);
+        assert!(
+            io.err().contains("cannot create directory 'f1': Not a directory"),
+            "err={}",
+            io.err()
+        );
+
+        // -p on existing final non-directory: File exists
+        let mut io = MemIo::new("");
+        let args = ["-p".into(), "f1".into()];
+        let r = super::mkdir_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 1);
+        assert!(
+            io.err().contains("cannot create directory 'f1': File exists"),
+            "err={}",
+            io.err()
+        );
     }
 
     #[test]

@@ -350,45 +350,33 @@ auto is_tail_obsolete_count_arg(std::string_view arg) -> bool {
   return parse_tail_obsolete_suffix(arg, suffix_pos).has_value();
 }
 
+auto tail_invalid_context_count_value(std::string_view arg) -> std::string {
+  if (arg.size() > 1 && arg[0] == '-') {
+    return std::string(arg.substr(1, 1));
+  }
+  return legacy_count_value(arg);
+}
+
 auto tail_invalid_obsolete_count_context(std::span<std::string_view> args)
     -> std::optional<std::string> {
   if (args.size() < 2) return std::nullopt;
 
-  // [GNU] an obsolete '-' count in FIRST position is valid only
-  // with at most one file operand (tail.c parse_obsolete_option's
-  // argc gate): 'tail -5 f1 f2' dies 'option used in invalid
-  // context -- 5'. The '+' forms are NOT errors outside the gate:
-  // a leading '+' is a file name in the standard form (tail.c:2080),
-  // so 'tail +2l f1 f2' opens '+2l' as an operand instead. Count
-  // the file operands after it with the same scan discipline as
-  // the loop below (audit #1462).
+  // [GNU] an obsolete '-' count in FIRST position is valid only inside
+  // tail.c parse_obsolete_option's exact argc gate: alone, with one
+  // non-option operand, or with "--" plus at most one operand. Outside
+  // that layout the digit is diagnosed in the order getopt reaches it:
+  // 'tail -5 f1 f2' and 'tail -5 -c 3 f' both die 'option used in
+  // invalid context -- 5'. The '+' forms are NOT errors outside the
+  // gate: a leading '+' is a file name in the standard form
+  // (tail.c:2080), so 'tail +2l f1 f2' opens '+2l' as an operand
+  // instead (audit #1462).
   if (args[0][0] == '-' && is_tail_obsolete_count_arg(args[0])) {
-    size_t file_operands = 0;
-    bool stop = false;
-    bool skip_next = false;
-    for (size_t i = 1; i < args.size(); ++i) {
-      std::string_view arg = args[i];
-      if (skip_next) {
-        skip_next = false;
-        continue;
-      }
-      if (!stop && arg == "--") {
-        stop = true;
-        continue;
-      }
-      if (!stop && arg.size() > 1 && arg[0] == '-') {
-        if (arg == "-c" || arg == "--bytes" || arg == "-n" ||
-            arg == "--lines" || arg == "-s" ||
-            arg == "--sleep-interval" || arg == "--max-unchanged-stats" ||
-            arg == "--pid") {
-          skip_next = true;
-        }
-        continue;
-      }
-      ++file_operands;
-    }
-    if (file_operands > 1) {
-      return legacy_count_value(args[0]);
+    const bool plain_operand_context =
+        args.size() == 2 && !(args[1].size() > 1 && args[1][0] == '-');
+    const bool dashdash_context =
+        args.size() >= 2 && args.size() <= 3 && args[1] == "--";
+    if (args.size() != 1 && !plain_operand_context && !dashdash_context) {
+      return tail_invalid_context_count_value(args[0]);
     }
   }
 
@@ -409,7 +397,7 @@ auto tail_invalid_obsolete_count_context(std::span<std::string_view> args)
     }
 
     if (i > 0 && is_tail_obsolete_count_arg(arg)) {
-      return legacy_count_value(arg);
+      return tail_invalid_context_count_value(arg);
     }
 
     if (arg == "-c" || arg == "--bytes" || arg == "-n" || arg == "--lines" ||
