@@ -1053,6 +1053,7 @@ pub fn extended_path(path: &str) -> String {
     if !std::path::Path::new(path).is_absolute() {
         return path.to_string();
     }
+    let trailing = path.ends_with('/') || path.ends_with('\\');
     let mut text = path.replace('/', "\\");
     // `\\?\` disables the Win32 normalizer, so fold `.`/`..` lexically
     // before crossing the boundary.
@@ -1067,6 +1068,9 @@ pub fn extended_path(path: &str) -> String {
         }
     }
     text = parts.join("\\");
+    if trailing && !text.is_empty() && !text.ends_with('\\') {
+        text.push('\\');
+    }
     if let Some(rest) = text.strip_prefix(r"\\") {
         format!(r"\\?\UNC\{rest}")
     } else {
