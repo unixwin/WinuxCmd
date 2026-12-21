@@ -1171,3 +1171,29 @@ fn trailing_zero_run_survives_default_options() {
     assert_eq!(rc, 0, "{err}");
     assert_eq!(fs::read(sc.path("d")).unwrap(), data);
 }
+
+#[test]
+fn extended_path_preserves_trailing_separator() {
+    // Issue #2231: folding `.`/`..` for `\\?\` must preserve a trailing
+    // directory separator (just like `expand_lx` does) so >MAX_PATH operands
+    // keep their trailing-slash semantics.
+    let seg = "a".repeat(260);
+    let long_slash = format!(r"C:\{seg}/");
+    let got_slash = super::winfs::extended_path(&long_slash);
+    assert!(
+        got_slash.ends_with('\\'),
+        "expected trailing backslash, got: {got_slash}"
+    );
+    let long_backslash = format!(r"C:\{seg}\");
+    let got_backslash = super::winfs::extended_path(&long_backslash);
+    assert!(
+        got_backslash.ends_with('\\'),
+        "expected trailing backslash, got: {got_backslash}"
+    );
+    let long_plain = format!(r"C:\{seg}");
+    let got_plain = super::winfs::extended_path(&long_plain);
+    assert!(
+        !got_plain.ends_with('\\'),
+        "did not expect trailing backslash, got: {got_plain}"
+    );
+}
