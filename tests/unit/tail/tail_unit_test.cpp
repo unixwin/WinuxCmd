@@ -2,6 +2,7 @@
 // Copyright (c) 2026 caomengxuan666 <caomengxuan666@users.noreply.github.com>
 #include <array>
 #include <string_view>
+#include <vector>
 
 #include "framework/winuxtest.h"
 
@@ -137,6 +138,40 @@ TEST(tail, tail_obsolete_count_after_options_reports_invalid_context) {
   EXPECT_EQ(r.exit_code, 1);
   EXPECT_TRUE(r.stderr_text.find("tail: option used in invalid context -- 5") !=
               std::string::npos);
+}
+
+TEST(tail, tail_obsolete_count_before_options_reports_invalid_context) {
+  TempDir tmp;
+  tmp.write("a.txt", "1\n2\n3\n4\n5\n");
+
+  auto expect_invalid = [&](const std::vector<std::wstring>& args,
+                            const std::string& diagnostic) {
+    Pipeline p;
+    p.set_cwd(tmp.wpath());
+    p.add(L"tail.exe", args);
+    auto r = p.run();
+
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ_TEXT(r.stdout_text, "");
+    EXPECT_EQ_TEXT(r.stderr_text, diagnostic);
+  };
+
+  expect_invalid({L"-5", L"-c", L"3", L"a.txt"},
+                 "tail: option used in invalid context -- 5\n");
+  expect_invalid({L"-5", L"-n", L"3", L"a.txt"},
+                 "tail: option used in invalid context -- 5\n");
+  expect_invalid({L"-5", L"-c3", L"a.txt"},
+                 "tail: option used in invalid context -- 5\n");
+  expect_invalid({L"-5", L"--lines=3", L"a.txt"},
+                 "tail: option used in invalid context -- 5\n");
+  expect_invalid({L"-5c", L"-q", L"a.txt"},
+                 "tail: option used in invalid context -- 5\n");
+  expect_invalid({L"-5", L"--help", L"a.txt"},
+                 "tail: option used in invalid context -- 5\n");
+  expect_invalid({L"-5", L"--version", L"a.txt"},
+                 "tail: option used in invalid context -- 5\n");
+  expect_invalid({L"-10", L"-q", L"a.txt"},
+                 "tail: option used in invalid context -- 1\n");
 }
 
 TEST(tail, tail_bare_plus_count_uses_obsolete_from_start_lines) {
