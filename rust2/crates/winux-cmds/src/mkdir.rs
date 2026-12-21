@@ -183,7 +183,10 @@ fn is_drive_absolute(p: &str) -> bool {
 /// drive-absolute spelling splits on both separators; any other
 /// spelling keeps the historical '/'-only split.
 fn shown_prefixes(shown_name: &str) -> Vec<String> {
-    let both = is_drive_absolute(shown_name);
+    shown_prefixes_mode(shown_name, is_drive_absolute(shown_name))
+}
+
+fn shown_prefixes_mode(shown_name: &str, both: bool) -> Vec<String> {
     let mut prefixes = Vec::new();
     let mut comp_end = 0usize;
     let mut in_comp = false;
@@ -248,18 +251,22 @@ fn create_parents(
             root = parent;
         }
         fs_comps.reverse();
+        // Use both separators for folded operands too so `shown` matches
+        // `fs_comps` when a folded path mixes `/` and `\` (e.g.
+        // `/c/foo\bar/./z`).
+        if folded {
+            shown = shown_prefixes_mode(shown_name, true);
+        }
         // Path::parent/file_name normalizes away `.` segments; drop matching
         // display prefixes so offset stays aligned with fs_comps (e.g.
         // `C:\f1\.\z` reports `C:\f1`, not `C:\f1\.`).
-        let both = is_drive_absolute(shown_name);
         shown.retain(|p| {
-            let seg = if both {
-                p.rsplit(['/', '\\']).next().unwrap_or(p.as_str())
-            } else {
-                p.rsplit('/').next().unwrap_or(p.as_str())
-            };
+            let seg = p.rsplit(['/', '\\']).next().unwrap_or(p.as_str());
             seg != "."
         });
+        if shown.is_empty() {
+            shown.push(shown_name.to_string());
+        }
         return create_parents_walk(root, fs_comps, &shown, mode, umask, verbose, io);
     }
     let fs_comps: Vec<String> = split_slashes(fs_name)
