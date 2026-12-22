@@ -856,6 +856,7 @@ mod tests {
         assert_eq!(crate::modemap::current_mode(&sc.path("d")), 0o644);
     }
 
+    #[cfg(windows)]
     #[test]
     fn creating_under_regular_file_reports_enotdir() {
         // Issue #2250: mkdir blockfile/sub2 reports ENOTDIR, matching GNU
