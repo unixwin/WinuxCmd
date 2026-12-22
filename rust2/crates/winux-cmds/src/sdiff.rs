@@ -472,6 +472,29 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     };
 
+    // With -o, reject stdin operands and create/truncate the output file
+    // before the binary branch so stale merged bytes are never left behind
+    // and uncreatable destinations are still reported.
+    let mut out_file = if output_file.is_empty() {
+        None
+    } else {
+        if de::operand_is_stdin(file1) || de::operand_is_stdin(file2) {
+            let _ = writeln!(
+                io.stderr,
+                "sdiff: cannot interactively merge standard input"
+            );
+            return Ok(2);
+        }
+        let out_path = fsutil::resolve(ctx, &output_file);
+        match File::create(&out_path) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                let _ = writeln!(io.stderr, "sdiff: {output_file}: {}", fsutil::reason(&e));
+                return Ok(2);
+            }
+        }
+    };
+
     // GNU diffutils 3.10 (#2001): unless -a/--text is set, any NUL byte
     // classifies the comparison as binary — identical raw bytes exit 0
     // silently, differing bytes print "Binary files X and Y differ" (rc 1).
@@ -566,22 +589,7 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(u32::from(script.differ));
     }
 
-    if de::operand_is_stdin(file1) || de::operand_is_stdin(file2) {
-        let _ = writeln!(
-            io.stderr,
-            "sdiff: cannot interactively merge standard input"
-        );
-        return Ok(2);
-    }
-
-    let out_path = fsutil::resolve(ctx, &output_file);
-    let mut out_file = match File::create(&out_path) {
-        Ok(f) => f,
-        Err(e) => {
-            let _ = writeln!(io.stderr, "sdiff: {output_file}: {}", fsutil::reason(&e));
-            return Ok(2);
-        }
-    };
+    let mut out_file = out_file.expect("output file created when -o is set");
 
     let append_span =
         |pending: &mut String, lines: &[String], eol: bool, begin: usize, end: usize| {
@@ -737,14 +745,13 @@ fn resolve_directory_operands(ctx: &Ctx, left: &str, right: &str) -> (String, St
                 .unwrap_or(false)
     };
     let join_basename = |dir: &str, other: &str| -> String {
-        let Some(base) = other.rsplit(['/', '\\']).find(|s| !s.is_empty()) else {
+        let Some(base) = std::path::Path::new(other).file_name() else {
             return dir.to_string();
         };
-        if dir.ends_with('/') || dir.ends_with('\\') {
-            format!("{dir}{base}")
-        } else {
-            format!("{dir}/{base}")
-        }
+        std::path::Path::new(dir)
+            .join(base)
+            .to_string_lossy()
+            .into_owned()
     };
     let left_dir = is_dir(left);
     let right_dir = is_dir(right);
@@ -915,5 +922,56 @@ mod tests {
         assert!(err.is_empty(), "err={err:?}");
         assert!(!out.contains("Binary files"), "out={out:?}");
         assert!(out.contains('|'), "out={out:?}");
+    }
+
+    #[test]
+    fn binary_with_output_rejects_stdin_and_truncates_output() {
+        let sc = ScratchCtx::new("sdiff_bin_out");
+        fs::write(sc.path("a.bin"), b"hi\0\x01").unwrap();
+        fs::write(sc.path("b.bin"), b"hi\0\x01").unwrap();
+        fs::write(sc.path("merged.txt"), b"stale").unwrap();
+        let ctx = sc.ctx();
+
+        // Matching binary inputs with -o still create/truncate the output file.
+        let mut io = MemIo::new("");
+        let args = [
+            OsString::from("-o"),
+            OsString::from("merged.txt"),
+            OsString::from("a.bin"),
+            OsString::from("b.bin"),
+        ];
+        assert_eq!(sdiff_cmd(&args, &mut io.split(), &ctx).unwrap(), 0);
+        assert_eq!(fs::read(sc.path("merged.txt")).unwrap(), b"");
+
+        // Stdin operand with -o is rejected even for matching binary input.
+        let mut io = MemIo::new("hi\0\x01");
+        let args = [
+            OsString::from("-o"),
+            OsString::from("merged2.txt"),
+            OsString::from("-"),
+            OsString::from("b.bin"),
+        ];
+        assert_eq!(sdiff_cmd(&args, &mut io.split(), &ctx).unwrap(), 2);
+        assert!(
+            io.err()
+                .contains("cannot interactively merge standard input"),
+            "err={:?}",
+            io.err()
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn directory_operand_preserves_unix_backslash_filename() {
+        let sc = ScratchCtx::new("sdiff_dir_bs");
+        fs::create_dir(sc.path("dir")).unwrap();
+        fs::write(sc.path("weird\\name"), "alpha\n").unwrap();
+        fs::write(sc.path("dir/weird\\name"), "alpha\n").unwrap();
+        fs::write(sc.path("dir/name"), "WRONG\n").unwrap();
+        let ctx = sc.ctx();
+
+        let mut io = MemIo::new("");
+        let args = [OsString::from("dir"), OsString::from("weird\\name")];
+        assert_eq!(sdiff_cmd(&args, &mut io.split(), &ctx).unwrap(), 0);
     }
 }
