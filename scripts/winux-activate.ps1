@@ -595,16 +595,27 @@ function Update-UserPathEntry {
         $parts = $userPath -split ";" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
     }
 
-    $tempPrefix = [System.IO.Path]::GetTempPath().TrimEnd('\', '/')
+    $tempPrefix = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd('\', '/')
     $filtered = foreach ($part in $parts) {
         if ($part -eq $BinDir) { continue }
         # Only prune dead WinuxCmd entries under the user's temp directory
         # (stale test temp roots), never disconnected drives, offline UNC
         # shares, or real user installations outside %TEMP%.
+        # Normalize both paths before checking the boundary so traversal
+        # segments like `%TEMP%\..\WinuxCmd-portable\bin` are preserved.
         # Keep entries that throw UnauthorizedAccessException instead of aborting.
-        $underTemp = $part.StartsWith($tempPrefix + '\', [System.StringComparison]::OrdinalIgnoreCase) -or
-            $part.StartsWith($tempPrefix + '/', [System.StringComparison]::OrdinalIgnoreCase)
-        if ($underTemp -and $part -notlike '*%*' -and $part -match '(?i)[\\/]winuxcmd[^\\/;]*[\\/]bin[\\/]?$') {
+        $normalizedPart = $null
+        if ($part -notlike '*%*') {
+            try {
+                $normalizedPart = [System.IO.Path]::GetFullPath($part).TrimEnd('\', '/')
+            }
+            catch {
+                # Malformed or inaccessible path; preserve as-is.
+            }
+        }
+        $underTemp = $null -ne $normalizedPart -and
+            $normalizedPart.StartsWith($tempPrefix + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)
+        if ($underTemp -and $normalizedPart -match '(?i)[\\/]winuxcmd[^\\/;]*[\\/]bin$') {
             try {
                 if (-not (Test-Path -LiteralPath $part -ErrorAction Stop)) { continue }
             }
