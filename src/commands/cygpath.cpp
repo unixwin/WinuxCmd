@@ -105,11 +105,11 @@ REGISTER_COMMAND(cygpath,
   for (std::size_t i = 0; i < ctx.raw_args.size(); ++i) {
     const auto a = ctx.raw_args[i];
     if (a == "--file=-" || a == "-f-") {
-      return winux::rust2::run_command_with_stdin("cygpath", ctx.raw_args);
+      return winux::rust2::run_command_with_stdin_streaming("cygpath", ctx.raw_args);
     }
     if ((a == "-f" || a == "--file") && i + 1 < ctx.raw_args.size() &&
         ctx.raw_args[i + 1] == "-") {
-      return winux::rust2::run_command_with_stdin("cygpath", ctx.raw_args);
+      return winux::rust2::run_command_with_stdin_streaming("cygpath", ctx.raw_args);
     }
   }
   return winux::rust2::run_command("cygpath", ctx.raw_args);
