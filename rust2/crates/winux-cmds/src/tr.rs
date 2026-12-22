@@ -642,13 +642,32 @@ pub fn tr_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 operand = operands[1]
             )
         );
+        // GNU tr.c only prints the explanatory second line when exactly two
+        // operands were supplied with -d (without -s); 3+ operands stop at
+        // the standard extra-operand diagnostic.
+        if operands.len() == 2 {
+            let _ = writeln!(
+                io.stderr,
+                "{}",
+                tr!(
+                    ctx,
+                    "command.tr.error.one_string_delete_only",
+                    "Only one string may be given when deleting without squeezing repeats."
+                )
+            );
+        }
+        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "tr"));
+        return Ok(1);
+    }
+    if operands.len() > 2 {
         let _ = writeln!(
             io.stderr,
-            "{}",
+            "tr: {}",
             tr!(
                 ctx,
-                "command.tr.error.one_string_delete_only",
-                "Only one string may be given when deleting without squeezing repeats."
+                "command.tr.error.extra_operand",
+                "extra operand \u{2018}{operand}\u{2019}",
+                operand = operands[2]
             )
         );
         let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "tr"));
@@ -1102,6 +1121,33 @@ mod tests {
         let (r, _, e) = run(&["-d", "a", "b"], "ab");
         assert_eq!(r, 1);
         assert!(e.contains("Only one string may be given when deleting"));
+        let (r, out, e) = run(&["-d", "a", "b", "extra"], "ab");
+        assert_eq!(r, 1);
+        assert!(out.is_empty());
+        assert!(e.contains("tr: extra operand \u{2018}b\u{2019}"));
+        assert!(!e.contains("Only one string may be given when deleting"));
+        assert!(e.contains("Try 'tr --help'"));
+        for args in [
+            &["a", "b", "extra"][..],
+            &["-s", "a", "b", "extra"][..],
+            &["-ds", "a", "b", "extra"][..],
+            &["-c", "a", "b", "extra"][..],
+            &["-t", "a", "b", "extra"][..],
+        ] {
+            let (r, out, e) = run(args, "aaa\n");
+            assert_eq!(r, 1, "expected rc=1 for tr {args:?}");
+            assert!(out.is_empty(), "expected no stdout for tr {args:?}");
+            assert!(
+                e.contains("tr: extra operand \u{2018}extra\u{2019}"),
+                "unexpected stderr for tr {args:?}: {e:?}"
+            );
+            assert!(e.contains("Try 'tr --help'"));
+        }
+        // Valid 1- and 2-operand forms stay accepted.
+        assert_eq!(run(&["-d", "a"], "aba").0, 0);
+        assert_eq!(run(&["-s", "a"], "aaa").0, 0);
+        assert_eq!(run(&["-s", "a", "b"], "aaa").0, 0);
+        assert_eq!(run(&["-ds", "a", "b"], "abb").0, 0);
         assert_eq!(run(&["--bogus"], "").0, 1);
     }
 
