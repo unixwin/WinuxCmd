@@ -477,6 +477,16 @@ impl ChunkError {
     }
 }
 
+/// GNU `quoteaf` (matches `tail::follow::quoteaf`): wrap in double quotes
+/// when `name` contains an apostrophe, otherwise ASCII single quotes.
+fn quoteaf_verbose(name: &str) -> String {
+    if name.contains('\'') {
+        format!("\"{name}\"")
+    } else {
+        format!("'{name}'")
+    }
+}
+
 fn write_chunk(
     cfg: &Config,
     part_num: u64,
@@ -490,11 +500,7 @@ fn write_chunk(
         return Ok(false);
     }
     if cfg.verbose {
-        let _ = writeln!(
-            stdout,
-            "creating file {}",
-            winux_core::quote::quoteaf(&filename)
-        );
+        let _ = writeln!(stdout, "creating file {}", quoteaf_verbose(&filename));
     }
 
     if !cfg.filter_command.is_empty() {
@@ -1683,6 +1689,20 @@ mod tests {
         assert_eq!(
             io.out(),
             "creating file \"q'paa\"\ncreating file \"q'pab\"\n"
+        );
+        let args_plain = vec![
+            OsString::from("--verbose"),
+            OsString::from("-l"),
+            OsString::from("1"),
+            OsString::from("input.txt"),
+            OsString::from("part"),
+        ];
+        let mut io_plain = MemIo::new("");
+        let rc_plain = split_cmd(&args_plain, &mut io_plain.split(), &ctx).unwrap();
+        assert_eq!(rc_plain, 0);
+        assert_eq!(
+            io_plain.out(),
+            "creating file 'partaa'\ncreating file 'partab'\n"
         );
     }
 }
