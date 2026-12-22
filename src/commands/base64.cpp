@@ -59,7 +59,7 @@ REGISTER_COMMAND(
       ctx.positionals.empty() ||
       (ctx.positionals.size() == 1 && ctx.positionals[0] == "-");
   if (stdin_is_input) {
-    return winux::rust2::run_command_with_stdin("base64", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("base64", ctx.raw_args);
   }
   return winux::rust2::run_command("base64", ctx.raw_args);
 }
