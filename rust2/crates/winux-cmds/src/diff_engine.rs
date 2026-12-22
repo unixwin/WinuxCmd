@@ -128,7 +128,10 @@ pub fn normalize_lines_case(lines: &[String]) -> Vec<String> {
 pub fn strip_trailing_space_lines(lines: &[String]) -> Vec<String> {
     lines
         .iter()
-        .map(|l| l.trim_end_matches(|c: char| c.is_ascii_whitespace()).to_string())
+        .map(|l| {
+            l.trim_end_matches(|c: char| c.is_ascii_whitespace())
+                .to_string()
+        })
         .collect()
 }
 
@@ -184,7 +187,9 @@ impl IgnoreMatchingPatterns {
 
     pub fn matches_line(&self, line: &str) -> bool {
         let bytes = line.as_bytes();
-        self.patterns.iter().any(|p| p.find_at_bytes(bytes, 0).is_some())
+        self.patterns
+            .iter()
+            .any(|p| p.find_at_bytes(bytes, 0).is_some())
     }
 }
 
@@ -370,13 +375,13 @@ pub fn split_into_lines(all: &[u8]) -> FileLines {
     res
 }
 
-pub fn read_file_lines_result(ctx: &Ctx, io: &mut Io, path: &str) -> Result<FileLines, String> {
+pub fn read_file_raw_result(ctx: &Ctx, io: &mut Io, path: &str) -> Result<Vec<u8>, String> {
     let mut all = Vec::new();
     if operand_is_stdin(path) {
         io.stdin
             .read_to_end(&mut all)
             .map_err(|e| format!("{path}: {}", fsutil::reason(&e)))?;
-        return Ok(split_into_lines(&all));
+        return Ok(all);
     }
     let resolved = fsutil::resolve(ctx, path);
     match fs::metadata(&resolved) {
@@ -387,7 +392,11 @@ pub fn read_file_lines_result(ctx: &Ctx, io: &mut Io, path: &str) -> Result<File
     let mut f = File::open(&resolved).map_err(|e| format!("{path}: {}", fsutil::reason(&e)))?;
     f.read_to_end(&mut all)
         .map_err(|e| format!("{path}: {}", fsutil::reason(&e)))?;
-    Ok(split_into_lines(&all))
+    Ok(all)
+}
+
+pub fn read_file_lines_result(ctx: &Ctx, io: &mut Io, path: &str) -> Result<FileLines, String> {
+    read_file_raw_result(ctx, io, path).map(|all| split_into_lines(&all))
 }
 
 #[derive(Clone, Copy, Default)]
@@ -548,7 +557,11 @@ pub fn sdiff_emit_row(
         sdiff_tab_from_to(col, cols.separator_column, style, " ", out);
         col = cols.separator_column;
         let effective = if sep == '|' && put_newline != right_has_newline {
-            if put_newline { '/' } else { '\\' }
+            if put_newline {
+                '/'
+            } else {
+                '\\'
+            }
         } else {
             sep
         };
@@ -753,7 +766,13 @@ pub fn build_sdiff_script(
                 continue;
             }
         }
-        flush_common(&mut script, &mut common_left, &mut common_right, left_begin, right_begin);
+        flush_common(
+            &mut script,
+            &mut common_left,
+            &mut common_right,
+            left_begin,
+            right_begin,
+        );
         script.sections.push(SdiffSection {
             is_hunk: true,
             left_begin,
