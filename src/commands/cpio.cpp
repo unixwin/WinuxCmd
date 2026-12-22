@@ -106,7 +106,7 @@ REGISTER_COMMAND(
       (ctx.has("-o") || ctx.has("--create") || ctx.has("-p") ||
        ctx.has("--pass-through") ||
        (!ctx.has("-F") && !ctx.has("--file")))) {
-    return winux::rust2::run_command_with_stdin("cpio", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("cpio", ctx.raw_args);
   }
   return winux::rust2::run_command("cpio", ctx.raw_args);
 }

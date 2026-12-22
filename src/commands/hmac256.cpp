@@ -46,5 +46,5 @@ REGISTER_COMMAND(hmac256,
                  HMAC256_OPTIONS) {
   // #1488 mechanical replacement: semantics live in rust2
   // (rust2/crates/winux-cmds/src/hmac256.rs, hmac256_cmd).
-  return winux::rust2::run_command_with_stdin("hmac256", ctx.raw_args);
+  return winux::rust2::run_command_with_stdin_streaming("hmac256", ctx.raw_args);
 }

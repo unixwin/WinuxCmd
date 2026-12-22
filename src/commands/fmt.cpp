@@ -80,7 +80,7 @@ REGISTER_COMMAND(
       std::ranges::any_of(ctx.positionals,
                           [](std::string_view a) { return a == "-"; });
   if (reads_stdin) {
-    return winux::rust2::run_command_with_stdin("fmt", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("fmt", ctx.raw_args);
   }
   return winux::rust2::run_command("fmt", ctx.raw_args);
 }

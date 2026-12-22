@@ -758,6 +758,16 @@ fn parse_options(args: &[OsString], io: &mut Io, ctx: &Ctx) -> Result<Config, u3
     Ok(cfg)
 }
 
+fn stdin_read_reason(e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::Other && e.raw_os_error().is_none() {
+        let msg = e.to_string();
+        if !msg.is_empty() {
+            return msg;
+        }
+    }
+    crate::fsutil::reason(e).to_string()
+}
+
 fn status_of(_: std::io::Error) -> u32 {
     1
 }
@@ -770,7 +780,7 @@ pub fn col_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     let mut input = Vec::new();
     if let Err(e) = io.stdin.read_to_end(&mut input) {
-        let _ = writeln!(io.stderr, "col: read error: {}", crate::fsutil::reason(&e));
+        let _ = writeln!(io.stderr, "col: read error: {}", stdin_read_reason(&e));
         return Ok(1);
     }
 
@@ -1186,5 +1196,16 @@ mod tests {
         let (rc, _, err) = run_mem(&["--b"], "a\n");
         assert_eq!(rc, 1);
         assert!(err.contains("unrecognized option '--b'"), "{err}");
+    }
+
+    #[test]
+    fn stdin_read_reason_preserves_stream_other_error() {
+        let e = std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "winuxcmd stream: host read error",
+        );
+        assert_eq!(stdin_read_reason(&e), "winuxcmd stream: host read error");
+        let e2 = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(stdin_read_reason(&e2), "Permission denied");
     }
 }

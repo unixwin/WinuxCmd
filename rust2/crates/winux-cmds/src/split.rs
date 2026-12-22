@@ -477,6 +477,16 @@ impl ChunkError {
     }
 }
 
+/// GNU `quoteaf` (matches `tail::follow::quoteaf`): wrap in double quotes
+/// when `name` contains an apostrophe, otherwise ASCII single quotes.
+fn quoteaf_verbose(name: &str) -> String {
+    if name.contains('\'') {
+        format!("\"{name}\"")
+    } else {
+        format!("'{name}'")
+    }
+}
+
 fn write_chunk(
     cfg: &Config,
     part_num: u64,
@@ -490,7 +500,7 @@ fn write_chunk(
         return Ok(false);
     }
     if cfg.verbose {
-        let _ = writeln!(stdout, "creating file '{filename}'");
+        let _ = writeln!(stdout, "creating file {}", quoteaf_verbose(&filename));
     }
 
     if !cfg.filter_command.is_empty() {
@@ -1658,6 +1668,41 @@ mod tests {
             )),
             "unexpected stderr: {}",
             io.err()
+        );
+    }
+
+    #[test]
+    fn verbose_quotes_filenames_with_quoteaf() {
+        let sc = ScratchCtx::new("split-verbose-quoteaf");
+        let ctx = sc.ctx();
+        std::fs::write(sc.path("input.txt"), "a\nb\n").unwrap();
+        let args = vec![
+            OsString::from("--verbose"),
+            OsString::from("-l"),
+            OsString::from("1"),
+            OsString::from("input.txt"),
+            OsString::from("q'p"),
+        ];
+        let mut io = MemIo::new("");
+        let rc = split_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(
+            io.out(),
+            "creating file \"q'paa\"\ncreating file \"q'pab\"\n"
+        );
+        let args_plain = vec![
+            OsString::from("--verbose"),
+            OsString::from("-l"),
+            OsString::from("1"),
+            OsString::from("input.txt"),
+            OsString::from("part"),
+        ];
+        let mut io_plain = MemIo::new("");
+        let rc_plain = split_cmd(&args_plain, &mut io_plain.split(), &ctx).unwrap();
+        assert_eq!(rc_plain, 0);
+        assert_eq!(
+            io_plain.out(),
+            "creating file 'partaa'\ncreating file 'partab'\n"
         );
     }
 }

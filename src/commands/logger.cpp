@@ -56,7 +56,7 @@ REGISTER_COMMAND(logger, "logger", "logger [OPTION]... [MESSAGE]",
   if (ctx.positionals.empty() && !ctx.has("-f") && !ctx.has("--file") &&
       !ctx.has("-V") && !ctx.has("--version") && !ctx.has("--help") &&
       !ctx.has("-u") && !ctx.has("--socket") && !ctx.has("--journald")) {
-    return winux::rust2::run_command_with_stdin("logger", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("logger", ctx.raw_args);
   }
   return winux::rust2::run_command("logger", ctx.raw_args);
 }
