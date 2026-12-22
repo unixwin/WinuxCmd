@@ -13,32 +13,136 @@ use crate::argopt::{self, OptSpec};
 use crate::{fsutil, glob};
 
 const OPTS: &[OptSpec] = &[
-    OptSpec { short: Some('c'), long: "output-width", takes_value: true },
-    OptSpec { short: None, long: "columns", takes_value: true },
-    OptSpec { short: Some('x'), long: "fillrows", takes_value: false },
-    OptSpec { short: Some('t'), long: "table", takes_value: false },
-    OptSpec { short: Some('J'), long: "json", takes_value: false },
-    OptSpec { short: Some('L'), long: "keep-empty-lines", takes_value: false },
-    OptSpec { short: None, long: "table-empty-lines", takes_value: false },
-    OptSpec { short: Some('s'), long: "separator", takes_value: true },
-    OptSpec { short: Some('o'), long: "output-separator", takes_value: true },
-    OptSpec { short: Some('N'), long: "table-columns", takes_value: true },
-    OptSpec { short: Some('C'), long: "table-column", takes_value: true },
-    OptSpec { short: Some('l'), long: "table-columns-limit", takes_value: true },
-    OptSpec { short: Some('n'), long: "table-name", takes_value: true },
-    OptSpec { short: Some('O'), long: "table-order", takes_value: true },
-    OptSpec { short: Some('E'), long: "table-noextreme", takes_value: true },
-    OptSpec { short: Some('d'), long: "table-noheadings", takes_value: false },
-    OptSpec { short: Some('e'), long: "table-header-repeat", takes_value: false },
-    OptSpec { short: Some('m'), long: "table-maxout", takes_value: false },
-    OptSpec { short: Some('H'), long: "table-hide", takes_value: true },
-    OptSpec { short: Some('R'), long: "table-right", takes_value: true },
-    OptSpec { short: Some('T'), long: "table-truncate", takes_value: true },
-    OptSpec { short: Some('W'), long: "table-wrap", takes_value: true },
-    OptSpec { short: Some('r'), long: "tree", takes_value: true },
-    OptSpec { short: Some('i'), long: "tree-id", takes_value: true },
-    OptSpec { short: Some('p'), long: "tree-parent", takes_value: true },
-    OptSpec { short: Some('V'), long: "version", takes_value: false },
+    OptSpec {
+        short: Some('c'),
+        long: "output-width",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "columns",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('x'),
+        long: "fillrows",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('t'),
+        long: "table",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('J'),
+        long: "json",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('L'),
+        long: "keep-empty-lines",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "table-empty-lines",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('s'),
+        long: "separator",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('o'),
+        long: "output-separator",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('N'),
+        long: "table-columns",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('C'),
+        long: "table-column",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('l'),
+        long: "table-columns-limit",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('n'),
+        long: "table-name",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('O'),
+        long: "table-order",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('E'),
+        long: "table-noextreme",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('d'),
+        long: "table-noheadings",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('e'),
+        long: "table-header-repeat",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('m'),
+        long: "table-maxout",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('H'),
+        long: "table-hide",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('R'),
+        long: "table-right",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('T'),
+        long: "table-truncate",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('W'),
+        long: "table-wrap",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('r'),
+        long: "tree",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('i'),
+        long: "tree-id",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('p'),
+        long: "tree-parent",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('V'),
+        long: "version",
+        takes_value: false,
+    },
 ];
 
 const USAGE: &str = concat!(
@@ -170,6 +274,7 @@ fn line_is_empty(line: &str) -> bool {
 }
 
 fn parse_u32(text: &str) -> Option<usize> {
+    let text = text.trim_start();
     let s = text.strip_prefix('+').unwrap_or(text);
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -314,6 +419,9 @@ fn split_cells(line: &str, cfg: &Config) -> Vec<String> {
         return cells;
     }
 
+    if cfg.input_separator.is_empty() {
+        return vec![line.to_string()];
+    }
     let seps: Vec<char> = cfg.input_separator.chars().collect();
     let mut start = 0usize;
     loop {
@@ -713,10 +821,10 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             "separator" => {
                 let v = ev.value.as_deref().unwrap_or("");
                 cfg.input_separator = v.to_string();
-                cfg.separator_given = !v.is_empty();
+                cfg.separator_given = true;
             }
             "output-separator" => {
-                if let Some(v) = ev.value.as_deref().filter(|s| !s.is_empty()) {
+                if let Some(v) = ev.value.as_deref() {
                     cfg.output_separator = v.to_string();
                 }
             }
@@ -867,7 +975,13 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             return Ok(if eval > 0 { 1 } else { 0 });
         }
         let rc = render_table(io, &cfg, cols, &rows)?;
-        return Ok(if rc != 0 { rc } else if eval > 0 { 1 } else { 0 });
+        return Ok(if rc != 0 {
+            rc
+        } else if eval > 0 {
+            1
+        } else {
+            0
+        });
     }
 
     let mut ents = Vec::new();
@@ -936,5 +1050,21 @@ mod tests {
         let (rc2, _, err2) = run_in(&sc, "", &["-N", "A,B"]);
         assert_eq!(rc2, 1);
         assert!(err2.contains("option --table required for all --table-*"));
+    }
+
+    #[test]
+    fn empty_separators_and_leading_whitespace_width_match_util_linux() {
+        let sc = ScratchCtx::new("column-1979");
+        let (rc_o, out_o, _) = run_in(&sc, "a b\nc d\n", &["-t", "-o", ""]);
+        assert_eq!(rc_o, 0);
+        assert_eq!(out_o, "ab\ncd\n");
+
+        let (rc_s, out_s, _) = run_in(&sc, "a b\nc d\n", &["-t", "-s", ""]);
+        assert_eq!(rc_s, 0);
+        assert_eq!(out_s, "a b\nc d\n");
+
+        let (rc_c, out_c, _) = run_in(&sc, "a\nb\nc\nd\n", &["-x", "-c", " 20"]);
+        assert_eq!(rc_c, 0);
+        assert_eq!(out_c, "a\tb\nc\td\n");
     }
 }
