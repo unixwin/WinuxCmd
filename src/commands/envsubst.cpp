@@ -30,5 +30,5 @@ REGISTER_COMMAND(envsubst, "envsubst", "envsubst [OPTION] [SHELL-FORMAT]",
                  ENVSUBST_OPTIONS) {
   // #1488 mechanical replacement: semantics live in rust2
   // (rust2/crates/winux-cmds/src/envsubst.rs, envsubst_cmd).
-  return winux::rust2::run_command_with_stdin("envsubst", ctx.raw_args);
+  return winux::rust2::run_command_with_stdin_streaming("envsubst", ctx.raw_args);
 }

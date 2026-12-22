@@ -54,7 +54,7 @@ REGISTER_COMMAND(
       ctx.positionals.size() == 2 &&
       (ctx.positionals[0] == "-" || ctx.positionals[1] == "-");
   if (stdin_is_input) {
-    return winux::rust2::run_command_with_stdin("comm", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("comm", ctx.raw_args);
   }
   return winux::rust2::run_command("comm", ctx.raw_args);
 }
