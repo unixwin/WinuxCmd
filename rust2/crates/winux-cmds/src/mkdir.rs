@@ -146,9 +146,8 @@ fn create_one(
             // 0777 & ~umask; the explicit -m mode bypasses the umask
             // entirely. The umask reaches this process through the host
             // shell's __RUBASH_UMASK export (#2143, rubash#1014).
-            let m = mode.unwrap_or_else(|| {
-                modemap::creation_mode(0o777, modemap::host_umask(ctx.env))
-            });
+            let m =
+                mode.unwrap_or_else(|| modemap::creation_mode(0o777, modemap::host_umask(ctx.env)));
             let _ = modemap::apply_creation_mode(&path, m, true);
             if verbose {
                 verbose_created(io, shown);
@@ -391,7 +390,8 @@ mod tests {
         let r = super::mkdir_cmd(&args, &mut io.split(), &ctx).unwrap();
         assert_eq!(r, 1);
         assert!(
-            io.err().contains("cannot create directory 'f1': Not a directory"),
+            io.err()
+                .contains("cannot create directory 'f1': Not a directory"),
             "err={}",
             io.err()
         );
@@ -402,7 +402,8 @@ mod tests {
         let r = super::mkdir_cmd(&args, &mut io.split(), &ctx).unwrap();
         assert_eq!(r, 1);
         assert!(
-            io.err().contains("cannot create directory 'f1': Not a directory"),
+            io.err()
+                .contains("cannot create directory 'f1': Not a directory"),
             "err={}",
             io.err()
         );
@@ -413,7 +414,8 @@ mod tests {
         let r = super::mkdir_cmd(&args, &mut io.split(), &ctx).unwrap();
         assert_eq!(r, 1);
         assert!(
-            io.err().contains("cannot create directory 'f1': File exists"),
+            io.err()
+                .contains("cannot create directory 'f1': File exists"),
             "err={}",
             io.err()
         );
@@ -748,8 +750,7 @@ mod tests {
         );
         assert_eq!(crate::modemap::current_mode(&sc.path("d")), 0o700);
         // The stat face: stat -c %a answers from the recognized DACL.
-        let owned: Vec<std::ffi::OsString> =
-            ["-c", "%a", "d"].iter().map(Into::into).collect();
+        let owned: Vec<std::ffi::OsString> = ["-c", "%a", "d"].iter().map(Into::into).collect();
         let mut io = MemIo::new("");
         let ctx = sc.ctx();
         assert_eq!(
