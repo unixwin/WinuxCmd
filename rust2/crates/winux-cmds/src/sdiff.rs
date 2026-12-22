@@ -15,24 +15,96 @@ use crate::diff_engine as de;
 use crate::{fsutil, glob, gnuhelp};
 
 const OPTS: &[OptSpec] = &[
-    OptSpec { short: Some('o'), long: "output", takes_value: true },
-    OptSpec { short: Some('i'), long: "ignore-case", takes_value: false },
-    OptSpec { short: Some('E'), long: "ignore-tab-expansion", takes_value: false },
-    OptSpec { short: Some('Z'), long: "ignore-trailing-space", takes_value: false },
-    OptSpec { short: Some('b'), long: "ignore-space-change", takes_value: false },
-    OptSpec { short: Some('W'), long: "ignore-all-space", takes_value: false },
-    OptSpec { short: Some('B'), long: "ignore-blank-lines", takes_value: false },
-    OptSpec { short: Some('I'), long: "ignore-matching-lines", takes_value: true },
-    OptSpec { short: None, long: "strip-trailing-cr", takes_value: false },
-    OptSpec { short: Some('a'), long: "text", takes_value: false },
-    OptSpec { short: Some('w'), long: "width", takes_value: true },
-    OptSpec { short: Some('l'), long: "left-column", takes_value: false },
-    OptSpec { short: Some('s'), long: "suppress-common-lines", takes_value: false },
-    OptSpec { short: Some('t'), long: "expand-tabs", takes_value: false },
-    OptSpec { short: None, long: "tabsize", takes_value: true },
-    OptSpec { short: Some('d'), long: "minimal", takes_value: false },
-    OptSpec { short: Some('H'), long: "speed-large-files", takes_value: false },
-    OptSpec { short: None, long: "diff-program", takes_value: true },
+    OptSpec {
+        short: Some('o'),
+        long: "output",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('i'),
+        long: "ignore-case",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('E'),
+        long: "ignore-tab-expansion",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('Z'),
+        long: "ignore-trailing-space",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('b'),
+        long: "ignore-space-change",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('W'),
+        long: "ignore-all-space",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('B'),
+        long: "ignore-blank-lines",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('I'),
+        long: "ignore-matching-lines",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "strip-trailing-cr",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('a'),
+        long: "text",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('w'),
+        long: "width",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('l'),
+        long: "left-column",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('s'),
+        long: "suppress-common-lines",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('t'),
+        long: "expand-tabs",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "tabsize",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('d'),
+        long: "minimal",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('H'),
+        long: "speed-large-files",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "diff-program",
+        takes_value: true,
+    },
 ];
 
 const HELP: &str = "\
@@ -319,6 +391,7 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let ignore_trailing_space = parsed.has("ignore-trailing-space");
     let ignore_tab_expansion = parsed.has("ignore-tab-expansion");
     let strip_trailing_cr = parsed.has("strip-trailing-cr");
+    let treat_as_text = parsed.has("text");
 
     let width: i32 = match parsed.value_of("width") {
         Some(w) => match w.parse() {
@@ -359,8 +432,9 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if files.len() > 2 {
         return Ok(try_help(io, &format!("extra operand '{}'", files[2])));
     }
-    let file1 = &files[0];
-    let file2 = &files[1];
+    let (file1_owned, file2_owned) = resolve_directory_operands(ctx, &files[0], &files[1]);
+    let file1 = file1_owned.as_str();
+    let file2 = file2_owned.as_str();
 
     let ignore_texts: Vec<String> = parsed
         .events
@@ -379,17 +453,17 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     };
 
-    let in1 = match de::read_file_lines_result(ctx, io, file1) {
+    let raw1 = match de::read_file_raw_result(ctx, io, file1) {
         Ok(v) => v,
         Err(e) => {
             let _ = writeln!(io.stderr, "diff: {e}");
             return Ok(2);
         }
     };
-    let in2 = if de::operand_is_stdin(file1) && de::operand_is_stdin(file2) {
-        in1.clone()
+    let raw2 = if de::operand_is_stdin(file1) && de::operand_is_stdin(file2) {
+        raw1.clone()
     } else {
-        match de::read_file_lines_result(ctx, io, file2) {
+        match de::read_file_raw_result(ctx, io, file2) {
             Ok(v) => v,
             Err(e) => {
                 let _ = writeln!(io.stderr, "diff: {e}");
@@ -397,6 +471,20 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
         }
     };
+
+    // GNU diffutils 3.10 (#2001): unless -a/--text is set, any NUL byte
+    // classifies the comparison as binary — identical raw bytes exit 0
+    // silently, differing bytes print "Binary files X and Y differ" (rc 1).
+    if !treat_as_text && (raw1.contains(&0) || raw2.contains(&0)) {
+        if raw1 == raw2 {
+            return Ok(0);
+        }
+        let _ = writeln!(io.stdout, "Binary files {file1} and {file2} differ");
+        return Ok(1);
+    }
+
+    let in1 = de::split_into_lines(&raw1);
+    let in2 = de::split_into_lines(&raw2);
 
     let normalize = |lines: &[String]| -> Vec<String> {
         let mut out = lines.to_vec();
@@ -479,7 +567,10 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     if de::operand_is_stdin(file1) || de::operand_is_stdin(file2) {
-        let _ = writeln!(io.stderr, "sdiff: cannot interactively merge standard input");
+        let _ = writeln!(
+            io.stderr,
+            "sdiff: cannot interactively merge standard input"
+        );
         return Ok(2);
     }
 
@@ -492,14 +583,15 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     };
 
-    let append_span = |pending: &mut String, lines: &[String], eol: bool, begin: usize, end: usize| {
-        for i in begin..end {
-            pending.push_str(&lines[i]);
-            if i + 1 < lines.len() || eol {
-                pending.push('\n');
+    let append_span =
+        |pending: &mut String, lines: &[String], eol: bool, begin: usize, end: usize| {
+            for i in begin..end {
+                pending.push_str(&lines[i]);
+                if i + 1 < lines.len() || eol {
+                    pending.push('\n');
+                }
             }
-        }
-    };
+        };
 
     let append_auto_merge = |pending: &mut String, hunk: &de::SdiffSection| {
         append_span(pending, &in1.lines, eol1, hunk.left_begin, hunk.left_end);
@@ -522,14 +614,28 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if !section.is_hunk {
             if !suppress {
                 de::append_sdiff_section_rows(
-                    section, &shown1, &shown2, eol1, eol2, cols, style, left_column, &mut rows,
+                    section,
+                    &shown1,
+                    &shown2,
+                    eol1,
+                    eol2,
+                    cols,
+                    style,
+                    left_column,
+                    &mut rows,
                 );
             }
             if !rows.is_empty() {
                 let _ = write!(io.stdout, "{rows}");
             }
             let mut pending = String::new();
-            append_span(&mut pending, &in1.lines, eol1, section.left_begin, section.left_end);
+            append_span(
+                &mut pending,
+                &in1.lines,
+                eol1,
+                section.left_begin,
+                section.left_end,
+            );
             if out_file.write_all(pending.as_bytes()).is_err() {
                 let _ = writeln!(io.stderr, "sdiff: {output_file}: write failed");
                 return Ok(2);
@@ -538,7 +644,15 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
 
         de::append_sdiff_section_rows(
-            section, &shown1, &shown2, eol1, eol2, cols, style, left_column, &mut rows,
+            section,
+            &shown1,
+            &shown2,
+            eol1,
+            eol2,
+            cols,
+            style,
+            left_column,
+            &mut rows,
         );
         if !rows.is_empty() {
             let _ = write!(io.stdout, "{rows}");
@@ -551,11 +665,23 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             loop {
                 match read_merge_command(io) {
                     MergeCmd::Left => {
-                        append_span(&mut pending, &in1.lines, eol1, section.left_begin, section.left_end);
+                        append_span(
+                            &mut pending,
+                            &in1.lines,
+                            eol1,
+                            section.left_begin,
+                            section.left_end,
+                        );
                         break;
                     }
                     MergeCmd::Right => {
-                        append_span(&mut pending, &in2.lines, eol2, section.right_begin, section.right_end);
+                        append_span(
+                            &mut pending,
+                            &in2.lines,
+                            eol2,
+                            section.right_begin,
+                            section.right_end,
+                        );
                         break;
                     }
                     MergeCmd::Suppress => suppress = true,
@@ -598,6 +724,37 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(2);
     }
     Ok(u32::from(script.differ))
+}
+
+/// GNU diffutils 3.10 (#2001): when one operand is a directory and the other
+/// is a non-directory file (not stdin), resolve the directory operand by
+/// appending the other operand's basename.
+fn resolve_directory_operands(ctx: &Ctx, left: &str, right: &str) -> (String, String) {
+    let is_dir = |operand: &str| -> bool {
+        !de::operand_is_stdin(operand)
+            && fs::metadata(fsutil::resolve(ctx, operand))
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+    };
+    let join_basename = |dir: &str, other: &str| -> String {
+        let Some(base) = other.rsplit(['/', '\\']).find(|s| !s.is_empty()) else {
+            return dir.to_string();
+        };
+        if dir.ends_with('/') || dir.ends_with('\\') {
+            format!("{dir}{base}")
+        } else {
+            format!("{dir}/{base}")
+        }
+    };
+    let left_dir = is_dir(left);
+    let right_dir = is_dir(right);
+    if left_dir && !right_dir && !de::operand_is_stdin(right) {
+        (join_basename(left, right), right.to_string())
+    } else if right_dir && !left_dir && !de::operand_is_stdin(left) {
+        (left.to_string(), join_basename(right, left))
+    } else {
+        (left.to_string(), right.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -709,5 +866,54 @@ mod tests {
         assert!(err.is_empty(), "err={err:?}");
         assert!(out.contains("alpha") && out.contains("beta"), "out={out:?}");
         assert!(!out.contains('<') && !out.contains('>'), "out={out:?}");
+    }
+
+    #[test]
+    fn directory_operand_resolves_by_other_basename() {
+        let sc = ScratchCtx::new("sdiff_dir_operand");
+        fs::create_dir(sc.path("dir")).unwrap();
+        fs::write(sc.path("a.txt"), b"hello\n").unwrap();
+        fs::write(sc.path("dir/a.txt"), b"hello\n").unwrap();
+        fs::write(sc.path("b.txt"), b"left\n").unwrap();
+        fs::write(sc.path("dir/b.txt"), b"right\n").unwrap();
+
+        let (rc, out, err) = run(&sc, &["a.txt", "dir"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert!(err.is_empty(), "err={err:?}");
+        assert!(out.contains("hello"), "out={out:?}");
+
+        let (rc, out, err) = run(&sc, &["dir", "a.txt"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert!(err.is_empty(), "err={err:?}");
+        assert!(out.contains("hello"), "out={out:?}");
+
+        let (rc, out, err) = run(&sc, &["b.txt", "dir/"], "");
+        assert_eq!(rc, 1, "err={err}");
+        assert!(err.is_empty(), "err={err:?}");
+        assert!(out.contains("left") && out.contains("right"), "out={out:?}");
+    }
+
+    #[test]
+    fn binary_files_detected_unless_text_flag_is_set() {
+        let sc = ScratchCtx::new("sdiff_binary");
+        fs::write(sc.path("b1.bin"), b"abc\x00def\n").unwrap();
+        fs::write(sc.path("b2.bin"), b"abc\x00xyz\n").unwrap();
+        fs::write(sc.path("b3.bin"), b"abc\x00def\n").unwrap();
+
+        let (rc, out, err) = run(&sc, &["b1.bin", "b2.bin"], "");
+        assert_eq!(rc, 1, "err={err}");
+        assert!(err.is_empty(), "err={err:?}");
+        assert_eq!(out, "Binary files b1.bin and b2.bin differ\n");
+
+        let (rc, out, err) = run(&sc, &["b1.bin", "b3.bin"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert!(err.is_empty(), "err={err:?}");
+        assert!(out.is_empty(), "out={out:?}");
+
+        let (rc, out, err) = run(&sc, &["-a", "b1.bin", "b2.bin"], "");
+        assert_eq!(rc, 1, "err={err}");
+        assert!(err.is_empty(), "err={err:?}");
+        assert!(!out.contains("Binary files"), "out={out:?}");
+        assert!(out.contains('|'), "out={out:?}");
     }
 }
