@@ -255,14 +255,17 @@ impl Default for Config {
     }
 }
 
-fn text_width(s: &str) -> usize {
-    let mut w = 0usize;
-    for b in s.bytes() {
-        if (0x20..0x7f).contains(&b) || b >= 0xc0 {
-            w += 1;
-        }
+fn char_width(ch: char) -> usize {
+    let w = crate::col_unicode::wcwidth(ch);
+    if w > 0 {
+        w as usize
+    } else {
+        0
     }
-    w
+}
+
+fn text_width(s: &str) -> usize {
+    s.chars().map(char_width).sum()
 }
 
 fn is_space_byte(b: u8) -> bool {
@@ -402,8 +405,10 @@ fn print_fill(io: &mut Io, cfg: &Config, ents: &[String], maxlength: usize) -> s
         let mut endcol = pitch;
         let mut chcnt = 0usize;
         let mut col = 0usize;
+        let mut row_has_entry = false;
         for (idx, ent) in ents.iter().enumerate() {
             out.push_str(ent);
+            row_has_entry = true;
             chcnt += text_width(ent);
             if idx + 1 == nents {
                 break;
@@ -413,6 +418,7 @@ fn print_fill(io: &mut Io, cfg: &Config, ents: &[String], maxlength: usize) -> s
                 chcnt = 0;
                 col = 0;
                 endcol = pitch;
+                row_has_entry = false;
                 out.push('\n');
             } else {
                 loop {
@@ -426,7 +432,7 @@ fn print_fill(io: &mut Io, cfg: &Config, ents: &[String], maxlength: usize) -> s
                 endcol += pitch;
             }
         }
-        if chcnt > 0 {
+        if row_has_entry {
             out.push('\n');
         }
     }
@@ -675,34 +681,104 @@ fn render_table(
         return Ok(0);
     }
 
+    let any_named = visible.iter().any(|&vi| !cols[vi].name.is_empty());
+    let show_headings = !cfg.noheadings && any_named;
     let mut widths: Vec<usize> = cols.iter().map(|c| text_width(&c.name)).collect();
+    let mut min_widths: Vec<usize> = cols
+        .iter()
+        .map(|c| {
+            let hw = if show_headings {
+                text_width(&c.name)
+            } else {
+                0
+            };
+            hw.max(1)
+        })
+        .collect();
     for row in rows {
         for (i, cell) in row.iter().enumerate() {
             if i < widths.len() {
                 widths[i] = widths[i].max(text_width(cell));
+                if cols[i].wrap {
+                    let max_ch = cell.chars().map(char_width).max().unwrap_or(0);
+                    min_widths[i] = min_widths[i].max(max_ch);
+                }
             }
         }
     }
 
     if cfg.termwidth > 0 {
-        loop {
-            let total: usize = visible
-                .iter()
-                .enumerate()
-                .map(|(k, &vi)| widths[vi] + if k > 0 { cfg.output_separator.len() } else { 0 })
-                .sum();
-            if total <= cfg.termwidth {
-                break;
-            }
-            let best = visible
+        let sep_w = text_width(&cfg.output_separator);
+        let sep_total = visible.len().saturating_sub(1).saturating_mul(sep_w);
+        let total: usize = visible
+            .iter()
+            .map(|&vi| widths[vi])
+            .sum::<usize>()
+            .saturating_add(sep_total);
+        if total > cfg.termwidth {
+            let mut excess = total - cfg.termwidth;
+            let floor_of = |vi: usize| if cols[vi].wrap { min_widths[vi] } else { 1 };
+            let can_shrink = |vi: usize, w: usize| {
+                (cols[vi].trunc || cols[vi].noextreme || cols[vi].wrap) && w > floor_of(vi)
+            };
+            let total_slack: usize = visible
                 .iter()
                 .copied()
-                .filter(|&vi| (cols[vi].trunc || cols[vi].noextreme) && widths[vi] > 1)
-                .max_by_key(|&vi| widths[vi]);
-            let Some(vi) = best else {
-                break;
-            };
-            widths[vi] -= 1;
+                .filter(|&vi| can_shrink(vi, widths[vi]))
+                .map(|vi| widths[vi] - floor_of(vi))
+                .sum();
+            if total_slack <= excess {
+                for &vi in &visible {
+                    if can_shrink(vi, widths[vi]) {
+                        widths[vi] = floor_of(vi);
+                    }
+                }
+            } else {
+                while excess > 0 {
+                    let mut max_w = 0usize;
+                    let mut second_w = 0usize;
+                    for &vi in &visible {
+                        let w = widths[vi];
+                        if !can_shrink(vi, w) {
+                            continue;
+                        }
+                        if w > max_w {
+                            second_w = max_w;
+                            max_w = w;
+                        } else if w < max_w && w > second_w {
+                            second_w = w;
+                        }
+                    }
+                    if max_w == 0 {
+                        break;
+                    }
+                    let group: Vec<usize> = visible
+                        .iter()
+                        .copied()
+                        .filter(|&vi| can_shrink(vi, widths[vi]) && widths[vi] == max_w)
+                        .collect();
+                    let min_slack = group
+                        .iter()
+                        .map(|&vi| widths[vi] - floor_of(vi))
+                        .min()
+                        .unwrap_or(0);
+                    let step = min_slack.min(max_w - second_w);
+                    let batch = step.saturating_mul(group.len());
+                    if batch <= excess {
+                        for &vi in &group {
+                            widths[vi] -= step;
+                        }
+                        excess -= batch;
+                    } else {
+                        let full = excess / group.len();
+                        let rem = excess % group.len();
+                        for (idx, &vi) in group.iter().enumerate() {
+                            widths[vi] -= full + usize::from(idx < rem);
+                        }
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -712,12 +788,15 @@ fn render_table(
         for (k, &vi) in visible.iter().enumerate() {
             let mut cell = cells.get(vi).cloned().unwrap_or_default();
             let w = widths[vi];
-            if !is_header && (cols[vi].trunc || cols[vi].noextreme) && text_width(&cell) > w {
+            if !is_header
+                && !cols[vi].wrap
+                && (cols[vi].trunc || cols[vi].noextreme)
+                && text_width(&cell) > w
+            {
                 let mut cut = String::new();
                 let mut cw = 0usize;
                 for ch in cell.chars() {
-                    let b = ch as u32;
-                    let add = usize::from((0x20..0x7f).contains(&b) || b >= 0xc0);
+                    let add = char_width(ch);
                     if cw + add > w {
                         break;
                     }
@@ -727,12 +806,19 @@ fn render_table(
                 cell = cut;
             }
             if !is_header && cols[vi].wrap && w > 0 && text_width(&cell) > w {
-                let bytes = cell.as_bytes();
-                let mut b = 0usize;
-                while b < bytes.len() {
-                    let end = (b + w).min(bytes.len());
-                    segments[k].push(String::from_utf8_lossy(&bytes[b..end]).into_owned());
-                    b = end;
+                let mut cur = String::new();
+                let mut cw = 0usize;
+                for ch in cell.chars() {
+                    let add = char_width(ch);
+                    if cw + add > w && !cur.is_empty() {
+                        segments[k].push(std::mem::take(&mut cur));
+                        cw = 0;
+                    }
+                    cur.push(ch);
+                    cw += add;
+                }
+                if !cur.is_empty() {
+                    segments[k].push(cur);
                 }
             } else {
                 segments[k].push(cell);
@@ -769,8 +855,7 @@ fn render_table(
     };
 
     let mut out = String::new();
-    let any_named = visible.iter().any(|&vi| !cols[vi].name.is_empty());
-    if !cfg.noheadings && any_named {
+    if show_headings {
         let header: Vec<String> = cols.iter().map(|c| c.name.clone()).collect();
         for l in render_row(&header, true) {
             out.push_str(&l);
@@ -1255,5 +1340,71 @@ mod tests {
         assert_eq!(rc_dash, 0);
         assert!(out_dash.contains("\"name\": \"a\""));
         assert_eq!(err_dash, "");
+    }
+
+    #[test]
+    fn wide_wrap_table_batches_width_reductions() {
+        let sc = ScratchCtx::new("column-1979-batch-wrap");
+        let cell = "a".repeat(200);
+        let input = format!("{} {} {}\n", cell, cell, cell);
+        let (rc, out, err) = run_in(&sc, &input, &["-t", "-W", "0", "-c", "40"]);
+        assert_eq!(rc, 0, "stderr={err}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(!lines.is_empty());
+        assert!(lines.iter().all(|l| text_width(l) <= 40), "out={out}");
+    }
+
+    #[test]
+    fn cjk_display_width_and_table_wrap() {
+        let sc = ScratchCtx::new("column-1979-wcwidth-wrap");
+
+        // CJK characters have display width 2, so "中文" (width 4) aligns with "abcd" (width 4).
+        let (rc_cjk, out_cjk, err_cjk) = run_in(&sc, "中文 1\nabcd 2\n", &["-t"]);
+        assert_eq!(rc_cjk, 0);
+        assert_eq!(err_cjk, "");
+        assert_eq!(out_cjk, "中文  1\nabcd  2\n");
+
+        // Combining acute accent has width 0, so "e\u{0301}x" (width 2) aligns with "ab" (width 2).
+        let (rc_comb, out_comb, err_comb) = run_in(&sc, "e\u{0301}x 1\nab 2\n", &["-t"]);
+        assert_eq!(rc_comb, 0);
+        assert_eq!(err_comb, "");
+        assert_eq!(out_comb, "e\u{0301}x  1\nab  2\n");
+
+        // -W shrinks the wrapped column to fit -c and wraps ASCII cells across continuation lines.
+        let (rc_wrap, out_wrap, err_wrap) =
+            run_in(&sc, "k1 abcdefghij\nk2 xy\n", &["-t", "-c", "8", "-W", "2"]);
+        assert_eq!(rc_wrap, 0);
+        assert_eq!(err_wrap, "");
+        assert_eq!(out_wrap, "k1  abcd\n    efgh\n    ij\nk2  xy\n");
+
+        // -W wraps CJK cells on display-width char boundaries without corrupting UTF-8.
+        let (rc_cjk_wrap, out_cjk_wrap, err_cjk_wrap) =
+            run_in(&sc, "a 中文测试\n", &["-t", "-c", "8", "-W", "2"]);
+        assert_eq!(rc_cjk_wrap, 0);
+        assert_eq!(err_cjk_wrap, "");
+        assert_eq!(out_cjk_wrap, "a  中文\n   测试\n");
+
+        // Zero-width combining mark alone in -x still emits its trailing newline.
+        let (rc_zw, out_zw, err_zw) = run_in(&sc, "\u{0301}\n", &["-x", "-c", "8"]);
+        assert_eq!(rc_zw, 0);
+        assert_eq!(err_zw, "");
+        assert_eq!(out_zw, "\u{0301}\n");
+
+        // Wrapping column keeps at least its widest character's display width (CJK = 2).
+        let (rc_minw, out_minw, err_minw) =
+            run_in(&sc, "abcd 中文\n", &["-t", "-W", "0", "-c", "5"]);
+        assert_eq!(rc_minw, 0);
+        assert_eq!(err_minw, "");
+        assert_eq!(out_minw, "a  中\nb  文\nc  \nd  \n");
+
+        // Wrap-only column preserves heading width so headings stay aligned with body columns.
+        let (rc_hdr, out_hdr, err_hdr) = run_in(
+            &sc,
+            "abcd x\n",
+            &["-t", "-N", "Name,V", "-W", "1", "-c", "4"],
+        );
+        assert_eq!(rc_hdr, 0);
+        assert_eq!(err_hdr, "");
+        assert_eq!(out_hdr, "Name  V\nabcd  x\n");
     }
 }
