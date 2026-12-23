@@ -255,14 +255,17 @@ impl Default for Config {
     }
 }
 
-fn text_width(s: &str) -> usize {
-    let mut w = 0usize;
-    for b in s.bytes() {
-        if (0x20..0x7f).contains(&b) || b >= 0xc0 {
-            w += 1;
-        }
+fn char_width(ch: char) -> usize {
+    let w = crate::col_unicode::wcwidth(ch);
+    if w > 0 {
+        w as usize
+    } else {
+        0
     }
-    w
+}
+
+fn text_width(s: &str) -> usize {
+    s.chars().map(char_width).sum()
 }
 
 fn is_space_byte(b: u8) -> bool {
@@ -685,11 +688,12 @@ fn render_table(
     }
 
     if cfg.termwidth > 0 {
+        let sep_w = text_width(&cfg.output_separator);
         loop {
             let total: usize = visible
                 .iter()
                 .enumerate()
-                .map(|(k, &vi)| widths[vi] + if k > 0 { cfg.output_separator.len() } else { 0 })
+                .map(|(k, &vi)| widths[vi] + if k > 0 { sep_w } else { 0 })
                 .sum();
             if total <= cfg.termwidth {
                 break;
@@ -697,7 +701,9 @@ fn render_table(
             let best = visible
                 .iter()
                 .copied()
-                .filter(|&vi| (cols[vi].trunc || cols[vi].noextreme) && widths[vi] > 1)
+                .filter(|&vi| {
+                    (cols[vi].trunc || cols[vi].noextreme || cols[vi].wrap) && widths[vi] > 1
+                })
                 .max_by_key(|&vi| widths[vi]);
             let Some(vi) = best else {
                 break;
@@ -712,12 +718,15 @@ fn render_table(
         for (k, &vi) in visible.iter().enumerate() {
             let mut cell = cells.get(vi).cloned().unwrap_or_default();
             let w = widths[vi];
-            if !is_header && (cols[vi].trunc || cols[vi].noextreme) && text_width(&cell) > w {
+            if !is_header
+                && !cols[vi].wrap
+                && (cols[vi].trunc || cols[vi].noextreme)
+                && text_width(&cell) > w
+            {
                 let mut cut = String::new();
                 let mut cw = 0usize;
                 for ch in cell.chars() {
-                    let b = ch as u32;
-                    let add = usize::from((0x20..0x7f).contains(&b) || b >= 0xc0);
+                    let add = char_width(ch);
                     if cw + add > w {
                         break;
                     }
@@ -727,12 +736,19 @@ fn render_table(
                 cell = cut;
             }
             if !is_header && cols[vi].wrap && w > 0 && text_width(&cell) > w {
-                let bytes = cell.as_bytes();
-                let mut b = 0usize;
-                while b < bytes.len() {
-                    let end = (b + w).min(bytes.len());
-                    segments[k].push(String::from_utf8_lossy(&bytes[b..end]).into_owned());
-                    b = end;
+                let mut cur = String::new();
+                let mut cw = 0usize;
+                for ch in cell.chars() {
+                    let add = char_width(ch);
+                    if cw + add > w && !cur.is_empty() {
+                        segments[k].push(std::mem::take(&mut cur));
+                        cw = 0;
+                    }
+                    cur.push(ch);
+                    cw += add;
+                }
+                if !cur.is_empty() {
+                    segments[k].push(cur);
                 }
             } else {
                 segments[k].push(cell);
@@ -1255,5 +1271,36 @@ mod tests {
         assert_eq!(rc_dash, 0);
         assert!(out_dash.contains("\"name\": \"a\""));
         assert_eq!(err_dash, "");
+    }
+
+    #[test]
+    fn cjk_display_width_and_table_wrap() {
+        let sc = ScratchCtx::new("column-1979-wcwidth-wrap");
+
+        // CJK characters have display width 2, so "中文" (width 4) aligns with "abcd" (width 4).
+        let (rc_cjk, out_cjk, err_cjk) = run_in(&sc, "中文 1\nabcd 2\n", &["-t"]);
+        assert_eq!(rc_cjk, 0);
+        assert_eq!(err_cjk, "");
+        assert_eq!(out_cjk, "中文  1\nabcd  2\n");
+
+        // Combining acute accent has width 0, so "e\u{0301}x" (width 2) aligns with "ab" (width 2).
+        let (rc_comb, out_comb, err_comb) = run_in(&sc, "e\u{0301}x 1\nab 2\n", &["-t"]);
+        assert_eq!(rc_comb, 0);
+        assert_eq!(err_comb, "");
+        assert_eq!(out_comb, "e\u{0301}x  1\nab  2\n");
+
+        // -W shrinks the wrapped column to fit -c and wraps ASCII cells across continuation lines.
+        let (rc_wrap, out_wrap, err_wrap) =
+            run_in(&sc, "k1 abcdefghij\nk2 xy\n", &["-t", "-c", "8", "-W", "2"]);
+        assert_eq!(rc_wrap, 0);
+        assert_eq!(err_wrap, "");
+        assert_eq!(out_wrap, "k1  abcd\n    efgh\n    ij\nk2  xy\n");
+
+        // -W wraps CJK cells on display-width char boundaries without corrupting UTF-8.
+        let (rc_cjk_wrap, out_cjk_wrap, err_cjk_wrap) =
+            run_in(&sc, "a 中文测试\n", &["-t", "-c", "8", "-W", "2"]);
+        assert_eq!(rc_cjk_wrap, 0);
+        assert_eq!(err_cjk_wrap, "");
+        assert_eq!(out_cjk_wrap, "a  中文\n   测试\n");
     }
 }
