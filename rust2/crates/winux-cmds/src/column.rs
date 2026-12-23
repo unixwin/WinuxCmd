@@ -501,7 +501,12 @@ fn split_col_range(token: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn resolve_columns(spec: &str, cols: &[ColDef]) -> Vec<usize> {
+fn is_numeric_selector(token: &str) -> bool {
+    let trimmed = token.trim();
+    !trimmed.is_empty() && trimmed.parse::<i64>().is_ok()
+}
+
+fn resolve_columns(spec: &str, cols: &[ColDef]) -> Result<Vec<usize>, String> {
     let mut out = Vec::new();
     for token in spec.split(',') {
         if token.is_empty() {
@@ -522,20 +527,30 @@ fn resolve_columns(spec: &str, cols: &[ColDef]) -> Vec<usize> {
                         continue;
                     }
                 }
+                if is_numeric_selector(lhs) && is_numeric_selector(rhs) {
+                    continue;
+                }
             }
         }
-        if let Some(idx) = parse_col_index(token, cols.len(), false) {
-            out.push(idx);
+        if is_numeric_selector(token) {
+            if let Some(idx) = parse_col_index(token, cols.len(), false) {
+                out.push(idx);
+            }
             continue;
         }
+        let mut matched = false;
         for (i, col) in cols.iter().enumerate() {
             if col.name == token {
                 out.push(i);
+                matched = true;
                 break;
             }
         }
+        if !matched {
+            return Err(token.to_string());
+        }
     }
-    out
+    Ok(out)
 }
 
 fn json_escape(s: &str) -> String {
@@ -562,24 +577,36 @@ fn render_table(
     mut cols: Vec<ColDef>,
     rows: &[Vec<String>],
 ) -> std::io::Result<u32> {
-    for i in resolve_columns(&cfg.colhide, &cols) {
+    macro_rules! resolve_or_err {
+        ($spec:expr) => {
+            match resolve_columns($spec, &cols) {
+                Ok(idxs) => idxs,
+                Err(name) => {
+                    let _ = writeln!(io.stderr, "column: undefined column name '{}'", name);
+                    return Ok(1);
+                }
+            }
+        };
+    }
+
+    for i in resolve_or_err!(&cfg.colhide) {
         cols[i].hidden = true;
     }
-    for i in resolve_columns(&cfg.colright, &cols) {
+    for i in resolve_or_err!(&cfg.colright) {
         cols[i].right = true;
     }
-    for i in resolve_columns(&cfg.coltrunc, &cols) {
+    for i in resolve_or_err!(&cfg.coltrunc) {
         cols[i].trunc = true;
     }
-    for i in resolve_columns(&cfg.colwrap, &cols) {
+    for i in resolve_or_err!(&cfg.colwrap) {
         cols[i].wrap = true;
     }
-    for i in resolve_columns(&cfg.colnoextrem, &cols) {
+    for i in resolve_or_err!(&cfg.colnoextrem) {
         cols[i].noextreme = true;
     }
 
     let order: Vec<usize> = if !cfg.table_order.is_empty() {
-        let wanted = resolve_columns(&cfg.table_order, &cols);
+        let wanted = resolve_or_err!(&cfg.table_order);
         let mut used = vec![false; cols.len()];
         let mut ord = Vec::with_capacity(cols.len());
         for i in wanted {
@@ -1179,5 +1206,18 @@ mod tests {
         let (rc_oob, out_oob, _) = run_in(&sc, "a 1 x\nbbb 22 yyy\n", &["-t", "-R", "-4"]);
         assert_eq!(rc_oob, 0);
         assert_eq!(out_oob, "a    1   x\nbbb  22  yyy\n");
+    }
+
+    #[test]
+    fn undefined_column_name_exits_one() {
+        let sc = ScratchCtx::new("column-1979-undef");
+        let (rc, out, err) = run_in(
+            &sc,
+            "a 1\nb 2\n",
+            &["-t", "-N", "Name,Val", "-R", "Missing"],
+        );
+        assert_eq!(rc, 1);
+        assert_eq!(out, "");
+        assert_eq!(err.trim(), "column: undefined column name 'Missing'");
     }
 }
