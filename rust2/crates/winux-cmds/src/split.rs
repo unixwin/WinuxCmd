@@ -167,6 +167,7 @@ struct Config {
     input_file: String,
     filter_command: String,
     elide_empty: bool,
+    unbuffered: bool,
     verbose: bool,
     separator: u8,
 }
@@ -835,6 +836,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         input_file: "-".to_string(),
         filter_command: String::new(),
         elide_empty: false,
+        unbuffered: false,
         verbose: false,
         separator: b'\n',
     };
@@ -1059,6 +1061,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     cfg.filter_command = parsed.value_of("filter").unwrap_or("").to_string();
     cfg.elide_empty = parsed.has("elide-empty-files");
+    cfg.unbuffered = parsed.has("unbuffered");
     cfg.verbose = parsed.has("verbose");
 
     if parsed.has("separator") {
@@ -1294,6 +1297,87 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             return Ok(e.code);
         }
         return Ok(0);
+    }
+
+    // Stream `-u/--unbuffered -n r/k/N` directly without buffering the whole input.
+    if cfg.unbuffered
+        && cfg.filter_command.is_empty()
+        && cfg.mode == Mode::Number
+        && cfg.number_mode == NumberMode::RoundRobin
+    {
+        if let Some(sel) = cfg.selected_chunk {
+            let mut file_reader: Option<File> = None;
+            if !cfg.input_file.is_empty() && cfg.input_file != "-" {
+                let resolved = fsutil::resolve(ctx, &cfg.input_file);
+                if fs::metadata(&resolved).is_ok_and(|m| m.is_dir()) {
+                    let _ = writeln!(
+                        io.stderr,
+                        "split: cannot open '{}' for reading: Is a directory",
+                        cfg.input_file
+                    );
+                    return Ok(1);
+                }
+                match File::open(&resolved) {
+                    Ok(f) => file_reader = Some(f),
+                    Err(e) => {
+                        let _ = writeln!(
+                            io.stderr,
+                            "split: cannot open '{}' for reading: {}",
+                            cfg.input_file,
+                            fsutil::reason(&e)
+                        );
+                        return Ok(1);
+                    }
+                }
+            }
+            let target = (sel - 1) as usize;
+            let num_chunks = cfg.num_chunks as usize;
+            let mut bucket = 0usize;
+            let mut buf = [0u8; 4096];
+            let source: &mut dyn Read = match file_reader.as_mut() {
+                Some(f) => f,
+                None => &mut io.stdin,
+            };
+            loop {
+                let n = match source.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        if cfg.input_file.is_empty() || cfg.input_file == "-" {
+                            let _ = writeln!(io.stderr, "split: error reading from file");
+                        } else {
+                            let _ = writeln!(
+                                io.stderr,
+                                "split: cannot open '{}' for reading: {}",
+                                cfg.input_file,
+                                fsutil::reason(&e)
+                            );
+                        }
+                        return Ok(1);
+                    }
+                };
+                let mut pos = 0usize;
+                while pos < n {
+                    if let Some(rel) = buf[pos..n].iter().position(|&b| b == cfg.separator) {
+                        let end = pos + rel + 1;
+                        if bucket == target {
+                            io.stdout.write_all(&buf[pos..end])?;
+                            io.stdout.flush()?;
+                        }
+                        bucket = (bucket + 1) % num_chunks;
+                        pos = end;
+                    } else {
+                        if bucket == target {
+                            io.stdout.write_all(&buf[pos..n])?;
+                            io.stdout.flush()?;
+                        }
+                        break;
+                    }
+                }
+            }
+            return Ok(0);
+        }
     }
 
     // In-memory path for --filter or -n (Number) mode.
@@ -1754,5 +1838,31 @@ mod tests {
             assert_eq!(rc, 1, "sep={sep:?}");
             assert_eq!(io.err().trim_end(), expected, "sep={sep:?}");
         }
+    }
+
+    #[test]
+    fn unbuffered_round_robin_streams_selected_chunk() {
+        let sc = ScratchCtx::new("split-unbuffered-rr");
+        let ctx = sc.ctx();
+        let args = vec![
+            OsString::from("-u"),
+            OsString::from("-n"),
+            OsString::from("r/2/3"),
+        ];
+        let mut io = MemIo::new("r1\nr2\nr3\nr4\nr5\nr6\n");
+        let rc = split_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(rc, 0, "err={}", io.err());
+        assert_eq!(io.out(), "r2\nr5\n");
+
+        // Partial trailing record without separator.
+        let args_tail = vec![
+            OsString::from("--unbuffered"),
+            OsString::from("-n"),
+            OsString::from("r/1/2"),
+        ];
+        let mut io_tail = MemIo::new("a\nb\nc");
+        let rc_tail = split_cmd(&args_tail, &mut io_tail.split(), &ctx).unwrap();
+        assert_eq!(rc_tail, 0, "err={}", io_tail.err());
+        assert_eq!(io_tail.out(), "a\nc");
     }
 }
