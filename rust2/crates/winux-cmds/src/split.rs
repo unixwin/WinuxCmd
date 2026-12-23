@@ -487,6 +487,34 @@ fn quoteaf_verbose(name: &str) -> String {
     }
 }
 
+/// GNU `quote()` (gnulib C-locale quoting) for multi-character `-t`
+/// separator diagnostics (#1977): wrap in ASCII single quotes and escape
+/// embedded `'`, `\`, and ASCII control bytes like GNU coreutils `split`.
+fn quote_separator(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        match ch {
+            '\'' => out.push_str("\\'"),
+            '\\' => out.push_str("\\\\"),
+            '\x07' => out.push_str("\\a"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x0b' => out.push_str("\\v"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\{:03o}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
 fn write_chunk(
     cfg: &Config,
     part_num: u64,
@@ -1057,7 +1085,11 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         } else if s.len() == 1 {
             cfg.separator = s.as_bytes()[0];
         } else {
-            let _ = writeln!(io.stderr, "split: multi-character separator '{s}'");
+            let _ = writeln!(
+                io.stderr,
+                "split: multi-character separator {}",
+                quote_separator(s)
+            );
             return Ok(1);
         }
     }
@@ -1704,5 +1736,23 @@ mod tests {
             io_plain.out(),
             "creating file 'partaa'\ncreating file 'partab'\n"
         );
+    }
+
+    #[test]
+    fn multi_character_separator_uses_gnu_quote() {
+        let sc = ScratchCtx::new("split-multi-char-sep-quote");
+        let ctx = sc.ctx();
+        for (sep, expected) in [
+            ("ab", "split: multi-character separator 'ab'"),
+            ("a'b", "split: multi-character separator 'a\\'b'"),
+            ("a\nb", "split: multi-character separator 'a\\nb'"),
+            ("a\x01b", "split: multi-character separator 'a\\001b'"),
+        ] {
+            let args = vec![OsString::from("-t"), OsString::from(sep)];
+            let mut io = MemIo::new("");
+            let rc = split_cmd(&args, &mut io.split(), &ctx).unwrap();
+            assert_eq!(rc, 1, "sep={sep:?}");
+            assert_eq!(io.err().trim_end(), expected, "sep={sep:?}");
+        }
     }
 }
