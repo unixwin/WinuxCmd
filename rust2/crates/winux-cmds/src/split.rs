@@ -1343,8 +1343,17 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     Ok(0) => break,
                     Ok(n) => n,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => {
-                        let _ = writeln!(io.stderr, "split: error reading from file");
+                    Err(e) => {
+                        if cfg.input_file.is_empty() || cfg.input_file == "-" {
+                            let _ = writeln!(io.stderr, "split: error reading from file");
+                        } else {
+                            let _ = writeln!(
+                                io.stderr,
+                                "split: cannot open '{}' for reading: {}",
+                                cfg.input_file,
+                                fsutil::reason(&e)
+                            );
+                        }
                         return Ok(1);
                     }
                 };
