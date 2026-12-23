@@ -683,7 +683,16 @@ fn render_table(
 
     let any_named = visible.iter().any(|&vi| !cols[vi].name.is_empty());
     let show_headings = !cfg.noheadings && any_named;
-    let mut widths: Vec<usize> = cols.iter().map(|c| text_width(&c.name)).collect();
+    let mut widths: Vec<usize> = cols
+        .iter()
+        .map(|c| {
+            if show_headings {
+                text_width(&c.name)
+            } else {
+                0
+            }
+        })
+        .collect();
     let mut min_widths: Vec<usize> = cols
         .iter()
         .map(|c| {
@@ -772,7 +781,7 @@ fn render_table(
                     } else {
                         let full = excess / group.len();
                         let rem = excess % group.len();
-                        for (idx, &vi) in group.iter().enumerate() {
+                        for (idx, &vi) in group.iter().rev().enumerate() {
                             widths[vi] -= full + usize::from(idx < rem);
                         }
                         break;
@@ -1406,5 +1415,30 @@ mod tests {
         assert_eq!(rc_hdr, 0);
         assert_eq!(err_hdr, "");
         assert_eq!(out_hdr, "Name  V\nabcd  x\n");
+    }
+
+    #[test]
+    fn hidden_headings_do_not_inflate_fit_total_and_ties_shrink_rightmost_first() {
+        let sc = ScratchCtx::new("column-2262");
+
+        // With -d, hidden headings must not inflate column width or force wrapping in other columns.
+        let (rc_d, out_d, err_d) = run_in(
+            &sc,
+            "x abcdefgh\n",
+            &["-t", "-d", "-N", "LONGHEADERNAME,B", "-W", "2", "-c", "12"],
+        );
+        assert_eq!(rc_d, 0);
+        assert_eq!(err_d, "");
+        assert_eq!(out_d, "x  abcdefgh\n");
+
+        // Tied wrap columns distribute remainder units to the rightmost columns first (matches max_by_key).
+        let (rc_tie, out_tie, err_tie) = run_in(
+            &sc,
+            "aaaaaaaaaa bbbbbbbbbb\n",
+            &["-t", "-W", "0", "-c", "19"],
+        );
+        assert_eq!(rc_tie, 0);
+        assert_eq!(err_tie, "");
+        assert_eq!(out_tie, "aaaaaaaaa  bbbbbbbb\na          bb\n");
     }
 }
