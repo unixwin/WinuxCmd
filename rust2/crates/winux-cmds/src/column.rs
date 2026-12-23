@@ -273,13 +273,47 @@ fn line_is_empty(line: &str) -> bool {
     line.bytes().all(is_space_byte)
 }
 
-fn parse_u32(text: &str) -> Option<usize> {
+enum U32ParseError {
+    Invalid,
+    Range,
+}
+
+fn parse_u32_checked(text: &str) -> Result<usize, U32ParseError> {
     let text = text.trim_start();
+    if let Some(rest) = text.strip_prefix('-') {
+        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(U32ParseError::Range);
+        }
+        return Err(U32ParseError::Invalid);
+    }
     let s = text.strip_prefix('+').unwrap_or(text);
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(U32ParseError::Invalid);
+    }
+    s.parse::<u32>()
+        .map(|v| v as usize)
+        .map_err(|_| U32ParseError::Range)
+}
+
+fn parse_u32(text: &str) -> Option<usize> {
+    parse_u32_checked(text).ok()
+}
+
+fn parse_col_index(text: &str, ncols: usize) -> Option<usize> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
         return None;
     }
-    s.parse::<u32>().ok().map(|v| v as usize)
+    let val = trimmed.parse::<i64>().ok()?;
+    if val > 0 {
+        let idx = val as usize;
+        (idx <= ncols).then_some(idx - 1)
+    } else if val < 0 {
+        let back = val.unsigned_abs() as usize;
+        (back <= ncols).then_some(ncols - back)
+    } else {
+        None
+    }
 }
 
 fn parse_coldef(props: &str) -> ColDef {
@@ -449,29 +483,44 @@ fn split_cells(line: &str, cfg: &Config) -> Vec<String> {
     cells
 }
 
+fn split_col_range(token: &str) -> Option<(&str, &str)> {
+    // Find a '-' range delimiter after the first character (so a leading '-'
+    // on a negative start index like `-2--1` is preserved as part of `lhs`).
+    let bytes = token.as_bytes();
+    for i in 1..bytes.len() {
+        if bytes[i] == b'-' {
+            return Some((&token[..i], &token[i + 1..]));
+        }
+    }
+    None
+}
+
 fn resolve_columns(spec: &str, cols: &[ColDef]) -> Vec<usize> {
     let mut out = Vec::new();
     for token in spec.split(',') {
         if token.is_empty() {
             continue;
         }
-        if let Some((lhs, rhs)) = token.split_once('-') {
-            if !lhs.is_empty() {
-                if let (Some(lo), Some(hi)) = (parse_u32(lhs), parse_u32(rhs)) {
-                    if lo >= 1 && hi >= lo {
-                        for n in lo..=hi.min(cols.len()) {
-                            out.push(n - 1);
-                        }
+        if token.trim() == "0" {
+            out.extend(0..cols.len());
+            continue;
+        }
+        if let Some((lhs, rhs)) = split_col_range(token) {
+            if !lhs.is_empty() && !rhs.is_empty() {
+                if let (Some(lo), Some(hi)) = (
+                    parse_col_index(lhs, cols.len()),
+                    parse_col_index(rhs, cols.len()),
+                ) {
+                    if hi >= lo {
+                        out.extend(lo..=hi);
                         continue;
                     }
                 }
             }
         }
-        if let Some(num) = parse_u32(token) {
-            if num >= 1 && num <= cols.len() {
-                out.push(num - 1);
-                continue;
-            }
+        if let Some(idx) = parse_col_index(token, cols.len()) {
+            out.push(idx);
+            continue;
         }
         for (i, col) in cols.iter().enumerate() {
             if col.name == token {
@@ -797,11 +846,21 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 cfg.termwidth_given = true;
                 if v == "unlimited" {
                     cfg.termwidth = 0;
-                } else if let Some(n) = parse_u32(v) {
-                    cfg.termwidth = n;
                 } else {
-                    writeln!(io.stderr, "column: invalid columns argument: '{v}'")?;
-                    return Ok(1);
+                    match parse_u32_checked(v) {
+                        Ok(n) => cfg.termwidth = n,
+                        Err(U32ParseError::Range) => {
+                            writeln!(
+                                io.stderr,
+                                "column: invalid columns argument: '{v}': Numerical result out of range"
+                            )?;
+                            return Ok(1);
+                        }
+                        Err(U32ParseError::Invalid) => {
+                            writeln!(io.stderr, "column: invalid columns argument: '{v}'")?;
+                            return Ok(1);
+                        }
+                    }
                 }
             }
             "table-columns-limit" => {
@@ -1066,5 +1125,43 @@ mod tests {
         let (rc_c, out_c, _) = run_in(&sc, "a\nb\nc\nd\n", &["-x", "-c", " 20"]);
         assert_eq!(rc_c, 0);
         assert_eq!(out_c, "a\tb\nc\td\n");
+    }
+
+    #[test]
+    fn width_range_error_and_zero_negative_column_selectors() {
+        let sc = ScratchCtx::new("column-1979-range");
+
+        let (rc_neg, _, err_neg) = run_in(&sc, "", &["-c", "-5"]);
+        assert_eq!(rc_neg, 1);
+        assert_eq!(
+            err_neg.trim(),
+            "column: invalid columns argument: '-5': Numerical result out of range"
+        );
+
+        let (rc_ovf, _, err_ovf) = run_in(&sc, "", &["-c", "99999999999"]);
+        assert_eq!(rc_ovf, 1);
+        assert_eq!(
+            err_ovf.trim(),
+            "column: invalid columns argument: '99999999999': Numerical result out of range"
+        );
+
+        let (rc_inv, _, err_inv) = run_in(&sc, "", &["-c", "abc"]);
+        assert_eq!(rc_inv, 1);
+        assert_eq!(err_inv.trim(), "column: invalid columns argument: 'abc'");
+
+        // -R 0 right-aligns all columns.
+        let (rc_all, out_all, _) = run_in(&sc, "a 1\nbbb 22\n", &["-t", "-R", "0"]);
+        assert_eq!(rc_all, 0);
+        assert_eq!(out_all, "  a   1\nbbb  22\n");
+
+        // -R -1 right-aligns the last column.
+        let (rc_last, out_last, _) = run_in(&sc, "a 1\nbbb 22\n", &["-t", "-R", "-1"]);
+        assert_eq!(rc_last, 0);
+        assert_eq!(out_last, "a     1\nbbb  22\n");
+
+        // -R 2--1 right-aligns columns 2 through last.
+        let (rc_rng, out_rng, _) = run_in(&sc, "a 1 x\nbbb 22 yyy\n", &["-t", "-R", "2--1"]);
+        assert_eq!(rc_rng, 0);
+        assert_eq!(out_rng, "a     1    x\nbbb  22  yyy\n");
     }
 }
