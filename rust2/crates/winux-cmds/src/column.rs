@@ -299,18 +299,24 @@ fn parse_u32(text: &str) -> Option<usize> {
     parse_u32_checked(text).ok()
 }
 
-fn parse_col_index(text: &str, ncols: usize) -> Option<usize> {
+fn parse_col_index(text: &str, ncols: usize, clamp_high: bool) -> Option<usize> {
     let trimmed = text.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || ncols == 0 {
         return None;
     }
     let val = trimmed.parse::<i64>().ok()?;
     if val > 0 {
         let idx = val as usize;
-        (idx <= ncols).then_some(idx - 1)
+        if clamp_high {
+            Some(idx.min(ncols) - 1)
+        } else if idx <= ncols {
+            Some(idx - 1)
+        } else {
+            None
+        }
     } else if val < 0 {
         let back = val.unsigned_abs() as usize;
-        (back <= ncols).then_some(ncols - back)
+        ncols.checked_sub(back)
     } else {
         None
     }
@@ -508,8 +514,8 @@ fn resolve_columns(spec: &str, cols: &[ColDef]) -> Vec<usize> {
         if let Some((lhs, rhs)) = split_col_range(token) {
             if !lhs.is_empty() && !rhs.is_empty() {
                 if let (Some(lo), Some(hi)) = (
-                    parse_col_index(lhs, cols.len()),
-                    parse_col_index(rhs, cols.len()),
+                    parse_col_index(lhs, cols.len(), false),
+                    parse_col_index(rhs, cols.len(), true),
                 ) {
                     if hi >= lo {
                         out.extend(lo..=hi);
@@ -518,7 +524,7 @@ fn resolve_columns(spec: &str, cols: &[ColDef]) -> Vec<usize> {
                 }
             }
         }
-        if let Some(idx) = parse_col_index(token, cols.len()) {
+        if let Some(idx) = parse_col_index(token, cols.len(), false) {
             out.push(idx);
             continue;
         }
@@ -1163,5 +1169,15 @@ mod tests {
         let (rc_rng, out_rng, _) = run_in(&sc, "a 1 x\nbbb 22 yyy\n", &["-t", "-R", "2--1"]);
         assert_eq!(rc_rng, 0);
         assert_eq!(out_rng, "a     1    x\nbbb  22  yyy\n");
+
+        // -R 1-10 clamps the upper endpoint to the column count instead of dropping the range.
+        let (rc_clamp, out_clamp, _) = run_in(&sc, "a 1 x\nbbb 22 yyy\n", &["-t", "-R", "1-10"]);
+        assert_eq!(rc_clamp, 0);
+        assert_eq!(out_clamp, "  a   1    x\nbbb  22  yyy\n");
+
+        // -R -4 with 3 columns must not underflow/panic; out-of-range selector is ignored.
+        let (rc_oob, out_oob, _) = run_in(&sc, "a 1 x\nbbb 22 yyy\n", &["-t", "-R", "-4"]);
+        assert_eq!(rc_oob, 0);
+        assert_eq!(out_oob, "a    1   x\nbbb  22  yyy\n");
     }
 }
