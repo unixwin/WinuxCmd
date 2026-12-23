@@ -501,16 +501,30 @@ fn split_col_range(token: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn resolve_columns(spec: &str, cols: &[ColDef]) -> Vec<usize> {
+fn is_numeric_selector(token: &str) -> bool {
+    let trimmed = token.trim();
+    let digits = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn resolve_columns(
+    spec: &str,
+    cols: &[ColDef],
+    allow_dash_sentinel: bool,
+) -> Result<Vec<usize>, String> {
     let mut out = Vec::new();
     for token in spec.split(',') {
         if token.is_empty() {
+            continue;
+        }
+        if allow_dash_sentinel && token == "-" {
             continue;
         }
         if token.trim() == "0" {
             out.extend(0..cols.len());
             continue;
         }
+        let mut numeric_selector = false;
         if let Some((lhs, rhs)) = split_col_range(token) {
             if !lhs.is_empty() && !rhs.is_empty() {
                 if let (Some(lo), Some(hi)) = (
@@ -522,20 +536,31 @@ fn resolve_columns(spec: &str, cols: &[ColDef]) -> Vec<usize> {
                         continue;
                     }
                 }
+                if is_numeric_selector(lhs) && is_numeric_selector(rhs) {
+                    numeric_selector = true;
+                }
             }
         }
-        if let Some(idx) = parse_col_index(token, cols.len(), false) {
-            out.push(idx);
-            continue;
+        if !numeric_selector && is_numeric_selector(token) {
+            if let Some(idx) = parse_col_index(token, cols.len(), false) {
+                out.push(idx);
+                continue;
+            }
+            numeric_selector = true;
         }
+        let mut matched = false;
         for (i, col) in cols.iter().enumerate() {
             if col.name == token {
                 out.push(i);
+                matched = true;
                 break;
             }
         }
+        if !matched && !numeric_selector {
+            return Err(token.to_string());
+        }
     }
-    out
+    Ok(out)
 }
 
 fn json_escape(s: &str) -> String {
@@ -562,24 +587,39 @@ fn render_table(
     mut cols: Vec<ColDef>,
     rows: &[Vec<String>],
 ) -> std::io::Result<u32> {
-    for i in resolve_columns(&cfg.colhide, &cols) {
+    macro_rules! resolve_or_err {
+        ($spec:expr, $allow_dash:expr) => {
+            match resolve_columns($spec, &cols, $allow_dash) {
+                Ok(idxs) => idxs,
+                Err(name) => {
+                    let _ = writeln!(io.stderr, "column: undefined column name '{}'", name);
+                    return Ok(1);
+                }
+            }
+        };
+        ($spec:expr) => {
+            resolve_or_err!($spec, false)
+        };
+    }
+
+    for i in resolve_or_err!(&cfg.colhide, true) {
         cols[i].hidden = true;
     }
-    for i in resolve_columns(&cfg.colright, &cols) {
+    for i in resolve_or_err!(&cfg.colright) {
         cols[i].right = true;
     }
-    for i in resolve_columns(&cfg.coltrunc, &cols) {
+    for i in resolve_or_err!(&cfg.coltrunc) {
         cols[i].trunc = true;
     }
-    for i in resolve_columns(&cfg.colwrap, &cols) {
+    for i in resolve_or_err!(&cfg.colwrap) {
         cols[i].wrap = true;
     }
-    for i in resolve_columns(&cfg.colnoextrem, &cols) {
+    for i in resolve_or_err!(&cfg.colnoextrem) {
         cols[i].noextreme = true;
     }
 
     let order: Vec<usize> = if !cfg.table_order.is_empty() {
-        let wanted = resolve_columns(&cfg.table_order, &cols);
+        let wanted = resolve_or_err!(&cfg.table_order);
         let mut used = vec![false; cols.len()];
         let mut ord = Vec::with_capacity(cols.len());
         for i in wanted {
@@ -1179,5 +1219,41 @@ mod tests {
         let (rc_oob, out_oob, _) = run_in(&sc, "a 1 x\nbbb 22 yyy\n", &["-t", "-R", "-4"]);
         assert_eq!(rc_oob, 0);
         assert_eq!(out_oob, "a    1   x\nbbb  22  yyy\n");
+    }
+
+    #[test]
+    fn undefined_column_name_exits_one() {
+        let sc = ScratchCtx::new("column-1979-undef");
+        let (rc, out, err) = run_in(
+            &sc,
+            "a 1\nb 2\n",
+            &["-t", "-N", "Name,Val", "-R", "Missing"],
+        );
+        assert_eq!(rc, 1);
+        assert_eq!(out, "");
+        assert_eq!(err.trim(), "column: undefined column name 'Missing'");
+
+        // Out-of-range integer exceeding i64::MAX stays a numeric selector (ignored, rc=0).
+        let (rc_ovf, out_ovf, err_ovf) = run_in(&sc, "a 1\n", &["-t", "-R", "9223372036854775808"]);
+        assert_eq!(rc_ovf, 0);
+        assert_eq!(out_ovf, "a  1\n");
+        assert_eq!(err_ovf, "");
+
+        // Unresolved numeric selector still falls back to an exact matching column name.
+        let (rc_num_name, out_num_name, err_num_name) =
+            run_in(&sc, "a 1\nbbb 22\n", &["-t", "-N", "9,Val", "-R", "9"]);
+        assert_eq!(rc_num_name, 0);
+        assert_eq!(out_num_name, "  9  Val\n  a  1\nbbb  22\n");
+        assert_eq!(err_num_name, "");
+
+        // `--table-hide -` sentinel hides unnamed extra columns instead of erroring.
+        let (rc_dash, out_dash, err_dash) = run_in(
+            &sc,
+            "a 1\n",
+            &["-t", "-J", "-N", "Name", "--table-hide", "-"],
+        );
+        assert_eq!(rc_dash, 0);
+        assert!(out_dash.contains("\"name\": \"a\""));
+        assert_eq!(err_dash, "");
     }
 }
