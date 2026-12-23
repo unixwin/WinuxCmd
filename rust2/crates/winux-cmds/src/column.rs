@@ -709,27 +709,76 @@ fn render_table(
 
     if cfg.termwidth > 0 {
         let sep_w = text_width(&cfg.output_separator);
-        loop {
-            let total: usize = visible
-                .iter()
-                .enumerate()
-                .map(|(k, &vi)| widths[vi] + if k > 0 { sep_w } else { 0 })
-                .sum();
-            if total <= cfg.termwidth {
-                break;
-            }
-            let best = visible
+        let sep_total = visible.len().saturating_sub(1).saturating_mul(sep_w);
+        let total: usize = visible
+            .iter()
+            .map(|&vi| widths[vi])
+            .sum::<usize>()
+            .saturating_add(sep_total);
+        if total > cfg.termwidth {
+            let mut excess = total - cfg.termwidth;
+            let floor_of = |vi: usize| if cols[vi].wrap { min_widths[vi] } else { 1 };
+            let eligible = |vi: usize| {
+                (cols[vi].trunc || cols[vi].noextreme || cols[vi].wrap) && widths[vi] > floor_of(vi)
+            };
+            let total_slack: usize = visible
                 .iter()
                 .copied()
-                .filter(|&vi| {
-                    let floor = if cols[vi].wrap { min_widths[vi] } else { 1 };
-                    (cols[vi].trunc || cols[vi].noextreme || cols[vi].wrap) && widths[vi] > floor
-                })
-                .max_by_key(|&vi| widths[vi]);
-            let Some(vi) = best else {
-                break;
-            };
-            widths[vi] -= 1;
+                .filter(|&vi| eligible(vi))
+                .map(|vi| widths[vi] - floor_of(vi))
+                .sum();
+            if total_slack <= excess {
+                for &vi in &visible {
+                    if eligible(vi) {
+                        widths[vi] = floor_of(vi);
+                    }
+                }
+            } else {
+                while excess > 0 {
+                    let mut max_w = 0usize;
+                    let mut second_w = 0usize;
+                    for &vi in &visible {
+                        if !eligible(vi) {
+                            continue;
+                        }
+                        let w = widths[vi];
+                        if w > max_w {
+                            second_w = max_w;
+                            max_w = w;
+                        } else if w < max_w && w > second_w {
+                            second_w = w;
+                        }
+                    }
+                    if max_w == 0 {
+                        break;
+                    }
+                    let group: Vec<usize> = visible
+                        .iter()
+                        .copied()
+                        .filter(|&vi| eligible(vi) && widths[vi] == max_w)
+                        .collect();
+                    let min_slack = group
+                        .iter()
+                        .map(|&vi| widths[vi] - floor_of(vi))
+                        .min()
+                        .unwrap_or(0);
+                    let step = min_slack.min(max_w - second_w);
+                    let batch = step.saturating_mul(group.len());
+                    if batch <= excess {
+                        for &vi in &group {
+                            widths[vi] -= step;
+                        }
+                        excess -= batch;
+                    } else {
+                        let full = excess / group.len();
+                        let rem = excess % group.len();
+                        for (idx, &vi) in group.iter().enumerate() {
+                            widths[vi] -= full + usize::from(idx < rem);
+                        }
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -1291,6 +1340,17 @@ mod tests {
         assert_eq!(rc_dash, 0);
         assert!(out_dash.contains("\"name\": \"a\""));
         assert_eq!(err_dash, "");
+    }
+
+    #[test]
+    fn wide_wrap_table_batches_width_reductions() {
+        let cell = "a".repeat(200);
+        let input = format!("{} {} {}\n", cell, cell, cell);
+        let (rc, out, err) = run_column(&["-t", "-W", "0", "-c", "40"], &input);
+        assert_eq!(rc, 0, "stderr={err}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(!lines.is_empty());
+        assert!(lines.iter().all(|l| text_width(l) <= 40), "out={out}");
     }
 
     #[test]
