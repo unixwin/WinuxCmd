@@ -718,18 +718,18 @@ fn render_table(
         if total > cfg.termwidth {
             let mut excess = total - cfg.termwidth;
             let floor_of = |vi: usize| if cols[vi].wrap { min_widths[vi] } else { 1 };
-            let eligible = |vi: usize| {
-                (cols[vi].trunc || cols[vi].noextreme || cols[vi].wrap) && widths[vi] > floor_of(vi)
+            let can_shrink = |vi: usize, w: usize| {
+                (cols[vi].trunc || cols[vi].noextreme || cols[vi].wrap) && w > floor_of(vi)
             };
             let total_slack: usize = visible
                 .iter()
                 .copied()
-                .filter(|&vi| eligible(vi))
+                .filter(|&vi| can_shrink(vi, widths[vi]))
                 .map(|vi| widths[vi] - floor_of(vi))
                 .sum();
             if total_slack <= excess {
                 for &vi in &visible {
-                    if eligible(vi) {
+                    if can_shrink(vi, widths[vi]) {
                         widths[vi] = floor_of(vi);
                     }
                 }
@@ -738,10 +738,10 @@ fn render_table(
                     let mut max_w = 0usize;
                     let mut second_w = 0usize;
                     for &vi in &visible {
-                        if !eligible(vi) {
+                        let w = widths[vi];
+                        if !can_shrink(vi, w) {
                             continue;
                         }
-                        let w = widths[vi];
                         if w > max_w {
                             second_w = max_w;
                             max_w = w;
@@ -755,7 +755,7 @@ fn render_table(
                     let group: Vec<usize> = visible
                         .iter()
                         .copied()
-                        .filter(|&vi| eligible(vi) && widths[vi] == max_w)
+                        .filter(|&vi| can_shrink(vi, widths[vi]) && widths[vi] == max_w)
                         .collect();
                     let min_slack = group
                         .iter()
@@ -1344,9 +1344,10 @@ mod tests {
 
     #[test]
     fn wide_wrap_table_batches_width_reductions() {
+        let sc = ScratchCtx::new("column-1979-batch-wrap");
         let cell = "a".repeat(200);
         let input = format!("{} {} {}\n", cell, cell, cell);
-        let (rc, out, err) = run_column(&["-t", "-W", "0", "-c", "40"], &input);
+        let (rc, out, err) = run_in(&sc, &input, &["-t", "-W", "0", "-c", "40"]);
         assert_eq!(rc, 0, "stderr={err}");
         let lines: Vec<&str> = out.lines().collect();
         assert!(!lines.is_empty());
