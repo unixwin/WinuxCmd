@@ -664,12 +664,14 @@ fn system_local_zone() -> TimeZone {
     struct Tzi {
         bias: i32,
         standard_name: [u16; 32],
-        standard_date: [u32; 8],
+        standard_date: [u16; 8],
         standard_bias: i32,
         daylight_name: [u16; 32],
-        daylight_date: [u32; 8],
+        daylight_date: [u16; 8],
         daylight_bias: i32,
     }
+    // Win32 TIME_ZONE_INFORMATION is 172 bytes (SYSTEMTIME is 8 * u16 = 16 bytes).
+    const _: () = assert!(std::mem::size_of::<Tzi>() == 172);
     #[link(name = "kernel32")]
     extern "system" {
         fn GetTimeZoneInformation(tzi: *mut Tzi) -> u32;
