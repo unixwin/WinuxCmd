@@ -206,6 +206,8 @@ struct Config {
     keep_empty_lines: bool,
     json: bool,
     noheadings: bool,
+    header_repeat: bool,
+    termheight: usize,
     input_separator: String,
     separator_given: bool,
     output_separator: String,
@@ -234,6 +236,8 @@ impl Default for Config {
             keep_empty_lines: false,
             json: false,
             noheadings: false,
+            header_repeat: false,
+            termheight: 24,
             input_separator: String::new(),
             separator_given: false,
             output_separator: "  ".to_string(),
@@ -863,22 +867,51 @@ fn render_table(
         out_lines
     };
 
-    let mut out = String::new();
-    if show_headings {
+    let header_lines: Vec<String> = if show_headings {
         let header: Vec<String> = cols.iter().map(|c| c.name.clone()).collect();
-        for l in render_row(&header, true) {
-            out.push_str(&l);
+        render_row(&header, true)
+    } else {
+        Vec::new()
+    };
+    let mut lines_on_page = 0usize;
+    let mut write_header = |out: &mut String, lines_on_page: &mut usize| {
+        for l in &header_lines {
+            out.push_str(l);
             out.push('\n');
         }
+        *lines_on_page = header_lines.len();
+    };
+    let mut out = String::new();
+    if show_headings {
+        write_header(&mut out, &mut lines_on_page);
     }
     for row in rows {
         if row.is_empty() {
+            if cfg.header_repeat
+                && show_headings
+                && cfg.termheight > 0
+                && lines_on_page > 0
+                && lines_on_page + 1 > cfg.termheight
+            {
+                write_header(&mut out, &mut lines_on_page);
+            }
             out.push('\n');
+            lines_on_page += 1;
             continue;
         }
-        for l in render_row(row, false) {
+        let rendered = render_row(row, false);
+        if cfg.header_repeat
+            && show_headings
+            && cfg.termheight > 0
+            && lines_on_page > 0
+            && lines_on_page + rendered.len() > cfg.termheight
+        {
+            write_header(&mut out, &mut lines_on_page);
+        }
+        for l in rendered {
             out.push_str(&l);
             out.push('\n');
+            lines_on_page += 1;
         }
     }
     io.stdout.write_all(out.as_bytes())?;
@@ -1017,6 +1050,10 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             "keep-empty-lines" | "table-empty-lines" => cfg.keep_empty_lines = true,
             "table-noheadings" => cfg.noheadings = true,
+            "table-header-repeat" => {
+                saw_table_opt = true;
+                cfg.header_repeat = true;
+            }
             "separator" => {
                 let v = ev.value.as_deref().unwrap_or("");
                 cfg.input_separator = v.to_string();
@@ -1067,6 +1104,7 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
     cfg.any_table_option = saw_table_opt;
 
+    cfg.termheight = ctx.term_size.resolve(ctx.env).1;
     if !cfg.termwidth_given {
         if let Some(val) = winux_core::win32_env_get(ctx.env, "COLUMNS") {
             let val = val.to_string_lossy();
@@ -1440,5 +1478,15 @@ mod tests {
         assert_eq!(rc_tie, 0);
         assert_eq!(err_tie, "");
         assert_eq!(out_tie, "aaaaaaaaa  bbbbbbbb\na          bb\n");
+    }
+
+    #[test]
+    fn table_header_repeat_repeats_per_page() {
+        let mut sc = ScratchCtx::new("column-header-repeat");
+        sc.env.set("LINES", "3");
+        let (rc, out, err) = run_in(&sc, "1 a\n2 b\n3 c\n4 d\n", &["-t", "-e", "-N", "ID,VAL"]);
+        assert_eq!(rc, 0);
+        assert_eq!(err, "");
+        assert_eq!(out, "ID  VAL\n1   a\n2   b\nID  VAL\n3   c\n4   d\n");
     }
 }
