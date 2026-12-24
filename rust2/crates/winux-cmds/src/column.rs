@@ -875,25 +875,23 @@ fn render_table(
         out_lines
     };
 
-    let mut out = String::new();
     if show_headings {
         let header: Vec<String> = cols.iter().map(|c| c.name.clone()).collect();
         for l in render_row(&header, true) {
-            out.push_str(&l);
-            out.push('\n');
+            io.stdout.write_all(l.as_bytes())?;
+            io.stdout.write_all(b"\n")?;
         }
     }
     for row in rows {
         if row.is_empty() {
-            out.push('\n');
+            io.stdout.write_all(b"\n")?;
             continue;
         }
         for l in render_row(row, false) {
-            out.push_str(&l);
-            out.push('\n');
+            io.stdout.write_all(l.as_bytes())?;
+            io.stdout.write_all(b"\n")?;
         }
     }
-    io.stdout.write_all(out.as_bytes())?;
     Ok(0)
 }
 
