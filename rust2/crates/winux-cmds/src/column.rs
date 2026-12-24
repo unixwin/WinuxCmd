@@ -862,7 +862,7 @@ fn render_table(
                     line.push_str(cell);
                 } else {
                     line.push_str(cell);
-                    if !last && cw < w {
+                    if (!last || cfg.maxout) && cw < w {
                         line.extend(std::iter::repeat_n(' ', w - cw));
                     }
                 }
@@ -1464,7 +1464,13 @@ mod tests {
         let (rc, out, err) = run_in(&sc, "a b\n", &["-t", "-m", "-c", "10"]);
         assert_eq!(rc, 0);
         assert_eq!(err, "");
-        assert_eq!(out, "a     b\n");
+        assert_eq!(out, "a     b   \n");
+
+        // Single visible column still receives maxout padding.
+        let (rc1, out1, err1) = run_in(&sc, "a\n", &["-t", "-m", "-c", "10"]);
+        assert_eq!(rc1, 0);
+        assert_eq!(err1, "");
+        assert_eq!(out1, "a         \n");
 
         // Remainder distribution across 2 columns with extra = 5 -> +3, +2 (widths = 4, 3).
         let (rc2, out2, err2) = run_in(
