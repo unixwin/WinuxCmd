@@ -617,8 +617,11 @@ function Update-UserPathEntry {
     $filtered = foreach ($part in $parts) {
         # Preserve relative, rooted-without-drive, and drive-relative PATH entries
         # before GetFullPath() so they are never resolved against the installer CWD.
-        $isFullyQualified = ($part -match '^[A-Za-z]:[\\/]') -or ($part -match '^\\\\[^\\]+\\[^\\]+')
+        $isFullyQualified = ($part -match '^[A-Za-z]:[\\/]') -or ($part -match '^[\\/]{2}[^\\/]+[\\/][^\\/]+')
         if (-not $isFullyQualified) {
+            if ($BinDir -and $part.TrimEnd('\', '/').Equals($BinDir.TrimEnd('\', '/'), [System.StringComparison]::OrdinalIgnoreCase)) {
+                continue
+            }
             $part
             continue
         }
