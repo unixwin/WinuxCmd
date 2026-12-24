@@ -206,6 +206,7 @@ struct Config {
     keep_empty_lines: bool,
     json: bool,
     noheadings: bool,
+    maxout: bool,
     input_separator: String,
     separator_given: bool,
     output_separator: String,
@@ -234,6 +235,7 @@ impl Default for Config {
             keep_empty_lines: false,
             json: false,
             noheadings: false,
+            maxout: false,
             input_separator: String::new(),
             separator_given: false,
             output_separator: "  ".to_string(),
@@ -788,6 +790,16 @@ fn render_table(
                     }
                 }
             }
+        } else if cfg.maxout && !visible.is_empty() && total < cfg.termwidth {
+            // util-linux libsmartcols -m / --table-maxout: distribute unused
+            // horizontal space evenly across visible columns so the table
+            // fills the available output width.
+            let extra = cfg.termwidth - total;
+            let add = extra / visible.len();
+            let rem = extra % visible.len();
+            for (idx, &vi) in visible.iter().enumerate() {
+                widths[vi] += add + usize::from(idx < rem);
+            }
         }
     }
 
@@ -1017,6 +1029,7 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             "keep-empty-lines" | "table-empty-lines" => cfg.keep_empty_lines = true,
             "table-noheadings" => cfg.noheadings = true,
+            "table-maxout" => cfg.maxout = true,
             "separator" => {
                 let v = ev.value.as_deref().unwrap_or("");
                 cfg.input_separator = v.to_string();
@@ -1440,5 +1453,33 @@ mod tests {
         assert_eq!(rc_tie, 0);
         assert_eq!(err_tie, "");
         assert_eq!(out_tie, "aaaaaaaaa  bbbbbbbb\na          bb\n");
+    }
+
+    #[test]
+    fn table_maxout_fills_available_width() {
+        let sc = ScratchCtx::new("column-1979-maxout");
+
+        // Two visible columns with default 2-space separator: base width = 1 + 2 + 1 = 4.
+        // With -c 10 and -m, extra = 6 -> +3 to each column (widths = 4, 4).
+        let (rc, out, err) = run_in(&sc, "a b\n", &["-t", "-m", "-c", "10"]);
+        assert_eq!(rc, 0);
+        assert_eq!(err, "");
+        assert_eq!(out, "a     b\n");
+
+        // Remainder distribution across 2 columns with extra = 5 -> +3, +2 (widths = 4, 3).
+        let (rc2, out2, err2) = run_in(
+            &sc,
+            "a b\n",
+            &["-t", "--table-maxout", "-R", "2", "-c", "9"],
+        );
+        assert_eq!(rc2, 0);
+        assert_eq!(err2, "");
+        assert_eq!(out2, "a       b\n");
+
+        // When -c is smaller than natural width, -m does not override shrinking.
+        let (rc3, out3, err3) = run_in(&sc, "abcdef ghijkl\n", &["-t", "-m", "-c", "10"]);
+        assert_eq!(rc3, 0);
+        assert_eq!(err3, "");
+        assert_eq!(out3, "abcdef  ghijkl\n");
     }
 }
