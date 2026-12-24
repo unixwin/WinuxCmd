@@ -911,7 +911,18 @@ pub fn shred_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
             };
 
-            let mut size = file.metadata().map(|m| m.len()).unwrap_or(0);
+            let mut size = match file.metadata() {
+                Ok(m) => m.len(),
+                Err(e) => {
+                    let _ = writeln!(
+                        io.stderr,
+                        "shred: {exp}: fstat failed: {}",
+                        fsutil::reason(&e)
+                    );
+                    exit_code = 1;
+                    continue;
+                }
+            };
             if let Some(lim) = size_limit {
                 size = lim;
             } else if !exact && size > 0 {
