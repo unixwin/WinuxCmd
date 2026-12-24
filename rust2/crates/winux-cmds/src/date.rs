@@ -621,15 +621,18 @@ impl TimeZone {
             (Some(s), Some(e)) => (s, e),
             _ => return (-self.std_offset, self.std_name.clone()),
         };
-        // POSIX compares in local-standard seconds
-        let local_std = epoch + self.std_offset;
+        // POSIX compares in local-standard seconds (std_offset is seconds west of UTC).
+        let local_std = epoch - self.std_offset;
         let year = civil_from_days(local_std.div_euclid(86400)).0;
         let start_instant = self.rule_day(year, start) * 86400 + start.time;
         let end_instant = self.rule_day(year, end) * 86400 + end.time;
         let in_dst = if start_instant <= end_instant {
             local_std >= start_instant && local_std < end_instant
         } else {
-            local_std >= start_instant || local_std < end_instant
+            let prev_start = self.rule_day(year - 1, start) * 86400 + start.time;
+            let next_end = self.rule_day(year + 1, end) * 86400 + end.time;
+            (local_std >= prev_start && local_std < end_instant)
+                || (local_std >= start_instant && local_std < next_end)
         };
         if in_dst {
             (-dst_offset, dst_name)
@@ -690,18 +693,20 @@ fn zone_from_tzi(
             tzi_systemtime_to_rule(daylight_date, 0),
             tzi_systemtime_to_rule(standard_date, std_adjust),
         ) {
+            let std_name = if standard_name.is_empty() {
+                "UTC".to_string()
+            } else {
+                standard_name
+            };
+            let dst_name = if daylight_name.is_empty() {
+                std_name.clone()
+            } else {
+                daylight_name
+            };
             return TimeZone {
-                std_name: if standard_name.is_empty() {
-                    "UTC".to_string()
-                } else {
-                    standard_name.clone()
-                },
+                std_name,
                 std_offset,
-                dst_name: Some(if daylight_name.is_empty() {
-                    standard_name
-                } else {
-                    daylight_name
-                }),
+                dst_name: Some(dst_name),
                 dst_offset: Some(dst_offset),
                 start: Some(start),
                 end: Some(end),
@@ -1814,7 +1819,7 @@ fn resolve_parsed(p: &ParsedDate, zone: &TimeZone, now_epoch: i64) -> Option<Dat
             wall
         } else {
             let west = input_zone.std_offset_west();
-            let (off, _) = input_zone.at(wall - west);
+            let (off, _) = input_zone.at(wall + west);
             wall - off
         };
         let (off, name) = input_zone.at(epoch0);
@@ -1893,7 +1898,7 @@ fn apply_rels(dt: DateTime, rels: &[RelAmount], zone: &TimeZone) -> Option<DateT
             + dt.minute * 60
             + dt.second;
         let west = zone.std_offset_west();
-        let (off, name) = zone.at(wall - west);
+        let (off, name) = zone.at(wall + west);
         dt.epoch = wall - off;
         dt.utc_offset = off;
         dt.tzname = name;
@@ -1909,7 +1914,7 @@ fn apply_rels(dt: DateTime, rels: &[RelAmount], zone: &TimeZone) -> Option<DateT
         dt.day = d;
         let wall = nd.checked_mul(86400)? + dt.hour * 3600 + dt.minute * 60 + dt.second;
         let west = zone.std_offset_west();
-        let (off, name) = zone.at(wall - west);
+        let (off, name) = zone.at(wall + west);
         dt.epoch = wall - off;
         dt.utc_offset = off;
         dt.tzname = name;
@@ -3578,5 +3583,48 @@ mod tests {
             fixed.at(1_767_225_600),
             (3_600, "Romance Standard Time".to_string())
         );
+
+        // Pacific DST spring-forward 2026: 2026-03-08 10:00:00 UTC (1_772_964_000).
+        // Verify 2026-03-08 01:00:00 UTC is still standard (-0800) and transition flips at 10:00 UTC.
+        assert_eq!(pacific.at(1_772_931_600).0, -28_800);
+        assert_eq!(pacific.at(1_772_963_999).0, -28_800);
+        assert_eq!(pacific.at(1_772_964_000).0, -25_200);
+        // Pacific DST fall-back 2026: 2026-11-01 09:00:00 UTC (1_793_523_600).
+        assert_eq!(pacific.at(1_793_523_599).0, -25_200);
+        assert_eq!(pacific.at(1_793_523_600).0, -28_800);
+
+        // Wrapped DST rule whose end shifts to Dec 31 23:00 of the previous year, with empty names.
+        let wrapped = zone_from_tzi(
+            2,
+            0,
+            String::new(),
+            [0, 1, 3, 1, 0, 0, 0, 0], // first Wednesday in Jan (2026-01-07), shifted -1h -> 2026-01-06 23:00
+            0,
+            String::new(),
+            [0, 10, 4, 1, 2, 0, 0, 0], // first Thursday in Oct
+            -60,
+        );
+        // Both empty names fall back to "UTC".
+        assert_eq!(wrapped.at(1_782_864_000), (0, "UTC".to_string()));
+        assert_eq!(wrapped.at(1_767_225_600), (3_600, "UTC".to_string()));
+        // Boundary around Dec 31 23:30 UTC when end is Jan 1 00:00 DST (shifted -1h -> Dec 31 23:00).
+        let jan1_end = TimeZone {
+            std_name: "STD".to_string(),
+            std_offset: 0,
+            dst_name: Some("DST".to_string()),
+            dst_offset: Some(-3600),
+            start: Some(TzRule {
+                kind: RuleKind::ZeroDay(274), // Oct 2
+                time: 2 * 3600,
+            }),
+            end: Some(TzRule {
+                kind: RuleKind::ZeroDay(0), // Jan 1, shifted -1h -> Dec 31 23:00 prev year
+                time: -3600,
+            }),
+        };
+        // 2025-12-31 22:30:00 UTC -> DST; 2025-12-31 23:30:00 UTC -> STD.
+        let dec31_2230 = days_from_civil(2025, 12, 31) * 86400 + 22 * 3600 + 30 * 60;
+        assert_eq!(jan1_end.at(dec31_2230), (3_600, "DST".to_string()));
+        assert_eq!(jan1_end.at(dec31_2230 + 3600), (0, "STD".to_string()));
     }
 }
