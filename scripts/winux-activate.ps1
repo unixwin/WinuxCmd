@@ -619,7 +619,12 @@ function Update-UserPathEntry {
         # before GetFullPath() so they are never resolved against the installer CWD.
         $isFullyQualified = ($part -match '^[A-Za-z]:[\\/]') -or ($part -match '^[\\/]{2}[^\\/]+[\\/][^\\/]+')
         if (-not $isFullyQualified) {
-            if ($BinDir -and $part.TrimEnd('\', '/').Equals($BinDir.TrimEnd('\', '/'), [System.StringComparison]::OrdinalIgnoreCase)) {
+            # Keep drive-relative entries (e.g. `C:`) distinct from drive roots (e.g. `C:\`)
+            # before trimming trailing separators.
+            $binIsDriveRoot = $BinDir -match '^[A-Za-z]:[\\/]+$'
+            $partIsDriveRelative = $part -match '^[A-Za-z]:$'
+            if ($BinDir -and -not ($binIsDriveRoot -and $partIsDriveRelative) -and
+                $part.TrimEnd('\', '/').Equals($BinDir.TrimEnd('\', '/'), [System.StringComparison]::OrdinalIgnoreCase)) {
                 continue
             }
             $part
