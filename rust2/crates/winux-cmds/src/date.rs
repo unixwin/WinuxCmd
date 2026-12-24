@@ -654,12 +654,84 @@ pub(crate) fn effective_zone(use_utc: bool, env: &dyn winux_core::EnvSource) -> 
     system_local_zone()
 }
 
+#[cfg(any(windows, test))]
+fn tzi_systemtime_to_rule(st: [u16; 8], time_adjust_secs: i64) -> Option<TzRule> {
+    // Win32 SYSTEMTIME: [year, month, day_of_week, day, hour, minute, second, ms].
+    // Recurring DST rules have year == 0, month 1..=12, day 1..=5 (5 = last), dow 0..=6.
+    let [year, month, dow, day, hour, minute, second, _ms] = st;
+    if year != 0 || !(1..=12).contains(&month) || !(1..=5).contains(&day) || dow > 6 {
+        return None;
+    }
+    let time = hour as i64 * 3600 + minute as i64 * 60 + second as i64 + time_adjust_secs;
+    Some(TzRule {
+        kind: RuleKind::MonthWeekDay(month as i64, day as i64, dow as i64),
+        time,
+    })
+}
+
+#[cfg(any(windows, test))]
+#[allow(clippy::too_many_arguments)]
+fn zone_from_tzi(
+    rc: u32,
+    bias: i32,
+    standard_name: String,
+    standard_date: [u16; 8],
+    standard_bias: i32,
+    daylight_name: String,
+    daylight_date: [u16; 8],
+    daylight_bias: i32,
+) -> TimeZone {
+    let std_offset = (bias + standard_bias) as i64 * 60;
+    let dst_offset = (bias + daylight_bias) as i64 * 60;
+    if rc != 0 && daylight_bias != standard_bias {
+        // StandardDate is expressed in daylight local time; shift to local standard time.
+        let std_adjust = (daylight_bias - standard_bias) as i64 * 60;
+        if let (Some(start), Some(end)) = (
+            tzi_systemtime_to_rule(daylight_date, 0),
+            tzi_systemtime_to_rule(standard_date, std_adjust),
+        ) {
+            return TimeZone {
+                std_name: if standard_name.is_empty() {
+                    "UTC".to_string()
+                } else {
+                    standard_name.clone()
+                },
+                std_offset,
+                dst_name: Some(if daylight_name.is_empty() {
+                    standard_name
+                } else {
+                    daylight_name
+                }),
+                dst_offset: Some(dst_offset),
+                start: Some(start),
+                end: Some(end),
+            };
+        }
+    }
+    // Fallback when no recurring DST rule is present (rc 2 = DAYLIGHT, 1 = STANDARD, 0 = UNKNOWN).
+    let (eff_bias, zone_name) = if rc == 2 {
+        (bias + daylight_bias, daylight_name)
+    } else if rc == 1 {
+        (bias + standard_bias, standard_name)
+    } else {
+        (bias, standard_name)
+    };
+    TimeZone {
+        std_name: if zone_name.is_empty() {
+            "UTC".to_string()
+        } else {
+            zone_name
+        },
+        std_offset: eff_bias as i64 * 60, // minutes west -> seconds west
+        dst_name: None,
+        dst_offset: None,
+        start: None,
+        end: None,
+    }
+}
+
 #[cfg(windows)]
 fn system_local_zone() -> TimeZone {
-    // System local zone as a fixed-offset zone read at call time (the
-    // honest equivalent of GNU reading /etc/localtime once). The gate
-    // never exercises unset-TZ rows; reading the CURRENT bias is the
-    // documented approximation.
     #[repr(C)]
     struct Tzi {
         bias: i32,
@@ -683,26 +755,16 @@ fn system_local_zone() -> TimeZone {
             let end = chars.iter().position(|&c| c == 0).unwrap_or(0);
             String::from_utf16_lossy(&chars[..end])
         };
-        // rc 2 = TIME_ZONE_ID_DAYLIGHT, rc 1 = TIME_ZONE_ID_STANDARD, 0 = UNKNOWN
-        let (bias, zone_name) = if rc == 2 {
-            (tzi.bias + tzi.daylight_bias, name(&tzi.daylight_name))
-        } else if rc == 1 {
-            (tzi.bias + tzi.standard_bias, name(&tzi.standard_name))
-        } else {
-            (tzi.bias, name(&tzi.standard_name))
-        };
-        TimeZone {
-            std_name: if zone_name.is_empty() {
-                "UTC".to_string()
-            } else {
-                zone_name
-            },
-            std_offset: bias as i64 * 60, // minutes west -> seconds west
-            dst_name: None,
-            dst_offset: None,
-            start: None,
-            end: None,
-        }
+        zone_from_tzi(
+            rc,
+            tzi.bias,
+            name(&tzi.standard_name),
+            tzi.standard_date,
+            tzi.standard_bias,
+            name(&tzi.daylight_name),
+            tzi.daylight_date,
+            tzi.daylight_bias,
+        )
     }
 }
 
@@ -3474,6 +3536,47 @@ mod tests {
         assert_eq!(
             run(&["--rfc-822", "-d", "@0"]).1,
             run(&["-R", "-d", "@0"]).1
+        );
+    }
+
+    #[test]
+    fn zone_from_tzi_resolves_offset_for_requested_instant() {
+        // US Pacific Time while currently observing DST (rc = 2).
+        let pacific = zone_from_tzi(
+            2,
+            480,
+            "Pacific Standard Time".to_string(),
+            [0, 11, 0, 1, 2, 0, 0, 0], // first Sunday in November, 02:00 PDT
+            0,
+            "Pacific Daylight Time".to_string(),
+            [0, 3, 0, 2, 2, 0, 0, 0], // second Sunday in March, 02:00 PST
+            -60,
+        );
+        // 2026-01-01 00:00:00 UTC -> standard time (-0800)
+        assert_eq!(
+            pacific.at(1_767_225_600),
+            (-28_800, "Pacific Standard Time".to_string())
+        );
+        // 2026-07-01 00:00:00 UTC -> daylight time (-0700)
+        assert_eq!(
+            pacific.at(1_782_864_000),
+            (-25_200, "Pacific Daylight Time".to_string())
+        );
+
+        // Non-recurring / fixed-offset zone falls back to rc-selected bias.
+        let fixed = zone_from_tzi(
+            1,
+            -60,
+            "Romance Standard Time".to_string(),
+            [0; 8],
+            0,
+            String::new(),
+            [0; 8],
+            0,
+        );
+        assert_eq!(
+            fixed.at(1_767_225_600),
+            (3_600, "Romance Standard Time".to_string())
         );
     }
 }
