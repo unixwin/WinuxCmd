@@ -718,6 +718,7 @@ fn render_table(
         }
     }
 
+    let mut maxout_expanded = false;
     if cfg.termwidth > 0 {
         let sep_w = text_width(&cfg.output_separator);
         let sep_total = visible.len().saturating_sub(1).saturating_mul(sep_w);
@@ -726,6 +727,24 @@ fn render_table(
             .map(|&vi| widths[vi])
             .sum::<usize>()
             .saturating_add(sep_total);
+        let maxout_total = if cfg.maxout && cfg.output_separator.contains('\t') {
+            let mut pos = 0usize;
+            for (idx, &vi) in visible.iter().enumerate() {
+                pos = pos.saturating_add(widths[vi]);
+                if idx + 1 < visible.len() {
+                    for ch in cfg.output_separator.chars() {
+                        if ch == '\t' {
+                            pos = pos.saturating_add(8 - (pos % 8));
+                        } else {
+                            pos = pos.saturating_add(char_width(ch));
+                        }
+                    }
+                }
+            }
+            pos
+        } else {
+            total
+        };
         if total > cfg.termwidth {
             let mut excess = total - cfg.termwidth;
             let floor_of = |vi: usize| if cols[vi].wrap { min_widths[vi] } else { 1 };
@@ -790,16 +809,17 @@ fn render_table(
                     }
                 }
             }
-        } else if cfg.maxout && !visible.is_empty() && total < cfg.termwidth {
+        } else if cfg.maxout && !visible.is_empty() && maxout_total < cfg.termwidth {
             // util-linux libsmartcols -m / --table-maxout: distribute unused
             // horizontal space evenly across visible columns so the table
             // fills the available output width.
-            let extra = cfg.termwidth - total;
+            let extra = cfg.termwidth - maxout_total;
             let add = extra / visible.len();
             let rem = extra % visible.len();
             for (idx, &vi) in visible.iter().enumerate() {
                 widths[vi] += add + usize::from(idx < rem);
             }
+            maxout_expanded = true;
         }
     }
 
@@ -862,7 +882,7 @@ fn render_table(
                     line.push_str(cell);
                 } else {
                     line.push_str(cell);
-                    if (!last || cfg.maxout) && cw < w {
+                    if (!last || maxout_expanded) && cw < w {
                         line.extend(std::iter::repeat_n(' ', w - cw));
                     }
                 }
@@ -1485,5 +1505,17 @@ mod tests {
         assert_eq!(rc3, 0);
         assert_eq!(err3, "");
         assert_eq!(out3, "abcdef  ghijkl\n");
+
+        // Tab separators count toward 8-cell tab stops during maxout sizing.
+        let (rc4, out4, err4) = run_in(&sc, "a b\n", &["-t", "-m", "-c", "10", "-o", "\t"]);
+        assert_eq!(rc4, 0);
+        assert_eq!(err4, "");
+        assert_eq!(out4, "a \tb\n");
+
+        // Do not pad trailing spaces on the final column when maxout did not expand.
+        let (rc5, out5, err5) = run_in(&sc, "a abcdefgh\nb x\n", &["-t", "-m", "-c", "3"]);
+        assert_eq!(rc5, 0);
+        assert_eq!(err5, "");
+        assert_eq!(out5, "a  abcdefgh\nb  x\n");
     }
 }
