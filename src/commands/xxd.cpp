@@ -28,7 +28,22 @@ auto constexpr XXD_OPTIONS = std::array{
     OPTION("-i", "--include", "output in C include file style"),
     // [EXT] option
     OPTION("-n", "--name", "set the variable name used in C include output",
-           STRING_TYPE)};
+           STRING_TYPE),
+    // [EXT] option
+    // #1950: the options below reach the rust2 body through the whole-argv
+    // pass-through (command_context.cppm); the table lists them for help.
+    OPTION("-a", "--autoskip",
+           "toggle autoskip: a single '*' replaces nul-lines"),
+    // [EXT] option
+    OPTION("-b", "--bits", "binary digit dump (incompatible with -ps, -i)"),
+    // [EXT] option
+    OPTION("-e", "--little-endian",
+           "little-endian dump (incompatible with -ps, -i, -r)"),
+    // [EXT] option
+    OPTION("-C", "--capitalize",
+           "capitalize variable names in C include file style (-i)"),
+    // [EXT] option
+    OPTION("-d", "--decimal", "show offset in decimal instead of hex")};
 
 REGISTER_COMMAND(xxd,
                  /* cmd_name */ "xxd",
@@ -40,13 +55,10 @@ REGISTER_COMMAND(xxd,
                  /* copyright */ "Copyright © 2026 WinuxCmd",
                  /* options */ XXD_OPTIONS) {
   // #1488 mechanical replacement: semantics live in rust2
-  // (rust2/crates/winux-cmds/src/xxd.rs, xxd_cmd).
-  const bool reads_stdin =
-      ctx.positionals.empty() ||
-      std::ranges::any_of(ctx.positionals,
-                          [](std::string_view a) { return a == "-"; });
-  if (reads_stdin) {
-    return winux::rust2::run_command_with_stdin_streaming("xxd", ctx.raw_args);
-  }
-  return winux::rust2::run_command("xxd", ctx.raw_args);
+  // (rust2/crates/winux-cmds/src/xxd.rs, xxd_cmd). #1950 wires the whole
+  // argv through as operands (command_context.cppm), so option tokens no
+  // longer distinguish a stdin read from a file operand here - stream fd 0
+  // unconditionally like hexdump.cpp; the body ignores stdin whenever an
+  // infile operand is present.
+  return winux::rust2::run_command_with_stdin_streaming("xxd", ctx.raw_args);
 }
