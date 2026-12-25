@@ -867,52 +867,65 @@ fn render_table(
         out_lines
     };
 
+    let line_count = |lines: &[String]| -> usize {
+        lines
+            .iter()
+            .map(|l| l.bytes().filter(|&b| b == b'\n').count() + 1)
+            .sum()
+    };
     let header_lines: Vec<String> = if show_headings {
         let header: Vec<String> = cols.iter().map(|c| c.name.clone()).collect();
         render_row(&header, true)
     } else {
         Vec::new()
     };
+    let header_line_count = line_count(&header_lines);
     let mut lines_on_page = 0usize;
-    let mut write_header = |out: &mut String, lines_on_page: &mut usize| {
-        for l in &header_lines {
-            out.push_str(l);
-            out.push('\n');
-        }
-        *lines_on_page = header_lines.len();
-    };
+    let mut has_body_on_page = false;
+    let write_header =
+        |out: &mut String, lines_on_page: &mut usize, has_body_on_page: &mut bool| {
+            for l in &header_lines {
+                out.push_str(l);
+                out.push('\n');
+            }
+            *lines_on_page = header_line_count;
+            *has_body_on_page = false;
+        };
     let mut out = String::new();
     if show_headings {
-        write_header(&mut out, &mut lines_on_page);
+        write_header(&mut out, &mut lines_on_page, &mut has_body_on_page);
     }
     for row in rows {
         if row.is_empty() {
             if cfg.header_repeat
                 && show_headings
                 && cfg.termheight > 0
-                && lines_on_page > 0
+                && has_body_on_page
                 && lines_on_page + 1 > cfg.termheight
             {
-                write_header(&mut out, &mut lines_on_page);
+                write_header(&mut out, &mut lines_on_page, &mut has_body_on_page);
             }
             out.push('\n');
             lines_on_page += 1;
+            has_body_on_page = true;
             continue;
         }
         let rendered = render_row(row, false);
+        let row_lines = line_count(&rendered);
         if cfg.header_repeat
             && show_headings
             && cfg.termheight > 0
-            && lines_on_page > 0
-            && lines_on_page + rendered.len() > cfg.termheight
+            && has_body_on_page
+            && lines_on_page + row_lines > cfg.termheight
         {
-            write_header(&mut out, &mut lines_on_page);
+            write_header(&mut out, &mut lines_on_page, &mut has_body_on_page);
         }
         for l in rendered {
             out.push_str(&l);
             out.push('\n');
-            lines_on_page += 1;
         }
+        lines_on_page += row_lines;
+        has_body_on_page = true;
     }
     io.stdout.write_all(out.as_bytes())?;
     Ok(0)
@@ -1494,5 +1507,21 @@ mod tests {
         assert_eq!(rc, 0);
         assert_eq!(err, "");
         assert_eq!(out, "ID  VAL\n1   a\n2   b\nID  VAL\n3   c\n4   d\n");
+
+        // Embedded newlines in --output-separator count toward page height.
+        sc.env.set("LINES", "4");
+        let (rc_nl, out_nl, err_nl) =
+            run_in(&sc, "1 2\n3 4\n", &["-t", "-e", "-N", "A,B", "-o", "\n"]);
+        assert_eq!(rc_nl, 0);
+        assert_eq!(err_nl, "");
+        assert_eq!(out_nl, "A\nB\n1\n2\nA\nB\n3\n4\n");
+
+        // Do not repeat the heading before any body content has been emitted on the page.
+        sc.env.set("LINES", "3");
+        let (rc_tall, out_tall, err_tall) =
+            run_in(&sc, "abc\n", &["-t", "-e", "-N", "A", "-W", "1", "-c", "1"]);
+        assert_eq!(rc_tall, 0);
+        assert_eq!(err_tall, "");
+        assert_eq!(out_tall, "A\na\nb\nc\n");
     }
 }
