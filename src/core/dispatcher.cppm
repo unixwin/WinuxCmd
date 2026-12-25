@@ -1026,8 +1026,15 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
   // those bytes through gnuhelp::diffutils_version, so the
   // WinuxCmd-branded metadata banner (the d303-version product-face red)
   // must not preempt the verb.
+  //
+  // stty joins them for #1985 item 9: GNU stty --help/--version are
+  // getopt_long flags the verb owns (the sole-argument abbreviations
+  // --hel/--ver/--h/--v included, which the st58-st63 gate rows pin), and
+  // the rust2 body answers both from its probed 9.4 blocks. The
+  // REGISTER-rendered banner ("stty (WinuxCmd) ...") must not preempt it.
   if (name == "top" || name == "mpicalc" || name == "tzset" ||
-      name == "find" || name == "less" || name == "diff3") {
+      name == "find" || name == "less" || name == "diff3" ||
+      name == "stty") {
     behavior.standard_interception_enabled =
         command_owned_help_interception_disabled;
   }

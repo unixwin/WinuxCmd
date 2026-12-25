@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-20T11:29:55.124939+00:00",
+  "recorded_at": "2026-12-21T21:46:14.574298+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here. Source-string drift (a rewritten English sentence behind an unchanged key) is recorded separately in scripts/i18n-source-hashes.json.",
   "locales": {
     "zh-CN": {
@@ -16,6 +16,10 @@
         "command.diff3.option.version",
         "command.dircolors.error.read_error",
         "command.hostname.option.help",
+        "command.install.debug.copy_mechanism",
+        "command.install.error.cannot_create_regular_file",
+        "command.install.warning.ignoring_context",
+        "command.install.warning.ignoring_preserve_context",
         "command.less.error.is_a_directory",
         "command.less.error.line_num_width_too_large",
         "command.less.error.missing_filename",
@@ -47,6 +51,8 @@
         "command.stdbuf.option.error",
         "command.stdbuf.option.input",
         "command.stdbuf.option.output",
+        "command.stty.option.help",
+        "command.stty.option.version",
         "command.uptime.option.help",
         "command.watch.option.help",
         "command.watch.option.version",
@@ -612,7 +618,8 @@
       "placeholder_mismatch": [
         "command.look.synopsis",
         "command.stdbuf.error.invalid_mode",
-        "command.stdbuf.synopsis"
+        "command.stdbuf.synopsis",
+        "command.stty.mode.iflag"
       ]
     }
   }

@@ -8,8 +8,13 @@
 # write bit: 444 and 400, and 644 and 755, collapse to the same value
 # here. Both variants make GNU copy (removed + arrow, rc 0), so in19 asks
 # for -m 644 and in21 chmods the destination 444; a compare that skipped
-# would still fail. in25 is exit-mode: --debug's copy-mechanism line is
-# platform-inherent. The VERSION_CONTROL rows also export
+# would still fail. in25, in53, in54 and in56 are exit-mode: --debug's
+# copy-mechanism line carries GNU's runtime probe of the copy it just
+# made (`copy offload: yes` whenever copy_file_range(2) works, which the
+# ext4 oracle's sources always do), and this port's Win32 copy path never
+# offloads and reports `unsupported` (#1987 item 6); in55 is strict
+# because a failed copy reports `unknown` on both sides.
+# The VERSION_CONTROL rows also export
 # WSLENV=VERSION_CONTROL:LC_ALL:LC_CTYPE:LANG: when the gate itself runs
 # under a WSL bash, WSL interop drops Linux-only variables bound for a
 # Win32 child unless WSLENV names them, so without this the port never
@@ -66,3 +71,15 @@ in48-D-verbose	strict	printf A > s			-v	-D	s	a/b/d
 in49-verbose-failed-create	strict	printf A > s			-v	s	nodir/d
 in50-mode-before-compare-conflict	strict	printf A > s			-C	-p	-m	bogus	s	d
 in51-backup-before-operands	strict				--backup=bogus
+in53-debug-D	exit	printf A > s			--debug	-D	s	a/b/d
+in54-debug-overwrite	exit	printf A > s; printf B > d			--debug	s	d
+in55-debug-copy-fails	strict	printf A > s			--debug	s	nodir/d
+in56-debug-stdin-alias	exit			hello	--debug	/dev/stdin	d
+in57-compare-true-skip-verbose	strict	printf A > s; printf A > d; chmod 644 d			-C	-v	-m	644	s	d
+in58-compare-true-skip-default	strict	printf A > s; printf A > d; chmod 755 d			-C	-v	s	d
+in59-suffix-value-bare-context	strict	printf A > s; printf B > d; printf Z > d-Z			-v	--backup=simple	-S	--context	s	d
+in60-suffix-value-bare-backup	strict	printf A > s; printf B > d			-v	-b	-S	--backup	s	d
+in61-suffix-abbrev-value-bare-context	strict	printf A > s; printf B > d			-v	--backup=simple	--suf	--context	s	d
+in62-suffix-value-dd	strict	printf A > s; printf B > d			-v	--backup=simple	-S	--	s	d
+in63-mode-value-bare-context	strict	printf A > s			-m	--context	s	d
+in64-t-value-bare-backup	strict	printf A > s			-t	--backup	s
