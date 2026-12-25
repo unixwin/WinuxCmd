@@ -606,7 +606,8 @@ function Update-UserPathEntry {
     }
 
     $normalizedBin = $null
-    if (-not [string]::IsNullOrWhiteSpace($BinDir)) {
+    $binIsFullyQualified = ($BinDir -match '^[A-Za-z]:[\\/]') -or ($BinDir -match '^[\\/]{2}[^\\/]+[\\/][^\\/]+')
+    if (-not [string]::IsNullOrWhiteSpace($BinDir) -and $binIsFullyQualified) {
         try {
             $normalizedBin = [System.IO.Path]::GetFullPath($BinDir).TrimEnd('\')
         } catch {
