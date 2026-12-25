@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "recorded_at": "2026-12-20T11:29:55.124939+00:00",
+  "recorded_at": "2026-12-23T14:37:51.165762+00:00",
   "note": "Pre-existing drift between master source extraction and the published locale catalogs, recorded when the drift gate landed (issue #1127 P3). May only shrink as translation sync batches land; growth in a PR must be deliberate and visible here. Source-string drift (a rewritten English sentence behind an unchanged key) is recorded separately in scripts/i18n-source-hashes.json.",
   "locales": {
     "zh-CN": {
@@ -39,6 +39,7 @@
         "command.logger.error.unix_sockets_unsupported",
         "command.logger.error.unknown_facility",
         "command.logger.error.unknown_priority",
+        "command.logger.option.octet-count",
         "command.look.error.bad_usage",
         "command.look.error.invalid_argument",
         "command.look.error.no_such_device",
@@ -78,6 +79,7 @@
         "command.less.error.usage_line",
         "command.less.pager.hint",
         "command.less.pager.lines",
+        "command.logger.option.octet-counting",
         "command.look.option.version",
         "command.lsof.error.and_without_selection",
         "command.lsof.error.c_conflict",
