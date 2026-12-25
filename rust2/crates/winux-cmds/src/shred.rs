@@ -990,7 +990,15 @@ pub fn shred_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
 
             if remove && wipe_ok {
-                let _ = file.set_len(0);
+                if let Err(e) = file.set_len(0) {
+                    let _ = writeln!(
+                        io.stderr,
+                        "shred: {exp}: error truncating: {}",
+                        fsutil::reason(&e)
+                    );
+                    wipe_ok = false;
+                    exit_code = 1;
+                }
             }
             drop(file);
             if remove && wipe_ok && !remove_one(&resolved, &exp, &remove_how, verbose, io) {
