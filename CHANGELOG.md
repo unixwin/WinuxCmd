@@ -6,6 +6,60 @@ repository release tags.
 
 ## [Unreleased]
 
+## [1.2.10] - 2026-12-25
+
+### Added
+
+- less: GNU 710 option-scan and error faces (#2213)
+
+### Fixed
+
+- split: match GNU --filter failure wording and propagate the filter exit code (#2201)
+- wpm: bootstrap the bsdtar extractor so .tar.xz installs work on stock Windows 10 (#2208)
+- wpm: stop user-PATH pollution from throwaway roots (#2211)
+- bridge: live stdout for streaming applets, opt in tr (#2216)
+- ls: emit stderr before stdout for the ls family on merged streams (#2215)
+- getopt: dispatcher interception stands down after getopt's own terminal event (#2222)
+- dispatcher: help/version interception loses to earlier terminal events (#2223)
+- tail: obsolete count context gate (#2225)
+- mkdir: name the failing non-directory component under -p (#2226)
+- ln: report EEXIST on a duplicate hard link name without -f (#2227)
+- cp: preserve the trailing separator in winfs::extended_path (#2233)
+- ln: report EEXIST for `ln a a` and `ln a ./a` without -f/-b/-i (#2234)
+- cp: report ENOTDIR for a trailing-slash destination on create failure (#2230)
+- mkdir: align dot segments in shown_prefixes with fs_comps (#2232)
+- col: switch the bridge to streaming stdin so -H/--help/-V exit before EOF (#2235)
+- bridge: switch digest and base32/base64 commands to streaming stdin (#2237)
+- bridge: switch fmt/fold/paste/rev/uniq/wc to streaming stdin (#2238)
+- bridge: switch comm/envsubst/hmac256/logger/mpicalc/strings/xxd to streaming stdin (#2240)
+- bridge: switch cat/cpio/cygpath/tee to streaming stdin (#2241)
+- tr: reject extra operands beyond two like GNU coreutils 9.4 (#2244)
+- fs_win: map Win32 error 1921 to ELOOP in win32_reason (#2245)
+- split: quote --verbose filenames with quoteaf (#2247)
+- sdiff: resolve directory operands and detect binary files (#2246)
+- cp: preserve the UNC prefix in winfs::extended_path (#2239)
+- mkdir: report ENOTDIR when creating under a regular file (#2251)
+- rmdir: preserve metadata errors and report ENOTDIR under regular files (#2254)
+- logger: align pencode, --octet-count, --msgid, -f warning, and -S 0 with util-linux 2.39.3 (#2255)
+- column: support empty -o/-s and leading whitespace in -c (#2248)
+- split: quote a multi-character separator with GNU escaping (#2253)
+- split: stream -u/--unbuffered round-robin -n r/k/N output (#2256)
+- column: match the util-linux -c range error and 0/negative column selectors (#2257)
+- column: error rc=1 on an undefined column name (#2259)
+- column: use wcwidth display width and char-boundary -W wrap (#2260)
+- column: exclude hidden heading widths and keep rightmost tie order (#2264)
+- bridge: return SIGPIPE status 141 when the stdout pipe closes early (#2265)
+- date: fix the Win32 TIME_ZONE_INFORMATION SYSTEMTIME layout (#2267)
+
+### Changed
+
+- Automated version bump script + fix non-tag version extraction (#2212)
+- Gate ledger adjudication — B-group 13 reason rewrites (sole-spelling interception) (#2220)
+
+### Known issues
+
+- The logger ship-gate baseline (lg28) is red on this release: the underlying fix (#2261) was not merged before the freeze, so the red baseline ships disclosed rather than fixed.
+
 ## [1.2.9] - 2026-12-18
 
 ### Added
