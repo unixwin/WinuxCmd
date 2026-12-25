@@ -1117,7 +1117,15 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
     cfg.any_table_option = saw_table_opt;
 
-    cfg.termheight = ctx.host.console_size().resolve(ctx.env).1;
+    let console = ctx.host.console_size();
+    cfg.termheight = if console.height > 0 {
+        console.height
+    } else {
+        winux_core::win32_env_get(ctx.env, "LINES")
+            .and_then(|v| v.to_string_lossy().trim().parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(24)
+    };
     if !cfg.termwidth_given {
         if let Some(val) = winux_core::win32_env_get(ctx.env, "COLUMNS") {
             let val = val.to_string_lossy();
