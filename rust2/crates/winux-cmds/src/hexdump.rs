@@ -1941,9 +1941,12 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     if has_formats {
-        let color_on = matches!(color_mode.as_deref(), Some("always"))
-            || (parsed.has("color")
-                && !matches!(color_mode.as_deref(), Some("never") | Some("auto")));
+        // Bare -L/--color and the default follow stdout, just like --color=auto.
+        let color_on = match color_mode.as_deref() {
+            Some("always") => true,
+            Some("never") => false,
+            _ => ctx.host.stdio().is_tty(1),
+        };
         print_formats(&data, base_offset, &program, no_squeeze, color_on, io);
     } else {
         print_builtin(&data, base_offset, &modes, no_squeeze, had_input, io);
@@ -2032,6 +2035,35 @@ mod tests {
         assert!(out.contains("0000000    6261    0063"), "{out}");
         // The last mode's address width wins on the trailing offset line.
         assert!(out.ends_with("0000003\n"), "{out}");
+    }
+
+    #[test]
+    fn color_tracks_stdout_unless_forced() {
+        let sc = ScratchCtx::new("hexdump-color");
+        let base = sc.ctx();
+        for tty in [false, true] {
+            let mut host = winux_core::host::MapHost::default();
+            host.stdio.tty = [!tty, tty, !tty];
+            let ctx = Ctx::with_host(base.cwd.clone(), base.env, &host);
+            for (option, enabled) in [
+                ("", tty),
+                ("-L", tty),
+                ("--color", tty),
+                ("--color=auto", tty),
+                ("--color=always", true),
+                ("--color=never", false),
+            ] {
+                let args: Vec<_> = [option, "-e", r#"1/1 "%02x_L[red]""#]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .map(OsString::from)
+                    .collect();
+                let mut io = MemIo::new("a");
+                assert_eq!(hexdump_cmd(&args, &mut io.split(), &ctx).unwrap(), 0);
+                let expected = if enabled { "\x1b[31m61\x1b[0m" } else { "61" };
+                assert_eq!(io.out(), expected, "{option} stdout tty={tty}");
+            }
+        }
     }
 
     #[test]
