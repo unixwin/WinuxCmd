@@ -1238,3 +1238,26 @@ fn trailing_slash_dest_distinguishes_missing_parent_and_file_ancestor() {
         "{err_blk}"
     );
 }
+
+#[test]
+fn extended_path_preserves_unc_prefix() {
+    // Issue #2236 item 2: splitting on `\\` dropped the empty leading
+    // segments before `strip_prefix(r"\\")` ran, turning long UNC paths
+    // into `\\?\server\share\...` instead of `\\?\UNC\server\share\...`.
+    let seg = "a".repeat(260);
+    let long_unc = format!(r"\\server\share\{seg}\");
+    let got_unc = super::winfs::extended_path(&long_unc);
+    assert_eq!(
+        got_unc,
+        format!(r"\\?\UNC\server\share\{seg}\"),
+        "unexpected extended UNC path: {got_unc}"
+    );
+
+    let long_unc_dots = format!(r"\\server\share\sub\..\..\{seg}");
+    let got_dots = super::winfs::extended_path(&long_unc_dots);
+    assert_eq!(
+        got_dots,
+        format!(r"\\?\UNC\server\share\{seg}"),
+        "unexpected extended UNC path with ..: {got_dots}"
+    );
+}

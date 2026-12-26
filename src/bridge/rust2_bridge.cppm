@@ -162,6 +162,8 @@ auto abi_version_ok(const char* name) -> bool {
 // prwrite-failure path dies with EXIT_TROUBLE 闂?so the grep family keeps
 // 2 where the generic drain used 1. Both ABIs buffer stdout, so the
 // failure can only be observed here, at the host drain, per command name.
+constexpr int kSigpipeStatus = 128 + 13;
+
 auto write_error_status(const char* name) -> int {
   const std::string_view view(name);
   if (view == "grep" || view == "egrep" || view == "fgrep") return 2;
@@ -247,6 +249,15 @@ auto drain_result(const char* name, int status, winuxcmd_cbuf& out,
       winuxcmd_free_buf(&out);
       winuxcmd_free_buf(&err);
       return write_error_status(name);
+    }
+    // [GNU] Default SIGPIPE death status (128 + 13 = 141) when the reader
+    // closes the stdout pipe early (#2263). Keep tty's exit-3 contract above
+    // and let tee/xargs keep their own pipe-handling rules.
+    if (is_stdout_pipe_closed() && std::string_view(name) != "tee" &&
+        std::string_view(name) != "xargs") {
+      winuxcmd_free_buf(&out);
+      winuxcmd_free_buf(&err);
+      return status == 0 ? kSigpipeStatus : status;
     }
   }
   if (!stderr_first && err.ptr != nullptr && err.len > 0) {
@@ -583,7 +594,11 @@ auto run_v4(const char* name, std::span<std::string_view> args,
     if (int rc = report_stdout_write_error(name, write_error_status(name))) {
       status = rc;
     } else if (status == 0 || status == kAbiFailureStatus) {
-      status = write_error_status(name);
+      status = (is_stdout_pipe_closed() && std::string_view(name) != "tty" &&
+                std::string_view(name) != "tee" &&
+                std::string_view(name) != "xargs")
+                   ? kSigpipeStatus
+                   : write_error_status(name);
     }
   }
   if (live_out && live_err) {
