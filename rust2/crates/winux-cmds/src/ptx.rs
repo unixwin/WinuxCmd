@@ -4,11 +4,9 @@
 //!
 //! GNU contract implemented here (verified byte-for-byte against GNU 9.4
 //! for the subset's shapes):
-//! * Default ("dumb") output: half-width layout `pad(half-gap-before-trunc)
-//!   + truncation? + before + gap + keyword-after (+ truncation?)`, with
-//!   the before field right-aligned and the after field left-aligned, the
-//!   keyword starting at column `half` (probed equal to GNU for the
-//!   default width 78 and matching `-w`/`-g`/`-F`/`-A`/`-R` shapes).
+//! * Default ("dumb") layout reserves a leading gap, then centers the
+//!   keyword on a 72-column grid. Overflow from either side can occupy
+//!   spare space on the opposite side, separated by another gap.
 //! * `-O` roff: `.xx "" "before" "keyafter" ""` with printable-ized
 //!   (whitespace->space) trimmed fields; `-T` TeX:
 //!   `\xx {}{before}{keyword}{ after}{}`. `-M` renames the macro.
@@ -34,14 +32,7 @@
 //!
 //! Documented deviations (kept out of `strict` gate rows; the C++ subset
 //! carries the same gaps, so `win` rows hold byte parity with the product):
-//! * GNU's default format wraps context CIRCULARLY across the whole input
-//!   (before-context reaches back past the line start, after-context
-//!   continues past the line end) and emits head/tail truncation fields
-//!   with a fixed half-grid; this subset is line-bound (context = the
-//!   keyword's own line) and truncates at the half limits with the -F
-//!   flag only. Multi-line inputs therefore diverge once wrap would
-//!   occur (probed: GNU t1.txt output differs); single-line inputs whose
-//!   fields fit the half-width are byte-identical (probed).
+//! * Context is still line-bound rather than sentence-bound across lines.
 //! * `-G` changes GNU's OUTPUT format to the traditional `.xx "" "before"
 //!   "keyword" "after"` roff-like layout; here (as in the C++ subset) -G
 //!   only switches word splitting, so -G rows are win-classified.
@@ -299,40 +290,23 @@ fn trim_right(mut value: &[u8]) -> &[u8] {
     value
 }
 
-/// The rightmost `limit` bytes of the before-field, breaking on a space
-/// and flagging truncation (GNU byte-sliced rightmost_field).
-fn rightmost_field(value: &[u8], limit: usize) -> (Vec<u8>, bool) {
-    let printed = printable(value);
-    let value = trim_right(&printed);
-    if value.len() <= limit {
-        return (trim_left(value).to_vec(), false);
+// Never cut a word at a field boundary. Separators (including non-ASCII
+// bytes in the default C locale) can be split at any byte offset.
+fn split_field(
+    text: &[u8],
+    mut cut: usize,
+    keep_left: bool,
+    word: impl Fn(u8) -> bool,
+) -> (&[u8], &[u8]) {
+    while cut > 0 && cut < text.len() && word(text[cut - 1]) && word(text[cut]) {
+        if keep_left {
+            cut -= 1;
+        } else {
+            cut += 1;
+        }
     }
-    let mut start = value.len() - limit;
-    while start < value.len() && !value[start].is_ascii_whitespace() {
-        start += 1;
-    }
-    if start >= value.len() {
-        start = value.len() - limit;
-    }
-    (trim_left(&value[start..]).to_vec(), true)
-}
-
-/// The leftmost `limit` bytes of the keyword-after field (GNU byte-sliced
-/// leftmost_field).
-fn leftmost_field(value: &[u8], limit: usize) -> (Vec<u8>, bool) {
-    let printed = printable(value);
-    let value = trim_left(&printed);
-    if value.len() <= limit {
-        return (trim_right(value).to_vec(), false);
-    }
-    let mut end = limit;
-    while end > 0 && !value[end - 1].is_ascii_whitespace() {
-        end -= 1;
-    }
-    if end == 0 {
-        end = limit;
-    }
-    (trim_right(&value[..end]).to_vec(), true)
+    let (left, right) = text.split_at(cut);
+    (trim_right(left), trim_left(right))
 }
 
 fn read_input_bytes(
@@ -462,7 +436,7 @@ pub fn ptx_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(1);
     }
     let width = match p.value_of("width") {
-        None => 78usize,
+        None => 72usize,
         Some(text) => match text.parse::<usize>() {
             Ok(v) => v,
             Err(_) => {
@@ -476,11 +450,7 @@ pub fn ptx_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         auto_reference: p.has("auto-reference"),
         copyright: p.has("copyright"),
         traditional: p.has("traditional"),
-        truncation: p
-            .value_of("flag-truncation")
-            .filter(|s| !s.is_empty())
-            .unwrap_or("/")
-            .to_string(),
+        truncation: p.value_of("flag-truncation").unwrap_or("/").to_string(),
         macro_name: p
             .value_of("macro-name")
             .filter(|s| !s.is_empty())
@@ -564,6 +534,7 @@ pub fn ptx_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     );
 
     // Collect occurrences.
+    let mut longest_word = 0;
     let mut occurrences: Vec<Occurrence> = Vec::new();
     for (source_index, source) in sources.iter().enumerate() {
         let bytes = &source.text;
@@ -582,6 +553,7 @@ pub fn ptx_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             let end = pos;
             let word = &bytes[start..end];
+            longest_word = longest_word.max(word.len());
             let lookup = key_for(word, cfg.ignore_case);
             if !ignore_words.is_empty() && ignore_words.contains(&lookup) {
                 continue;
@@ -624,7 +596,9 @@ pub fn ptx_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     for occ in &occurrences {
         let source = &sources[occ.source_index];
         match cfg.output_format {
-            OutputFormat::Dumb => emit_dumb_line(source, occ, &cfg, &mut io.stdout),
+            OutputFormat::Dumb => {
+                emit_dumb_line(source, occ, &cfg, &breaks, longest_word, &mut io.stdout)
+            }
             OutputFormat::Roff => emit_roff_line(source, occ, &cfg, &mut io.stdout),
             OutputFormat::Tex => emit_tex_line(source, occ, &cfg, &mut io.stdout),
         }
@@ -633,11 +607,7 @@ pub fn ptx_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 }
 
 fn reference_text(source: &SourceText, occ: &Occurrence) -> String {
-    if source.name.is_empty() {
-        occ.line_number.to_string()
-    } else {
-        format!("{}:{}", source.name, occ.line_number)
-    }
+    format!("{}:{}", source.name, occ.line_number)
 }
 
 fn append_spaces(line: &mut Vec<u8>, count: usize) {
@@ -648,62 +618,118 @@ fn emit_dumb_line(
     source: &SourceText,
     occ: &Occurrence,
     cfg: &Config,
+    breaks: &BTreeSet<u8>,
+    longest_word: usize,
     out: &mut dyn std::io::Write,
 ) {
-    let width = cfg.width.max(1);
     let gap = cfg.gap_size;
-    let mut ref_text = String::new();
-    let mut ref_width = 0usize;
-    let mut eff_width = width;
-    if cfg.auto_reference {
-        ref_text = reference_text(source, occ);
-        ref_width = ref_text.len() + 1;
-        eff_width = width.saturating_sub(ref_width + gap);
-    }
-    let half = (eff_width / 2).max(1);
-    let trunc = cfg.truncation.len();
-    let before_limit = half.saturating_sub(gap + 2 * trunc);
-    let key_limit = half.saturating_sub(2 * trunc).max(1);
-
-    let (before, before_truncated) = rightmost_field(
-        &source.text[occ.context_start..occ.start.min(source.text.len())],
-        before_limit,
-    );
-    let end = occ.context_end.min(source.text.len());
-    let key_start = occ.start.min(end);
-    let (keyafter, key_truncated) = leftmost_field(&source.text[key_start..end], key_limit);
-
+    let mark = cfg.truncation.as_bytes();
     let mut line = Vec::new();
-    if cfg.auto_reference && !cfg.right_side_refs {
-        line.extend_from_slice(ref_text.as_bytes());
-        line.push(b':');
-        append_spaces(
-            &mut line,
-            ref_width.saturating_sub(ref_text.len() + 1) + gap,
-        );
+    let mut width = cfg.width;
+    if !cfg.right_side_refs {
+        // Even an empty reference field has a following gap.
+        if cfg.auto_reference {
+            let reference = reference_text(source, occ);
+            line.extend_from_slice(reference.as_bytes());
+            line.push(b':');
+            // The colon occupies the first column of the gap.
+            append_spaces(&mut line, gap - 1);
+            width = width.saturating_sub(line.len());
+        } else {
+            append_spaces(&mut line, gap);
+        }
     }
+    let half = width / 2;
+    let right_limit = half.saturating_sub(2 * mark.len());
+    let left_limit = right_limit.saturating_sub(gap);
+    let word = |b| is_word_char(b, breaks, cfg.traditional);
+    let context = &source.text[occ.context_start..occ.start];
+    // Bound the left scan as GNU does. Skip the first token in a
+    // clipped window because it may begin partway through a word.
+    let skip = context.len().saturating_sub(half + longest_word);
+    let context = if skip > 0 {
+        let rest = &context[skip..];
+        let first = if word(rest[0]) {
+            rest.iter().take_while(|&&b| word(b)).count()
+        } else {
+            1
+        };
+        &rest[first..]
+    } else {
+        context
+    };
+    let left = trim_right(context);
+    let right = trim_right(&source.text[occ.start..occ.context_end]);
+    let (prefix, before) = split_field(left, left.len().saturating_sub(left_limit), false, word);
+    // A narrow grid may overflow, but the keyword itself must remain intact.
+    let key_len = occ.end - occ.start;
+    let (keyafter, suffix) =
+        split_field(right, right_limit.max(key_len).min(right.len()), true, word);
+
+    // GNU uses a strict upper bound for the tail and an inclusive one
+    // for the head. Each wrap moves its truncation mark to the outer edge.
+    // With no before field, GNU counts the skipped whitespace next
+    // to the keyword as extra padding (and available wrap space).
+    let extra = if before.is_empty() {
+        context.len() - left.len()
+    } else {
+        0
+    };
+    let tail_room = (left_limit + extra)
+        .saturating_sub(before.len())
+        .saturating_sub(gap);
+    let (tail, omitted_right) = split_field(
+        suffix,
+        tail_room.saturating_sub(1).min(suffix.len()),
+        true,
+        word,
+    );
+    let head_room = right_limit
+        .saturating_sub(keyafter.len())
+        .saturating_sub(gap);
+    let (omitted_left, head) =
+        split_field(prefix, prefix.len().saturating_sub(head_room), false, word);
+    let left_mark = if skip == 0 && omitted_left.is_empty() {
+        &[][..]
+    } else {
+        mark
+    };
+    let right_mark = if omitted_right.is_empty() {
+        &[][..]
+    } else {
+        mark
+    };
+
+    let left_start = line.len();
+    if !tail.is_empty() {
+        line.extend(printable(tail));
+        line.extend_from_slice(right_mark);
+    }
+    let before_mark = if head.is_empty() { left_mark } else { &[] };
+    let used = line.len() - left_start + before_mark.len() + before.len();
     append_spaces(
         &mut line,
-        half.saturating_sub(gap)
-            .saturating_sub(before.len())
-            .saturating_sub(if before_truncated { trunc } else { 0 }),
+        (half + extra).saturating_sub(gap).saturating_sub(used),
     );
-    if before_truncated {
-        line.extend_from_slice(cfg.truncation.as_bytes());
-    }
-    line.extend_from_slice(&before);
+    line.extend_from_slice(before_mark);
+    line.extend(printable(before));
     append_spaces(&mut line, gap);
-    line.extend_from_slice(&keyafter);
-    if key_truncated {
-        line.extend_from_slice(cfg.truncation.as_bytes());
+
+    let right_start = line.len();
+    line.extend(printable(keyafter));
+    if tail.is_empty() {
+        line.extend_from_slice(right_mark);
+    }
+    if !head.is_empty() || (cfg.auto_reference && cfg.right_side_refs) {
+        let head_mark = if head.is_empty() { &[][..] } else { left_mark };
+        let used = line.len() - right_start + head_mark.len() + head.len();
+        append_spaces(&mut line, half.saturating_sub(used));
+        line.extend_from_slice(head_mark);
+        line.extend(printable(head));
     }
     if cfg.auto_reference && cfg.right_side_refs {
-        append_spaces(
-            &mut line,
-            half.saturating_sub(keyafter.len() + if key_truncated { trunc } else { 0 }),
-        );
         append_spaces(&mut line, gap);
-        line.extend_from_slice(ref_text.as_bytes());
+        line.extend_from_slice(reference_text(source, occ).as_bytes());
     }
     line.push(b'\n');
     let _ = out.write_all(&line);
@@ -801,10 +827,25 @@ mod tests {
 
     #[test]
     fn dumb_default_matches_gnu_bytes() {
-        // GNU: 39 spaces + "hello world"; 33 spaces + hello + 3 + world
+        // GNU: 39 spaces + "hello world"; 31 spaces + hello + 3 + world
         let r = run(&[("hw.txt", HW)], "", &["hw.txt"]);
         assert_eq!(r.rc, 0);
         assert_eq!(r.out, "                                       hello world\n                               hello   world\n");
+    }
+
+    #[test]
+    fn dumb_layout_matches_gnu_94() {
+        for (args, expected) in [
+            (&["-w", "8"][..], "       aaa/\n    /   bbb/\n    /   ccc/\n    /   ddd\n"),
+            (&["-w", "24"][..], "   ccc/        aaa bbb\n         aaa   bbb ccc/\n     aaa bbb   ccc ddd\n     bbb ccc   ddd      aaa\n"),
+            (&["-w", "30"][..], "   ddd            aaa bbb ccc\n            aaa   bbb ccc ddd\n        aaa bbb   ccc ddd\n        bbb ccc   ddd         aaa\n"),
+        ] {
+            let r = run(&[], AB, args);
+            assert_eq!(r.rc, 0);
+            assert_eq!(r.out, expected, "{args:?}");
+        }
+        let r = run(&[], "keyword\n", &["-g", "1", "-w", "8", "-F", ""]);
+        assert_eq!(r.out, "     keyword\n");
     }
 
     #[test]
@@ -849,15 +890,15 @@ mod tests {
 
     #[test]
     fn auto_reference_and_right_side() {
-        // The C++ subset's -A model: ref + colon, ref gap, reduced half.
-        // (GNU's own -A grid differs by a few columns — probed — so gate
-        // rows for -A classify by observation, not by this byte shape.)
         let r = run(&[("o.txt", "one\n")], "", &["-A", "o.txt"]);
         assert_eq!(r.rc, 0);
-        let expected = "o.txt:1:                                    one\n";
+        let expected = "o.txt:1:                                 one\n";
         assert_eq!(r.out, expected);
 
-        // -R moves the reference to the right edge (subset model)
+        let r = run(&[], "one\n", &["-A", "-w", "20"]);
+        assert_eq!(r.out, ":1:         one\n");
+
+        // -R moves the reference to the right edge
         let r = run(&[("hw.txt", HW)], "", &["-R", "-A", "hw.txt"]);
         assert_eq!(r.rc, 0);
         let lines: Vec<&str> = r.out.lines().collect();
