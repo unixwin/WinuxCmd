@@ -27,13 +27,15 @@
 //!   FILE; the 64 MiB streaming ledger (`gate/stream-check.sh`) compares
 //!   whole-buffer vs streaming peaks with it.
 
+mod direct;
+
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::io::{Read, Write};
 
 use winux_cmds::fs_win::FileTime;
 use winux_core::host::HostServices;
 use winux_core::stream::StreamReadFn;
-use winux_core::{Ctx, EnvSource, Io, ProcessEnv, StdinKind, StdinMeta, StdioMeta};
+use winux_core::{EnvSource, ProcessEnv, StdinKind, StdinMeta, StdioMeta};
 use winuxcmd_ffi::{winuxcmd_free_buf, winuxcmd_run, winuxcmd_run_stream, CBuf};
 
 /// The driver's answers for the streams it injects: its own process
@@ -333,7 +335,7 @@ fn main() {
     } else if abi_stream {
         run_abi_stream(&argv, feed_chunk)
     } else {
-        run_direct(&argv)
+        direct::run_direct(&argv, &ProcessHost)
     };
 
     if let Some(path) = mem_report {
@@ -342,40 +344,6 @@ fn main() {
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
     std::process::exit(status);
-}
-
-/// Default gate path: the canonical entry, process stdio injected as-is
-/// and [`ProcessHost`] answering for it.
-fn run_direct(argv: &[std::ffi::OsString]) -> i32 {
-    if argv.is_empty() {
-        eprintln!("winuxcmd-driver: missing command name");
-        return 2;
-    }
-    let name = argv[0].to_string_lossy().into_owned();
-
-    let env = ProcessEnv;
-    let host = ProcessHost;
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let ctx = Ctx::with_host(cwd, &env, &host);
-
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let stderr = std::io::stderr();
-    let mut stdin_lock = stdin.lock();
-    let mut stdout_lock = stdout.lock();
-    let mut stderr_lock = stderr.lock();
-    let mut io = Io::new(&mut stdin_lock, &mut stdout_lock, &mut stderr_lock);
-
-    let status = match winux_cmds::run(&name, &argv[1..], &mut io, &ctx) {
-        Some(outcome) => outcome.status() as i32,
-        None => {
-            let _ = writeln!(stderr_lock, "winuxcmd-driver: unknown command: {name}");
-            127
-        }
-    };
-    let _ = stdout_lock.flush();
-    let _ = stderr_lock.flush();
-    status
 }
 
 fn c_string(s: &str) -> CString {

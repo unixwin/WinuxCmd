@@ -1,0 +1,19 @@
+# Standalone smoke host. Keep feature resolution and shipping targets separate.
+[workspace]
+
+[package]
+name = "winux-portable-smoke"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "winux_cmds"
+path = "../crates/winux-cmds/src/portable.rs"
+
+[[bin]]
+name = "winux-portable-smoke"
+path = "main.rs"
+
+[dependencies]
+winux-core = { path = "../crates/winux-core" }
