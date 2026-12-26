@@ -10133,6 +10133,84 @@ hexdump_rows = [
     ("hd36-file-then-dash", "strict", HEXDUMP_A3, "", "", ["a3", "-"]),
     ("hd37-size-suffix", "strict", "", "", "abc", ["-n", "1KiB", "-C"]),
     ("hd38-bad-size", "strict", "", "", "abc", ["-n", "1.5"]),
+    # #2198 review rows, probed on this oracle before they were written.
+    # hd39-hd41: %_A is the end-of-data address. util-linux skips its unit on
+    # every block (with the units listed after it), never repeats the data
+    # unit of a format string that ends in it, and prints it once after the
+    # last block; the 1/1 shape is where a per-block %_a reading shows.
+    ("hd39-upper-a-per-byte", "strict", "", "", "abc",
+     ["-e", "1/1 \"%02x \" \"%_Ax\\n\""]),
+    ("hd40-upper-a-leading", "strict", "", "", "abc",
+     ["-e", "\"%07_Ax\\n\" 1/1 \"%02x \""]),
+    ("hd41-upper-a-skip", "strict", "", "", "abc",
+     ["-s", "1", "-e", "1/1 \"%02x \" \"%_Ax\\n\""]),
+    # hd42-hd43: escape() walks bytes and rewrites in place (a multibyte
+    # character cut by a backslash is not a panic; the bytes after a
+    # collapsed escape stay where they lie).
+    ("hd42-multibyte-escape", "strict", "", "", "abc",
+     ["-e", "\"a\\éb\""]),
+    ("hd43-escape-in-place", "strict", "", "", "abc",
+     ["-e", "\"a\\qb\" 1/1 \"%02x \""]),
+    # hd44-hd46: the counts are strtol into a C int. Out of range is
+    # `bad format`; in-range values are truncated to 32 bits.
+    ("hd44-count-overflow", "strict", "", "", "abc",
+     ["-e", "2/9223372036854775808 \"%s\""]),
+    ("hd45-count-int-width", "strict", "", "", "abc",
+     ["-e", "/4294967297 \"%d\""]),
+    ("hd46-negative-count", "strict", "", "", "abc",
+     ["-e", "2147483648/1 \"%d\""]),
+    # hd47-hd51: the diagnostic families. stderr is shadowed, not gated, so
+    # these rows pin the exit status and the empty stdout.
+    ("hd47-bad-format-unquoted", "strict", "", "", "abc", ["-e", "%d"]),
+    ("hd48-bad-format-unclosed", "strict", "", "", "abc", ["-e", "\"%d"]),
+    ("hd49-count-multiple-conversions", "strict", "", "", "abc",
+     ["-e", "/4 \"%d%d\""]),
+    ("hd50-percent-percent", "strict", "", "", "abc", ["-e", "\"%%\""]),
+    ("hd51-s-needs-width", "strict", "", "", "abc", ["-e", "\"%s\""]),
+    # hd52-hd57: the grammar and byte-count rules around them.
+    ("hd52-reps-then-byte-count", "strict", "", "", "abc",
+     ["-e", "3 1 \"%d\""]),
+    ("hd53-zero-byte-count", "strict", "", "", "abc", ["-e", "/0 \"%d\""]),
+    ("hd54-s-precision", "strict", "", "", "abc", ["-e", "\"%.2s \""]),
+    ("hd55-address-block-size", "strict", "", "", "abc",
+     ["-e", "/1 \"%_ad\\n\""]),
+    ("hd56-float-default-size", "strict", "", "", "abc", ["-e", "/ \"%e\""]),
+    ("hd57-format-file", "strict", "printf '/1 \"%%d\"\\n' > fmt", "", "",
+     ["-f", "fmt"]),
+    # hd58-hd59: a program that reads no block still opens every operand
+    # and still parses -n/-s (util-linux next()/doskip() run before the
+    # first block); rc-only rows like hd47-hd51.
+    ("hd58-no-consuming-format-missing-operand", "strict", "", "", "abc",
+     ["-e", "\"hello\"", "nosuch"]),
+    ("hd59-no-consuming-format-bad-length", "strict", "", "", "abc",
+     ["-e", "\"hello\"", "-n", "1.5"]),
+    # hd60: a `*` immediately followed by a count is bad format (util-linux
+    # has no `*` marker at all); rc-only like hd47-hd51.
+    ("hd60-star-count", "strict", "", "", "abc",
+     ["-e", "*1 \"%d\" "]),
+    # hd61-hd63: behind a `*` the slash must carry the byte count 1..8 that
+    # main accepted; no count, `/0` or a count above 8 there is bad format
+    # like util-linux (rc-only like hd60).
+    ("hd61-star-bare-slash", "strict", "", "", "abc",
+     ["-e", "*/ \"%d\""]),
+    ("hd62-star-zero-byte-count", "strict", "", "", "abc",
+     ["-e", "*/0 \"%d\""]),
+    ("hd63-star-large-byte-count", "strict", "", "", "0123456789abcdef",
+     ["-e", "*/16 \"%s\""]),
+    # hd64-hd68: a byte count is judged as written, before the C-int wrap;
+    # behind a `*` a count of 32 bits or more is bad format like util-linux,
+    # never the truncated 1..8. hd68 is the plain unit the oracle accepts
+    # (/16 reads 16 bytes; main's old limit of 8 is lifted to the oracle).
+    ("hd64-star-count-wrap", "strict", "", "", "abc",
+     ["-e", "*/4294967297 \"%d\""]),
+    ("hd65-star-count-wrap-space", "strict", "", "", "abc",
+     ["-e", "*/4294967298 \"%d \""]),
+    ("hd66-star-count-wrap-2p33", "strict", "", "", "abc",
+     ["-e", "*/8589934593 \"%d \""]),
+    ("hd67-star-count-wrap-big", "strict", "", "", "abc",
+     ["-e", "*/12884901889 \"%d \""]),
+    ("hd68-plain-byte-count-16", "strict", "", "", "0123456789abcdef",
+     ["-e", "/16 \"%s\""]),
 ]
 
 install_rows = [
@@ -10491,6 +10569,17 @@ TABLE_NOTES.update({
         "# oracle a -e argument is one whole format program (a bare -e \"%07_ax \" or",
         "# -e \"\\n\" is \"bad format\"), and a directory operand exits 0 after printing",
         "# \"Is a directory\". Left out on purpose: --color=auto needs a colour TTY.",
+        "# hd39-hd57 are the #2198 review rows: the %_A end-of-data unit, byte-safe",
+        "# in-place escape decoding, strtol/C-int counts and the bad-format",
+        "# diagnostics (rc-only rows: stderr is shadowed, not gated).",
+        "# hd58-hd59: a program that reads no block still reports its operands",
+        "# like util-linux (rc only).",
+        "# hd60: a `*` immediately followed by a count is bad format like",
+        "# util-linux (rc only).",
+        "# hd61-hd63: behind a `*` the slash must carry the byte count 1..8",
+        "# that main accepted (bad format like util-linux; rc only).",
+        "# hd64-hd68: count range judged before the C-int wrap; hd64-hd67 are",
+        "# star rows (bad format), hd68 a plain unit the oracle accepts (rc only).",
     ],
     "install": [
         "# install gate cases (#1987 on the #1986 rust2 port), TAB-separated.",
