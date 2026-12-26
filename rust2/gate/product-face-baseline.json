@@ -196,14 +196,14 @@
       "command": "dir",
       "id": "dr10-help",
       "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
+      "reason": "Deliberate sole-spelling interception (#2195): the C++ dispatcher sets help_version_only_when_sole_argument for dir, so the exact sole --help/--version spelling keeps the WinuxCmd-branded answer and the rust2 body is not scored for this spelling; every other spelling reaches the body and answers like GNU. Ratcheted product debt (#2189) pending per-command GNU-shaped sole help/version text."
     },
     {
       "corpus": "cases",
       "command": "dir",
       "id": "dr11-version",
       "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
+      "reason": "Deliberate sole-spelling interception (#2195): the C++ dispatcher sets help_version_only_when_sole_argument for dir, so the exact sole --help/--version spelling keeps the WinuxCmd-branded answer and the rust2 body is not scored for this spelling; every other spelling reaches the body and answers like GNU. Ratcheted product debt (#2189) pending per-command GNU-shaped sole help/version text."
     },
     {
       "corpus": "cases",
@@ -378,14 +378,14 @@
       "command": "ls",
       "id": "ls195-help",
       "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
+      "reason": "Deliberate sole-spelling interception (#2195): the C++ dispatcher sets help_version_only_when_sole_argument for ls, so the exact sole --help/--version spelling keeps the WinuxCmd-branded answer and the rust2 body is not scored for this spelling; every other spelling reaches the body and answers like GNU. Ratcheted product debt (#2189) pending per-command GNU-shaped sole help/version text."
     },
     {
       "corpus": "cases",
       "command": "ls",
       "id": "ls196-version",
       "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
+      "reason": "Deliberate sole-spelling interception (#2195): the C++ dispatcher sets help_version_only_when_sole_argument for ls, so the exact sole --help/--version spelling keeps the WinuxCmd-branded answer and the rust2 body is not scored for this spelling; every other spelling reaches the body and answers like GNU. Ratcheted product debt (#2189) pending per-command GNU-shaped sole help/version text."
     },
     {
       "corpus": "cases",
@@ -427,7 +427,7 @@
       "command": "patch",
       "id": "pt01-version",
       "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
+      "reason": "Deliberate sole-spelling interception (#2195): the C++ dispatcher sets help_version_only_when_sole_argument for patch, so the exact sole --help/--version spelling keeps the WinuxCmd-branded answer and the rust2 body is not scored for this spelling; every other spelling reaches the body and answers like GNU. Ratcheted product debt (#2189) pending per-command GNU-shaped sole help/version text."
     },
     {
       "corpus": "cases",
@@ -553,14 +553,14 @@
       "command": "sort",
       "id": "so81-help",
       "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
+      "reason": "Deliberate sole-spelling interception (#2195): the C++ dispatcher sets help_version_only_when_sole_argument for sort, so the exact sole --help/--version spelling keeps the WinuxCmd-branded answer and the rust2 body is not scored for this spelling; every other spelling reaches the body and answers like GNU. Ratcheted product debt (#2189) pending per-command GNU-shaped sole help/version text."
     },
     {
       "corpus": "cases",
       "command": "sort",
       "id": "so82-version",
       "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
+      "reason": "Deliberate sole-spelling interception (#2195): the C++ dispatcher sets help_version_only_when_sole_argument for sort, so the exact sole --help/--version spelling keeps the WinuxCmd-branded answer and the rust2 body is not scored for this spelling; every other spelling reaches the body and answers like GNU. Ratcheted product debt (#2189) pending per-command GNU-shaped sole help/version text."
     },
     {
       "corpus": "cases",
@@ -679,14 +679,14 @@
       "command": "time",
       "id": "tm01-help",
       "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
+      "reason": "Deliberate sole-spelling interception (#2195): the C++ dispatcher sets help_version_only_when_sole_argument for time, so the exact sole --help/--version spelling keeps the WinuxCmd-branded answer and the rust2 body is not scored for this spelling; every other spelling reaches the body and answers like GNU. Ratcheted product debt (#2189) pending per-command GNU-shaped sole help/version text."
     },
     {
       "corpus": "cases",
       "command": "time",
       "id": "tm05-version",
       "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
+      "reason": "Deliberate sole-spelling interception (#2195): the C++ dispatcher sets help_version_only_when_sole_argument for time, so the exact sole --help/--version spelling keeps the WinuxCmd-branded answer and the rust2 body is not scored for this spelling; every other spelling reaches the body and answers like GNU. Ratcheted product debt (#2189) pending per-command GNU-shaped sole help/version text."
     },
     {
       "corpus": "cases",
@@ -770,14 +770,14 @@
       "command": "vdir",
       "id": "vd10-help",
       "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
+      "reason": "Deliberate sole-spelling interception (#2195): the C++ dispatcher sets help_version_only_when_sole_argument for vdir, so the exact sole --help/--version spelling keeps the WinuxCmd-branded answer and the rust2 body is not scored for this spelling; every other spelling reaches the body and answers like GNU. Ratcheted product debt (#2189) pending per-command GNU-shaped sole help/version text."
     },
     {
       "corpus": "cases",
       "command": "vdir",
       "id": "vd11-version",
       "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
+      "reason": "Deliberate sole-spelling interception (#2195): the C++ dispatcher sets help_version_only_when_sole_argument for vdir, so the exact sole --help/--version spelling keeps the WinuxCmd-branded answer and the rust2 body is not scored for this spelling; every other spelling reaches the body and answers like GNU. Ratcheted product debt (#2189) pending per-command GNU-shaped sole help/version text."
     },
     {
       "corpus": "cases",
@@ -882,14 +882,14 @@
       "command": "xargs",
       "id": "xa96-help",
       "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
+      "reason": "Deliberate sole-spelling interception (#2195): the C++ dispatcher sets help_version_only_when_sole_argument for xargs, so the exact sole --help/--version spelling keeps the WinuxCmd-branded answer and the rust2 body is not scored for this spelling; every other spelling reaches the body and answers like GNU. Ratcheted product debt (#2189) pending per-command GNU-shaped sole help/version text."
     },
     {
       "corpus": "cases",
       "command": "xargs",
       "id": "xa97-version",
       "mode": "strict",
-      "reason": "Surfaced by #2125 (fix/version-banner-232): the verb form no longer masks help/version with the WinuxCmd banner, so these rows now score the rust2 body, which is not yet GNU-shaped. Tracked for per-command GNU alignment; dispatcher interception must not be reinstated to mask them."
+      "reason": "Deliberate sole-spelling interception (#2195): the C++ dispatcher sets help_version_only_when_sole_argument for xargs, so the exact sole --help/--version spelling keeps the WinuxCmd-branded answer and the rust2 body is not scored for this spelling; every other spelling reaches the body and answers like GNU. Ratcheted product debt (#2189) pending per-command GNU-shaped sole help/version text."
     },
     {
       "corpus": "cases",

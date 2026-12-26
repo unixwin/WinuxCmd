@@ -62,15 +62,13 @@ pub fn rmdir_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             if verbose {
                 let _ = writeln!(out, "rmdir: removing directory, {}", quoteaf(&name));
             }
-            if let Err(kind) = remove_one(ctx, &name) {
-                if !(ignore_nonempty && kind == FailKind::NonEmpty) {
-                    let path = resolve(ctx, &name);
-                    let e = fail_error(&path, kind);
+            if let Err(err) = remove_one(ctx, &name) {
+                if !(ignore_nonempty && err.kind() == std::io::ErrorKind::DirectoryNotEmpty) {
                     let _ = writeln!(
                         io.stderr,
                         "rmdir: failed to remove {}: {}",
                         quoteaf(&name),
-                        reason(&e)
+                        reason(&err)
                     );
                     failed = true;
                 }
@@ -100,15 +98,14 @@ pub fn rmdir_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     if verbose {
                         let _ = writeln!(out, "rmdir: removing directory, {}", quoteaf(parent));
                     }
-                    if let Err(kind) = remove_one(ctx, parent) {
-                        if !(ignore_nonempty && kind == FailKind::NonEmpty) {
-                            let path = resolve(ctx, parent);
-                            let e = fail_error(&path, kind);
+                    if let Err(err) = remove_one(ctx, parent) {
+                        if !(ignore_nonempty && err.kind() == std::io::ErrorKind::DirectoryNotEmpty)
+                        {
                             let _ = writeln!(
                                 io.stderr,
                                 "rmdir: failed to remove directory {}: {}",
                                 quoteaf(parent),
-                                reason(&e)
+                                reason(&err)
                             );
                             failed = true;
                         }
@@ -122,45 +119,55 @@ pub fn rmdir_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     Ok(if failed { 1 } else { 0 })
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum FailKind {
-    NotFound,
-    NonEmpty,
-    NotADirectory,
-    Other,
-}
-
-fn fail_error(path: &std::path::Path, kind: FailKind) -> std::io::Error {
-    match kind {
-        FailKind::NotFound => std::fs::remove_dir(path).unwrap_err(),
-        FailKind::NonEmpty => {
-            let _ = std::fs::remove_dir(path);
-            std::io::Error::from(std::io::ErrorKind::DirectoryNotEmpty)
+/// On Windows `symlink_metadata` returns `ERROR_PATH_NOT_FOUND` (mapped to
+/// `NotFound`) both when a parent is missing and when an existing ancestor is
+/// a regular file. Walk to the deepest existing ancestor so the latter matches
+/// GNU `ENOTDIR` (#2252).
+fn has_non_dir_ancestor(path: &std::path::Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    for anc in parent.ancestors() {
+        if anc.as_os_str().is_empty() {
+            break;
         }
-        FailKind::NotADirectory => std::io::Error::from(std::io::ErrorKind::NotADirectory),
-        FailKind::Other => std::io::Error::from(std::io::ErrorKind::Other),
+        if let Ok(meta) = std::fs::metadata(anc) {
+            return !meta.is_dir();
+        }
     }
+    false
 }
 
-fn remove_one(ctx: &Ctx, name: &str) -> Result<(), FailKind> {
+fn remove_one(ctx: &Ctx, name: &str) -> Result<(), std::io::Error> {
     if name.is_empty() {
-        return Err(FailKind::NotFound);
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
     }
     let path = resolve(ctx, name);
     match std::fs::symlink_metadata(&path) {
-        Err(_) => Err(FailKind::NotFound),
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::NotADirectory {
+                return Err(e);
+            }
+            if e.kind() == std::io::ErrorKind::NotFound {
+                let trimmed = name.trim_end_matches(['/', '\\']);
+                if trimmed.len() < name.len() && !trimmed.is_empty() {
+                    if let Ok(meta) = std::fs::metadata(resolve(ctx, trimmed)) {
+                        if !meta.is_dir() {
+                            return Err(std::io::Error::from(std::io::ErrorKind::NotADirectory));
+                        }
+                    }
+                }
+                if has_non_dir_ancestor(&path) {
+                    return Err(std::io::Error::from(std::io::ErrorKind::NotADirectory));
+                }
+            }
+            Err(e)
+        }
         Ok(md) => {
             if !md.is_dir() {
-                return Err(FailKind::NotADirectory);
+                return Err(std::io::Error::from(std::io::ErrorKind::NotADirectory));
             }
-            match std::fs::remove_dir(&path) {
-                Ok(()) => Ok(()),
-                Err(e) => match e.kind() {
-                    std::io::ErrorKind::NotFound => Err(FailKind::NotFound),
-                    std::io::ErrorKind::DirectoryNotEmpty => Err(FailKind::NonEmpty),
-                    _ => Err(FailKind::Other),
-                },
-            }
+            std::fs::remove_dir(&path)
         }
     }
 }
@@ -254,5 +261,69 @@ mod tests {
         let r = super::rmdir_cmd(&args, &mut io.split(), &ctx).unwrap();
         assert_eq!(r, 0, "stderr={}", io.err());
         assert!(!sc.path("b1").exists());
+    }
+
+    #[test]
+    fn removing_under_regular_file_reports_enotdir() {
+        // Issue #2252: rmdir blockfile/sub reports ENOTDIR, matching GNU
+        // coreutils 9.4, while rmdir missing/sub keeps ENOENT.
+        let sc = ScratchCtx::new("rmdir_2252_enotdir");
+        let ctx = sc.ctx();
+        std::fs::write(sc.path("blockfile"), b"f\n").unwrap();
+
+        let mut io = MemIo::new("");
+        let args = ["blockfile/sub".into()];
+        let r = super::rmdir_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 1, "{}", io.err());
+        assert!(
+            io.err()
+                .contains("rmdir: failed to remove 'blockfile/sub': Not a directory"),
+            "{}",
+            io.err()
+        );
+
+        let mut io = MemIo::new("");
+        let args = ["blockfile/a/b".into()];
+        let r = super::rmdir_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 1, "{}", io.err());
+        assert!(
+            io.err()
+                .contains("rmdir: failed to remove 'blockfile/a/b': Not a directory"),
+            "{}",
+            io.err()
+        );
+
+        let mut io = MemIo::new("");
+        let args = ["blockfile/".into()];
+        let r = super::rmdir_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 1, "{}", io.err());
+        assert!(
+            io.err()
+                .contains("rmdir: failed to remove 'blockfile/': Not a directory"),
+            "{}",
+            io.err()
+        );
+
+        let mut io = MemIo::new("");
+        let args = ["-p".into(), "blockfile/sub".into()];
+        let r = super::rmdir_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 1, "{}", io.err());
+        assert!(
+            io.err()
+                .contains("rmdir: failed to remove 'blockfile/sub': Not a directory"),
+            "{}",
+            io.err()
+        );
+
+        let mut io = MemIo::new("");
+        let args = ["missing/sub".into()];
+        let r = super::rmdir_cmd(&args, &mut io.split(), &ctx).unwrap();
+        assert_eq!(r, 1, "{}", io.err());
+        assert!(
+            io.err()
+                .contains("rmdir: failed to remove 'missing/sub': No such file or directory"),
+            "{}",
+            io.err()
+        );
     }
 }

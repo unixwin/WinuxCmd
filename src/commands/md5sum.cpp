@@ -75,7 +75,7 @@ REGISTER_COMMAND(md5sum, "md5sum", "md5sum [OPTION]... [FILE]...",
     if (arg == "-") stdin_is_input = true;
   }
   if (stdin_is_input) {
-    return winux::rust2::run_command_with_stdin("md5sum", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("md5sum", ctx.raw_args);
   }
   return winux::rust2::run_command("md5sum", ctx.raw_args);
 }

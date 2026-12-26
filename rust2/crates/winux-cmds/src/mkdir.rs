@@ -131,6 +131,25 @@ fn verbose_created(io: &mut Io, shown: &str) {
     let _ = writeln!(*io.stdout, "mkdir: created directory {}", quoteaf(shown));
 }
 
+/// On Windows `CreateDirectoryW` returns `ERROR_PATH_NOT_FOUND` (mapped to
+/// `NotFound`) both when a parent is missing and when an existing ancestor
+/// is a regular file. Walk to the deepest existing ancestor so the latter
+/// matches GNU `ENOTDIR` (#2250).
+fn has_non_dir_ancestor(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    for anc in parent.ancestors() {
+        if anc.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(meta) = std::fs::metadata(anc) {
+            return !meta.is_dir();
+        }
+    }
+    false
+}
+
 fn create_one(
     ctx: &Ctx,
     shown: &str,
@@ -156,7 +175,12 @@ fn create_one(
             Ok(())
         }
         Err(e) => {
-            report_error(io, shown, &e);
+            let err = if e.kind() == io::ErrorKind::NotFound && has_non_dir_ancestor(&path) {
+                io::Error::from(io::ErrorKind::NotADirectory)
+            } else {
+                e
+            };
+            report_error(io, shown, &err);
             Err(())
         }
     }
@@ -183,7 +207,10 @@ fn is_drive_absolute(p: &str) -> bool {
 /// drive-absolute spelling splits on both separators; any other
 /// spelling keeps the historical '/'-only split.
 fn shown_prefixes(shown_name: &str) -> Vec<String> {
-    let both = is_drive_absolute(shown_name);
+    shown_prefixes_mode(shown_name, is_drive_absolute(shown_name))
+}
+
+fn shown_prefixes_mode(shown_name: &str, both: bool) -> Vec<String> {
     let mut prefixes = Vec::new();
     let mut comp_end = 0usize;
     let mut in_comp = false;
@@ -248,6 +275,22 @@ fn create_parents(
             root = parent;
         }
         fs_comps.reverse();
+        // Use both separators for folded operands too so `shown` matches
+        // `fs_comps` when a folded path mixes `/` and `\` (e.g.
+        // `/c/foo\bar/./z`).
+        if folded {
+            shown = shown_prefixes_mode(shown_name, true);
+        }
+        // Path::parent/file_name normalizes away `.` segments; drop matching
+        // display prefixes so offset stays aligned with fs_comps (e.g.
+        // `C:\f1\.\z` reports `C:\f1`, not `C:\f1\.`).
+        shown.retain(|p| {
+            let seg = p.rsplit(['/', '\\']).next().unwrap_or(p.as_str());
+            seg != "."
+        });
+        if shown.is_empty() {
+            shown.push(shown_name.to_string());
+        }
         return create_parents_walk(root, fs_comps, &shown, mode, umask, verbose, io);
     }
     let fs_comps: Vec<String> = split_slashes(fs_name)
@@ -811,5 +854,51 @@ mod tests {
         }
         assert_eq!(crate::fs_win::acl_mode_path(&sc.path("d")), Some(0o644));
         assert_eq!(crate::modemap::current_mode(&sc.path("d")), 0o644);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn creating_under_regular_file_reports_enotdir() {
+        // Issue #2250: mkdir blockfile/sub2 reports ENOTDIR, matching GNU
+        // coreutils 9.4, while mkdir missing/sub2 keeps ENOENT.
+        let sc = ScratchCtx::new("mkdir_2250_enotdir");
+        std::fs::write(sc.path("blockfile"), b"f\n").unwrap();
+
+        let (rc, _out, err) = run_mkdir_io(&sc, &["blockfile/sub2"]);
+        assert_eq!(rc, 1, "{err}");
+        assert!(
+            err.contains("cannot create directory 'blockfile/sub2': Not a directory"),
+            "{err}"
+        );
+
+        let (rc_deep, _out, err_deep) = run_mkdir_io(&sc, &["blockfile/a/b"]);
+        assert_eq!(rc_deep, 1, "{err_deep}");
+        assert!(
+            err_deep.contains("cannot create directory 'blockfile/a/b': Not a directory"),
+            "{err_deep}"
+        );
+
+        let (rc_miss, _out, err_miss) = run_mkdir_io(&sc, &["missing/sub2"]);
+        assert_eq!(rc_miss, 1, "{err_miss}");
+        assert!(
+            err_miss.contains("cannot create directory 'missing/sub2': No such file or directory"),
+            "{err_miss}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn parents_drive_absolute_dot_segment_names_failing_component() {
+        let sc = ScratchCtx::new("mkdir_dot_enotdir");
+        let file = sc.path("f1");
+        std::fs::write(&file, b"x").unwrap();
+        let target = format!("{}\\.\\z", file.display());
+        let (rc, _out, err) = run_mkdir_io(&sc, &["-p", &target]);
+        assert_eq!(rc, 1, "{err}");
+        assert!(
+            err.contains(&format!("cannot create directory '{}':", file.display())),
+            "expected failing component {}, got: {err}",
+            file.display()
+        );
     }
 }
