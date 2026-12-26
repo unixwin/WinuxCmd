@@ -1,0 +1,71 @@
+name: Sort 2285 Windows acceptance
+on:
+  push:
+    branches: [verify/sort-2285-19fdd93]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sort:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 19fdd93a08af0cbdae236a695efe03841560716f
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build x64 product
+        shell: pwsh
+        run: |
+          Write-Host "candidate=$(git rev-parse HEAD) image=$env:ImageOS arch=$env:RUNNER_ARCH"
+          rustup toolchain install 1.99.1 --profile minimal --no-self-update
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:RUSTUP_TOOLCHAIN='1.99.1'
+          cargo test --manifest-path rust2/Cargo.toml --locked -p winux-cmds --lib sort::tests::
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force build-sort/usr/bin | Out-Null
+          ./scripts/build-with-vs.ps1 -BuildDir build-sort -ConfigureOnly -Configuration Release -CMakeExtraArgs @('-DWINUXCMD_PACKAGE_ARCH=x64','-DWINUXCMD_ENABLE_RUST2=ON','-DBUILD_MODE=RELEASE','-DUSE_STATIC_CRT=ON','-DENABLE_TESTS=OFF','-DCMAKE_CXX_STANDARD=23','-DCMAKE_CXX_STANDARD_REQUIRED=ON','-DCMAKE_EXPERIMENTAL_CXX_MODULE_STD=ON','-DCMAKE_CXX_MODULE_STD=ON','-DCMAKE_CXX_FLAGS=/std:c++latest /EHsc')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $targets = ninja -C build-sort -t targets all | Where-Object { $_ -match 'std\.compat\.ixx\.obj:' } | ForEach-Object { ($_ -split ': ')[0] }
+          foreach ($obj in $targets) {
+            Write-Host "Building $obj"
+            ./scripts/build-with-vs.ps1 -BuildDir build-sort -SkipConfigure -Target $obj
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ./scripts/build-with-vs.ps1 -BuildDir build-sort -SkipConfigure -Target all
+      - name: Fetch main b8e19c4 x64 product
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 51800529634
+          github-token: ${{ github.token }}
+          name: WinuxCmd-1.2.10-x64
+          path: pkgs
+      - name: Check stable and duplicate keys on both Windows products
+        shell: python
+        run: |
+          import hashlib, os, pathlib, subprocess, zipfile
+          P = pathlib.Path
+          with zipfile.ZipFile(next(P('pkgs').rglob('*-win-x64.zip'))) as z:
+              z.extractall('base')
+          programs = [next(P('base').rglob('winuxcmd.exe')), P('build-sort/usr/bin/winuxcmd.exe')]
+          for rev, exe in zip(['b8e19c4ef3bd64eb18b458a584139f583f78b78d','19fdd93a08af0cbdae236a695efe03841560716f'], programs):
+              print(rev, exe, hashlib.sha256(exe.read_bytes()).hexdigest())
+          inp = P('keys.txt').resolve()
+          assert inp.drive
+          for count in [63,64,512]:
+              rows = [f'{i:05} x {i%53:05} payload'.encode() for i in reversed(range(count))]
+              inp.write_bytes(b'\n'.join(rows)+b'\n')
+              key = lambda row: row.split()[2]
+              for flags in [[], ['-s'], ['-u']]:
+                  want = sorted(rows, key=key if flags else lambda row: (key(row), row))
+                  if flags == ['-u']:
+                      want = [r for j,r in enumerate(want) if not j or key(r)!=key(want[j-1])]
+                  expected = b'\n'.join(want)+b'\n'
+                  for exe in programs:
+                      p = subprocess.run([str(exe.resolve()),'sort',*flags,'-k3,3',str(inp)],capture_output=True,timeout=30,env=dict(os.environ,LC_ALL='C'))
+                      print(exe,count,flags,'-k3,3',inp.drive,'rc',p.returncode,'stdout',hashlib.sha256(p.stdout).hexdigest(),'stderr bytes',len(p.stderr))
+                      assert (p.stdout,p.stderr,p.returncode)==(expected,b'',0), (p.stdout[:100],expected[:100],p.stderr[:200])
+          print('PASS 9 paired product cases')
