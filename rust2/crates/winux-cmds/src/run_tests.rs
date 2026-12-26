@@ -343,3 +343,41 @@ fn host_expand_wildcards_opt_out_stops_secondary_globbing() {
         );
     }
 }
+
+#[test]
+fn path_applets_keep_gnu_operands_at_the_rust_boundary() {
+    // Hosts may interpret drive and UNC names differently. At run() only
+    // '/' separates components, even when the host is Windows.
+    let sc = ScratchCtx::new("run-path-applets");
+    let host = MapHost::default();
+    let cases: &[(&str, &[&str], &str)] = &[
+        ("dirname", &["C:/", "C:foo", "C:/a/b///"], ".\n.\nC:/a\n"),
+        (
+            "basename",
+            &["-a", "C:/", "C:foo", "C:/a/b///"],
+            "C:\nC:foo\nb\n",
+        ),
+        (
+            "dirname",
+            &["//", "//server", "//server/share"],
+            "/\n/\n//server\n",
+        ),
+        ("dirname", &[r"\\server\share\file", r"a\b"], ".\n.\n"),
+        (
+            "basename",
+            &[r"\\server\share\file"],
+            "\\\\server\\share\\file\n",
+        ),
+        ("basename", &[r"a\b.txt", ".txt"], "a\\b\n"),
+        ("dirname", &["-z", "--", "", "-z/file"], ".\0-z\0"),
+        ("basename", &["-az", "--", "", "-z"], "\0-z\0"),
+    ];
+    for &(name, args, expected) in cases {
+        let (status, out, err) = run_with(&host, &sc, name, args, "");
+        assert_eq!(
+            (status, out.as_str(), err.as_str()),
+            (Some(0), expected, ""),
+            "{name} {args:?}"
+        );
+    }
+}
