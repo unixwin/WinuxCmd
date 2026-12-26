@@ -941,9 +941,6 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             && files_match(ctx, source, &dest)
             && dest_mode_matches
         {
-            if verbose {
-                let _ = writeln!(io.stderr, "install: skipping identical destination '{dest}'");
-            }
             continue;
         }
 
@@ -1158,9 +1155,10 @@ mod tests {
         let sc = ScratchCtx::new("install_cmp_bak");
         fs::write(sc.path("a.txt"), b"same").unwrap();
         fs::write(sc.path("b.txt"), b"same").unwrap();
-        let (rc, _out, err) = run_in(&sc, &["-C", "-v", "a.txt", "b.txt"], "");
+        let (rc, out, err) = run_in(&sc, &["-C", "-v", "-m", "644", "a.txt", "b.txt"], "");
         assert_eq!(rc, 0, "err={err}");
-        assert!(err.contains("skipping identical destination"), "err={err}");
+        assert_eq!(out, "");
+        assert_eq!(err, "");
 
         fs::write(sc.path("a.txt"), b"updated").unwrap();
         let (rc2, _out2, err2) = run_in(&sc, &["--backup=numbered", "a.txt", "b.txt"], "");
