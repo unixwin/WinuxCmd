@@ -1436,7 +1436,8 @@ jobs:
     # a change adds source strings without their catalog sync (or a
     # catalog key breaks) - the drift this gate exists to catch. A
     # deliberate string change records its growth in the same PR via
-    # scripts/check_i18n_drift.py --update-baseline.
+    # scripts/check_i18n_drift.py --update-baseline, which leaves new
+    # legacy.<hash> entries out (see i18n-baseline-growth below).
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1455,6 +1456,40 @@ jobs:
       - name: Extract and diff against the published catalogs
         shell: bash
         run: python3 scripts/check_i18n_drift.py --i18n-repo i18n-repo
+
+  i18n-baseline-growth:
+    # Legacy records stay out of scripts/i18n-drift-baseline.json (captain
+    # ruling 2026-12-08, narrowed 2026-12-23). A change may record its own
+    # new command.* keys while their catalog batch is pending; it may never
+    # add a legacy.<hash> entry - a retired or absorbed legacy literal is
+    # removed from the catalog through a winuxcmd-i18n PR instead. The drift
+    # gate above cannot see this: --update-baseline re-records whatever a run
+    # measures, so a branch that merges main and refreshes the baseline turns
+    # the gate green while absorbing legacy entries. Static, like the
+    # differential ledger's baseline-growth job: it compares the file with the
+    # base revision's and runs nothing else.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Fail if the change adds legacy entries to the drift baseline
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+          OLD="$RUNNER_TEMP/i18n-drift-baseline-old.json"
+          if [ -n "$BASE" ] && git show "$BASE:scripts/i18n-drift-baseline.json" > "$OLD" 2>/dev/null; then
+            python3 scripts/check_i18n_baseline_growth.py "$OLD" scripts/i18n-drift-baseline.json
+          else
+            echo "no drift baseline at base revision; nothing to grow from"
+          fi
 
   update-wpm-source-index:
     # Indexes the DEFAULT edition only (#1438): the full edition is a
