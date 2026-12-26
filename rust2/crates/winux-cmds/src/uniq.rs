@@ -3,6 +3,7 @@
 //! Filters adjacent matching records from INPUT (or stdin) and writes to
 //! OUTPUT (or stdout). Explicit `Io` + `Ctx`, no process-global stdio or exit().
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 
@@ -175,7 +176,7 @@ fn skip_n_fields(line: &[u8], n: usize) -> &[u8] {
     &line[i..]
 }
 
-fn comparison_key(line: &[u8], cfg: &Config) -> Vec<u8> {
+fn comparison_key<'a>(line: &'a [u8], cfg: &Config) -> Cow<'a, [u8]> {
     let after_fields = skip_n_fields(line, cfg.skip_fields);
     let start = cfg.skip_chars.min(after_fields.len());
     let mut slice = &after_fields[start..];
@@ -183,9 +184,9 @@ fn comparison_key(line: &[u8], cfg: &Config) -> Vec<u8> {
         slice = &slice[..limit.min(slice.len())];
     }
     if cfg.ignore_case {
-        slice.iter().map(|b| b.to_ascii_lowercase()).collect()
+        Cow::Owned(slice.to_ascii_lowercase())
     } else {
-        slice.to_vec()
+        Cow::Borrowed(slice)
     }
 }
 
@@ -218,19 +219,17 @@ fn emit_group_separator(out: &mut dyn Write, cfg: &Config) -> std::io::Result<()
     out.write_all(&[cfg.delimiter])
 }
 
-fn split_records<'a>(content: &'a [u8], delimiter: u8) -> Vec<&'a [u8]> {
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    for (i, &b) in content.iter().enumerate() {
-        if b == delimiter {
-            out.push(&content[start..i]);
-            start = i + 1;
+fn split_records(mut content: &[u8], delimiter: u8) -> impl Iterator<Item = &[u8]> {
+    std::iter::from_fn(move || {
+        if content.is_empty() {
+            return None;
         }
-    }
-    if start < content.len() {
-        out.push(&content[start..]);
-    }
-    out
+        // A slice reader cannot fail. skip_until scans without copying the record.
+        let rest = content;
+        let len = std::io::BufRead::skip_until(&mut content, delimiter).unwrap();
+        let record = &rest[..len];
+        Some(record.strip_suffix(&[delimiter]).unwrap_or(record))
+    })
 }
 
 fn run_uniq(cfg: &Config, io: &mut Io, ctx: &Ctx) -> Result<(), (u32, String)> {
@@ -268,7 +267,7 @@ fn run_uniq(cfg: &Config, io: &mut Io, ctx: &Ctx) -> Result<(), (u32, String)> {
 
     let mut first_emitted_group = false;
     let mut group: Vec<&[u8]> = Vec::new();
-    let mut key: Vec<u8> = Vec::new();
+    let mut key: Cow<'_, [u8]> = Cow::Borrowed(&[]);
     let mut group_count = 0usize;
     let keep_all_records = cfg.group_all || cfg.output_later_repeated;
 
@@ -698,6 +697,17 @@ mod tests {
         let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
         let rc = uniq_cmd(&os_args, &mut io.split(), &ctx).unwrap();
         (rc, io.out(), io.err())
+    }
+
+    #[test]
+    fn long_records_and_empty_boundaries() {
+        let prefix = "a".repeat(65536);
+        for (args, sep) in [(&[][..], '\n'), (&["-z"][..], '\0')] {
+            let input = format!("{sep}{sep}{prefix}x{sep}{prefix}x{sep}{prefix}y");
+            let expected = format!("{sep}{prefix}x{sep}{prefix}y{sep}");
+            assert_eq!(run_mem(args, &input), (0, expected, String::new()));
+            assert_eq!(run_mem(args, ""), (0, String::new(), String::new()));
+        }
     }
 
     #[test]
