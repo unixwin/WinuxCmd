@@ -55,7 +55,7 @@ REGISTER_COMMAND(
   // literally, "rev: cannot open -: ..."), so unlike the digest family the
   // stdin shape is exactly the no-operand invocation (echo hello | rev).
   if (ctx.positionals.empty()) {
-    return winux::rust2::run_command_with_stdin("rev", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("rev", ctx.raw_args);
   }
   return winux::rust2::run_command("rev", ctx.raw_args);
 }

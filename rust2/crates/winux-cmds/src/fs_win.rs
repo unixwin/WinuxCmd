@@ -378,11 +378,8 @@ pub mod imp {
     const GENERIC_EXECUTE: DWORD = 0x2000_0000;
     const GENERIC_WRITE: DWORD = 0x4000_0000;
     const GENERIC_ALL: DWORD = 0x1000_0000;
-    const FILE_GENERIC_READ: DWORD = STANDARD_RIGHTS_READ
-        | FILE_READ_DATA
-        | FILE_READ_ATTRIBUTES
-        | FILE_READ_EA
-        | SYNCHRONIZE;
+    const FILE_GENERIC_READ: DWORD =
+        STANDARD_RIGHTS_READ | FILE_READ_DATA | FILE_READ_ATTRIBUTES | FILE_READ_EA | SYNCHRONIZE;
     const FILE_GENERIC_WRITE: DWORD = STANDARD_RIGHTS_WRITE
         | FILE_WRITE_DATA
         | FILE_WRITE_ATTRIBUTES
@@ -1501,14 +1498,9 @@ pub mod imp {
         m
     }
 
-    fn alloc_wellknown_sid(
-        authority: &[u8; 6],
-        subs: &[DWORD],
-    ) -> Result<*mut c_void, DWORD> {
+    fn alloc_wellknown_sid(authority: &[u8; 6], subs: &[DWORD]) -> Result<*mut c_void, DWORD> {
         let mut sid: *mut c_void = std::ptr::null_mut();
-        let auth = SidIdentifierAuthority {
-            value: *authority,
-        };
+        let auth = SidIdentifierAuthority { value: *authority };
         let ok = unsafe {
             AllocateAndInitializeSid(
                 &auth,
@@ -1544,19 +1536,16 @@ pub mod imp {
                 // S-1-0-0 ("Nobody"): the marker SID — no token ever
                 // carries it, so an allow ACE for it is inert to every
                 // access check while its mask stores our mode.
-                null_sid: alloc_wellknown_sid(&SECURITY_NULL_SID_AUTHORITY, &[
-                    SECURITY_NULL_RID,
-                ])?,
-                everyone: alloc_wellknown_sid(&SECURITY_WORLD_SID_AUTHORITY, &[
-                    SECURITY_WORLD_RID,
-                ])?,
-                system: alloc_wellknown_sid(&SECURITY_NT_AUTHORITY, &[
-                    SECURITY_LOCAL_SYSTEM_RID,
-                ])?,
-                admins: alloc_wellknown_sid(&SECURITY_NT_AUTHORITY, &[
-                    SECURITY_BUILTIN_DOMAIN_RID,
-                    DOMAIN_ALIAS_RID_ADMINS,
-                ])?,
+                null_sid: alloc_wellknown_sid(&SECURITY_NULL_SID_AUTHORITY, &[SECURITY_NULL_RID])?,
+                everyone: alloc_wellknown_sid(
+                    &SECURITY_WORLD_SID_AUTHORITY,
+                    &[SECURITY_WORLD_RID],
+                )?,
+                system: alloc_wellknown_sid(&SECURITY_NT_AUTHORITY, &[SECURITY_LOCAL_SYSTEM_RID])?,
+                admins: alloc_wellknown_sid(
+                    &SECURITY_NT_AUTHORITY,
+                    &[SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS],
+                )?,
             })
         }
     }
@@ -1700,9 +1689,7 @@ pub mod imp {
         // object; the readback never classifies them into rwx.
         const FILE_WRITE_ATTRIBUTES_ACE: DWORD = FILE_WRITE_ATTRIBUTES;
         const WRITE_DAC_ACE: DWORD = 0x0004_0000;
-        let owner_mask = posix_class_mask(owner_bits)
-            | FILE_WRITE_ATTRIBUTES_ACE
-            | WRITE_DAC_ACE;
+        let owner_mask = posix_class_mask(owner_bits) | FILE_WRITE_ATTRIBUTES_ACE | WRITE_DAC_ACE;
 
         // ACE budget: header + owner + group + everyone + SYSTEM + admins
         // + the marker ACE (the NULL SID, 12 bytes -> 20-byte ACE).
@@ -1754,8 +1741,7 @@ pub mod imp {
         // round-trip immune to platform-added ACEs. Flags stay 0 even on
         // directories: the marker describes THIS object and must not
         // inherit into children.
-        if unsafe { AddAccessAllowedAceEx(acl, ACL_REVISION, 0, mode & 0o7777, well.null_sid) }
-            == 0
+        if unsafe { AddAccessAllowedAceEx(acl, ACL_REVISION, 0, mode & 0o7777, well.null_sid) } == 0
         {
             if !sd.is_null() {
                 unsafe { LocalFree(sd) };
@@ -2091,6 +2077,7 @@ pub fn win32_reason(err: u32) -> &'static str {
         1 => "Operation not permitted",      // ERROR_INVALID_FUNCTION
         50 => "Operation not supported",     // ERROR_NOT_SUPPORTED
         1920 => "No such file or directory", // ERROR_CANT_ACCESS_FILE
+        1921 => "Too many levels of symbolic links", // ERROR_CANT_RESOLVE_FILENAME (#2147)
         _ => "Invalid argument",
     }
 }
@@ -2392,6 +2379,17 @@ mod api_path_probes {
         assert_eq!(super::exe_retry_candidate("java/"), None);
         assert_eq!(super::exe_retry_candidate(r"java\"), None);
         assert_eq!(super::exe_retry_candidate(""), None);
+    }
+
+    #[test]
+    fn win32_reason_maps_eloop_ebusy_and_enotdir() {
+        assert_eq!(super::win32_reason(32), "Device or resource busy");
+        assert_eq!(super::win32_reason(33), "Device or resource busy");
+        assert_eq!(super::win32_reason(267), "Not a directory");
+        assert_eq!(
+            super::win32_reason(1921),
+            "Too many levels of symbolic links"
+        );
     }
 
     #[test]
