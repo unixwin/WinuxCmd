@@ -1,0 +1,54 @@
+name: Getopt 1956 release acceptance
+on:
+  push:
+    branches: [verify/getopt-1956-b8e19c4]
+permissions: {}
+jobs:
+  getopt:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Compare both official x64 entry points to util-linux 2.39.3
+        shell: python
+        run: |
+          import hashlib, io, os, pathlib, subprocess, tempfile, urllib.request, zipfile
+          assert os.environ['RUNNER_OS']=='Windows' and os.environ['RUNNER_ARCH']=='X64'
+          print('Windows x64',os.environ['ImageVersion'])
+          url='https://github.com/unixwin/WinuxCmd/releases/download/v1.2.10/WinuxCmd-1.2.10-win-x64.zip'
+          def verify(data, expected):
+              sha=hashlib.sha256(data).hexdigest()
+              print('SHA256',sha)
+              if sha!=expected: raise ValueError('unexpected release digest')
+          with urllib.request.urlopen(url,timeout=60) as response:
+              package=response.read()
+          verify(package,'8a55050e92652d0d3c0731fc2aefeeed33023dcf3c7b633330c269a1dfbedf81')
+          exe=zipfile.ZipFile(io.BytesIO(package)).read('WinuxCmd-1.2.10-win-x64/usr/bin/winuxcmd.exe')
+          verify(exe,'a7684a3e258760027038cc03fe506eb4e168696836a48395d4128d15fefd306d')
+          # Cases from 1db8231c270b1156fd3413c66129961ed17135a9 tests/check1956.py.
+          # Expected raw bytes independently reproduced with util-linux 2.39.3 in LC_ALL=C.
+          cases=[
+              ('go40', ['-T', '--help'], 4, b'', b''),
+              ('go41', ['-T', '--version'], 4, b'', b''),
+              ('go42', ['-s', 'nonsense', '--help'], 2, b'', b"getopt: unknown shell after -s or --shell argument\nTry 'getopt --help' for more information.\n"),
+              ('go43', ['-o', '', '-l', 'alpha', '--', '--alpha=x'], 1, b' --\n', b"getopt: option '--alpha' doesn't allow an argument\n"),
+              ('go44', ['-o', '', '-l', 'alpha,beta:', '--', '--alpha=x', '--beta=y'], 1, b" --beta 'y' --\n", b"getopt: option '--alpha' doesn't allow an argument\n"),
+              ('long-test', ['--test', '--help'], 4, b'', b''),
+              ('bad-shell', ['-s', 'bogus', '--help'], 2, b'', b"getopt: unknown shell after -s or --shell argument\nTry 'getopt --help' for more information.\n"),
+              ('valid', ['-o', '', '-l', 'alpha', '--', '--alpha'], 0, b' --alpha --\n', b''),
+          ]
+          env=dict(os.environ,LC_ALL='C',WINUX_LANG='')
+          for k in ('POSIXLY_CORRECT','GETOPT_COMPATIBLE'): env.pop(k,None)
+          fails=0
+          with tempfile.TemporaryDirectory() as tmp:
+              root=pathlib.Path(tmp)
+              product=root/'winuxcmd.exe'
+              product.write_bytes(exe)
+              os.link(product,root/'getopt.exe')
+              for prefix in (['winuxcmd.exe','getopt'],['getopt.exe']):
+                  for label,args,rc,out,err in cases:
+                      p=subprocess.run([str(root/prefix[0]),*prefix[1:],*args],env=env,cwd=tmp,stdin=subprocess.DEVNULL,capture_output=True,timeout=10)
+                      same=(p.returncode,p.stdout,p.stderr)==(rc,out,err)
+                      print(prefix[0],label,repr(args),p.returncode,repr(p.stdout),repr(p.stderr),same)
+                      fails+=int(not same)
+          print('raw matches',2*len(cases)-fails,'of',2*len(cases))
+          raise SystemExit(int(bool(fails)))
