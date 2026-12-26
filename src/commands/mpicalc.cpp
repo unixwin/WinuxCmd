@@ -38,5 +38,5 @@ REGISTER_COMMAND(mpicalc, "mpicalc", "mpicalc [options]",
       !ctx.positionals.empty()) {
     return winux::rust2::run_command("mpicalc", ctx.raw_args);
   }
-  return winux::rust2::run_command_with_stdin("mpicalc", ctx.raw_args);
+  return winux::rust2::run_command_with_stdin_streaming("mpicalc", ctx.raw_args);
 }

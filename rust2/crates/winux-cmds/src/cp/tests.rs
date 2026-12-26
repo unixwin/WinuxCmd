@@ -1197,3 +1197,67 @@ fn extended_path_preserves_trailing_separator() {
         "did not expect trailing backslash, got: {got_plain}"
     );
 }
+
+#[test]
+fn nonexistent_trailing_slash_dest_reports_enotdir_with_original_operand() {
+    // Issue #2218: cp somefile nodir_xyz/ reports ENOTDIR and keeps the
+    // original operand spelling (GNU coreutils 9.4 parity).
+    let sc = ScratchCtx::new("cp-trailing-slash-enotdir");
+    fs::write(sc.path("src"), b"hello").unwrap();
+    let (rc, _, err) = run(&sc, &["src", "nodir_xyz/"]);
+    assert_eq!(rc, 1, "{err}");
+    assert!(
+        err.contains("cannot create regular file 'nodir_xyz/': Not a directory"),
+        "{err}"
+    );
+    let (rc_attr, _, err_attr) = run(&sc, &["--attributes-only", "src", "nodir_xyz/"]);
+    assert_eq!(rc_attr, 1, "{err_attr}");
+    assert!(
+        err_attr.contains("cannot create regular file 'nodir_xyz/': Not a directory"),
+        "{err_attr}"
+    );
+}
+
+#[test]
+fn trailing_slash_dest_distinguishes_missing_parent_and_file_ancestor() {
+    let sc = ScratchCtx::new("cp-trailing-slash-ancestors");
+    fs::write(sc.path("src"), b"hello").unwrap();
+    fs::write(sc.path("blocker"), b"x").unwrap();
+
+    let (rc_miss, _, err_miss) = run(&sc, &["src", "missing/child/"]);
+    assert_eq!(rc_miss, 1, "{err_miss}");
+    assert!(
+        err_miss.contains("cannot create regular file 'missing/child/': No such file or directory"),
+        "{err_miss}"
+    );
+
+    let (rc_blk, _, err_blk) = run(&sc, &["src", "blocker/child/grandchild/"]);
+    assert_eq!(rc_blk, 1, "{err_blk}");
+    assert!(
+        err_blk.contains("cannot create regular file 'blocker/child/grandchild/': Not a directory"),
+        "{err_blk}"
+    );
+}
+
+#[test]
+fn extended_path_preserves_unc_prefix() {
+    // Issue #2236 item 2: splitting on `\\` dropped the empty leading
+    // segments before `strip_prefix(r"\\")` ran, turning long UNC paths
+    // into `\\?\server\share\...` instead of `\\?\UNC\server\share\...`.
+    let seg = "a".repeat(260);
+    let long_unc = format!(r"\\server\share\{seg}\");
+    let got_unc = super::winfs::extended_path(&long_unc);
+    assert_eq!(
+        got_unc,
+        format!(r"\\?\UNC\server\share\{seg}\"),
+        "unexpected extended UNC path: {got_unc}"
+    );
+
+    let long_unc_dots = format!(r"\\server\share\sub\..\..\{seg}");
+    let got_dots = super::winfs::extended_path(&long_unc_dots);
+    assert_eq!(
+        got_dots,
+        format!(r"\\?\UNC\server\share\{seg}"),
+        "unexpected extended UNC path with ..: {got_dots}"
+    );
+}

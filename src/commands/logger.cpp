@@ -38,7 +38,7 @@ auto constexpr LOGGER_OPTIONS = std::array{
     OPTION("", "--sd-id", "add structured data with this id", STRING_TYPE),
     OPTION("", "--sd-param", "add a parameter to the last structured data id",
            STRING_TYPE),
-    OPTION("", "--octet-counting", "use RFC 6587 octet counting for TCP"),
+    OPTION("", "--octet-count", "use RFC 6587 octet counting for TCP"),
     OPTION("-u", "--socket", "write to this Unix socket", STRING_TYPE),
     OPTION("", "--socket-errors",
            "print connection errors when using Unix sockets", STRING_TYPE),
@@ -56,7 +56,7 @@ REGISTER_COMMAND(logger, "logger", "logger [OPTION]... [MESSAGE]",
   if (ctx.positionals.empty() && !ctx.has("-f") && !ctx.has("--file") &&
       !ctx.has("-V") && !ctx.has("--version") && !ctx.has("--help") &&
       !ctx.has("-u") && !ctx.has("--socket") && !ctx.has("--journald")) {
-    return winux::rust2::run_command_with_stdin("logger", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("logger", ctx.raw_args);
   }
   return winux::rust2::run_command("logger", ctx.raw_args);
 }

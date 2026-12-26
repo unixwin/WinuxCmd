@@ -74,7 +74,7 @@ REGISTER_COMMAND(cat, "cat",
       safeErrorPrintLn("cat: " + std::string(label) + ": Is a directory");
       return 1;
     }
-    return winux::rust2::run_command_with_stdin("cat", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("cat", ctx.raw_args);
   }
   return winux::rust2::run_command("cat", ctx.raw_args);
 }
