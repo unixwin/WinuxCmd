@@ -1314,6 +1314,27 @@ fn usage(ctx: &Ctx, io: &mut Io) -> io::Result<u32> {
     Ok(1)
 }
 
+/// Recognize the little-endian file 5.45 compiled layout emitted by -C.
+/// Only text sources need the parser's column headings.
+fn is_compiled_magic(ctx: &Ctx, src: &str) -> bool {
+    let path = fsutil::resolve(ctx, src);
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() < 376 || meta.len() % 376 != 0 {
+        return false;
+    }
+    let mut header = [0u8; 16];
+    if std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut header))
+        .is_err()
+    {
+        return false;
+    }
+    let count = |i| u32::from_le_bytes(header[i..i + 4].try_into().unwrap()) as u64;
+    count(0) == 0xF11E_041C && count(4) == 18 && meta.len() == (1 + count(8) + count(12)) * 376
+}
+
 /// Whether a magic source holds any rule (comments and blanks do not).
 fn has_magic_rules(ctx: &Ctx, path: &str) -> bool {
     std::fs::read(fsutil::resolve(ctx, path))
@@ -1353,7 +1374,11 @@ fn run_action(
     };
     match action {
         Action::Check => {
-            for _ in &sources {
+            let explicit = magic_path(ctx, magicfile).is_some();
+            for src in &sources {
+                if explicit && is_compiled_magic(ctx, src) {
+                    continue;
+                }
                 writeln!(io.stderr, "cont\toffset\ttype\topcode\tmask\tvalue\tdesc")?;
             }
             Ok(0)
@@ -1946,6 +1971,8 @@ mod tests {
         let mgc = std::fs::read(sc.path("magic.mgc")).unwrap();
         assert_eq!(mgc.len(), 376);
         assert_eq!(&mgc[..8], b"\x1c\x04\x1e\xf1\x12\x00\x00\x00");
+        let (rc, out, err) = run(&sc, &["-c", "-m", "magic.mgc"], "");
+        assert_eq!((rc, out.as_str(), err.as_str()), (0, "", ""));
         let (rc, _, err) = run(&sc, &["-c"], "");
         assert_eq!(rc, 0);
         assert_eq!(err, "cont\toffset\ttype\topcode\tmask\tvalue\tdesc\n");
