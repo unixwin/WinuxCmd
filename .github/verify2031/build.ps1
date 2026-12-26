@@ -33,9 +33,11 @@ foreach ($name in 'embedded','control','dev') {
     ./scripts/build-with-vs.ps1 -BuildDir $dir -SkipConfigure -Target winuxcmd
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     if ($flag -eq 'ON') {
-        python -u "$PSScriptRoot/cut.py" "$dir/usr/bin/winuxcmd.exe" "$root/catalogs/zh-CN/catalog.json" $name
+        python -u "tests/embedded_catalog/cut.py" "$dir/usr/bin/winuxcmd.exe" "$root/catalogs/zh-CN/catalog.json" $name
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
     }
+    python -u "$PSScriptRoot/logger.py" "$dir/usr/bin/winuxcmd.exe" "$root/catalogs/zh-CN/catalog.json" $name
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
     Get-FileHash "$dir/usr/bin/winuxcmd.exe" | Format-List
     Write-Host "$name bytes=$((Get-Item "$dir/usr/bin/winuxcmd.exe").Length)"
 }
