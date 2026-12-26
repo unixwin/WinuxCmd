@@ -32,7 +32,8 @@
 //!
 //! Documented deviations (kept out of `strict` gate rows; the C++ subset
 //! carries the same gaps, so `win` rows hold byte parity with the product):
-//! * Context is still line-bound rather than sentence-bound across lines.
+//! * Default text output uses sentence contexts. Other formats and custom
+//!   word or sentence rules still use line contexts.
 //! * `-G` changes GNU's OUTPUT format to the traditional `.xx "" "before"
 //!   "keyword" "after"` roff-like layout; here (as in the C++ subset) -G
 //!   only switches word splitting, so -G rows are win-classified.
@@ -309,6 +310,29 @@ fn split_field(
     (trim_right(left), trim_left(right))
 }
 
+// GNU's default sentence separator includes closing punctuation, then
+// a line boundary, tab or two spaces, and any following horizontal or
+// newline whitespace. A newline alone stays inside the context.
+fn sentence_end(text: &[u8]) -> usize {
+    for (i, byte) in text.iter().enumerate() {
+        if !matches!(byte, b'.' | b'?' | b'!') {
+            continue;
+        }
+        let mut end = i + 1;
+        while end < text.len() && b"]\"')}".contains(&text[end]) {
+            end += 1;
+        }
+        let rest = &text[end..];
+        if rest.starts_with(b"  ") || matches!(rest.first(), Some(b'\n' | b'\t')) {
+            while end < text.len() && matches!(text[end], b' ' | b'\t' | b'\n') {
+                end += 1;
+            }
+            return end;
+        }
+    }
+    text.len()
+}
+
 fn read_input_bytes(
     file: &str,
     io: &mut Io,
@@ -533,12 +557,22 @@ pub fn ptx_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         cfg.ignore_case,
     );
 
+    // Keep physical line numbers for references even when the context
+    // crosses lines. Only the default text mode uses this separator.
+    let use_sentences = cfg.output_format == OutputFormat::Dumb
+        && !cfg.traditional
+        && !cfg.input_references
+        && cfg.break_file.is_empty()
+        && p.value_of("sentence-regexp").is_none()
+        && p.value_of("word-regexp").is_none();
+
     // Collect occurrences.
     let mut longest_word = 0;
     let mut occurrences: Vec<Occurrence> = Vec::new();
     for (source_index, source) in sources.iter().enumerate() {
         let bytes = &source.text;
         let text_end = trim_right(bytes).len();
+        let mut sentence = 0..0;
         let mut pos = 0usize;
         while pos < text_end {
             while pos < text_end && !is_word_char(bytes[pos], &breaks, cfg.traditional) {
@@ -566,19 +600,26 @@ pub fn ptx_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 .binary_search(&start)
                 .unwrap_or_else(|i| i - 1)
                 + 1;
-            let context_start = source.line_starts[line_number - 1];
-            let next_line = if line_number < source.line_starts.len() {
-                source.line_starts[line_number]
+            let context = if use_sentences {
+                while start >= sentence.end {
+                    let offset = sentence.end;
+                    sentence = offset..offset + sentence_end(&bytes[offset..text_end]);
+                }
+                sentence.clone()
             } else {
-                bytes.len()
+                let next = source
+                    .line_starts
+                    .get(line_number)
+                    .copied()
+                    .unwrap_or(text_end);
+                source.line_starts[line_number - 1]..next.min(text_end)
             };
-            let context_end = next_line.min(text_end);
             occurrences.push(Occurrence {
                 source_index,
                 start,
                 end,
-                context_start,
-                context_end,
+                context_start: context.start,
+                context_end: context.end,
                 line_number,
                 key: lookup,
             });
@@ -861,6 +902,22 @@ mod tests {
     }
 
     #[test]
+    fn default_context_follows_sentences_but_references_follow_lines() {
+        for (input, expected) in [
+            ("a\nb\n", "         a b\n     a   b\n"),
+            ("a.  b\n", "         a.\n         b\n"),
+            ("a?\"\n  b\n", "         a?\"\n         b\n"),
+            ("a!\tb\n", "         a!\n         b\n"),
+        ] {
+            let r = run(&[], input, &["-w", "12"]);
+            assert_eq!(r.rc, 0);
+            assert_eq!(r.out, expected, "{input:?}");
+        }
+        let r = run(&[], "a\nb\n", &["-A", "-w", "24"]);
+        assert_eq!(r.out, ":1:           a b\n:2:       a   b\n");
+    }
+
+    #[test]
     fn roff_and_tex_match_gnu_bytes() {
         let r = run(&[("hw.txt", HW)], "", &["-O", "hw.txt"]);
         assert_eq!(r.rc, 0);
@@ -1050,8 +1107,7 @@ mod tests {
 
     #[test]
     fn gap_and_truncation_flags_render() {
-        // -F changes the truncation marker; with this line-bound subset the
-        // marker appears only when a field actually truncates.
+        // -F changes the marker on truncated fields.
         let r = run(&[("ab.txt", AB)], "", &["-F", "...", "-w", "20", "ab.txt"]);
         assert_eq!(r.rc, 0);
         // fields truncate at these widths (probed GNU identical rows 1-2)
