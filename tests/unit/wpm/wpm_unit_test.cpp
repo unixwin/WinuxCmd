@@ -1328,6 +1328,56 @@ TEST(wpm, wpm_install_redownloads_when_cached_artifact_sha_mismatches) {
   EXPECT_EQ(tmp.read(".wpm/cache/jq-1.0.0-5140f4f6.exe"), "external exe\n");
 }
 
+TEST(wpm, wpm_missing_late_mapping_preserves_installed_files_until_retry) {
+  TempDir tmp;
+  const auto old_file = tmp.path / L"source" / L"old.exe";
+  const auto new_file = tmp.path / L"source" / L"new.exe";
+  tmp.write("source/old.exe", "old payload\n");
+  tmp.write("source/new.exe", "new payload\n");
+
+  auto index = [&](const std::filesystem::path& file, const char* version) {
+    auto text = exe_index_json(file, "jq", version, sha256_file_hex(file));
+    text.insert(text.find("\"artifacts\""), R"("commands":["jq"],)");
+    return text;
+  };
+  auto install = [&](bool force) {
+    Pipeline cli;
+    std::vector<std::wstring> args = {L"wpm",    L"install",  L"jq",
+                                      L"--root", tmp.wpath(), L"--no-path",
+                                      L"--json"};
+    if (force) args.push_back(L"--force");
+    cli.add(L"winuxcmd.exe", args);
+    return cli.run();
+  };
+
+  tmp.write(".wpm/indexes/official.json", index(old_file, "1.0.0"));
+  ASSERT_EQ(install(false).exit_code, 0);
+  const auto receipt = tmp.read(".wpm/installed/jq.json");
+  ASSERT_TRUE(!receipt.empty());
+  ASSERT_EQ(tmp.read("bin/jq.exe"), "old payload\n");
+
+  // A single-file artifact can satisfy a renamed file, never a directory.
+  const auto valid = index(new_file, "2.0.0");
+  auto broken = valid;
+  broken.insert(broken.find(']', broken.find("\"files\"")),
+                R"(,{"from":"missing","kind":"dir","to":"opt/missing"})");
+  tmp.write(".wpm/indexes/official.json", broken);
+  const auto failed = install(true);
+  EXPECT_EQ(failed.exit_code, 1);
+  EXPECT_TRUE(failed.stdout_text.find(R"("status": "error")") !=
+              std::string::npos);
+  EXPECT_EQ(tmp.read("usr/bin/jq.exe"), "old payload\n");
+  EXPECT_EQ(tmp.read("bin/jq.exe"), "old payload\n");
+  EXPECT_EQ(tmp.read(".wpm/installed/jq.json"), receipt);
+
+  tmp.write(".wpm/indexes/official.json", valid);
+  ASSERT_EQ(install(true).exit_code, 0);
+  EXPECT_EQ(tmp.read("usr/bin/jq.exe"), "new payload\n");
+  EXPECT_EQ(tmp.read("bin/jq.exe"), "new payload\n");
+  EXPECT_TRUE(tmp.read(".wpm/installed/jq.json").find("2.0.0") !=
+              std::string::npos);
+}
+
 TEST(wpm, wpm_install_force_after_version_bump_installs_new_artifact) {
   TempDir tmp;
   const auto old_artifact = tmp.path / L"source" / L"jq-1.0.0.exe";

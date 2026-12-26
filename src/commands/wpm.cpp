@@ -3930,19 +3930,51 @@ auto discard_parked(const ReplacementStaging& staging, bool verbose) -> size_t {
   return leftovers;
 }
 
+struct PlannedMapping {
+  fs::path source;
+  fs::path destination;
+  bool directory;
+};
+
+// Resolve the complete mapping list before parking or pruning the live
+// install. A missing late source must not strand an earlier replacement.
+auto plan_artifact_files(const fs::path& extracted, const fs::path& root,
+                         const nlohmann::json& artifact,
+                         std::string_view package)
+    -> std::optional<std::vector<PlannedMapping>> {
+  std::vector<PlannedMapping> plan;
+  const bool fallback = artifact.value("type", "exe") == "exe";
+  // preflight_install_destinations already checked the files array.
+  for (const auto& mapping : artifact.at("files")) {
+    const std::string from = mapping.value("from", "");
+    const bool directory = mapping_is_directory(mapping);
+    auto dest =
+        artifact_destination_for_mapping(root, artifact, package, mapping);
+    if (!dest) {
+      safeErrorPrintLn("wpm: invalid file mapping in artifact");
+      return std::nullopt;
+    }
+    auto src = find_artifact_path(extracted, from, directory, fallback);
+    if (!src) {
+      safeErrorPrintLn("wpm: extracted path not found: " + from);
+      return std::nullopt;
+    }
+    plan.push_back({std::move(*src), std::move(*dest), directory});
+  }
+  return plan;
+}
+
 /// Park every destination this artifact will replace, in one pass, before
 /// anything is written. A failure anywhere restores what was already parked, so
 /// the installation is either fully staged or untouched - never half-updated
 /// (the failure that used to leave `opt/niugit` on the new version while the
 /// PATH entry still ran the old one).
-auto stage_replacements(const fs::path& extracted, const fs::path& root,
-                        const nlohmann::json& artifact,
-                        std::string_view package, const nlohmann::json& pkg)
-    -> ReplacementStaging {
+auto stage_replacements(const std::vector<PlannedMapping>& plan,
+                        const fs::path& root, const nlohmann::json& artifact,
+                        const nlohmann::json& pkg) -> ReplacementStaging {
   ReplacementStaging staging;
   const fs::path core = canonical_winuxcmd_path(root);
   const fs::path current = current_exe_path();
-  const bool single_file_fallback = artifact.value("type", "exe") == "exe";
 
   std::vector<fs::path> targets;
   auto add_target = [&](const fs::path& target) {
@@ -3955,32 +3987,21 @@ auto stage_replacements(const fs::path& extracted, const fs::path& root,
     targets.push_back(target);
   };
 
-  if (artifact.contains("files") && artifact["files"].is_array()) {
-    for (const auto& mapping : artifact["files"]) {
-      const bool directory = mapping_is_directory(mapping);
-      auto dest =
-          artifact_destination_for_mapping(root, artifact, package, mapping);
-      if (!dest) continue;
-      if (!directory) {
-        add_target(*dest);
-        continue;
-      }
-      const std::string from = mapping.value("from", "");
-      auto source =
-          find_artifact_path(extracted, from, true, single_file_fallback);
-      if (!source) continue;
-      std::error_code walk_ec;
-      for (const auto& entry : fs::recursive_directory_iterator(
-               *source, fs::directory_options::skip_permission_denied,
-               walk_ec)) {
-        if (walk_ec) break;
-        std::error_code type_ec;
-        if (!entry.is_regular_file(type_ec)) continue;
-        std::error_code rel_ec;
-        const fs::path relative = fs::relative(entry.path(), *source, rel_ec);
-        if (rel_ec) continue;
-        add_target(*dest / relative);
-      }
+  for (const auto& [source, dest, directory] : plan) {
+    if (!directory) {
+      add_target(dest);
+      continue;
+    }
+    std::error_code walk_ec;
+    for (const auto& entry : fs::recursive_directory_iterator(
+             source, fs::directory_options::skip_permission_denied, walk_ec)) {
+      if (walk_ec) break;
+      std::error_code type_ec;
+      if (!entry.is_regular_file(type_ec)) continue;
+      std::error_code rel_ec;
+      const fs::path relative = fs::relative(entry.path(), source, rel_ec);
+      if (rel_ec) continue;
+      add_target(dest / relative);
     }
   }
   // The PATH entry links this package owns are replaced too, and a program
@@ -4008,7 +4029,8 @@ auto stage_replacements(const fs::path& extracted, const fs::path& root,
   return staging;
 }
 
-auto copy_artifact_files(const fs::path& extracted, const fs::path& root,
+auto copy_artifact_files(const std::vector<PlannedMapping>& plan,
+                         const fs::path& extracted, const fs::path& root,
                          const nlohmann::json& artifact, bool force,
                          bool dry_run, std::string_view package, bool json)
     -> bool {
@@ -4020,45 +4042,15 @@ auto copy_artifact_files(const fs::path& extracted, const fs::path& root,
       safePrintLn(line);
     }
   };
-  if (!artifact.contains("files") || !artifact["files"].is_array()) {
-    safeErrorPrintLn("wpm: artifact has no files mapping");
-    return false;
-  }
-
-  for (const auto& mapping : artifact["files"]) {
-    std::string from = mapping.value("from", "");
-    bool directory = mapping_is_directory(mapping);
-    std::string to = mapping.contains("to") && mapping["to"].is_string()
-                         ? mapping["to"].get<std::string>()
-                         : mapping_default_to(from, directory);
-    if (from.empty() || to.empty()) {
-      safeErrorPrintLn("wpm: invalid file mapping in artifact");
-      return false;
-    }
-
-    bool single_file_fallback = artifact.value("type", "exe") == "exe";
-    auto src =
-        find_artifact_path(extracted, from, directory, single_file_fallback);
-    if (!src) {
-      safeErrorPrintLn("wpm: extracted path not found: " + from);
-      return false;
-    }
-
-    auto mapped_dest =
-        artifact_destination_for_mapping(root, artifact, package, mapping);
-    if (!mapped_dest) {
-      safeErrorPrintLn("wpm: invalid file mapping in artifact");
-      return false;
-    }
-    fs::path dest = *mapped_dest;
+  for (const auto& [src, dest, directory] : plan) {
     // A file mapping whose source also lives inside a directory mapping must
     // be sourced from the materialized payload (payload_source_for): taking it
     // from the extraction directory hardlinked the PATH entry to a transient
     // tree and left a second full copy on disk (unixwin/WinuxCmd#1188).
-    fs::path source = *src;
+    fs::path source = src;
     if (!directory) {
       if (auto payload =
-              payload_source_for(extracted, root, artifact, package, *src))
+              payload_source_for(extracted, root, artifact, package, src))
         source = *payload;
     }
     std::error_code ec;
@@ -4092,12 +4084,12 @@ auto copy_artifact_files(const fs::path& extracted, const fs::path& root,
     if (dry_run) {
       progress(
           std::string(directory ? "would copy directory " : "would copy ") +
-          src->string() + " -> " + dest.string());
+          src.string() + " -> " + dest.string());
       continue;
     }
     fs::create_directories(dest.parent_path(), ec);
     if (directory) {
-      if (!copy_directory_contents(*src, dest, force)) return false;
+      if (!copy_directory_contents(src, dest, force)) return false;
       continue;
     }
     if (dest_is_winux_link) {
@@ -5089,6 +5081,18 @@ auto install_package(const Options& opts, std::string_view package_name,
     return finish(false, "error");
   }
 
+  auto copy_failed = [&]() {
+    json_errors.push_back(
+        wpm_text("command.wpm.error.copy_failed",
+                 "wpm: failed to install one or more files for '{}'",
+                 pkg->value("name", std::string(package_name))));
+    return finish(false, "error");
+  };
+  const auto plan =
+      plan_artifact_files(extracted, opts.root, *artifact,
+                          pkg->value("name", std::string(package_name)));
+  if (!plan) return copy_failed();
+
   // Park every destination before writing anything. A file held by a running
   // process cannot be deleted or overwritten - but it can be *renamed* aside,
   // which is how a package with a live fsmonitor daemon still upgrades - and a
@@ -5097,9 +5101,7 @@ auto install_package(const Options& opts, std::string_view package_name,
   // half-updated.
   ReplacementStaging staging;
   if (!opts.dry_run) {
-    staging = stage_replacements(
-        extracted, opts.root, *artifact,
-        pkg->value("name", std::string(package_name)), *pkg);
+    staging = stage_replacements(*plan, opts.root, *artifact, *pkg);
     if (!staging.blocked.empty()) {
       std::string detail;
       for (const auto& item : staging.blocked) {
@@ -5129,13 +5131,9 @@ auto install_package(const Options& opts, std::string_view package_name,
   progress(wpm_text("command.wpm.status.installing_files",
                     "wpm: installing files..."));
   if (!copy_artifact_files(
-          extracted, opts.root, *artifact, opts.force, opts.dry_run,
+          *plan, extracted, opts.root, *artifact, opts.force, opts.dry_run,
           pkg->value("name", std::string(package_name)), json)) {
-    json_errors.push_back(
-        wpm_text("command.wpm.error.copy_failed",
-                 "wpm: failed to install one or more files for '{}'",
-                 pkg->value("name", std::string(package_name))));
-    return finish(false, "error");
+    return copy_failed();
   }
   if (shim_layout && !opts.dry_run) {
     cleanup_legacy_flat_artifacts(opts.root, extracted, *artifact, *pkg, json);
