@@ -64,7 +64,6 @@ struct Config {
     one_header: bool,
     timestamp: bool,
     no_first: bool,
-    forks_only: bool,
     partition: String,
     data_unit: u64,
     unit_char: char,
@@ -83,7 +82,6 @@ impl Default for Config {
             one_header: false,
             timestamp: false,
             no_first: false,
-            forks_only: false,
             partition: String::new(),
             data_unit: 1024,
             unit_char: 'K',
@@ -1163,6 +1161,13 @@ fn apply_unit(cfg: &mut Config, text: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+// procps exits as soon as getopt returns 'f', even inside a short option group.
+fn run_forks(io: &mut Io) -> CmdResult {
+    let s = sys::take_sample();
+    writeln!(io.stdout, "{:13} forks", s.process_count)?;
+    Ok(0)
+}
+
 pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut cfg = Config::default();
     let mut positionals: Vec<String> = Vec::new();
@@ -1208,7 +1213,7 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 "one-header" => cfg.one_header = true,
                 "timestamp" => cfg.timestamp = true,
                 "no-first" => cfg.no_first = true,
-                "forks" => cfg.forks_only = true,
+                "forks" => return run_forks(io),
                 "stats" => cfg.mode |= STAT_SUM,
 
                 "disk" => cfg.mode |= STAT_DISK,
@@ -1255,7 +1260,7 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     'n' => cfg.one_header = true,
                     't' => cfg.timestamp = true,
                     'y' => cfg.no_first = true,
-                    'f' => cfg.forks_only = true,
+                    'f' => return run_forks(io),
                     'h' => return usage(ctx, io, false),
                     'V' => {
                         writeln!(io.stdout, "vmstat from procps-ng {PROCPS_VERSION}")?;
@@ -1312,12 +1317,6 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
         positionals.push(s.into_owned());
         i += 1;
-    }
-
-    if cfg.forks_only {
-        let s = sys::take_sample();
-        writeln!(io.stdout, "{:13} forks", s.process_count)?;
-        return Ok(0);
     }
 
     if !positionals.is_empty() {
@@ -1663,6 +1662,18 @@ For more details see vmstat(8).\n";
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines[2 + 21], DISK_TOP, "{out}");
         assert_eq!(lines[2 + 21 + 2 + 21], DISK_TOP, "{out}");
+    }
+
+    #[test]
+    fn first_terminal_option_wins() {
+        for args in [&["-f", "-h"][..], &["-fV"], &["--forks", "--help"]] {
+            let (rc, out, err) = run_vmstat(args);
+            assert_eq!(rc, 0);
+            assert!(err.is_empty());
+            assert!(out.ends_with(" forks\n") && out.lines().count() == 1, "{out:?}");
+        }
+        assert_eq!(run_vmstat(&["-hf"]), run_vmstat(&["-h"]));
+        assert_eq!(run_vmstat(&["-Vf"]), run_vmstat(&["-V"]));
     }
 
     #[test]
