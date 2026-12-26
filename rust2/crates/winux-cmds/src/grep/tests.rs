@@ -724,3 +724,21 @@ fn multibyte_cluster_repros_1907_1909_1910() {
         (0, b"\xc3\xa9\n".to_vec(), String::new())
     );
 }
+
+#[test]
+fn required_literal_skips_only_impossible_lines() {
+    let mut data = b"skip\n".repeat(15000);
+    data.extend_from_slice(b"other\nerror 1\nERROR x\nERROR 2\nERROR 3");
+    for (args, want) in [
+        (&["-E", "^ERROR [0-9]$"][..], "ERROR 2\nERROR 3\n"),
+        (&["-Ei", "ERROR [0-9]"], "error 1\nERROR 2\nERROR 3\n"),
+        (&["-E", "ERROR 2|other"], "other\nERROR 2\n"),
+        (&["-E", "(ERROR )?other"], "other\n"),
+        (&["-E", "-e", "ERROR 2", "-e", "^other"], "other\nERROR 2\n"),
+    ] {
+        for chunk in [7, 65536, data.len()] {
+            let (rc, out, _, _) = run_trickle(args, &data, chunk);
+            assert_eq!((rc, out.as_slice()), (0, want.as_bytes()), "{args:?}");
+        }
+    }
+}

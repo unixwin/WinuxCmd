@@ -285,6 +285,8 @@ pub struct PatternMatcher {
     match_all: bool,
     /// single case-sensitive literal search (prefilter or exact)
     finder: Option<Finder>,
+    required: Option<Finder>,
+    dense: bool,
     dfa: Option<LineDfa>,
     req: InputRequirement,
     /// the fast path decides alone (no per-line confirmation)
@@ -295,9 +297,35 @@ pub struct PatternMatcher {
     good_end: usize,
 }
 
+// Only direct literals in a top-level concatenation are guaranteed here.
+// Never descend into alternatives or repetitions. Bound the cost of each
+// Finder candidate comparison even for very long literal runs.
+fn required_literal(re: &Regex) -> Option<Finder> {
+    let Node::Sequence(nodes) = re.root() else {
+        return None;
+    };
+    let mut bytes = [0; 16];
+    let mut len = 0;
+    for node in nodes {
+        match node {
+            Node::Literal(c) if c.is_ascii() => {
+                bytes[len] = *c as u8;
+                len += 1;
+                if len == bytes.len() {
+                    break;
+                }
+            }
+            _ if len >= 2 => break,
+            _ => len = 0,
+        }
+    }
+    (len >= 2).then(|| Finder::new(&bytes[..len]))
+}
+
 impl PatternMatcher {
     /// Must be called whenever the scanned buffer's contents move.
     pub fn new_buffer(&mut self) {
+        self.dense = false;
         self.good_from = usize::MAX;
         self.good_end = 0;
     }
@@ -333,7 +361,20 @@ impl PatternMatcher {
             }
         }
         if self.dfa.is_some() {
-            return self.find_line_dfa(buf, from, lim);
+            // Skip only complete lines preceding the first possible hit.
+            // The DFA still checks the entire candidate line, including anchors.
+            let mut start = from;
+            if let Some(required) = self.required.as_ref().filter(|_| !self.dense) {
+                let at = required.find(&buf[..lim], from)?;
+                // A nearby hit saves little work. Avoid a second scan on dense
+                // input until the next buffer refill.
+                if at - from < 128 {
+                    self.dense = true;
+                } else {
+                    start = line_start_of(buf, from, at, eol);
+                }
+            }
+            return self.find_line_dfa(buf, start, lim);
         }
         let mut p = from;
         while p < lim {
@@ -996,6 +1037,7 @@ pub fn compile(
     let match_all = has_empty && !f.words && !f.lines;
     let mut finder = None;
     let mut dfa = None;
+    let mut required = None;
     let mut fast_exact = true;
     if !match_all {
         let mode = if f.lines {
@@ -1020,6 +1062,9 @@ pub fn compile(
             Pats::Res(res) => {
                 let refs: Vec<&Regex> = res.iter().collect();
                 dfa = LineDfa::new(&refs, mode, f.eol);
+                if dfa.is_some() && !f.ignore_case && res.len() == 1 {
+                    required = required_literal(&res[0]);
+                }
             }
         }
     }
@@ -1031,6 +1076,8 @@ pub fn compile(
         f,
         match_all,
         finder,
+        required,
+        dense: false,
         dfa,
         req,
         fast_exact,
