@@ -165,7 +165,8 @@ Environment: RUST_BIN, CPP_BIN (default ../build-vs/usr/bin/winuxcmd.exe;
 requires the winuxcmd.exe name and a successful WinuxCmd --version banner),
 GATE_ARTIFACT_DIR, GATE_GNU_REMOTE_ROOT, POSIX_STRICT, GATE_SORT_BIN.
 GATE_PRODUCT_BASELINE overrides the baseline path (default gate/product-face-baseline.json).
-GATE_PYTHON selects Python 3 for product ratcheting (default python3).
+GATE_PYTHON selects Python 3 for product ratcheting and the col held-stdin
+check (default python3). --product-face col checks both driver and product.
 faces.tsv records separate driver/product verdicts for EVERY input row.
 Old invocations retain driver-only scoring and report product: not run.
 HELP
@@ -1067,6 +1068,7 @@ run_case() {
         "$gnu_out_match" "$cpp_match" "$note" >> "$LEDGER"
 }
 
+col_eof_rc=0
 run_command() {
     local cmd="$1"
     local file="$CASES_DIR/$cmd.tsv"
@@ -1101,6 +1103,14 @@ run_command() {
         done
         run_case "$cmd" "$id" "$mode" "$setup" "$envstr" "$stdin" "${args[@]}"
     done 3< "$file"
+    # cl18 supplies EOF. Gate latency separately from the GNU row counts.
+    if [ "$cmd" = col ] && [ "$PRODUCT_READY" -eq 1 ]; then
+        "${GATE_PYTHON:-python3}" "$(winpath "$GATE_DIR/col_eof_2224.py")" \
+            --driver "$(winpath "$RUST_BIN")" --product "$(winpath "$CPP_BIN")" || col_eof_rc=$?
+        if [ "$col_eof_rc" -ne 0 ]; then
+            echo "ERROR: col held-stdin check failed (rc=$col_eof_rc)" >&2
+        fi
+    fi
     t1=$(date +%s%3N)
     printf '%s\t%s\t%s\n' "$cmd" "$rows" "$((t1 - t0))" >> "$TIMING"
 }
@@ -1216,4 +1226,5 @@ if [ "$PRODUCT_FACE" -eq 1 ]; then
         echo "ERROR: product ratchet failed (including missing/invalid evidence or Python)" >&2
     fi
 fi
-[ "$fail" -eq 0 ] && [ "$winfail" -eq 0 ] && [ "$missing_tables" -eq 0 ] && [ "$product_ratchet_rc" -eq 0 ]
+[ "$fail" -eq 0 ] && [ "$winfail" -eq 0 ] && [ "$missing_tables" -eq 0 ] &&
+    [ "$product_ratchet_rc" -eq 0 ] && [ "$col_eof_rc" -eq 0 ]
