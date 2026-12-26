@@ -2033,7 +2033,9 @@ fn run_pager(
     next_name: Option<&str>,
     size: ConsoleSize,
     io: &mut Io,
+    before_keys: impl FnOnce(&mut Io),
 ) -> PagerExit {
+    let mut before_keys = Some(before_keys);
     let mut snapshot = std::borrow::Cow::Borrowed(content);
     let mut lines = split_lines(&snapshot);
     let (mut width, height) = size.resolve(ctx.env);
@@ -2165,6 +2167,10 @@ fn run_pager(
             return PagerExit::Quit;
         }
 
+        // Flush the first screen before waiting for a later pipe's EOF.
+        if let Some(prepare) = before_keys.take() {
+            prepare(io);
+        }
         let Some(mut ch) = read_pager_command_key(io) else {
             return PagerExit::Quit;
         };
@@ -2550,19 +2556,14 @@ fn less_with_console(
     // Retain visited snapshots so a forced FIFO never needs a second
     // writer. Each entry keeps its name until a read actually fails.
     let mut docs: Vec<_> = cfg.files.iter().map(|name| (name.as_str(), None)).collect();
-    // run_command_pager shares a stream between the stdin document and
-    // keys. Drain the document once before reading keys, even if "-" is
-    // later in argv. Defer reporting a read error until that visit.
-    let mut read_stdin = false;
-    for (name, cached) in &mut docs {
-        if *name == "-" || name.is_empty() {
-            *cached = Some(if read_stdin {
-                Ok(Vec::new())
-            } else {
-                read_stdin = true;
-                read_file_content(ctx, io, "-", cfg.force)
-            });
-        }
+    // Only the first stdin operand owns the document. Subsequent ones
+    // must never consume the bridge's key stream.
+    for (_, cached) in docs
+        .iter_mut()
+        .filter(|(name, _)| *name == "-" || name.is_empty())
+        .skip(1)
+    {
+        *cached = Some(Ok(Vec::new()));
     }
 
     let mut current: Option<usize> = None;
@@ -2571,7 +2572,7 @@ fn less_with_console(
     loop {
         let total = docs.len();
         let next_name = docs.get(index + 1).map(|d| d.0);
-        let (name, cached) = &mut docs[index];
+        let ((name, cached), later) = docs[index..].split_first_mut().unwrap();
         let result = cached.get_or_insert_with(|| read_file_content(ctx, io, name, cfg.force));
         let bytes = match result {
             Ok(bytes) => bytes,
@@ -2598,8 +2599,21 @@ fn less_with_console(
             }
         };
 
+        // The bridge supplies document bytes and then keys on one stream.
+        // Drain a later stdin once, only when the first page needs keys.
+        // Keep any read error cached until navigation reaches that operand.
+        let first_page = current.is_none();
         current = Some(index);
-        match run_pager(ctx, &cfg, name, bytes, index, total, next_name, size, io) {
+        let before_keys = |io: &mut Io| {
+            if first_page {
+                if let Some((_, slot)) = later.iter_mut().find(|(n, _)| *n == "-" || n.is_empty()) {
+                    slot.get_or_insert_with(|| read_file_content(ctx, io, "-", cfg.force));
+                }
+            }
+        };
+        match run_pager(
+            ctx, &cfg, name, bytes, index, total, next_name, size, io, before_keys,
+        ) {
             PagerExit::Quit => return Ok(0),
             PagerExit::NextFile(count) => {
                 backwards = false;
@@ -3082,6 +3096,52 @@ mod tests {
             );
             assert!(io.out().ends_with("a (file 1 of 2) (END) - Next: b"));
         }
+    }
+
+    #[test]
+    fn tty_later_stdin_waits_for_first_page_flush() {
+        use std::cell::Cell;
+        struct Screen<'a>(Vec<u8>, &'a Cell<bool>);
+        impl std::io::Write for Screen<'_> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                if self.0.starts_with(b"FIRST\n") {
+                    self.1.set(true);
+                }
+                Ok(())
+            }
+        }
+        struct Document<'a>(&'a Cell<bool>, std::io::Cursor<Vec<u8>>);
+        impl std::io::Read for Document<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                assert!(self.0.get(), "stdin read before first page flush");
+                self.1.read(buf)
+            }
+        }
+
+        let sc = ScratchCtx::new("less_late_pipe");
+        fs::write(sc.path("first"), b"FIRST\n").unwrap();
+        let flushed = Cell::new(false);
+        let mut out = Screen(Vec::new(), &flushed);
+        let doc = b"qDOCUMENT\n".repeat(32768);
+        let mut feed = Document(&flushed, std::io::Cursor::new(doc));
+        let mut err = Vec::new();
+        let rc = less_with_console(
+            &osv(&["first", "-"]),
+            &mut winux_core::Io::new(&mut feed, &mut out, &mut err),
+            &sc.ctx(),
+            &StdioMeta::with_tty([false, true, false]),
+            ConsoleSize::new(80, 24),
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+        assert!(err.is_empty());
+        assert!(flushed.get());
+        assert_eq!(feed.1.position(), 327680);
+        assert!(!String::from_utf8(out.0).unwrap().contains("qDOCUMENT"));
     }
 
     #[test]
