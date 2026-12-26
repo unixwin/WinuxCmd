@@ -516,6 +516,46 @@ fn quote_separator(s: &str) -> String {
     out
 }
 
+// For -u r/N each read must reach the files before requesting more stdin.
+// Open buckets in first-use order, retaining their offsets across rounds.
+fn stream_rr_files(cfg: &Config, io: &mut Io, ctx: &Ctx) -> Result<(), ChunkError> {
+    let mut files = Vec::new();
+    let mut bucket = 0usize;
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = match io.stdin.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(ChunkError::new("error reading from file")),
+        };
+        for part in buf[..n].split_inclusive(|&b| b == cfg.separator) {
+            if bucket == files.len() {
+                let suffix = generate_suffix(cfg, bucket as u64).map_err(ChunkError::new)?;
+                let name = format!("{}{suffix}{}", cfg.prefix, cfg.additional_suffix);
+                if cfg.verbose {
+                    let _ = writeln!(io.stdout, "creating file {}", quoteaf_verbose(&name));
+                }
+                let file = File::create(fsutil::resolve(ctx, &name))
+                    .map_err(|_| ChunkError::new(format!("cannot create '{name}'")))?;
+                files.push((file, name));
+            }
+            let (file, name) = &mut files[bucket];
+            file.write_all(part)
+                .map_err(|_| ChunkError::new(format!("error writing '{name}'")))?;
+            if part.last() == Some(&cfg.separator) {
+                bucket = (bucket + 1) % cfg.num_chunks as usize;
+            }
+        }
+    }
+    if !cfg.elide_empty {
+        for index in files.len()..cfg.num_chunks as usize {
+            write_chunk(cfg, index as u64, &[], io.stdout, ctx)?;
+        }
+    }
+    Ok(())
+}
+
 fn write_chunk(
     cfg: &Config,
     part_num: u64,
@@ -1299,12 +1339,19 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(0);
     }
 
-    // Stream `-u/--unbuffered -n r/k/N` directly without buffering the whole input.
+    // Stream unbuffered round-robin input directly without buffering the whole input.
     if cfg.unbuffered
         && cfg.filter_command.is_empty()
         && cfg.mode == Mode::Number
         && cfg.number_mode == NumberMode::RoundRobin
     {
+        if cfg.selected_chunk.is_none() && (cfg.input_file.is_empty() || cfg.input_file == "-") {
+            if let Err(e) = stream_rr_files(&cfg, io, ctx) {
+                let _ = writeln!(io.stderr, "split: {}", e.message);
+                return Ok(e.code);
+            }
+            return Ok(0);
+        }
         if let Some(sel) = cfg.selected_chunk {
             let mut file_reader: Option<File> = None;
             if !cfg.input_file.is_empty() && cfg.input_file != "-" {
@@ -1838,6 +1885,40 @@ mod tests {
             assert_eq!(rc, 1, "sep={sep:?}");
             assert_eq!(io.err().trim_end(), expected, "sep={sep:?}");
         }
+    }
+
+    #[test]
+    fn unbuffered_round_robin_writes_before_next_read() {
+        struct Feed(std::path::PathBuf, usize);
+        impl Read for Feed {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let bytes: &[u8] = match self.1 {
+                    0 => b"A\nB",
+                    1 => {
+                        assert_eq!(fs::read(self.0.join("xaa"))?, b"A\n");
+                        assert_eq!(fs::read(self.0.join("xab"))?, b"B");
+                        b"b\nC\nD"
+                    }
+                    _ => {
+                        assert_eq!(fs::read(self.0.join("xaa"))?, b"A\nC\n");
+                        assert_eq!(fs::read(self.0.join("xab"))?, b"Bb\nD");
+                        return Ok(0);
+                    }
+                };
+                self.1 += 1;
+                buf[..bytes.len()].copy_from_slice(bytes);
+                Ok(bytes.len())
+            }
+        }
+        let sc = ScratchCtx::new("split-rr-files");
+        let ctx = sc.ctx();
+        let mut feed = Feed(ctx.cwd.clone(), 0);
+        let args = ["-u", "-n", "r/2"].map(OsString::from);
+        let mut output = MemIo::new("");
+        let mut io = output.split();
+        io.stdin = &mut feed;
+        assert_eq!(split_cmd(&args, &mut io, &ctx).unwrap(), 0);
+        assert_eq!(feed.1, 2);
     }
 
     #[test]
