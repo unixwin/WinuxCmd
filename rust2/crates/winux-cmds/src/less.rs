@@ -113,7 +113,7 @@ const OPTS: &[OptSpec] = &[
         takes_value: false,
     },
     OptSpec {
-        short: None,
+        short: Some('X'),
         long: "no-init",
         takes_value: false,
     },
@@ -3506,6 +3506,30 @@ mod tests {
         assert!(io.out().contains("Display this help"), "{:?}", io.out());
     }
 
+    #[test]
+    fn no_init_alias_preserves_grouped_line_numbers() {
+        let sc = ScratchCtx::new("less_no_init");
+        fs::write(sc.path("f.txt"), b"alpha\nbeta\n").unwrap();
+        for argv in [
+            &["--no-init", "-N", "f.txt"][..],
+            &["-X", "-N", "f.txt"],
+            &["-XN", "f.txt"],
+        ] {
+            let mut io = MemIo::new("q");
+            let rc = less_with_console(
+                &osv(argv),
+                &mut io.split(),
+                &sc.ctx(),
+                &tty(),
+                ConsoleSize::new(80, 30),
+            )
+            .unwrap();
+            assert_eq!(rc, 0, "{argv:?}");
+            assert_eq!(io.err(), "", "{argv:?}");
+            assert!(io.out().starts_with("      1 alpha"), "{argv:?}");
+        }
+    }
+
     /// REWORK (Minor 5): a freshly typed short option this port does not
     /// implement warns per item 6 and abandons its string — it must not
     /// silently swallow the following operand as its value (the way the
@@ -3521,8 +3545,8 @@ mod tests {
                 "There is no -p option (\"less --help\" for help)\n",
             ),
             (
-                &["-X", "f.txt"][..],
-                "There is no -X option (\"less --help\" for help)\n",
+                &["-J", "f.txt"][..],
+                "There is no -J option (\"less --help\" for help)\n",
             ),
             (
                 &["-Np", "f.txt"][..],
