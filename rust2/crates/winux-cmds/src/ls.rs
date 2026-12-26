@@ -4955,6 +4955,27 @@ fn print_entries(
         return;
     }
 
+    // Literal, undecorated lines need neither display widths nor a
+    // second listing of owned strings. Keep the usual output accounting.
+    if cfg.format == Format::OnePerLine
+        && cfg.quoting == Quoting::Literal
+        && !cfg.hide_control
+        && cfg.indicator == Indicator::None
+        && !cfg.with_color
+        && !cfg.with_hyperlink
+        && !c.print_inode
+        && !c.print_block_size
+        && !c.print_scontext
+    {
+        let eol = (c.eol as char).to_string();
+        for e in entries {
+            out.note_name(0, e.name.len());
+            out.p(&e.name);
+            out.p(&eol);
+        }
+        return;
+    }
+
     // widths for -i/-s in non-comma formats (GNU pads to column width).
     let mut inode_w = 0usize;
     let mut blocks_w = 0usize;
@@ -6005,6 +6026,26 @@ mod tests {
                 first.starts_with(&format!("{prog} (GNU coreutils) ")),
                 "{prog}: version line {first:?}"
             );
+        }
+    }
+
+    #[test]
+    fn literal_lines_preserve_name_order_and_terminators() {
+        let sc = ScratchCtx::new("ls-literal-lines");
+        for name in ["é", "a b", "Z"] {
+            std::fs::write(sc.path(name), "").unwrap();
+        }
+        let path = sc.dir.to_str().unwrap();
+        for (args, want) in [
+            (&["-1N", path][..], "Z\na b\né\n"),
+            (&["-1Nr", path], "é\na b\nZ\n"),
+            (&["-1r", "--zero", path], "é\0a b\0Z\0"),
+            (&["-1Z", "-N", path], "? Z\n? a b\n? é\n"),
+        ] {
+            let (rc, out, err) = run1922("ls", &sc, args);
+            assert_eq!(rc, 0, "{args:?}: {err}");
+            assert_eq!(err, "");
+            assert_eq!(out, want, "{args:?}");
         }
     }
 
