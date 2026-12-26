@@ -110,6 +110,20 @@ std::optional<nlohmann::json> read_catalog(const std::filesystem::path& path) {
   }
 }
 
+#ifdef WINUXCMD_EXPERIMENT_EMBED_ZH
+#include "experimental_catalog.inc"
+
+std::string_view embedded_zh() {
+  auto info = FindResourceW(nullptr, MAKEINTRESOURCEW(2031), MAKEINTRESOURCEW(10));
+  if (!info) return {};
+  auto data = LoadResource(nullptr, info);
+  if (!data) return {};
+  auto bytes = static_cast<const char*>(LockResource(data));
+  if (!bytes) return {};
+  return {bytes, SizeofResource(nullptr, info)};
+}
+#endif
+
 struct Catalog {
   bool enabled = false;
   std::string locale;
@@ -127,6 +141,21 @@ const Catalog& catalog() {
     }
     result.enabled = true;
 
+#ifdef WINUXCMD_EXPERIMENT_EMBED_ZH
+    if (result.locale == "zh-CN") {
+      auto bytes = embedded_zh();
+      if (!bytes.empty()) {
+        std::optional<nlohmann::json> dev;
+#ifdef WINUXCMD_EXPERIMENT_DEV_FILE
+        auto path = environment_value("WINUX_I18N_DEV_FILE");
+        if (!path.empty()) dev = read_catalog(std::filesystem::path(path));
+#endif
+        result.messages = experimental_messages(
+            bytes, dev ? &(*dev)["messages"] : nullptr);
+        return result;
+      }
+    }
+#endif
     std::optional<nlohmann::json> parsed;
     for (const auto& root : catalog_roots()) {
       parsed = read_catalog(root / result.locale / "catalog.json");
@@ -167,6 +196,9 @@ export std::string system_locale() {
 export bool catalog_installed(std::string_view locale_name) {
   std::string locale = normalize_locale(std::string(locale_name));
   if (locale.empty()) return false;
+#ifdef WINUXCMD_EXPERIMENT_EMBED_ZH
+  if (locale == "zh-CN" && !embedded_zh().empty()) return true;
+#endif
   std::string language;
   if (const auto dash = locale.find('-'); dash != std::string::npos) {
     language = locale.substr(0, dash);

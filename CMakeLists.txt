@@ -606,6 +606,18 @@ target_sources(winuxcmd-commands
         ${CXX_MODULE_FILES}
 )
 
+option(WINUXCMD_EXPERIMENT_EMBED_ZH "Verify embedded zh-CN in winuxcmd" OFF)
+if(WINUXCMD_EXPERIMENT_EMBED_ZH)
+    set(WINUXCMD_CATALOG_ROOT "" CACHE PATH "Pinned winuxcmd-i18n checkout")
+    include(cmake/ExperimentalCatalog.cmake)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input_version}")
+    target_sources(winuxcmd PRIVATE "${catalog_rc}")
+    target_compile_definitions(winuxcmd-commands PRIVATE WINUXCMD_EXPERIMENT_EMBED_ZH)
+    if(BUILD_MODE STREQUAL "DEV")
+        target_compile_definitions(winuxcmd-commands PRIVATE WINUXCMD_EXPERIMENT_DEV_FILE)
+    endif()
+endif()
+
 enable_unity_build(winuxcmd-commands)
 
 # Set C++ standard
