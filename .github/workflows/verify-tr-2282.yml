@@ -1,0 +1,53 @@
+name: Windows tr 2282 byte comparison
+on:
+  push:
+    branches: [verify/tr-2282-3852ad2]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  tr:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51940247489
+          name: WinuxCmd-1.2.10-x64
+          path: pkgs
+      - name: Check both x64 entry points against GNU 9.4 and 9.7
+        shell: python
+        run: |
+          import os, subprocess, hashlib, zipfile, pathlib, platform
+          print(platform.platform(), "artifact=17909957587 head=3852ad299ee4692a6a99780ce3832137bec62651")
+          with zipfile.ZipFile("pkgs/WinuxCmd-1.2.10-win-x64.zip") as z:
+              z.extractall("product")
+          exe = next(pathlib.Path("product").resolve().rglob("winuxcmd.exe"))
+          digest = hashlib.sha256(exe.read_bytes()).hexdigest()
+          print("sha256", digest)
+          if digest != "b1d8cb45bbdfe8535fc93735b8997bb39efcb8a731a08da2bde8419dced495db":
+              raise SystemExit("wrong artifact")
+          tr = exe.with_name("tr.exe")
+          os.link(exe, tr)
+          passed = 0
+          for loc in ("C", "POSIX", "C.UTF-8"):
+              env = dict(os.environ, LC_ALL=loc)
+              env.pop("WINUX_LANG", None)
+              env.pop("LANGUAGE", None)
+              left, right = ("\u2018", "\u2019") if loc == "C.UTF-8" else ("'", "'")
+              missing = f"tr: missing operand after {left}a-z{right}\nTwo strings must be given when translating.\nTry 'tr --help' for more information.\n"
+              invalid = f"tr: invalid character class {left}foo{right}\n"
+              for cmd in ([tr], [exe, "tr"]):
+                  for args, data, expected in [
+                      (["a-z"], b"", (1, b"", missing.encode())),
+                      (["[:foo:]", "x"], b"", (1, b"", invalid.encode())),
+                      (["a-z", "A-Z"], b"abc", (0, b"ABC", b"")),
+                  ]:
+                      p = subprocess.run(cmd + args, env=env, input=data, capture_output=True, timeout=10)
+                      ok = (p.returncode, p.stdout, p.stderr) == expected
+                      print(cmd[0].name, loc, args, "rc", p.returncode, "stdout", repr(p.stdout), "stderr_hex", p.stderr.hex(), "match", ok)
+                      passed += ok
+          print("MATCHED", passed, "/ 18")
+          if passed != 18:
+              raise SystemExit(1)
