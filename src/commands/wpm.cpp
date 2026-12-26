@@ -4750,6 +4750,31 @@ auto compare_versions(std::string_view left, std::string_view right)
   return 0;
 }
 
+// Kustomize publishes component tags in a multi-module repository. Compare
+// release numbers without rewriting the index or persisted receipt spelling.
+auto compare_package_versions(std::string_view name, std::string_view left,
+                              std::string_view right) -> std::optional<int> {
+  if (name != "kustomize") return compare_versions(left, right);
+  auto release = [](std::string_view text) {
+    constexpr std::string_view prefix = "kustomize/v";
+    const auto original = text;
+    if (text.starts_with(prefix))
+      text.remove_prefix(prefix.size());
+    else if (text.starts_with('v'))
+      text.remove_prefix(1);
+    else
+      return original;
+
+    // Leave unknown tags (including prereleases) opaque. The numeric parser
+    // still rejects empty components and oversized numbers.
+    if (std::count(text.begin(), text.end(), '.') != 2 ||
+        text.find_first_not_of("0123456789.") != std::string_view::npos)
+      return original;
+    return text;
+  };
+  return compare_versions(release(left), release(right));
+}
+
 // True when `path` resolves strictly inside `root` (guards receipt-driven
 // deletions against a receipt written for a different root).
 auto path_is_within(const fs::path& root, const fs::path& path) -> bool {
@@ -6424,7 +6449,7 @@ auto list_outdated(const Options& opts) -> int {
     // revision) than what is installed; only report an update when the remote
     // version actually orders higher. Vendor spellings keep the conservative
     // "difference means update" rule.
-    if (auto order = compare_versions(it->second, local_version);
+    if (auto order = compare_package_versions(name, it->second, local_version);
         order && *order <= 0)
       continue;
     outdated.push_back({{"name", name},
@@ -6445,7 +6470,7 @@ auto list_outdated(const Options& opts) -> int {
       if (it == machine_versions.end() || it->second.empty() ||
           it->second == user_version)
         continue;
-      if (auto order = compare_versions(it->second, user_version);
+      if (auto order = compare_package_versions(name, it->second, user_version);
           order && *order <= 0)
         continue;
       bool already = false;

@@ -1856,6 +1856,54 @@ TEST(wpm, wpm_outdated_reports_newer_remote_versions) {
               std::string::npos);
 }
 
+TEST(wpm, wpm_outdated_orders_kustomize_release_tags_only_for_kustomize) {
+  TempDir tmp;
+  const auto remote = tmp.path / L"remote.json";
+  const auto artifact = tmp.path / L"source.exe";
+  tmp.write("source.exe", "fixture");
+  tmp.write(".wpm/indexes/official.json", catalog_fixture_index_json());
+  tmp.write("remote.json",
+            exe_index_json(artifact, "kustomize", "5.8.1", "present"));
+  Pipeline add;
+  add.add(L"winuxcmd.exe",
+          {L"wpm", L"source", L"add", L"remote", widen_ascii(file_url(remote)),
+           L"--root", tmp.wpath()});
+  ASSERT_EQ(add.run().exit_code, 0);
+
+  const auto check = [&](const std::string& name, const std::string& installed,
+                         const std::string& available, bool update) {
+    tmp.write("usr/bin/" + name + ".exe", "fixture");
+    tmp.write(".wpm/installed/" + name + ".json",
+              install_receipt_json(tmp.path, name, installed, "present"));
+    tmp.write("remote.json",
+              exe_index_json(artifact, name, available, "present"));
+    Pipeline cmd;
+    cmd.add(L"winuxcmd.exe", {L"wpm", L"-s", L"remote", L"outdated", L"--json",
+                              L"--root", tmp.wpath()});
+    auto result = cmd.run();
+    EXPECT_EQ(result.exit_code, 0);
+    EXPECT_NOT_CONTAINS(result.stdout_text, "\"checked\": 0");
+    EXPECT_EQ(result.stdout_text.find("\"outdated\": []") == std::string::npos,
+              update);
+    if (update) {
+      EXPECT_CONTAINS(result.stdout_text, "\"version\": \"" + installed + "\"");
+      EXPECT_CONTAINS(result.stdout_text,
+                      "\"available\": \"" + available + "\"");
+    }
+  };
+  check("kustomize", "kustomize/v5.8.1", "kustomize/v5.8.3", true);
+  check("kustomize", "kustomize/v5.8.3", "kustomize/v5.8.1", false);
+  check("kustomize", "kustomize/v5.8.3", "kustomize/v5.8.3", false);
+  check("kustomize", "5.8.3", "kustomize/v5.8.3", false);
+  check("kustomize", "v5.8.3", "kustomize/v5.8.1", false);
+  check("kustomize", "kustomize/v5.8.3", "5.8.1", false);
+  check("kustomize", "api/v5.8.3", "api/v5.8.1", true);
+  check("kustomize", "kustomize/v5.8.3-rc1", "kustomize/v5.8.1", true);
+  check("other", "kustomize/v5.8.3", "kustomize/v5.8.1", true);
+  check("other", "5.8.3-unixwin1", "5.8.3-unixwin2", true);
+  check("other", "5.8.3-unixwin2", "5.8.3-unixwin1", false);
+}
+
 TEST(wpm, wpm_source_list_json_marks_custom_and_preferred) {
   TempDir tmp;
 
