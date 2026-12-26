@@ -315,7 +315,8 @@ fn copy_to_eof(f: &mut File, out: &mut dyn Write) -> Result<u64, DumpErr> {
 /// tail.c file_lines over a seekable file: scan backward in CHUNK
 /// blocks for the start of the last `k` records.
 fn file_last_lines_start(f: &mut File, len: u64, k: u128, delim: u8) -> std::io::Result<u64> {
-    let mut lines = k;
+    // Each byte can terminate at most one record.
+    let mut lines = k.min(len as u128) as u64;
     let mut pos = len;
     let mut buf = vec![0u8; CHUNK];
     let mut first = true;
@@ -329,6 +330,12 @@ fn file_last_lines_start(f: &mut File, len: u64, k: u128, delim: u8) -> std::io:
             if buf[n - 1] != delim {
                 lines -= 1;
             }
+        } else if !buf[..n].contains(&delim) {
+            // Long records can span many blocks. Skip delimiter-free blocks
+            // with the slice byte search, keeping the first block lazy for
+            // short tails that need only a few bytes near EOF.
+            pos = start;
+            continue;
         }
         for i in (1..=n).rev() {
             if buf[i - 1] != delim {
@@ -1477,6 +1484,19 @@ mod tests {
         assert_eq!(run_in(&sc, &["-c", "+3", "p"]).1, "y\nzz");
         assert_eq!(run_in(&sc, &["-c", "+99", "p"]).1, "");
         assert_eq!(run_in(&sc, &["-c", "99", "p"]).1, "x\ny\nzz");
+    }
+
+    #[test]
+    fn long_record_spans_delimiter_free_blocks() {
+        let sc = ScratchCtx::new("tail-long");
+        let body = "x".repeat(3 * CHUNK);
+        std::fs::write(sc.path("long"), format!("first\n{body}")).unwrap();
+        assert_eq!(run_in(&sc, &["-n", "1", "long"]).1, body);
+        std::fs::write(sc.path("long"), format!("first\0{body}\0")).unwrap();
+        assert_eq!(
+            run_in(&sc, &["-z", "-n", "1", "long"]).1,
+            format!("{body}\0")
+        );
     }
 
     #[test]
