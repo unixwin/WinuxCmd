@@ -1782,20 +1782,24 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     };
 
     let quoting_style = {
-        // GNU's default is shell quoting (QUOTING_STYLE overrides it).
-        let opt = parsed
-            .value_of("quoting-style")
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| {
-                ctx.env
-                    .get("QUOTING_STYLE")
-                    .map(|v| v.to_string_lossy().into_owned())
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or_else(|| "shell".to_string())
-            });
-        if parsed.has("quoting-style") || !matches!(opt.as_str(), "" | "shell") {
-            match argmatch(QUOTING_STYLES, &opt) {
-                ArgMatch::Exact(word) => word.to_string(),
+        // Validate in argv order. A later valid word cannot undo an error.
+        let fallback = if parsed.has("quoting-style") {
+            None
+        } else {
+            ctx.env
+                .get("QUOTING_STYLE")
+                .map(|v| v.to_string_lossy().into_owned())
+                .filter(|v| !v.is_empty())
+        };
+        let mut style = "shell";
+        let words = parsed
+            .values
+            .iter()
+            .filter(|(key, _)| key == "quoting-style")
+            .map(|(_, value)| value.as_str());
+        for opt in words.chain(fallback.as_deref()) {
+            match argmatch(QUOTING_STYLES, opt) {
+                ArgMatch::Exact(word) => style = word,
                 ArgMatch::NoMatch => {
                     let _ = usage_error_in(
                         ctx,
@@ -1827,9 +1831,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     return Ok(2);
                 }
             }
-        } else {
-            opt
         }
+        style.to_string()
     };
 
     // GNU validates the optional number of -x/--debug and -g/--get where
@@ -3760,6 +3763,32 @@ mod tests {
         let (rc, out, err) = run_in(&sc, &["--quoting-style=clo", "-i", "p.diff"], "");
         assert_eq!(rc, 0, "err={err}");
         assert_eq!(out, "patching file \"f\"\n");
+    }
+
+    #[test]
+    fn repeated_quoting_style_checks_every_word_before_writing() {
+        let sc = ScratchCtx::new("patch-1968-repeat");
+        fx(&sc);
+        for (first, message) in [
+            ("--quoting-style=bogus", "invalid argument 'bogus'"),
+            ("--quoting-style=she", "ambiguous argument 'she'"),
+        ] {
+            let args = [first, "--quoting-style=shell", "-i", "p.diff"];
+            let (rc, out, err) = run_in(&sc, &args, "");
+            assert_eq!(rc, 2);
+            assert!(out.is_empty());
+            assert!(err.starts_with(&format!("patch: {message} for 'quoting style'")));
+            assert_eq!(std::fs::read(sc.path("f")).unwrap(), b"a\nb\nc\n");
+        }
+        let args = [
+            "--quoting-style=literal",
+            "--quoting-style=shell-a",
+            "-i",
+            "p.diff",
+        ];
+        let (rc, out, err) = run_in(&sc, &args, "");
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(out, "patching file 'f'\n");
     }
 
     #[test]
