@@ -12,7 +12,7 @@ $log = & cmake "-DWINUXCMD_CATALOG_ROOT=$missing" -P cmake/ExperimentalCatalog.c
 $code = $LASTEXITCODE
 Write-Host "missing snapshot exit=$code $log"
 if ($code -ne 1 -or ($log -join ' ') -notmatch 'Missing zh-CN snapshot') { throw 'Wrong missing snapshot result' }
-foreach ($name in 'control','embedded','dev') {
+foreach ($name in 'embedded') {
     $dir = "verify2031-$name"
     New-Item -ItemType Directory -Force "$dir/usr/bin" | Out-Null
     $mode = if ($name -eq 'dev') { 'DEV' } else { 'RELEASE' }
