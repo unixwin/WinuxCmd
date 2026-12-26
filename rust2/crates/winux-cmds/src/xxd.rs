@@ -1260,7 +1260,8 @@ pub fn xxd_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
             }
             _ => {
-                let _ = usage_error(ctx, io, "xxd", &argopt::invalid_option(ctx, &arg[1..2]));
+                let option: String = arg.chars().skip(1).take(1).collect();
+                let _ = usage_error(ctx, io, "xxd", &argopt::invalid_option(ctx, &option));
                 return Ok(1);
             }
         }
@@ -1757,6 +1758,16 @@ mod tests {
         let owned: Vec<OsString> = args.iter().map(Into::into).collect();
         let r = xxd_cmd(&owned, &mut io.split(), &ctx).unwrap();
         (r, io.out(), io.err())
+    }
+
+    #[test]
+    fn invalid_short_option_reports_one_complete_character() {
+        for (arg, option) in [("-x", "x"), ("-é", "é"), ("-中abc", "中"), ("-🌐", "🌐")] {
+            let (rc, out, err) = run(&[arg], "");
+            assert_eq!(rc, 1, "{arg}");
+            assert!(out.is_empty(), "{arg}");
+            assert!(err.contains(&format!("invalid option -- '{option}'")), "{err}");
+        }
     }
 
     /// `run` for stdout that is not UTF-8 (a reverted byte stream).
