@@ -741,6 +741,10 @@ impl Parser {
 
 /// strerror text for a failed read of the database stream.
 fn read_reason(e: &io::Error) -> &'static str {
+    // A directory can open successfully on Unix and fail on the first read.
+    if e.kind() == io::ErrorKind::IsADirectory {
+        return fsutil::reason(e);
+    }
     match e.raw_os_error() {
         Some(code) => fs_win::win32_reason(code as u32),
         None => fsutil::reason(e),
