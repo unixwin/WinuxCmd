@@ -2479,19 +2479,36 @@ impl Pager<'_> {
             return vec![prefix];
         }
         let continuation = self.prefix(i, false);
-        cells
-            .chunks(width)
-            .enumerate()
-            .map(|(k, chunk)| {
-                let mut row = if k == 0 {
-                    prefix.clone()
-                } else {
-                    continuation.clone()
-                };
-                row.extend(chunk);
-                row
-            })
-            .collect()
+        let wordwrap = self.st.get(Var::Wordwrap) != 0;
+        let mut rows = Vec::new();
+        let mut rest = cells.as_slice();
+        while !rest.is_empty() {
+            let mut end = rest.len().min(width);
+            let mut next = end;
+            if wordwrap && end < rest.len() {
+                if rest[end] == ' ' {
+                    // A separator beyond the margin belongs to neither row.
+                    while rest.get(next) == Some(&' ') {
+                        next += 1;
+                    }
+                } else if let Some(space) = rest[..end].iter().rposition(|&c| c == ' ') {
+                    // Leading indentation alone is not a word boundary.
+                    if rest[..space].iter().any(|&c| c != ' ') {
+                        end = space + 1;
+                        next = end;
+                    }
+                }
+            }
+            let mut row = if rows.is_empty() {
+                prefix.clone()
+            } else {
+                continuation.clone()
+            };
+            row.extend(&rest[..end]);
+            rows.push(row);
+            rest = &rest[next..];
+        }
+        rows
     }
 
     fn is_blank(&self, i: usize) -> bool {
@@ -3810,5 +3827,35 @@ mod tests {
         // -~ blanks the rows past end of file
         let (_, out) = tty_lines(&sc, &["-~", "a.txt"], "q");
         assert!(out.starts_with("hello\n\n"), "{out:?}");
+    }
+
+    #[test]
+    fn wordwrap_breaks_after_spaces_only_when_needed() {
+        let mut sc = scratch("less_wordwrap");
+        sc.env.set("COLUMNS", "10");
+        sc.env.set("LINES", "20");
+        for (input, expected) in [
+            ("abc defghij hello", "abc \ndefghij \nhello\n"),
+            ("abc   defghij", "abc   \ndefghij\n"),
+            ("abc defghi   hello", "abc defghi\nhello\n"),
+            ("  abcdefghijkl", "  abcdefgh\nijkl\n"),
+            ("abcdefghijklm", "abcdefghij\nklm\n"),
+            ("abc defghi", "abc defghi\n"),
+            ("", "\n"),
+        ] {
+            fs::write(sc.path("a.txt"), format!("{input}\n")).unwrap();
+            let (rc, out, err) = run(&sc, &["-F", "--wordwrap", "a.txt"], "", TTY_OUT);
+            assert_eq!((rc, out.as_str(), err.as_str()), (0, expected, ""), "{input:?}");
+        }
+        fs::write(sc.path("a.txt"), b"abc defghij\n").unwrap();
+        assert_eq!(tty_lines(&sc, &["-F", "a.txt"], "").1, "abc defghi\nj\n");
+        assert_eq!(
+            tty_lines(&sc, &["-FS", "--wordwrap", "a.txt"], "").1,
+            "abc defgh>\n"
+        );
+        assert_eq!(
+            run(&sc, &["--wordwrap", "a.txt"], "", PIPE).1,
+            "abc defghij\n"
+        );
     }
 }
