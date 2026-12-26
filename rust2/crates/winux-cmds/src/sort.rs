@@ -3372,12 +3372,54 @@ fn run_sort(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             return Ok(merged);
         }
-        // stable sort (GNU's chunk sort + k-way merge is stable too)
-        let mut order: Vec<usize> = (0..lines.len()).collect();
-        order.sort_by(|&x, &y| {
-            let d = cmp.compare(&lines[x], &lines[y]);
-            d.cmp(&0).then(x.cmp(&y))
-        });
+        let prefix = |ln: &Ln| {
+            let bytes = &cmp.content(ln)[ln.kbeg..ln.klim.max(ln.kbeg)];
+            let mut buf = [0u8; 8];
+            let n = bytes.len().min(buf.len());
+            buf[..n].copy_from_slice(&bytes[..n]);
+            u64::from_be_bytes(buf)
+        };
+        // Avoid decorating short inputs or keys with a common prefix. Sample
+        // across the file, since adjacent lines may already be grouped.
+        let plain_key = match cfg.keys.as_slice() {
+            [key] if key.default_compare() && lines.len() >= 64 => {
+                let stride = lines.len() / 64;
+                let mut sample: [u64; 64] = std::array::from_fn(|i| prefix(&lines[i * stride]));
+                sample.sort_unstable();
+                let distinct = 1 + sample.windows(2).filter(|w| w[0] != w[1]).count();
+                (distinct >= 32).then_some(key)
+            }
+            _ => None,
+        };
+        let order: Vec<usize> = if let Some(key) = plain_key {
+            // Keep the leading bytes next to the index so most comparisons
+            // need neither a line lookup nor a random read of the input.
+            // Zero padding preserves byte order but can hide a length
+            // difference (embedded NUL), so always resolve ties in full.
+            let mut ranked: Vec<_> = lines
+                .iter()
+                .enumerate()
+                .map(|(i, ln)| {
+                    let rank = prefix(ln);
+                    (if key.reverse { !rank } else { rank }, i)
+                })
+                .collect();
+            // Original position makes ties stable, including -s and -u.
+            // Sort in place to avoid a second buffer of ranked entries.
+            ranked.sort_unstable_by(|&(a, x), &(b, y)| {
+                a.cmp(&b)
+                    .then_with(|| cmp.compare(&lines[x], &lines[y]).cmp(&0))
+                    .then(x.cmp(&y))
+            });
+            ranked.into_iter().map(|(_, i)| i).collect()
+        } else {
+            let mut order: Vec<_> = (0..lines.len()).collect();
+            order.sort_by(|&x, &y| {
+                let d = cmp.compare(&lines[x], &lines[y]);
+                d.cmp(&0).then(x.cmp(&y))
+            });
+            order
+        };
         if cfg.unique {
             // keep the first line of every equal-key run
             let mut kept: Vec<usize> = Vec::with_capacity(order.len());
@@ -3565,6 +3607,31 @@ mod tests {
         let (r, out, err) = run(args, stdin);
         assert_eq!(r, 0, "rc for {args:?} (stderr {err:?})");
         assert_eq!(out, want, "stdout for {args:?}");
+    }
+
+    #[test]
+    fn plain_key_prefix_ties() {
+        let input = "z x abcdefg2\ny x abcdefg1\na x abcdefg1\nb x a\0\nc x a\nmissing\n";
+        // Enough distinct prefixes to exercise the cached comparison.
+        let extra: String = (0..128).map(|i| format!("d x {i:03}\n")).collect();
+        let reversed: String = (0..128).rev().map(|i| format!("d x {i:03}\n")).collect();
+        let input = &format!("{input}{extra}");
+        expect(
+            &["-k3,3"],
+            input,
+            &format!("missing\n{extra}c x a\nb x a\0\na x abcdefg1\ny x abcdefg1\nz x abcdefg2\n"),
+        );
+        expect(
+            &["-s", "-k3,3r"],
+            input,
+            &format!("z x abcdefg2\ny x abcdefg1\na x abcdefg1\nb x a\0\nc x a\n{reversed}missing\n"),
+        );
+        expect(
+            &["-u", "-k3,3"],
+            input,
+            &format!("missing\n{extra}c x a\nb x a\0\ny x abcdefg1\nz x abcdefg2\n"),
+        );
+        expect(&["-k3,2", "-s"], input, input);
     }
 
     // ---------- core default sort ----------
