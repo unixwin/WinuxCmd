@@ -23,7 +23,15 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:RUSTUP_TOOLCHAIN='1.99.1'
           New-Item -ItemType Directory -Force build-less/usr/bin | Out-Null
-          ./scripts/build-with-vs.ps1 -BuildDir build-less -Target winuxcmd -Configuration Release -CMakeExtraArgs @('-DWINUXCMD_PACKAGE_ARCH=x64','-DWINUXCMD_ENABLE_RUST2=ON','-DBUILD_MODE=RELEASE','-DUSE_STATIC_CRT=ON','-DENABLE_TESTS=OFF','-DCMAKE_CXX_STANDARD=23','-DCMAKE_CXX_STANDARD_REQUIRED=ON','-DCMAKE_EXPERIMENTAL_CXX_MODULE_STD=ON','-DCMAKE_CXX_MODULE_STD=ON','-DCMAKE_CXX_FLAGS=/std:c++latest /EHsc')
+          ./scripts/build-with-vs.ps1 -BuildDir build-less -ConfigureOnly -Configuration Release -CMakeExtraArgs @('-DWINUXCMD_PACKAGE_ARCH=x64','-DWINUXCMD_ENABLE_RUST2=ON','-DBUILD_MODE=RELEASE','-DUSE_STATIC_CRT=ON','-DENABLE_TESTS=OFF','-DCMAKE_CXX_STANDARD=23','-DCMAKE_CXX_STANDARD_REQUIRED=ON','-DCMAKE_EXPERIMENTAL_CXX_MODULE_STD=ON','-DCMAKE_CXX_MODULE_STD=ON','-DCMAKE_CXX_FLAGS=/std:c++latest /EHsc')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $targets = ninja -C build-less -t targets all | Where-Object { $_ -match 'std\.compat\.ixx\.obj:' } | ForEach-Object { ($_ -split ': ')[0] }
+          foreach ($obj in $targets) {
+            Write-Host "Building $obj"
+            ./scripts/build-with-vs.ps1 -BuildDir build-less -SkipConfigure -Target $obj
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ./scripts/build-with-vs.ps1 -BuildDir build-less -SkipConfigure -Target all
       - name: Check redirected streams and ConPTY
         timeout-minutes: 4
         shell: pwsh
