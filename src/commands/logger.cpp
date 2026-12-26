@@ -38,7 +38,7 @@ auto constexpr LOGGER_OPTIONS = std::array{
     OPTION("", "--sd-id", "add structured data with this id", STRING_TYPE),
     OPTION("", "--sd-param", "add a parameter to the last structured data id",
            STRING_TYPE),
-    OPTION("", "--octet-counting", "use RFC 6587 octet counting for TCP"),
+    OPTION("", "--octet-count", "use RFC 6587 octet counting for TCP"),
     OPTION("-u", "--socket", "write to this Unix socket", STRING_TYPE),
     OPTION("", "--socket-errors",
            "print connection errors when using Unix sockets", STRING_TYPE),
