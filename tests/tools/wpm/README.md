@@ -75,3 +75,28 @@ with the v2 marker, receipt and working `opt/fixture/bin/probe.exe` target.
 Windows x64 and ARM64 native runs, held files and Ctrl+Break remain unverified.
 Both ARM64 releases contained ARM64 engine and forwarder PE headers. The pinned
 index had no windows-arm64 artifact for any of these three packages.
+
+## Small native x64 check
+
+On a disposable Windows x64 worker with Python 3.11+, the two portable roots
+and verified tar above, use an existing x64 POSIX MinGW toolchain. Point
+`$tool` at its real bin directory containing gcc and its matching runtime.
+No full package download, network access during the test or CI changes are
+needed. From the candidate checkout in PowerShell run
+
+```powershell
+$tool = Split-Path (Get-Command gcc.exe -CommandType Application | Select-Object -First 1).Source
+python -Bu tests/tools/wpm/native_smoke.py --old old --current current --tar tar.exe --gcc "$tool/gcc.exe" --runtime "$tool/libwinpthread-1.dll" > native.jsonl
+$rc = $LASTEXITCODE
+Get-Content native.jsonl
+exit $rc
+```
+
+The two fixture builds call pthread and report the actual loaded DLL path via
+GetModuleFileNameW. Each check requires a matching private path, runtime hash,
+build number, receipt and shim target. After switching engines, hold the v1
+executable open during update. A successful update must run v2. A failed update
+must still run v1. After releasing the handle the next update must run v2.
+The JSON Lines include child exit codes and the DLL path. A missing compiler
+or runtime is a setup failure. Wine can exercise the package checks with
+`--wine` but explicitly skips the held-file step.
