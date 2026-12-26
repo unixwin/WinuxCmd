@@ -990,7 +990,19 @@ pub fn shred_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
 
             if remove && wipe_ok {
-                let _ = file.set_len(0);
+                if let Err(e) = file.set_len(0) {
+                    // fsutil::reason maps InvalidInput to "File name too long",
+                    // but set_len(0) returns InvalidInput on non-truncatable
+                    // targets such as /dev/null symlinks (GNU: "Invalid argument").
+                    let reason = if e.kind() == std::io::ErrorKind::InvalidInput {
+                        "Invalid argument"
+                    } else {
+                        fsutil::reason(&e)
+                    };
+                    let _ = writeln!(io.stderr, "shred: {exp}: error truncating: {reason}");
+                    wipe_ok = false;
+                    exit_code = 1;
+                }
             }
             drop(file);
             if remove && wipe_ok && !remove_one(&resolved, &exp, &remove_how, verbose, io) {
