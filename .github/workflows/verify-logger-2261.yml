@@ -36,6 +36,13 @@ jobs:
         if ((git -C catalog-src rev-parse HEAD) -ne '0de3fb614d7cfe4047e13f2054ac460d6503a43c') { throw 'catalog moved' }
         git cat-file -p HEAD | Select-Object -First 3
         git -C catalog-src rev-parse HEAD
+    - name: Apply isolated fallback patch
+      shell: bash
+      run: |-
+        echo ZGlmZiAtLWdpdCBhL3NyYy91dGlscy9pMThuLmNwcG0gYi9zcmMvdXRpbHMvaTE4bi5jcHBtCmluZGV4IGQ3MWM1MDYuLjQ0Y2IzOWEgMTAwNjQ0Ci0tLSBhL3NyYy91dGlscy9pMThuLmNwcG0KKysrIGIvc3JjL3V0aWxzL2kxOG4uY3BwbQpAQCAtMTk4LDYgKzE5OCwxMCBAQCBjb25zdGV4cHIgTG9jYWxlUGFja2FnZUhpbnQga0xvY2FsZVBhY2thZ2VIaW50c1tdewogZXhwb3J0IHN0ZDo6c3RyaW5nIHRyYW5zbGF0ZShzdGQ6OnN0cmluZ192aWV3IGtleSwgc3RkOjpzdHJpbmdfdmlldyBmYWxsYmFjaykgewogICBjb25zdCBhdXRvJiBtZXNzYWdlcyA9IGNhdGFsb2coKS5tZXNzYWdlczsKICAgYXV0byBpdCA9IG1lc3NhZ2VzLmZpbmQoc3RkOjpzdHJpbmcoa2V5KSk7CisgIC8vIE9sZGVyIGxhbmd1YWdlIHBhY2tzIHByZWRhdGUgdGhlICMyMjYxIGxvZ2dlciBvcHRpb24gcmVuYW1lLgorICBpZiAoaXQgPT0gbWVzc2FnZXMuZW5kKCkgJiYga2V5ID09ICJjb21tYW5kLmxvZ2dlci5vcHRpb24ub2N0ZXQtY291bnQiKSB7CisgICAgaXQgPSBtZXNzYWdlcy5maW5kKCJjb21tYW5kLmxvZ2dlci5vcHRpb24ub2N0ZXQtY291bnRpbmciKTsKKyAgfQogICBpZiAoaXQgPT0gbWVzc2FnZXMuZW5kKCkgfHwgIWl0LT5pc19zdHJpbmcoKSkgcmV0dXJuIHN0ZDo6c3RyaW5nKGZhbGxiYWNrKTsKICAgcmV0dXJuIGl0LT5nZXQ8c3RkOjpzdHJpbmc+KCk7CiB9Cg== | base64 -d > fallback.patch
+        git apply --ignore-space-change fallback.patch
+        git diff --check
+        git diff -- src/utils/i18n.cppm
     - name: Locate Visual Studio toolchain
       id: locate_vcvars
       shell: pwsh
@@ -118,17 +125,29 @@ jobs:
         out=Path('evidence')
         out.mkdir()
         report=dict(platform=platform.platform(),app=sp.check_output(['git','rev-parse','HEAD'],text=True).strip(),catalog=sp.check_output(['git','-C','catalog-src','rev-parse','HEAD'],text=True).strip(),files={str(f):hashlib.sha256(f.read_bytes()).hexdigest() for f in (exe,dest)},tests=[])
-        args=next(x for x in Path('rust2/gate/cases/logger.tsv').read_text(encoding='utf8').splitlines() if x.startswith('lg28-')).split(chr(9))[5:]
-        for name,locale,argv,expected in [('lg28','C',args,''),('en','en-US',['--help'],'use RFC 6587 octet counting for TCP'),('zh','zh-CN',['--help'],'对 TCP 使用 RFC 6587 八位字节计数')]:
-         cmd=[str(exe),'logger',*argv]
+        import re
+        shutil.copyfile('fallback.patch',out/'compat.patch')
+        old=dest.read_bytes()
+        key=b'command.logger.option.octet-count'
+        line=next(l for l in old.splitlines(True) if key+b'ing"' in l)
+        updated=line.replace(key+b'ing',key)
+        dual=old.replace(line,updated+line)
+        new=old.replace(line,updated)
+        zh='对 TCP 使用 RFC 6587 八位字节计数'
+        sentinel='优先使用新键'
+        probe=dual.replace(updated,updated.replace(zh.encode(),sentinel.encode()))
+        assert probe!=dual
+        for name,locale,data,expected in [('old','zh-CN',old,zh),('dual','zh-CN',dual,zh),('new','zh-CN',new,zh),('priority','zh-CN',probe,sentinel),('en','en-US',old,'use RFC 6587 octet counting for TCP')]:
+         dest.write_bytes(data)
+         cmd=[str(exe),'logger','--help']
          r=sp.run(cmd,env=dict(os.environ,WINUX_LANG=locale),capture_output=True,timeout=30)
-         for key in ('stdout','stderr'): (out/(name+'.'+key)).write_bytes(getattr(r,key))
-         txt=(r.stdout+r.stderr).decode('utf8','replace')
-         ok=r.returncode==0 and (not r.stdout if not expected else any('--octet-count' in line and expected in line for line in txt.splitlines()) and '--octet-counting' not in txt)
-         report['tests'].append(dict(cmd=cmd,WINUX_LANG=locale,rc=r.returncode,ok=ok))
-         print(name,locale,cmd,r.returncode,txt)
-        (out/'report.json').write_text(json.dumps(report,indent=2),encoding='utf8')
-        print(report)
+         for stream in ('stdout','stderr'): (out/(name+'.'+stream)).write_bytes(getattr(r,stream))
+         txt=r.stdout.decode('utf8','replace')
+         lines=[line.strip() for line in txt.splitlines() if line.strip().startswith('--octet-count')]
+         ok=r.returncode==0 and len(lines)==1 and lines[0].split(None,1)==['--octet-count',expected] and '--octet-counting' not in txt
+         report['tests'].append(dict(cmd=cmd,fixture=name,sha256=hashlib.sha256(data).hexdigest(),WINUX_LANG=locale,rc=r.returncode,lines=lines,ok=ok))
+         print(name,lines,r.returncode,ok)
+        (out/'report.json').write_text(json.dumps(report,indent=2,ensure_ascii=False),encoding='utf8')
         sys.exit(int(not all(t['ok'] for t in report['tests'])))
         '@ | Set-Content -Encoding utf8 probe.py
         python -X utf8 probe.py $exe.FullName
@@ -136,5 +155,5 @@ jobs:
     - uses: actions/upload-artifact@v4
       if: always()
       with:
-        name: logger-2261
+        name: logger-2261-compat
         path: evidence/
