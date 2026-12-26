@@ -1892,7 +1892,7 @@ fn read_prompt_bytes(ctx: &Ctx, io: &mut Io, prompt: u8) -> Option<Vec<u8>> {
                         }
                         return Some(out);
                     }
-                    0x1b => return None,
+                    0x03 | 0x1b => return None,
                     0x08 | 0x7f => pop_prompt_char(io, &mut out, &mut pending_utf8),
                     byte => push_prompt_byte(io, &mut out, &mut pending_utf8, byte),
                 }
@@ -1934,7 +1934,7 @@ fn read_colon_command(io: &mut Io, number: usize) -> Option<PagerExit> {
             }
             break;
         }
-        if b == 0x1b {
+        if matches!(b, 0x03 | 0x1b) {
             return None;
         }
         if b == 0x08 || b == 0x7f {
@@ -3113,6 +3113,41 @@ mod tests {
             assert_eq!(io.out(), "alpha\nbeta\n", "{ok:?}");
             assert!(io.err().is_empty(), "{ok:?} -> {:?}", io.err());
         }
+    }
+
+    fn check_prompt_interrupt(prompt: char) {
+        let sc = ScratchCtx::new("less_interrupt");
+        fs::write(sc.path("p.txt"), b"start\none\ntwo\nlast-marker\n").unwrap();
+        // No Enter. G must reach command mode after Ctrl-C and jump to EOF.
+        let mut io = MemIo::new(&format!("{prompt}partial\x03Gq"));
+        let rc = less_with_console(
+            &osv(&["p.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 3),
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+        let out = io.out();
+        assert!(out.contains("partial"), "{out:?}");
+        assert!(out.contains("last-marker"), "{out:?}");
+        assert!(!out.contains('\x03'), "{out:?}");
+    }
+
+    #[test]
+    fn interrupt_forward_prompt() {
+        check_prompt_interrupt('/');
+    }
+
+    #[test]
+    fn interrupt_backward_prompt() {
+        check_prompt_interrupt('?');
+    }
+
+    #[test]
+    fn interrupt_colon_prompt() {
+        check_prompt_interrupt(':');
     }
 
     #[test]
