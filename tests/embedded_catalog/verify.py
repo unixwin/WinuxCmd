@@ -47,6 +47,21 @@ with tempfile.TemporaryDirectory() as tmp:
     check(marker in changed.splitlines()[0] and changed.splitlines()[1]==zh.splitlines()[1],'dev precedence or usage fallback')
     ext.rename(ext.with_suffix('.bak'))
     check(run(embedded)==zh and run(dev,override=True)==dev_base,'removed file')
+
+    # Applet help goes through cmd_meta, separately from the top-level help.
+    def ls_help(src, override=False):
+        return run(src, override=override, args=('ls', '--help'), rc=0)
+
+    clean = ls_help(embedded)
+    description = '列出有关 FILE 的信息'.encode()
+    check('用法：'.encode() in clean and description in clean, 'embedded ls help')
+    ext.write_text('{"messages":{"common.usage":"DEV-USAGE"}}', encoding='utf8')
+    check(ls_help(embedded) == clean, 'external catalog changed ls help')
+    changed = ls_help(dev, override=True)
+    check(b'DEV-USAGE' in changed and description in changed, 'ls help per-key fallback')
+    ext.rename(ext.with_suffix('.saved'))
+    check(ls_help(embedded) == clean, 'ls help changed after removing catalog')
+
     if embedded.suffix.lower()=='.exe':
         for lang in ('C','zh-CN'):
             check(run(embedded,lang,args=('echo','sample'),rc=0).strip()==b'sample','data changed')
