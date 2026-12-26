@@ -940,9 +940,8 @@ fn run(parsed: &argopt::Parsed, io: &mut Io, ctx: &Ctx) -> Result<(), Exit> {
     };
 
     let from_file_options = options.from_file_options;
-    // Cygwin reads the list in text mode, so CRLF ends a line just as LF
-    // does; `lines` has the same rule.
-    for line in data.lines() {
+    // Only LF delimits records. Preserve a preceding CR as input (#1954).
+    for line in data.split_terminator('\n') {
         if from_file_options && line.starts_with('-') {
             let mut argv: Vec<OsString> = Vec::new();
             match line.split_once(|c: char| c.is_ascii_whitespace()) {
@@ -1140,7 +1139,11 @@ mod tests {
     fn file_input_rules() {
         let sb = ScratchCtx::new("cygpath-file");
         std::fs::write(sb.path("list"), "C:\\A\r\nD:\\B\r\n").unwrap();
-        assert_eq!(run_in(&sb, &["-f", "list"], "").1, "/c/A\n/d/B\n");
+        assert_eq!(run_in(&sb, &["-f", "list"], "").1, "/c/A\r\n/d/B\r\n");
+        let (rc, out, err) = run_in(&sb, &["-f", "-"], "Alpha\r\nBeta\nGamma");
+        assert_eq!(rc, 0);
+        assert_eq!(out.as_bytes(), b"Alpha\r\nBeta\nGamma\n");
+        assert!(err.is_empty());
         assert_eq!(run_in(&sb, &["-f", "-"], "C:\\A\n").1, "/c/A\n");
 
         let (rc, _, err) = run_in(&sb, &["-f", "list", "extra"], "");
