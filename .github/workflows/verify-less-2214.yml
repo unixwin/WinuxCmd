@@ -1,0 +1,33 @@
+name: Less 2214 Windows acceptance
+on:
+  push:
+    branches: [verify/less-2214-b8e19c4]
+permissions:
+  contents: read
+jobs:
+  less:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build x64 product
+        shell: pwsh
+        run: |
+          Write-Host "commit=$env:GITHUB_SHA image=$env:ImageOS arch=$env:RUNNER_ARCH"
+          rustup toolchain install 1.99.1 --profile minimal --no-self-update
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:RUSTUP_TOOLCHAIN='1.99.1'
+          New-Item -ItemType Directory -Force build-less/usr/bin | Out-Null
+          ./scripts/build-with-vs.ps1 -BuildDir build-less -Target winuxcmd -Configuration Release -CMakeExtraArgs @('-DWINUXCMD_PACKAGE_ARCH=x64','-DWINUXCMD_ENABLE_RUST2=ON','-DBUILD_MODE=RELEASE','-DUSE_STATIC_CRT=ON','-DENABLE_TESTS=OFF','-DCMAKE_CXX_STANDARD=23','-DCMAKE_CXX_STANDARD_REQUIRED=ON','-DCMAKE_EXPERIMENTAL_CXX_MODULE_STD=ON','-DCMAKE_CXX_MODULE_STD=ON','-DCMAKE_CXX_FLAGS=/std:c++latest /EHsc')
+      - name: Check redirected streams and ConPTY
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          python -m pip install --only-binary=:all: pywinpty==3.0.5
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -u .github/verify_less_2214.py build-less/usr/bin/winuxcmd.exe

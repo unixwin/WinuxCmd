@@ -2034,8 +2034,8 @@ fn run_pager(
     size: ConsoleSize,
     io: &mut Io,
 ) -> PagerExit {
-    let mut owned = content.to_vec();
-    let mut lines = split_lines(&owned);
+    let mut snapshot = std::borrow::Cow::Borrowed(content);
+    let mut lines = split_lines(&snapshot);
     let (mut width, height) = size.resolve(ctx.env);
     let visible_rows = height.max(2) - 1; // GNU keeps one shell line
     let page_size = if cfg.window_size == 0 {
@@ -2081,9 +2081,9 @@ fn run_pager(
             let resolved = fsutil::resolve(ctx, name);
             if let Ok(mut f) = File::open(&resolved) {
                 let mut fresh = Vec::new();
-                if f.read_to_end(&mut fresh).is_ok() && fresh != owned {
-                    owned = fresh;
-                    lines = split_lines(&owned);
+                if f.read_to_end(&mut fresh).is_ok() && fresh.as_slice() != snapshot.as_ref() {
+                    snapshot = std::borrow::Cow::Owned(fresh);
+                    lines = split_lines(&snapshot);
                 }
             }
         }
@@ -2133,7 +2133,7 @@ fn run_pager(
         }
         if cfg.file_size {
             prompt.extend_from_slice(tr!(ctx, "command.less.pager.bytes", "  bytes ").as_bytes());
-            prompt.extend_from_slice(format!("{}/{}", owned.len(), owned.len()).as_bytes());
+            prompt.extend_from_slice(format!("{}/{}", snapshot.len(), snapshot.len()).as_bytes());
         }
         if let Some(msg) = status_msg.take() {
             prompt.extend_from_slice(b"  ");
@@ -2151,14 +2151,15 @@ fn run_pager(
                 top_line,
                 bottom,
                 lines.len(),
-                byte_offset_after_line(&owned, bottom),
-                owned.len(),
+                byte_offset_after_line(&snapshot, bottom),
+                snapshot.len(),
                 at_eof,
                 !cfg.suppress_line_numbers,
             )
             .into_bytes();
         }
         let _ = io.stdout.write_all(&prompt);
+        let _ = io.stdout.flush();
 
         if at_eof && cfg.quit_first_eof {
             return PagerExit::Quit;
@@ -2545,42 +2546,73 @@ fn less_with_console(
         return Ok(if any_ok { 0 } else { 1 });
     }
 
-    let mut docs = Vec::new();
-    for f in &cfg.files {
-        match read_file_content(ctx, io, f, cfg.force) {
-            Ok(bytes) => docs.push((f.as_str(), bytes)),
-            Err(e) => {
-                let _ = writeln!(io.stderr, "{e}");
-            }
+    // #2214: don't open later operands until navigation reaches them.
+    // Retain visited snapshots so a forced FIFO never needs a second
+    // writer. Each entry keeps its name until a read actually fails.
+    let mut docs: Vec<_> = cfg.files.iter().map(|name| (name.as_str(), None)).collect();
+    // run_command_pager shares a stream between the stdin document and
+    // keys. Drain the document once before reading keys, even if "-" is
+    // later in argv. Defer reporting a read error until that visit.
+    let mut read_stdin = false;
+    for (name, cached) in &mut docs {
+        if *name == "-" || name.is_empty() {
+            *cached = Some(if read_stdin {
+                Ok(Vec::new())
+            } else {
+                read_stdin = true;
+                read_file_content(ctx, io, "-", cfg.force)
+            });
         }
     }
-    if docs.is_empty() {
-        return Ok(1);
-    }
 
-    let total = docs.len();
+    let mut current: Option<usize> = None;
     let mut index = 0usize;
-    while index < total {
-        let (name, bytes) = &docs[index];
-        // The Next segment names the next operand as given — `-`
-        // for stdin stays `-` (GNU's prompt.c uses the operand's
-        // filename verbatim); only the CURRENT stdin document hides
-        // its own name (in run_pager's prompt construction).
-        let next_name = docs.get(index + 1).map(|(n, _)| *n);
-        let exit = run_pager(ctx, &cfg, name, bytes, index, total, next_name, size, io);
-        match exit {
-            PagerExit::Quit => break,
+    let mut backwards = false;
+    loop {
+        let total = docs.len();
+        let next_name = docs.get(index + 1).map(|d| d.0);
+        let (name, cached) = &mut docs[index];
+        let result = cached.get_or_insert_with(|| read_file_content(ctx, io, name, cfg.force));
+        let bytes = match result {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                if current.is_some() {
+                    let _ = writeln!(io.stdout, "{e}");
+                } else {
+                    let _ = writeln!(io.stderr, "{e}");
+                }
+                // GNU drops the failed name, renumbering prompts and
+                // counted jumps. Continue in the requested direction,
+                // falling back to the last good file at a boundary.
+                docs.remove(index);
+                current = current.map(|i| if i > index { i - 1 } else { i });
+                if backwards && index > 0 {
+                    index -= 1;
+                } else if backwards || index == docs.len() {
+                    let Some(previous) = current else {
+                        return Ok(1);
+                    };
+                    index = previous;
+                }
+                continue;
+            }
+        };
+
+        current = Some(index);
+        match run_pager(ctx, &cfg, name, bytes, index, total, next_name, size, io) {
+            PagerExit::Quit => return Ok(0),
             PagerExit::NextFile(count) => {
-                if index + count < total {
+                backwards = false;
+                if count < total - index {
                     index += count;
                 }
             }
             PagerExit::PrevFile(count) => {
+                backwards = true;
                 index = index.saturating_sub(count);
             }
         }
     }
-    Ok(0)
 }
 
 #[cfg(test)]
@@ -3012,6 +3044,82 @@ mod tests {
         let b_at = out.find("BBB").expect("second file drawn");
         let a_again = out[b_at..].find("AAA").map(|i| i + b_at);
         assert!(a_again.is_some(), "back on the first file: {out:?}");
+    }
+
+    #[test]
+    fn tty_reads_only_visited_operands() {
+        let sc = ScratchCtx::new("less_lazy");
+        fs::write(sc.path("a"), b"AAA\n").unwrap();
+        fs::write(sc.path("b"), b"BBB\n").unwrap();
+        let run = |keys: &str| {
+            let mut io = MemIo::new(keys);
+            let rc = less_with_console(
+                &osv(&["a", "missing", "b"]),
+                &mut io.split(),
+                &sc.ctx(),
+                &tty(),
+                ConsoleSize::new(80, 24),
+            )
+            .unwrap();
+            assert_eq!(rc, 0);
+            io
+        };
+        let quit = run("q");
+        assert!(quit.out().contains("a (file 1 of 3) (END) - Next: missing"));
+        assert_eq!(quit.err(), "");
+        let jump = run("2:n\rq");
+        assert!(jump.out().contains("BBB"));
+        assert_eq!(jump.err(), "");
+        for keys in [":n\r:p\rq", "2:n\r:p\rq"] {
+            let io = run(keys);
+            assert!(io.out().split_once("BBB").unwrap().1.contains("AAA"));
+            assert_eq!(io.err(), "");
+            assert_eq!(
+                io.out()
+                    .matches("missing: No such file or directory")
+                    .count(),
+                1
+            );
+            assert!(io.out().ends_with("a (file 1 of 2) (END) - Next: b"));
+        }
+    }
+
+    #[test]
+    fn tty_later_stdin_is_document_before_keys() {
+        // A single zero-length read separates the bridge's two phases.
+        struct Feed(Option<std::io::Cursor<Vec<u8>>>, std::io::Cursor<Vec<u8>>);
+        impl std::io::Read for Feed {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if let Some(doc) = &mut self.0 {
+                    let n = doc.read(buf)?;
+                    if n == 0 {
+                        self.0 = None;
+                    }
+                    return Ok(n);
+                }
+                self.1.read(buf)
+            }
+        }
+        let sc = ScratchCtx::new("less_stdin_keys");
+        fs::write(sc.path("a"), b"FIRST\n").unwrap();
+        let mut feed = Feed(
+            Some(std::io::Cursor::new(b"qDOCUMENT\n".to_vec())),
+            std::io::Cursor::new(b":n\r:p\r:n\rq".to_vec()),
+        );
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let rc = less_with_console(
+            &osv(&["a", "-", "-"]),
+            &mut winux_core::Io::new(&mut feed, &mut out, &mut err),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 24),
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+        assert!(err.is_empty());
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.matches("qDOCUMENT").count(), 2);
+        assert_eq!(text.matches("FIRST").count(), 2);
     }
 
     /// R3(g): marks — `m`/`M` set, `'`+letter returns, `''` returns to the
