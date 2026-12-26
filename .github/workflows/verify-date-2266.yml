@@ -1,0 +1,46 @@
+name: Date 2266 release acceptance
+on:
+  push:
+    branches: [verify/date-2266-b8e19c4]
+permissions: {}
+jobs:
+  date:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - name: Install v1.2.10 and check no-argument local date against UTC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zone = [TimeZoneInfo]::Local
+          Write-Host "runner=$env:RUNNER_OS arch=$env:RUNNER_ARCH image=$env:ImageOS zone=$($zone.Id) offset=$($zone.BaseUtcOffset) TZpresent=$(Test-Path Env:TZ) start=$([DateTime]::UtcNow.ToString('o'))"
+          if ((Test-Path Env:TZ) -or $zone.Id -ne 'UTC') { throw 'Need stock UTC runner with TZ absent' }
+          $setup = Join-Path $env:RUNNER_TEMP 'WinuxCmd-1.2.10-x64-setup.exe'
+          $root = Join-Path $env:RUNNER_TEMP 'date2266'
+          if (Test-Path $root) { throw 'Need fresh directory' }
+          $userPath = [Environment]::GetEnvironmentVariable('Path','User')
+          $machinePath = [Environment]::GetEnvironmentVariable('Path','Machine')
+          Invoke-WebRequest 'https://github.com/unixwin/WinuxCmd/releases/download/v1.2.10/WinuxCmd-1.2.10-x64-setup.exe' -OutFile $setup
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
+          Write-Host "installer SHA256=$hash"
+          if ($hash -ne 'd069873205d70e385ffa2357e63a27b82ba8d5c99b4af2bda7e497570ff39ea4') { throw 'Digest mismatch' }
+          $p = Start-Process $setup -Wait -PassThru -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/MERGETASKS=!addtopath,!pwshprofile',('/DIR="' + $root + '"'))
+          Write-Host "setup exit=$($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw 'Install failed' }
+          if ($userPath -cne [Environment]::GetEnvironmentVariable('Path','User') -or $machinePath -cne [Environment]::GetEnvironmentVariable('Path','Machine')) { throw 'PATH changed' }
+          $exe = (Get-Item (Join-Path $root 'usr\bin\date.exe')).FullName
+          if (Test-Path Env:TZ) { throw 'Unexpected TZ' }
+          Write-Host "PATH unchanged; TZ absent; command=$exe argc=0"
+          $before = [DateTimeOffset]::UtcNow
+          $line = & $exe
+          $rc = $LASTEXITCODE
+          $after = [DateTimeOffset]::UtcNow
+          Write-Host "before=$($before.ToString('o')) stdout=[$line] exit=$rc after=$($after.ToString('o'))"
+          if ($rc -ne 0 -or $line -isnot [string] -or $line -notmatch '^(\w{3} \w{3} +\d{1,2} \d\d:\d\d:\d\d) (.+) (\d{4})$') { throw 'Unexpected date output' }
+          $stamp = ($Matches[1] -replace ' +',' ') + ' ' + $Matches[3]
+          $name = $Matches[2]
+          $style = [Globalization.DateTimeStyles]::AssumeUniversal
+          $actual = [DateTimeOffset]::ParseExact($stamp,'ddd MMM d HH:mm:ss yyyy',[Globalization.CultureInfo]::InvariantCulture,$style).ToUnixTimeSeconds()
+          Write-Host "reportedZone=$name expectedZone=$($zone.StandardName) epoch=$actual UTCwindow=[$($before.ToUnixTimeSeconds()),$($after.ToUnixTimeSeconds())]"
+          if ($actual -lt $before.ToUnixTimeSeconds() -or $actual -gt $after.ToUnixTimeSeconds() -or $after -lt $before) { throw 'Clock mismatch' }
+          Write-Host 'PASS date.exe within Windows UTC second window'
