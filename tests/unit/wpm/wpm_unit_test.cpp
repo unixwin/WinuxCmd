@@ -556,6 +556,25 @@ TEST(wpm, wpm_restore_installs_plain_profile_list) {
   EXPECT_TRUE(r.stderr_text.find("profile comment") == std::string::npos);
 }
 
+TEST(wpm, wpm_info_mingw_reports_runtime_path_for_selected_root) {
+  TempDir tmp;
+  tmp.write(".wpm/indexes/official.json",
+            R"({"schema":1,"name":"fixture","version":"1","packages":[
+              {"name":"mingw","version":"16.2.0-r3","kind":"external"}
+            ]})");
+
+  Pipeline info;
+  info.add(L"winuxcmd.exe",
+           {L"wpm", L"info", L"mingw", L"--root", tmp.wpath()});
+  auto result = info.run();
+  EXPECT_EQ(result.exit_code, 0);
+  EXPECT_CONTAINS(result.stdout_text, "libwinpthread-1.dll");
+  EXPECT_CONTAINS(result.stdout_text, "prepend ");
+  EXPECT_CONTAINS(result.stdout_text, "PATH");
+  const auto dir = (tmp.path / "opt" / "mingw" / "bin").u8string();
+  EXPECT_CONTAINS(result.stdout_text, std::string(dir.begin(), dir.end()));
+}
+
 TEST(wpm, wpm_info_marks_common_packages_installable_on_windows_x64) {
   if (current_arch_key() != "windows-x64") return;
 

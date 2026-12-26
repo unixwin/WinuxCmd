@@ -8089,6 +8089,13 @@ auto show_info(const Options& opts, std::string_view name) -> int {
   safePrintLn("License: " + pkg->value("license", ""));
   safePrintLn("Commands: " + join_json_string_array(*pkg, "commands"));
   safePrintLn("Description: " + pkg->value("description", ""));
+  if (pkg->value("name", "") == "mingw") {
+    const auto runtime_dir = package_payload_dir(opts.root, "mingw") / "bin";
+    safePrintLn("For dynamically linked programs that need libwinpthread-1.dll, "
+                "prepend " + wstring_to_utf8(runtime_dir.wstring()) +
+                " to this shell's PATH before running them so they use "
+                "MinGW's DLL instead of Git's copy.");
+  }
   safePrintLn("Install state: " + artifact_install_state(*pkg));
   auto artifact = artifact_for_current_arch(*pkg);
   safePrintLn("Artifact: " +
