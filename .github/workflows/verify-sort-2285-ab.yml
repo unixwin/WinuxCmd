@@ -1,0 +1,124 @@
+name: Sort 2285 Windows paired product check
+on:
+  push:
+    branches: [verify/sort-2285-ab-19fdd93]
+permissions:
+  contents: read
+jobs:
+  sort:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: b8e19c4ef3bd64eb18b458a584139f583f78b78d
+          path: A
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 19fdd93a08af0cbdae236a695efe03841560716f
+          path: B
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Pin Rust
+        shell: pwsh
+        run: rustup toolchain install 1.99.1 --profile minimal --no-self-update
+      - name: Build x64 product A
+        working-directory: A
+        shell: pwsh
+        run: |
+          Write-Host "revision=$(git rev-parse HEAD) image=$env:ImageOS arch=$env:RUNNER_ARCH"
+          $env:RUSTUP_TOOLCHAIN='1.99.1'
+          New-Item -ItemType Directory -Force build-sort/usr/bin | Out-Null
+          ./scripts/build-with-vs.ps1 -BuildDir build-sort -ConfigureOnly -Configuration Release -CMakeExtraArgs @('-DWINUXCMD_PACKAGE_ARCH=x64','-DWINUXCMD_ENABLE_RUST2=ON','-DBUILD_MODE=RELEASE','-DUSE_STATIC_CRT=ON','-DENABLE_TESTS=OFF','-DCMAKE_CXX_STANDARD=23','-DCMAKE_CXX_STANDARD_REQUIRED=ON','-DCMAKE_EXPERIMENTAL_CXX_MODULE_STD=ON','-DCMAKE_CXX_MODULE_STD=ON','-DCMAKE_CXX_FLAGS=/std:c++latest /EHsc')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $targets = ninja -C build-sort -t targets all | Where-Object { $_ -match 'std\.compat\.ixx\.obj:' } | ForEach-Object { ($_ -split ': ')[0] }
+          foreach ($obj in $targets) {
+            Write-Host "Building $obj"
+            ./scripts/build-with-vs.ps1 -BuildDir build-sort -SkipConfigure -Target $obj
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ./scripts/build-with-vs.ps1 -BuildDir build-sort -SkipConfigure -Target winuxcmd
+      - name: Build x64 product B
+        working-directory: B
+        shell: pwsh
+        run: |
+          Write-Host "revision=$(git rev-parse HEAD) image=$env:ImageOS arch=$env:RUNNER_ARCH"
+          $env:RUSTUP_TOOLCHAIN='1.99.1'
+          New-Item -ItemType Directory -Force build-sort/usr/bin | Out-Null
+          ./scripts/build-with-vs.ps1 -BuildDir build-sort -ConfigureOnly -Configuration Release -CMakeExtraArgs @('-DWINUXCMD_PACKAGE_ARCH=x64','-DWINUXCMD_ENABLE_RUST2=ON','-DBUILD_MODE=RELEASE','-DUSE_STATIC_CRT=ON','-DENABLE_TESTS=OFF','-DCMAKE_CXX_STANDARD=23','-DCMAKE_CXX_STANDARD_REQUIRED=ON','-DCMAKE_EXPERIMENTAL_CXX_MODULE_STD=ON','-DCMAKE_CXX_MODULE_STD=ON','-DCMAKE_CXX_FLAGS=/std:c++latest /EHsc')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $targets = ninja -C build-sort -t targets all | Where-Object { $_ -match 'std\.compat\.ixx\.obj:' } | ForEach-Object { ($_ -split ': ')[0] }
+          foreach ($obj in $targets) {
+            Write-Host "Building $obj"
+            ./scripts/build-with-vs.ps1 -BuildDir build-sort -SkipConfigure -Target $obj
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ./scripts/build-with-vs.ps1 -BuildDir build-sort -SkipConfigure -Target winuxcmd
+      - name: Compare and measure products
+        shell: python
+        run: |
+          import hashlib, json, math, os, platform, random, statistics, subprocess, time
+          from pathlib import Path
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+          out = Path('evidence')
+          out.mkdir()
+          exes = {k: Path(k,'build-sort/usr/bin/winuxcmd.exe').resolve() for k in 'AB'}
+          info = {k: dict(commit=subprocess.check_output(['git','-C',k,'rev-parse','HEAD'],text=True).strip(),sha256=sha(v.read_bytes())) for k,v in exes.items()}
+          assert info['A']['commit']=='b8e19c4ef3bd64eb18b458a584139f583f78b78d'
+          assert info['B']['commit']=='19fdd93a08af0cbdae236a695efe03841560716f'
+          info.update(platform=platform.platform(),arch=platform.machine(),seed=1226,command='winuxcmd.exe sort -k3,3 input.txt',p95='nearest rank',unit='ms')
+          print(json.dumps(info))
+          (out/'metadata.json').write_text(json.dumps(info,indent=2))
+          rng = random.Random(1226)
+          source = Path('input.txt').resolve()
+          dest = Path('output.bin')
+          summary = {}
+          for name,n,k,expected in [
+              ('large',1000000,10**8,'06654519cf34c2f942e83adf68eb860a68ee3e78694bb597776e7965af90c8ae'),
+              ('ties',250000,32,'69de28a4c9bcbb47cb67d202547468a5897fdcd77af6c3a4c32d6bfe760589f5'),
+              ('short',63,10**8,None)]:
+              r=random.Random(1226)
+              with source.open('wb') as f:
+                  for i in range(n):
+                      f.write(f'{i:08d} abc {r.randrange(k):08d} payload\n'.encode())
+              digest=sha(source.read_bytes())
+              assert expected is None or expected==digest
+              print(name,digest)
+              samples={'A':[],'B':[]}
+              orders=['AB','BA']*12
+              rng.shuffle(orders)
+              ref=None
+              for pair,order in enumerate(['AB']+orders):
+                  for key in order:
+                      cmd=[str(exes[key]),'sort','-k3,3',str(source)]
+                      env=dict(os.environ,LC_ALL='C')
+                      with dest.open('wb') as f:
+                          start=time.perf_counter_ns()
+                          p=subprocess.run(cmd,stdout=f,stdin=subprocess.DEVNULL,stderr=subprocess.PIPE,env=env,timeout=60)
+                          ms=(time.perf_counter_ns()-start)/1e6
+                      data=dest.read_bytes()
+                      if ref is None:
+                          ref=data
+                          assert len(ref)==source.stat().st_size and ref.count(b'\n')==n
+                      assert p.returncode==0 and not p.stderr and data==ref,(name,pair,key,p.returncode,p.stderr[:100])
+                      row=dict(case=name,input_sha256=digest,pair=pair,warmup=pair==0,order=order,version=key,ms=ms,rc=p.returncode,stdout_sha256=sha(data),stderr_bytes=len(p.stderr))
+                      with (out/'samples.jsonl').open('a') as f:
+                          print(json.dumps(row),file=f)
+                      print('SAMPLE',name,pair,order,key,ms,row['stdout_sha256'],flush=True)
+                      if pair:
+                          samples[key].append(ms)
+              assert sha(source.read_bytes())==digest
+              summary[name]={key:dict(p50=statistics.median(s),p95=sorted(s)[math.ceil(.95*len(s))-1],n=len(s)) for key,s in samples.items()}
+              print('RESULT',name,json.dumps(summary[name]))
+          (out/'summary.json').write_text(json.dumps(summary,indent=2))
+      - name: Save verification data
+        uses: actions/upload-artifact@v4
+        with:
+          name: sort-2285-paired-x64
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
