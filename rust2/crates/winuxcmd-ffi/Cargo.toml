@@ -28,3 +28,6 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 winux-core = { path = "../winux-core" }
 winux-cmds = { path = "../winux-cmds" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(winuxcmd_embedded_catalog)'] }
