@@ -150,13 +150,33 @@ pub fn failed_open_is_directory(ctx: &Ctx, operand: &str) -> bool {
 }
 
 pub fn open_read_operand(ctx: &Ctx, operand: &str) -> io::Result<Box<dyn std::io::Read>> {
-    if let Some(dev) = winux_core::path::synthesized_device(operand) {
+    open_read_operand_os(ctx, operand.as_ref())
+}
+
+/// Keep Unix filenames as OS strings through the open. Windows commands
+/// retain the existing string-based device, FIFO and path contract.
+pub(crate) fn open_read_operand_os(
+    ctx: &Ctx,
+    operand: &OsStr,
+) -> io::Result<Box<dyn std::io::Read>> {
+    #[cfg(not(unix))]
+    let operand = operand.to_string_lossy();
+    #[cfg(not(unix))]
+    let operand = OsStr::new(&*operand);
+    if let Some(dev) = operand
+        .to_str()
+        .and_then(winux_core::path::synthesized_device)
+    {
         return Ok(Box::new(SynthDeviceReader::new(dev)));
     }
     let path = resolve(ctx, operand);
-    let text = path.to_string_lossy().into_owned();
-    if crate::fs_win::is_winux_fifo_path(&text) {
-        return crate::fs_win::open_fifo_read(&text).map(|r| Box::new(r) as Box<dyn std::io::Read>);
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if crate::fs_win::is_winux_fifo_path(&text) {
+            return crate::fs_win::open_fifo_read(&text)
+                .map(|r| Box::new(r) as Box<dyn std::io::Read>);
+        }
     }
     std::fs::File::open(path).map(|f| Box::new(f) as Box<dyn std::io::Read>)
 }
@@ -238,6 +258,18 @@ pub fn resolve(ctx: &Ctx, operand: impl AsRef<Path>) -> PathBuf {
     if p.as_os_str().is_empty() {
         return PathBuf::new();
     }
+    // Unix paths already have native separators and byte names. Do not
+    // apply drive, carrier-colon or verbatim-prefix rewrites to them.
+    #[cfg(unix)]
+    {
+        winux_core::abs_path(ctx, p)
+    }
+    #[cfg(not(unix))]
+    resolve_shell_operand(ctx, p)
+}
+
+#[cfg(not(unix))]
+fn resolve_shell_operand(ctx: &Ctx, p: &Path) -> PathBuf {
     if let Some(s) = p.to_str() {
         let mapped = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, s);
         // only a claimed spelling changes the resolution — and only when
@@ -721,9 +753,13 @@ fn path_key(p: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{gnu_open_reason, is_preserve_root_operand, normalize_lex, reason};
+    #[cfg(windows)]
+    use super::reason;
+    use super::{gnu_open_reason, is_preserve_root_operand, normalize_lex};
     use std::io;
-    use std::path::{Path, PathBuf};
+    #[cfg(windows)]
+    use std::path::Path;
+    use std::path::PathBuf;
     use winux_core::test_support::ScratchCtx;
     use winux_core::{Ctx, MapEnv};
 
@@ -755,10 +791,12 @@ mod tests {
 
     /// The shared preserve-root guard, fed synthetic ctx/env and an
     /// explicit resolved path — never resolve() or touch real paths.
+    #[cfg(windows)]
     fn guard(ctx: &Ctx, operand: &str, resolved: &str) -> bool {
         is_preserve_root_operand(ctx, operand, Path::new(resolved))
     }
 
+    #[cfg(windows)]
     #[test]
     fn preserve_root_operand_raw_and_native_roots() {
         // no shell root configured: the namespace fallback is the cwd's
@@ -853,6 +891,22 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn native_unix_root_and_child() {
+        let env = MapEnv::new();
+        let ctx = Ctx::new(PathBuf::from("/work"), &env);
+        for (operand, expected) in [("/", true), ("//", true), ("sub", false)] {
+            let resolved = super::resolve(&ctx, operand);
+            assert_eq!(is_preserve_root_operand(&ctx, operand, &resolved), expected);
+            assert_eq!(
+                super::is_native_root_operand(&ctx, operand, &resolved),
+                expected
+            );
+        }
+    }
+
+    #[cfg(windows)]
     #[test]
     fn native_floor_predicate() {
         // The default-walk floor (A1 adjudication): real native volume
@@ -890,6 +944,7 @@ mod tests {
         ));
     }
 
+    #[cfg(windows)]
     #[test]
     fn preserve_root_operand_shell_namespace() {
         // configured shell root T:\sandbox\root; cwd sits ON the root.

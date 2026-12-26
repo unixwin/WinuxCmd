@@ -712,21 +712,24 @@ pub fn head_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // Direct-invocation wildcard contract (1.x glob_expand): expand each
     // operand, keeping an unmatched pattern literal so the open diagnostic
     // names exactly what the user typed.
-    let mut files: Vec<String> = Vec::new();
-    for a in &p.positionals {
-        let s = a.to_string_lossy().into_owned();
-        if crate::glob::contains_wildcard(&s) {
-            if let Some(expanded) = crate::glob::glob_expand_in(ctx, &s) {
-                let mut sorted = expanded;
-                sorted.sort();
-                files.extend(sorted);
-                continue;
-            }
+    let mut files = Vec::new();
+    for operand in p.positionals {
+        // Preserve the existing Windows string contract. Unix names that
+        // cannot enter the UTF-8 glob API pass through as literal bytes.
+        #[cfg(not(unix))]
+        let operand = OsString::from(operand.to_string_lossy().into_owned());
+        if let Some(mut expanded) = operand
+            .to_str()
+            .and_then(|s| crate::glob::glob_expand_in(ctx, s))
+        {
+            expanded.sort();
+            files.extend(expanded.into_iter().map(OsString::from));
+        } else {
+            files.push(operand);
         }
-        files.push(s);
     }
     if files.is_empty() {
-        files.push("-".to_string());
+        files.push("-".into());
     }
     let print_headers = match header_mode {
         HeaderMode::Always => true,
@@ -736,7 +739,9 @@ pub fn head_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     let mut first_header = true;
     let mut failed = false;
-    for file in &files {
+    for operand in &files {
+        let display = operand.to_string_lossy();
+        let file = display.as_ref();
         // GNU head_file opens the operand first and only then lets head()
         // write the header, so a failed open prints no header (ctest
         // head_multi_file_skips_header_for_missing_file).
@@ -752,10 +757,10 @@ pub fn head_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let reads_stdin = file == "-" || winux_core::path::pseudo_device_std_fd(file) == Some(0);
         let mut reader: Option<Box<dyn Read>> = None;
         if !reads_stdin {
-            match crate::fsutil::open_read_operand(ctx, file) {
+            match crate::fsutil::open_read_operand_os(ctx, operand) {
                 Ok(r) => reader = Some(r),
                 Err(e) => {
-                    if std::fs::metadata(resolve(ctx, file))
+                    if std::fs::metadata(resolve(ctx, operand))
                         .map(|m| m.is_dir())
                         .unwrap_or(false)
                     {
@@ -781,11 +786,14 @@ pub fn head_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 } else {
                     write!(io.stdout, "\n")?;
                 }
-                let name = if file == "-" {
-                    "standard input"
-                } else {
-                    file.as_str()
-                };
+                #[cfg(unix)]
+                if operand.to_str().is_none() {
+                    use std::os::unix::ffi::OsStrExt;
+                    io.stdout.write_all(b"==> ")?;
+                    io.stdout.write_all(operand.as_bytes())?;
+                    return io.stdout.write_all(b" <==\n");
+                }
+                let name = if file == "-" { "standard input" } else { file };
                 writeln!(io.stdout, "==> {name} <==")
             })();
             if let Err(e) = hdr_res {
@@ -815,7 +823,7 @@ pub fn head_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 // above also probes metadata). Any other reason is GNU's
                 // strerror text.
                 let reason = if file != "-"
-                    && std::fs::metadata(resolve(ctx, file))
+                    && std::fs::metadata(resolve(ctx, operand))
                         .map(|m| m.is_dir())
                         .unwrap_or(false)
                 {
@@ -823,11 +831,7 @@ pub fn head_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 } else {
                     crate::fsutil::reason(&e).to_string()
                 };
-                let name = if file == "-" {
-                    "standard input"
-                } else {
-                    file.as_str()
-                };
+                let name = if file == "-" { "standard input" } else { file };
                 let _ = writeln!(io.stderr, "head: error reading '{name}': {reason}");
                 failed = true;
             }

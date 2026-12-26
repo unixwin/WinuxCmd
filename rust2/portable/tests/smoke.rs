@@ -33,3 +33,41 @@ fn relative_file_uses_injected_cwd() {
     assert_eq!(io.output, b"value\n");
     assert!(io.errout.is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_cli_preserves_literal_operands_and_header_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Command;
+
+    let scratch = ScratchCtx::new("portable-names");
+    let run = |args: &[&str], name: &[u8]| {
+        Command::new(env!("CARGO_BIN_EXE_winux-portable-smoke"))
+            .current_dir(&scratch.dir)
+            .args(args)
+            .arg(OsStr::from_bytes(name))
+            .output()
+            .unwrap()
+    };
+    std::fs::write(scratch.path("other.txt"), b"wrong:input\n").unwrap();
+    // A pattern passed in argv must not pick up the other file.
+    for args in [&["head"][..], &["cut", "-d:", "-f2"]] {
+        let missing = run(args, b"*.txt");
+        assert_eq!(missing.status.code(), Some(1));
+        assert!(missing.stdout.is_empty());
+        assert!(!missing.stderr.is_empty());
+    }
+    for name in [b"x:y".as_slice(), b"f-\xff", b"a\\b", b"*.txt"] {
+        let path = scratch.dir.join(OsStr::from_bytes(name));
+        std::fs::write(path, b"key:value\n").unwrap();
+        let head = run(&["head", "-v"], name);
+        assert!(head.status.success());
+        assert_eq!(head.stdout, [b"==> ", name, b" <==\nkey:value\n"].concat());
+        assert!(head.stderr.is_empty());
+        let cut = run(&["cut", "-d:", "-f2"], name);
+        assert!(cut.status.success());
+        assert_eq!(cut.stdout, b"value\n");
+        assert!(cut.stderr.is_empty());
+    }
+}

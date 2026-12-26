@@ -497,14 +497,10 @@ pub fn cut_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // 1..=len later (complement needs the length, so keep both forms)
     let merged = merge_ranges(&ranges);
 
-    let files: Vec<String> = if p.positionals.is_empty() {
-        vec!["-".to_string()]
-    } else {
-        p.positionals
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect()
-    };
+    let mut files = p.positionals;
+    if files.is_empty() {
+        files.push("-".into());
+    }
 
     let mut failed = false;
     for file in &files {
@@ -520,13 +516,13 @@ pub fn cut_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 continue;
             }
         } else {
-            match crate::fsutil::open_read_operand(ctx, file) {
+            match crate::fsutil::open_read_operand_os(ctx, file) {
                 Ok(mut f) => {
                     if f.read_to_end(&mut input).is_err() {
                         let _ = writeln!(
                             io.stderr,
                             "cut: {}: {}",
-                            file,
+                            file.to_string_lossy(),
                             tr!(ctx, "command.cut.error.read_error", "read error")
                         );
                         failed = true;
@@ -534,7 +530,8 @@ pub fn cut_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     }
                 }
                 Err(e) => {
-                    let reason = gnu_open_reason(ctx, file, &e, false);
+                    let file = file.to_string_lossy();
+                    let reason = gnu_open_reason(ctx, &file, &e, false);
                     let _ = writeln!(
                         io.stderr,
                         "cut: {}",
@@ -542,7 +539,7 @@ pub fn cut_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             ctx,
                             "command.cut.error.open_operand",
                             "{file}: {reason}",
-                            file = quotef(file),
+                            file = quotef(&file),
                             reason = reason
                         )
                     );

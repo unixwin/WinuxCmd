@@ -282,6 +282,7 @@ mod tests {
 
     /// The other drive-dialect spellings the operand boundary owns
     /// (/cygdrive/X, /mnt/X) fold through the same entry point.
+    #[cfg(windows)]
     #[test]
     fn other_drive_dialects_expand() {
         let sc = ScratchCtx::new("glob-cygdrive");

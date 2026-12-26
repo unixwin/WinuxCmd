@@ -609,6 +609,12 @@ pub mod test_support {
             self.dir.join(rel)
         }
 
+        /// Unix scratch directories already use POSIX absolute paths.
+        #[cfg(unix)]
+        pub fn posix(&self) -> String {
+            self.dir.to_str().expect("UTF-8 glob fixture path").to_owned()
+        }
+
         /// The MSYS/Git-Bash drive spelling of this scratch directory
         /// (`C:\Users\...` -> `/c/Users/...`). That is the dialect rubash
         /// hands its applets, and the one the operand boundary folds
@@ -617,6 +623,7 @@ pub mod test_support {
         /// `/x/...` form is chosen over `/tmp/...` on purpose: the tmp
         /// namespace maps through TMPDIR and would exercise that mapper
         /// instead of the drive dialect.
+        #[cfg(not(unix))]
         pub fn posix(&self) -> String {
             let native = self.dir.to_string_lossy().replace('\\', "/");
             let b = native.as_bytes();

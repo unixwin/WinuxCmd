@@ -1124,6 +1124,7 @@ mod tests {
 
     // ---- tmp_base POSIX-spelled adoption (mk16 CI finding, #1792) ----
 
+    #[cfg(windows)]
     #[test]
     fn tmp_base_adopts_resolvable_posix_drive_forms() {
         // A harness feeds TMPDIR in the MSYS drive spelling (/c/...).
