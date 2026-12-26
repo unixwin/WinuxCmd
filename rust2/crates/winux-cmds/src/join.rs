@@ -26,6 +26,7 @@
 //!   switches the record delimiter to NUL; the output separator follows
 //!   -t ('\n' for whole-line mode, one space by default).
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 
@@ -179,9 +180,9 @@ fn parse_file_number(ctx: &Ctx, value: &str) -> Result<i64, String> {
     }
 }
 
-fn split_fields(line: &str, cfg: &Config) -> Vec<String> {
+fn split_fields<'a>(line: &'a str, cfg: &Config) -> Vec<&'a str> {
     if cfg.whole_line {
-        return vec![line.to_string()];
+        return vec![line];
     }
     if !cfg.explicit_separator {
         // blank-delimited fields collapse runs of blanks (also a '\n' when
@@ -202,31 +203,34 @@ fn split_fields(line: &str, cfg: &Config) -> Vec<String> {
             while pos < bytes.len() && !is_sep(bytes[pos]) {
                 pos += 1;
             }
-            fields.push(line[start..pos].to_string());
+            fields.push(&line[start..pos]);
         }
         if !fields.is_empty() && is_sep(bytes[bytes.len() - 1]) {
-            fields.push(String::new());
+            fields.push("");
         }
         return fields;
     }
     let sep = cfg.separator as u8 as char;
-    line.split(sep).map(str::to_string).collect()
+    line.split(sep).collect()
 }
 
-struct ParsedLine {
-    fields: Vec<String>,
+// The raw lines live through the merge for order diagnostics. Borrow their
+// fields and allocate a separate key only when case folding is requested.
+struct ParsedLine<'a> {
+    fields: Vec<&'a str>,
     /// None when the join field is missing: such lines never pair.
-    key: Option<String>,
+    key: Option<Cow<'a, str>>,
 }
 
-fn parse_line(line: &str, cfg: &Config, field_num: i64) -> ParsedLine {
+fn parse_line<'a>(line: &'a str, cfg: &Config, field_num: i64) -> ParsedLine<'a> {
     let fields = split_fields(line, cfg);
     let key = if field_num >= 1 && field_num <= fields.len() as i64 {
-        let mut k = fields[(field_num - 1) as usize].clone();
-        if cfg.ignore_case {
-            k = k.to_lowercase();
-        }
-        Some(k)
+        let k = fields[(field_num - 1) as usize];
+        Some(if cfg.ignore_case {
+            Cow::Owned(k.to_lowercase())
+        } else {
+            Cow::Borrowed(k)
+        })
     } else {
         None
     };
@@ -290,27 +294,31 @@ fn output_separator(cfg: &Config) -> String {
     }
 }
 
-fn field_value(line: Option<&ParsedLine>, field: i64, cfg: &Config) -> String {
+fn field_value<'a>(line: Option<&ParsedLine<'a>>, field: i64, cfg: &'a Config) -> &'a str {
     match line {
         Some(l) if field >= 1 && field <= l.fields.len() as i64 => {
-            l.fields[(field - 1) as usize].clone()
+            l.fields[(field - 1) as usize]
         }
-        _ => cfg.empty_field.clone(),
+        _ => &cfg.empty_field,
     }
 }
 
-fn join_key_value(line1: Option<&ParsedLine>, line2: Option<&ParsedLine>, cfg: &Config) -> String {
+fn join_key_value<'a>(
+    line1: Option<&ParsedLine<'a>>,
+    line2: Option<&ParsedLine<'a>>,
+    cfg: &'a Config,
+) -> &'a str {
     if let Some(l) = line1 {
         if cfg.field1 >= 1 && cfg.field1 <= l.fields.len() as i64 {
-            return l.fields[(cfg.field1 - 1) as usize].clone();
+            return l.fields[(cfg.field1 - 1) as usize];
         }
     }
     if let Some(l) = line2 {
         if cfg.field2 >= 1 && cfg.field2 <= l.fields.len() as i64 {
-            return l.fields[(cfg.field2 - 1) as usize].clone();
+            return l.fields[(cfg.field2 - 1) as usize];
         }
     }
-    cfg.empty_field.clone()
+    &cfg.empty_field
 }
 
 fn build_auto_output_fields(
@@ -342,7 +350,7 @@ fn build_output_line(
     cfg: &Config,
     output_fields: &[OutputField],
 ) -> String {
-    let mut out_fields: Vec<String> = Vec::new();
+    let mut out_fields: Vec<&str> = Vec::new();
     if !output_fields.is_empty() {
         for spec in output_fields {
             match spec.file {
@@ -356,14 +364,14 @@ fn build_output_line(
         if let Some(l) = line1 {
             for (i, f) in l.fields.iter().enumerate() {
                 if i as i64 + 1 != cfg.field1 {
-                    out_fields.push(f.clone());
+                    out_fields.push(f);
                 }
             }
         }
         if let Some(l) = line2 {
             for (i, f) in l.fields.iter().enumerate() {
                 if i as i64 + 1 != cfg.field2 {
-                    out_fields.push(f.clone());
+                    out_fields.push(f);
                 }
             }
         }
@@ -373,7 +381,7 @@ fn build_output_line(
 }
 
 /// Key comparison; keyless lines never compare equal to anything.
-fn key_cmp(a: Option<&String>, b: Option<&String>) -> std::cmp::Ordering {
+fn key_cmp(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
     match (a, b) {
         (Some(x), Some(y)) => x.cmp(y),
         // keyless lines sort as "less" so the merge walks past them; the
@@ -1049,7 +1057,7 @@ pub fn join_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 return Ok(1);
             }
 
-            let diff = key_cmp(parsed1[i1].key.as_ref(), parsed2[i2].key.as_ref());
+            let diff = key_cmp(parsed1[i1].key.as_deref(), parsed2[i2].key.as_deref());
             use std::cmp::Ordering::*;
             if diff == Less {
                 // (None, None) never happens here: advance both sides once
@@ -1111,7 +1119,7 @@ pub fn join_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 continue;
             }
             // Equal keys: collect the block of equal keys from each file.
-            let key = parsed1[i1].key.clone();
+            let key = &parsed1[i1].key;
             let mut e1 = i1 + 1;
             while e1 < n1 {
                 if !check(
@@ -1126,7 +1134,7 @@ pub fn join_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 ) {
                     return Ok(1);
                 }
-                if parsed1[e1].key != key {
+                if &parsed1[e1].key != key {
                     break;
                 }
                 e1 += 1;
@@ -1145,7 +1153,7 @@ pub fn join_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 ) {
                     return Ok(1);
                 }
-                if parsed2[e2].key != key {
+                if &parsed2[e2].key != key {
                     break;
                 }
                 e2 += 1;
