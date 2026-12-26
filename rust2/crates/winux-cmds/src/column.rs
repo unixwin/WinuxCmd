@@ -206,6 +206,8 @@ struct Config {
     keep_empty_lines: bool,
     json: bool,
     noheadings: bool,
+    header_repeat: bool,
+    termheight: usize,
     input_separator: String,
     separator_given: bool,
     output_separator: String,
@@ -234,6 +236,8 @@ impl Default for Config {
             keep_empty_lines: false,
             json: false,
             noheadings: false,
+            header_repeat: false,
+            termheight: 24,
             input_separator: String::new(),
             separator_given: false,
             output_separator: "  ".to_string(),
@@ -863,21 +867,37 @@ fn render_table(
         out_lines
     };
 
-    let mut out = String::new();
-    if show_headings {
+    let header_lines: Vec<String> = if show_headings {
         let header: Vec<String> = cols.iter().map(|c| c.name.clone()).collect();
-        for l in render_row(&header, true) {
-            out.push_str(&l);
+        render_row(&header, true)
+    } else {
+        Vec::new()
+    };
+    let write_header = |out: &mut String| {
+        for line in &header_lines {
+            out.push_str(line);
             out.push('\n');
         }
-    }
+    };
+    let mut out = String::new();
+    write_header(&mut out);
+    // libsmartcols starts the interval after the heading and checks it
+    // between records. A wrapped record may cross the page boundary.
+    let mut body_lines = 0usize;
     for row in rows {
+        if cfg.header_repeat && show_headings && cfg.termheight > 0 && body_lines >= cfg.termheight {
+            write_header(&mut out);
+            body_lines = 0;
+        }
         if row.is_empty() {
             out.push('\n');
+            body_lines += 1;
             continue;
         }
-        for l in render_row(row, false) {
-            out.push_str(&l);
+        let rendered = render_row(row, false);
+        body_lines += rendered.len();
+        for line in rendered {
+            out.push_str(&line);
             out.push('\n');
         }
     }
@@ -1017,6 +1037,10 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             "keep-empty-lines" | "table-empty-lines" => cfg.keep_empty_lines = true,
             "table-noheadings" => cfg.noheadings = true,
+            "table-header-repeat" => {
+                saw_table_opt = true;
+                cfg.header_repeat = true;
+            }
             "separator" => {
                 let v = ev.value.as_deref().unwrap_or("");
                 cfg.input_separator = v.to_string();
@@ -1067,6 +1091,15 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
     cfg.any_table_option = saw_table_opt;
 
+    let console = ctx.host.console_size();
+    cfg.termheight = if console.height > 0 {
+        console.height
+    } else {
+        winux_core::win32_env_get(ctx.env, "LINES")
+            .and_then(|v| v.to_string_lossy().trim().parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(24)
+    };
     if !cfg.termwidth_given {
         if let Some(val) = winux_core::win32_env_get(ctx.env, "COLUMNS") {
             let val = val.to_string_lossy();
@@ -1078,6 +1111,10 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
+    // Positive widths force terminal formatting even on a pipe.
+    if cfg.termwidth == 0 && !ctx.host.stdio().is_tty(1) {
+        cfg.header_repeat = false;
+    }
     if !cfg.tree.is_empty() && (cfg.tree_id.is_empty() || cfg.tree_parent.is_empty()) {
         writeln!(
             io.stderr,
@@ -1440,5 +1477,38 @@ mod tests {
         assert_eq!(rc_tie, 0);
         assert_eq!(err_tie, "");
         assert_eq!(out_tie, "aaaaaaaaa  bbbbbbbb\na          bb\n");
+    }
+
+    #[test]
+    fn table_header_repeat_repeats_per_page() {
+        let mut sc = ScratchCtx::new("column-header-repeat");
+        sc.env.set("LINES", "3");
+        let (rc, out, err) = run_in(&sc, "1 a\n2 b\n3 c\n4 d\n", &["-t", "-e", "-N", "ID,VAL"]);
+        assert_eq!(rc, 0);
+        assert_eq!(err, "");
+        assert_eq!(out, "ID  VAL\n1   a\n2   b\n3   c\nID  VAL\n4   d\n");
+
+        // A literal separator does not advance the record counter.
+        sc.env.set("LINES", "4");
+        let (rc_nl, out_nl, err_nl) =
+            run_in(&sc, "1 2\n3 4\n", &["-t", "-e", "-N", "A,B", "-o", "\n"]);
+        assert_eq!(rc_nl, 0);
+        assert_eq!(err_nl, "");
+        assert_eq!(out_nl, "A\nB\n1\n2\n3\n4\n");
+
+        sc.env.set("LINES", "2");
+        let (rc_pipe, out_pipe, err_pipe) =
+            run_in(&sc, "1\n2\n3\n", &["-t", "-e", "-N", "N", "-c", "0"]);
+        assert_eq!(rc_pipe, 0);
+        assert_eq!(err_pipe, "");
+        assert_eq!(out_pipe, "N\n1\n2\n3\n");
+
+        // Do not repeat the heading before any body content has been emitted on the page.
+        sc.env.set("LINES", "3");
+        let (rc_tall, out_tall, err_tall) =
+            run_in(&sc, "abc\n", &["-t", "-e", "-N", "A", "-W", "1", "-c", "1"]);
+        assert_eq!(rc_tall, 0);
+        assert_eq!(err_tall, "");
+        assert_eq!(out_tall, "A\na\nb\nc\n");
     }
 }
