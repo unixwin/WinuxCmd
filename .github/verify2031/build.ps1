@@ -12,7 +12,7 @@ $log = & cmake "-DWINUXCMD_CATALOG_ROOT=$missing" -P cmake/ExperimentalCatalog.c
 $code = $LASTEXITCODE
 Write-Host "missing snapshot exit=$code $log"
 if ($code -ne 1 -or ($log -join ' ') -notmatch 'Missing zh-CN snapshot') { throw 'Wrong missing snapshot result' }
-foreach ($name in 'embedded') {
+foreach ($name in 'embedded','control','dev') {
     $dir = "verify2031-$name"
     New-Item -ItemType Directory -Force "$dir/usr/bin" | Out-Null
     $mode = if ($name -eq 'dev') { 'DEV' } else { 'RELEASE' }
@@ -32,6 +32,10 @@ foreach ($name in 'embedded') {
     }
     ./scripts/build-with-vs.ps1 -BuildDir $dir -SkipConfigure -Target winuxcmd
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    if ($flag -eq 'ON') {
+        python -u "$PSScriptRoot/cut.py" "$dir/usr/bin/winuxcmd.exe" "$root/catalogs/zh-CN/catalog.json" $name
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    }
     Get-FileHash "$dir/usr/bin/winuxcmd.exe" | Format-List
     Write-Host "$name bytes=$((Get-Item "$dir/usr/bin/winuxcmd.exe").Length)"
 }

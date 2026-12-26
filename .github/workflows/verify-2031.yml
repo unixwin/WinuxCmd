@@ -34,6 +34,6 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:RUSTUP_TOOLCHAIN='1.99.1'
           ./.github/verify2031/build.ps1 -Snapshot snapshot2031
-      - name: Compare C++ help, Rust diagnostics and byte-preserving cut
+      - name: Verify default external behavior and size delta
         shell: pwsh
-        run: python -u .github/verify2031/cut.py verify2031-embedded/usr/bin/winuxcmd.exe snapshot2031/catalogs/zh-CN/catalog.json
+        run: python -u .github/verify2031/verify.py verify2031-control/usr/bin/winuxcmd.exe verify2031-embedded/usr/bin/winuxcmd.exe verify2031-dev/usr/bin/winuxcmd.exe

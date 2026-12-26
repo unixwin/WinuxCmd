@@ -125,6 +125,9 @@ std::string_view embedded_zh() {
 #endif
 
 struct Catalog {
+#ifdef WINUXCMD_EXPERIMENT_EMBED_ZH
+  bool embedded = false;
+#endif
   bool enabled = false;
   std::string locale;
   nlohmann::json messages = nlohmann::json::object();
@@ -150,6 +153,7 @@ const Catalog& catalog() {
         auto path = environment_value("WINUX_I18N_DEV_FILE");
         if (!path.empty()) dev = read_catalog(std::filesystem::path(path));
 #endif
+        result.embedded = true;
         result.messages = experimental_messages(
             bytes, dev ? &(*dev)["messages"] : nullptr);
         return result;
@@ -171,6 +175,25 @@ const Catalog& catalog() {
   return loaded;
 }
 }  // namespace
+
+#ifdef WINUXCMD_EXPERIMENT_EMBED_ZH
+// Static link only. Borrow from the const catalog, never a temporary string.
+extern "C" const char* winuxcmd_internal_catalog_message(
+    const char* key, std::size_t len, std::size_t* size) noexcept {
+  *size = 0;
+  try {
+    const auto& loaded = catalog();
+    if (!loaded.embedded) return nullptr;
+    auto it = loaded.messages.find(std::string(key, len));
+    if (it == loaded.messages.end() || !it->is_string()) return nullptr;
+    const auto& text = it->get_ref<const std::string&>();
+    *size = text.size();
+    return text.data();
+  } catch (...) {
+    return nullptr;
+  }
+}
+#endif
 
 export std::string locale() { return catalog().locale; }
 

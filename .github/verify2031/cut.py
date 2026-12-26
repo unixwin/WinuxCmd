@@ -9,7 +9,12 @@ import sys
 import tempfile
 
 src = Path(sys.argv[1])
-messages = json.loads(Path(sys.argv[2]).read_bytes())["messages"]
+snapshot = Path(sys.argv[2]).read_bytes()
+messages = json.loads(snapshot)["messages"]
+if src.read_bytes().count(snapshot) != 1:
+    raise RuntimeError("expected exactly one raw catalog in the exe")
+dev = sys.argv[3] == "dev"
+print("single catalog", src, len(snapshot), "dev", dev)
 english = b"fields are numbered from 1"
 chinese = messages["command.cut.error.numbered_from_one_fields"].encode()
 if chinese == english or not chinese:
@@ -45,7 +50,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 line not in (b"cut: " + english, b"cut: " + chinese)):
             raise RuntimeError("unexpected cut error")
         if lang == "zh-CN":
-            print("RUST_CATALOG", "PASS" if line == b"cut: " + chinese else "GAP_ENGLISH")
+            if line != b"cut: " + chinese:
+                raise RuntimeError("Rust did not use embedded catalog")
+            print("RUST_CATALOG PASS")
         elif line != b"cut: " + english:
             raise RuntimeError("bad English fallback")
         normal = run("cut", "-f", "2")
@@ -54,3 +61,33 @@ with tempfile.TemporaryDirectory() as tmp:
             raise RuntimeError("cut changed data")
         if (root / ".wpm").exists():
             raise RuntimeError("unexpected external files")
+
+    external = root / ".wpm/i18n/zh-CN/catalog.json"
+    external.parent.mkdir(parents=True)
+    external.write_text(json.dumps({"messages": {
+        "main.subtitle": "DEV-HELP",
+        "command.cut.error.numbered_from_one_fields": "DEV-FIELDS",
+    }}), encoding="utf-8")
+    for explicit in (False, True):
+        env["WINUX_LANG"] = "zh-CN"
+        if explicit:
+            env["WINUX_I18N_DEV_FILE"] = str(external)
+        use_dev = explicit and dev
+        title = b"DEV-HELP" if use_dev else messages["main.subtitle"].encode()
+        error = b"DEV-FIELDS" if use_dev else chinese
+        help_result = run()
+        diagnostic = run("cut", "-f", "0")
+        normal = run("cut", "-f", "2")
+        print("explicit", explicit, help_result.stdout.splitlines()[0].decode(),
+              diagnostic.stderr.splitlines()[0].decode())
+        if (help_result.returncode != 1 or help_result.stderr or
+                title not in help_result.stdout.splitlines()[0] or
+                messages["common.usage"].encode() not in help_result.stdout.splitlines()[1] or
+                diagnostic.returncode != 1 or diagnostic.stdout or
+                diagnostic.stderr.splitlines()[0] != b"cut: " + error or
+                normal.returncode or normal.stderr or normal.stdout != expected):
+            raise RuntimeError("override or data mismatch")
+    env["WINUX_LANG"] = "off"
+    if run("cut", "-f", "0").stderr.splitlines()[0] != b"cut: " + english:
+        raise RuntimeError("override leaked into off")
+    print("PASS shared C++ and Rust catalog", src)
