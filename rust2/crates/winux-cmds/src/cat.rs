@@ -203,6 +203,17 @@ fn process_reader(
     Ok(())
 }
 
+// rubash #2027 (637e671d, MIT, unixwin team) escapes an apostrophe
+// inside a quoted operand by closing and reopening the single quotes.
+// Keep that policy local to cat; other applets share the plain wrapper.
+fn diagnostic_operand(file: &str) -> String {
+    if file.contains('\'') {
+        winux_core::quoteaf(&file.replace('\'', "'\\''"))
+    } else {
+        crate::fsutil::quotef(file)
+    }
+}
+
 pub fn cat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut opt_number = false;
     let mut opt_nonblank = false;
@@ -331,7 +342,8 @@ pub fn cat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             writeln!(io.stderr, "cat: write error: {}", crate::fsutil::reason(&e));
                         return Ok(1);
                     }
-                    let _ = writeln!(io.stderr, "cat: {file}: {}", crate::fsutil::reason(&e));
+                    let reason = crate::fsutil::reason(&e);
+                    let _ = writeln!(io.stderr, "cat: {}: {reason}", diagnostic_operand(file));
                     exit_code = 1;
                 }
             }
@@ -341,7 +353,7 @@ pub fn cat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 } else {
                     crate::fsutil::gnu_open_reason(ctx, file, &e, false)
                 };
-                let _ = writeln!(io.stderr, "cat: {file}: {reason}");
+                let _ = writeln!(io.stderr, "cat: {}: {reason}", diagnostic_operand(file));
                 exit_code = 1;
             }
         }
@@ -424,6 +436,64 @@ mod tests {
         );
     }
 
+    // Contract from unixwin/rubash #2027 (637e671d, MIT, unixwin team).
+    // The shell owns redirection. The applet receives only the bound streams.
+    #[test]
+    fn dispatch_quotes_failed_operand_and_continues_on_redirected_streams() {
+        use std::fs::{self, File, OpenOptions};
+        let sc = ScratchCtx::new("cat-dispatch");
+        fs::write(sc.path("in"), b"\0\xff\n").unwrap();
+        fs::write(sc.path("last"), b"tail\x80").unwrap();
+        fs::write(sc.path("out"), b"prefix:").unwrap();
+        let mut input = File::open(sc.path("in")).unwrap();
+        let mut output = OpenOptions::new()
+            .append(true)
+            .open(sc.path("out"))
+            .unwrap();
+        let mut errors = File::create(sc.path("err")).unwrap();
+        let mut io = Io::new(&mut input, &mut output, &mut errors);
+        let args = ["missing file", "-", "last"].map(OsString::from);
+        let result = crate::run("cat", &args, &mut io, &sc.ctx());
+        assert!(matches!(result, Some(winux_core::Outcome::Status(1))));
+        assert_eq!(
+            fs::read(sc.path("out")).unwrap(),
+            b"prefix:\0\xff\ntail\x80"
+        );
+        assert_eq!(
+            fs::read(sc.path("err")).unwrap(),
+            b"cat: 'missing file': No such file or directory\n"
+        );
+    }
+
+    #[test]
+    fn dispatch_escapes_apostrophe_in_failed_operand() {
+        let sc = ScratchCtx::new("cat-quote");
+        let mut io = MemIo::new("");
+        let args = [OsString::from("x'y")];
+        let result = crate::run("cat", &args, &mut io.split(), &sc.ctx());
+        assert!(matches!(result, Some(winux_core::Outcome::Status(1))));
+        assert!(io.output.is_empty());
+        assert_eq!(io.err(), "cat: 'x'\\''y': No such file or directory\n");
+    }
+
+    #[test]
+    fn dispatch_declines_only_unknown_names_before_io() {
+        let sc = ScratchCtx::new("cat-decline");
+        let mut io = MemIo::new("untouched");
+        let args = ["-", "-Z"].map(OsString::from);
+        assert!(crate::run("unknown-cat", &args, &mut io.split(), &sc.ctx()).is_none());
+        assert!(io.output.is_empty() && io.errout.is_empty());
+        assert_eq!(io.input.position(), 0);
+        let result = crate::run("cat", &args, &mut io.split(), &sc.ctx());
+        assert!(matches!(result, Some(winux_core::Outcome::Status(1))));
+        assert_eq!(io.input.position(), 0);
+        assert!(io.output.is_empty());
+        assert_eq!(
+            io.err(),
+            "cat: invalid option -- 'Z'\nTry 'cat --help' for more information.\n"
+        );
+    }
+
     #[test]
     fn unmatched_posix_glob_stays_literal() {
         // The GNU glob default: no match keeps the operand literal, so
@@ -436,7 +506,7 @@ mod tests {
         let rc = cat_cmd(&args, &mut io.split(), &ctx).unwrap();
         assert_eq!(rc, 1);
         assert!(
-            io.err().contains(&format!("cat: {pattern}:")),
+            io.err().contains(&format!("cat: '{pattern}':")),
             "{}",
             io.err()
         );
