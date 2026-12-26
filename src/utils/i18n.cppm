@@ -198,6 +198,10 @@ constexpr LocalePackageHint kLocalePackageHints[]{
 export std::string translate(std::string_view key, std::string_view fallback) {
   const auto& messages = catalog().messages;
   auto it = messages.find(std::string(key));
+  // Older language packs predate the #2261 logger option rename.
+  if (it == messages.end() && key == "command.logger.option.octet-count") {
+    it = messages.find("command.logger.option.octet-counting");
+  }
   if (it == messages.end() || !it->is_string()) return std::string(fallback);
   return it->get<std::string>();
 }
