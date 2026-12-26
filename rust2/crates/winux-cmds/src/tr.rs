@@ -38,6 +38,36 @@ use winux_core::{tr, CmdResult, Ctx, Io};
 
 const INPUT_CHUNK_SIZE: usize = 8192;
 
+// The catalog supplies the UTF-8 delimiters. Match the entire quoted
+// binding so that quote characters inside the operand survive unchanged.
+fn locale_quotes(ctx: &Ctx, value: &str, message: String) -> String {
+    if winux_core::locale::locale_is_utf8(ctx.env) {
+        message
+    } else {
+        message.replace(&format!("\u{2018}{value}\u{2019}"), &format!("'{value}'"))
+    }
+}
+
+fn missing_after(ctx: &Ctx, operand: &str) -> String {
+    let message = tr!(
+        ctx,
+        "command.tr.error.missing_after",
+        "missing operand after \u{2018}{operand}\u{2019}",
+        operand = operand
+    );
+    locale_quotes(ctx, operand, message)
+}
+
+fn extra_operand(ctx: &Ctx, operand: &str) -> String {
+    let message = tr!(
+        ctx,
+        "command.tr.error.extra_operand",
+        "extra operand \u{2018}{operand}\u{2019}",
+        operand = operand
+    );
+    locale_quotes(ctx, operand, message)
+}
+
 const OPTS: &[OptSpec] = &[
     // [GNU] -A: undocumented historical no-op. coreutils tr.c keeps 'A' in
     // its getopt string purely for BSD compatibility and ignores it
@@ -287,12 +317,13 @@ fn parse_set(
                     if marker == b':' {
                         let name = String::from_utf8_lossy(name_bytes).into_owned();
                         let cb = class_bytes(&name).ok_or_else(|| {
-                            SetErr::Plain(tr!(
+                            let message = tr!(
                                 ctx,
                                 "command.tr.error.invalid_character_class",
                                 "invalid character class \u{2018}{name}\u{2019}",
                                 name = name
-                            ))
+                            );
+                            SetErr::Plain(locale_quotes(ctx, &name, message))
                         })?;
                         if second && translating {
                             if name != "upper" && name != "lower" {
@@ -345,12 +376,13 @@ fn parse_set(
                     if consumed == char_part.len() {
                         if !count_str.is_empty() && !valid_count(count_str) {
                             let count = String::from_utf8_lossy(count_str).into_owned();
-                            return Err(SetErr::Plain(tr!(
+                            let message = tr!(
                                 ctx,
                                 "command.tr.error.invalid_repeat_count",
                                 "invalid repeat count \u{2018}{count}\u{2019} in [c*n] construct",
                                 count = count
-                            )));
+                            );
+                            return Err(SetErr::Plain(locale_quotes(ctx, &count, message)));
                         }
                         match parse_repeat_count(count_str) {
                             Some(0) | None => {
@@ -586,16 +618,7 @@ pub fn tr_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(1);
     }
     if operands.len() == 1 && !delete && !squeeze {
-        let _ = writeln!(
-            io.stderr,
-            "tr: {}",
-            tr!(
-                ctx,
-                "command.tr.error.missing_after",
-                "missing operand after \u{2018}{operand}\u{2019}",
-                operand = operands[0]
-            )
-        );
+        let _ = writeln!(io.stderr, "tr: {}", missing_after(ctx, &operands[0]));
         let _ = writeln!(
             io.stderr,
             "{}",
@@ -609,16 +632,7 @@ pub fn tr_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(1);
     }
     if operands.len() == 1 && delete && squeeze {
-        let _ = writeln!(
-            io.stderr,
-            "tr: {}",
-            tr!(
-                ctx,
-                "command.tr.error.missing_after",
-                "missing operand after \u{2018}{operand}\u{2019}",
-                operand = operands[0]
-            )
-        );
+        let _ = writeln!(io.stderr, "tr: {}", missing_after(ctx, &operands[0]));
         let _ = writeln!(
             io.stderr,
             "{}",
@@ -632,16 +646,7 @@ pub fn tr_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(1);
     }
     if delete && !squeeze && operands.len() >= 2 {
-        let _ = writeln!(
-            io.stderr,
-            "tr: {}",
-            tr!(
-                ctx,
-                "command.tr.error.extra_operand",
-                "extra operand \u{2018}{operand}\u{2019}",
-                operand = operands[1]
-            )
-        );
+        let _ = writeln!(io.stderr, "tr: {}", extra_operand(ctx, &operands[1]));
         // GNU tr.c only prints the explanatory second line when exactly two
         // operands were supplied with -d (without -s); 3+ operands stop at
         // the standard extra-operand diagnostic.
@@ -660,16 +665,7 @@ pub fn tr_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(1);
     }
     if operands.len() > 2 {
-        let _ = writeln!(
-            io.stderr,
-            "tr: {}",
-            tr!(
-                ctx,
-                "command.tr.error.extra_operand",
-                "extra operand \u{2018}{operand}\u{2019}",
-                operand = operands[2]
-            )
-        );
+        let _ = writeln!(io.stderr, "tr: {}", extra_operand(ctx, &operands[2]));
         let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "tr"));
         return Ok(1);
     }
@@ -882,6 +878,36 @@ mod tests {
         let owned: Vec<OsString> = args.iter().map(Into::into).collect();
         let r = tr_cmd(&owned, &mut io.split(), &ctx).unwrap();
         (r, io.out(), io.err())
+    }
+
+    #[test]
+    fn diagnostic_quotes_follow_locale() {
+        for (locale, left, right) in [
+            ("C", "'", "'"),
+            ("POSIX", "'", "'"),
+            ("C.UTF-8", "\u{2018}", "\u{2019}"),
+        ] {
+            let mut sc = ScratchCtx::new("tr-quotes");
+            sc.env.set("LC_ALL", locale);
+            for (args, value) in [
+                (&["a-z"][..], "a-z"),
+                (&["[:foo:]", "x"], "foo"),
+                (&["[a*b]", "X"], "b"),
+                (&["-ds", "a"], "a"),
+                (&["-d", "a", "b"], "b"),
+                (&["a", "b", "x‘q’y"], "x‘q’y"),
+            ] {
+                let mut io = MemIo::new("");
+                let rc = tr_cmd(&os(args), &mut io.split(), &sc.ctx()).unwrap();
+                assert_eq!(rc, 1);
+                assert!(io.out().is_empty());
+                assert!(
+                    io.err().contains(&format!("{left}{value}{right}")),
+                    "{}",
+                    io.err()
+                );
+            }
+        }
     }
 
     #[test]
