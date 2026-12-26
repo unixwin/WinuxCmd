@@ -643,12 +643,12 @@ fn emit_dumb_line(
     let right_limit = half.saturating_sub(2 * mark.len());
     let left_limit = right_limit.saturating_sub(gap);
     let word = |b| is_word_char(b, breaks, cfg.traditional);
-    let context = &source.text[occ.context_start..occ.start];
+    let full_left = &source.text[occ.context_start..occ.start];
     // Bound the left scan as GNU does. Skip the first token in a
     // clipped window because it may begin partway through a word.
-    let skip = context.len().saturating_sub(half + longest_word);
+    let skip = full_left.len().saturating_sub(half + longest_word);
     let context = if skip > 0 {
-        let rest = &context[skip..];
+        let rest = &full_left[skip..];
         let first = if word(rest[0]) {
             rest.iter().take_while(|&&b| word(b)).count()
         } else {
@@ -656,7 +656,7 @@ fn emit_dumb_line(
         };
         &rest[first..]
     } else {
-        context
+        full_left
     };
     let left = trim_right(context);
     let right = trim_right(&source.text[occ.start..occ.context_end]);
@@ -687,13 +687,15 @@ fn emit_dumb_line(
     let head_room = right_limit
         .saturating_sub(keyafter.len())
         .saturating_sub(gap);
-    let (omitted_left, head) =
-        split_field(prefix, prefix.len().saturating_sub(head_room), false, word);
-    let left_mark = if skip == 0 && omitted_left.is_empty() {
-        &[][..]
+    let (_, head) = split_field(prefix, prefix.len().saturating_sub(head_room), false, word);
+    // Before the keyword, dropping only leading whitespace does not
+    // truncate text. A wrapped head instead marks a clipped field edge.
+    let left_truncated = if head.is_empty() {
+        !prefix.is_empty() || !trim_right(&full_left[..full_left.len() - context.len()]).is_empty()
     } else {
-        mark
+        skip > 0 || prefix.len() > head_room
     };
+    let left_mark = if left_truncated { mark } else { &[] };
     let right_mark = if omitted_right.is_empty() {
         &[][..]
     } else {
@@ -846,6 +848,16 @@ mod tests {
         }
         let r = run(&[], "keyword\n", &["-g", "1", "-w", "8", "-F", ""]);
         assert_eq!(r.out, "     keyword\n");
+    }
+
+    #[test]
+    fn leading_spaces_and_wrapped_head_have_distinct_truncation_rules() {
+        let r = run(&[], "  a b", &["-w", "1", "-R"]);
+        assert_eq!(r.rc, 0);
+        assert_eq!(r.out, "   a/\n/   b\n");
+        let r = run(&[], " a   b   cd ", &["-w", "14", "-g", "2"]);
+        assert_eq!(r.rc, 0);
+        assert_eq!(r.out, "          a   b/\n      a  b/\n      b  cd   /a\n");
     }
 
     #[test]
