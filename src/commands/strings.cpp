@@ -102,7 +102,7 @@ REGISTER_COMMAND(
   // merely disables -d; probed: `printf abc | strings -` prints the usage
   // block), so stdin is forwarded exactly in that shape.
   if (ctx.positionals.empty()) {
-    return winux::rust2::run_command_with_stdin("strings", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("strings", ctx.raw_args);
   }
   return winux::rust2::run_command("strings", ctx.raw_args);
 }

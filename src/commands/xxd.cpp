@@ -46,7 +46,7 @@ REGISTER_COMMAND(xxd,
       std::ranges::any_of(ctx.positionals,
                           [](std::string_view a) { return a == "-"; });
   if (reads_stdin) {
-    return winux::rust2::run_command_with_stdin("xxd", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("xxd", ctx.raw_args);
   }
   return winux::rust2::run_command("xxd", ctx.raw_args);
 }

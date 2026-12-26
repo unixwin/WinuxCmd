@@ -79,7 +79,7 @@ REGISTER_COMMAND(sha1sum, "sha1sum", "sha1sum [OPTION]... [FILE]...",
     if (arg == "-") stdin_is_input = true;
   }
   if (stdin_is_input) {
-    return winux::rust2::run_command_with_stdin("sha1sum", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("sha1sum", ctx.raw_args);
   }
   return winux::rust2::run_command("sha1sum", ctx.raw_args);
 }

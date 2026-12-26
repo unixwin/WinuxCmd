@@ -53,5 +53,5 @@ REGISTER_COMMAND(
     COL_OPTIONS) {
   // #1488 mechanical replacement: semantics live in rust2
   // (rust2/crates/winux-cmds/src/col.rs, col_cmd).
-  return winux::rust2::run_command_with_stdin("col", ctx.raw_args);
+  return winux::rust2::run_command_with_stdin_streaming("col", ctx.raw_args);
 }

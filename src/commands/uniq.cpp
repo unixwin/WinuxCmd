@@ -72,7 +72,7 @@ REGISTER_COMMAND(
     break;
   }
   if (!has_input_file || input_is_dash) {
-    return winux::rust2::run_command_with_stdin("uniq", ctx.raw_args);
+    return winux::rust2::run_command_with_stdin_streaming("uniq", ctx.raw_args);
   }
   return winux::rust2::run_command("uniq", ctx.raw_args);
 }

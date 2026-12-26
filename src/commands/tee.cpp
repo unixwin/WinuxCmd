@@ -60,9 +60,8 @@ REGISTER_COMMAND(
   // (rust2/crates/winux-cmds/src/tee.rs, tee_cmd); the C++ output-error
   // mode machine is deleted. ctx.raw_args passes the operands verbatim
   // because GNU tee.c parses its own getopt run. GNU tee always reads
-  // stdin, so the whole-buffer v1 bridge entry (run_command_with_stdin)
-  // carries the call; the old #973 closed-stdin EBADF probe is not
-  // representable in ABI v1 (no stdin error channel) and returns with the
-  // streaming-v2 adoption.
-  return winux::rust2::run_command_with_stdin("tee", ctx.raw_args);
+  // stdin, so the streaming bridge entry (run_command_with_stdin_streaming)
+  // carries the call so --help/--version/invalid options do not block on
+  // stdin EOF and output streams incrementally.
+  return winux::rust2::run_command_with_stdin_streaming("tee", ctx.raw_args);
 }

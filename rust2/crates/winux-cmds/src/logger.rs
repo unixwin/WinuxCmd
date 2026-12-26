@@ -15,29 +15,121 @@ use crate::gnuhelp;
 use winux_core::{tr, win32_env_get, CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
-    OptSpec { short: Some('i'), long: "id", takes_value: false },
-    OptSpec { short: Some('f'), long: "file", takes_value: true },
-    OptSpec { short: Some('e'), long: "skip-empty", takes_value: false },
-    OptSpec { short: Some('p'), long: "priority", takes_value: true },
-    OptSpec { short: Some('s'), long: "stderr", takes_value: false },
-    OptSpec { short: Some('t'), long: "tag", takes_value: true },
-    OptSpec { short: Some('n'), long: "server", takes_value: true },
-    OptSpec { short: Some('P'), long: "port", takes_value: true },
-    OptSpec { short: Some('T'), long: "tcp", takes_value: false },
-    OptSpec { short: Some('d'), long: "udp", takes_value: false },
-    OptSpec { short: None, long: "prio-prefix", takes_value: false },
-    OptSpec { short: None, long: "no-act", takes_value: false },
-    OptSpec { short: Some('S'), long: "size", takes_value: true },
-    OptSpec { short: None, long: "rfc3164", takes_value: false },
-    OptSpec { short: None, long: "rfc5424", takes_value: false },
-    OptSpec { short: None, long: "msgid", takes_value: true },
-    OptSpec { short: None, long: "sd-id", takes_value: true },
-    OptSpec { short: None, long: "sd-param", takes_value: true },
-    OptSpec { short: None, long: "octet-counting", takes_value: false },
-    OptSpec { short: Some('u'), long: "socket", takes_value: true },
-    OptSpec { short: None, long: "socket-errors", takes_value: true },
-    OptSpec { short: None, long: "journald", takes_value: false },
-    OptSpec { short: Some('V'), long: "version", takes_value: false },
+    OptSpec {
+        short: Some('i'),
+        long: "id",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('f'),
+        long: "file",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('e'),
+        long: "skip-empty",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('p'),
+        long: "priority",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('s'),
+        long: "stderr",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('t'),
+        long: "tag",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('n'),
+        long: "server",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('P'),
+        long: "port",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('T'),
+        long: "tcp",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('d'),
+        long: "udp",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "prio-prefix",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "no-act",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('S'),
+        long: "size",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "rfc3164",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "rfc5424",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "msgid",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "sd-id",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "sd-param",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "octet-count",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('u'),
+        long: "socket",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "socket-errors",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "journald",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('V'),
+        long: "version",
+        takes_value: false,
+    },
 ];
 
 const LOGGER_HELP: &str = "\
@@ -63,13 +155,13 @@ Enter messages into the system log.
       --msgid=MSGID     set the RFC 5424 message id
       --sd-id=ID        add structured data with this id
       --sd-param=PARAM  add a parameter to the last structured data id
-      --octet-counting  use RFC 6587 octet counting for TCP
+      --octet-count     use RFC 6587 octet counting for TCP
   -V, --version         output version information and exit
       --help            display this help and exit
 ";
 
 fn facility_value(name: &str) -> Option<i32> {
-    match name {
+    match name.to_ascii_lowercase().as_str() {
         "kern" => Some(0),
         "user" => Some(1),
         "mail" => Some(2),
@@ -95,7 +187,7 @@ fn facility_value(name: &str) -> Option<i32> {
 }
 
 fn severity_value(name: &str) -> Option<i32> {
-    match name {
+    match name.to_ascii_lowercase().as_str() {
         "emerg" | "panic" => Some(0),
         "alert" => Some(1),
         "crit" => Some(2),
@@ -120,15 +212,15 @@ fn parse_small_int(text: &str, max_val: i32) -> Option<i32> {
     }
 }
 
+/// util-linux `pencode()` (`logger.c:215-242`, #1960): split on the first `.`,
+/// match facility/level case-insensitively, remap `kern` (0) to `user` (1),
+/// and treat bare numbers 0..=7 as levels under `user` (rejecting >7).
 fn parse_priority(ctx: &Ctx, text: &str) -> Result<i32, String> {
-    if let Some(whole) = parse_small_int(text, 191) {
-        return Ok(whole);
-    }
-    let (facility_part, severity_part) = match text.rfind('.') {
+    let (facility_part, severity_part) = match text.find('.') {
         Some(dot) => (&text[..dot], &text[dot + 1..]),
         None => ("", text),
     };
-    let facility = if facility_part.is_empty() {
+    let mut facility = if facility_part.is_empty() {
         1
     } else if let Some(f) = facility_value(facility_part) {
         f
@@ -142,6 +234,10 @@ fn parse_priority(ctx: &Ctx, text: &str) -> Result<i32, String> {
             name = facility_part
         ));
     };
+    if facility == 0 {
+        // Userspace cannot emit LOG_KERN; util-linux remaps kern/0 -> user.
+        facility = 1;
+    }
     if let Some(s) = severity_value(severity_part) {
         return Ok(facility * 8 + s);
     }
@@ -229,7 +325,17 @@ mod win32 {
         };
         let ptr = wtext.as_ptr();
         let ok = unsafe {
-            ReportEventW(h, ev_type, 0, 0, std::ptr::null(), 1, 0, &ptr, std::ptr::null())
+            ReportEventW(
+                h,
+                ev_type,
+                0,
+                0,
+                std::ptr::null(),
+                1,
+                0,
+                &ptr,
+                std::ptr::null(),
+            )
         };
         unsafe { DeregisterEventSource(h) };
         ok != 0
@@ -453,8 +559,12 @@ pub fn logger_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let prio_prefix = p.has("prio-prefix");
     let rfc5424 = p.has("rfc5424");
     let rfc3164 = p.has("rfc3164");
-    let octet_count = p.has("octet-counting");
+    let octet_count = p.has("octet-count");
     let msgid = p.value_of("msgid").unwrap_or("").to_string();
+    if msgid.contains(' ') {
+        writeln!(io.stderr, "logger: --msgid cannot contain space")?;
+        return Ok(1);
+    }
     let use_tcp = p.has("tcp");
 
     let mut socket_errors = no_act || stderr_too;
@@ -561,9 +671,7 @@ pub fn logger_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     "G" => Some(30),
                     _ => None,
                 };
-                shift.and_then(|sh| {
-                    parse_small_int(head, 1 << 24).map(|b| (b as usize) << sh)
-                })
+                shift.and_then(|sh| parse_small_int(head, 1 << 24).map(|b| (b as usize) << sh))
             } else {
                 None
             };
@@ -593,6 +701,12 @@ pub fn logger_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         .collect::<Vec<_>>()
         .join(" ");
     if !msg.is_empty() {
+        if !file.is_empty() {
+            writeln!(
+                io.stderr,
+                "logger: --file <file> and <message> are mutually exclusive, message is ignored"
+            )?;
+        }
         entries.push(Entry {
             text: msg,
             priority: default_pri,
@@ -640,8 +754,12 @@ pub fn logger_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     let mut status = 0;
     for entry in &entries {
-        let text = if max_size > 0 && entry.text.len() > max_size {
-            &entry.text[..max_size]
+        let text = if entry.text.len() > max_size {
+            let mut end = max_size;
+            while end > 0 && !entry.text.is_char_boundary(end) {
+                end -= 1;
+            }
+            &entry.text[..end]
         } else {
             entry.text.as_str()
         };
@@ -656,7 +774,11 @@ pub fn logger_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         hostname,
                         tag,
                         if include_pid { pid.as_str() } else { "-" },
-                        if msgid.is_empty() { "-" } else { msgid.as_str() },
+                        if msgid.is_empty() {
+                            "-"
+                        } else {
+                            msgid.as_str()
+                        },
                         if structured_data.is_empty() {
                             "-"
                         } else {
@@ -721,5 +843,89 @@ mod tests {
         let rc = logger_cmd(&os(&["-p", "badfac.info", "msg"]), &mut io, &ctx).unwrap();
         assert_eq!(rc, 1);
         assert!(h.err().contains("unknown facility name: badfac"));
+    }
+
+    #[test]
+    fn logger_pencode_parity_1960() {
+        let sb = ScratchCtx::new("logger_pencode");
+        let ctx = sb.ctx();
+        // Case-insensitive facility & severity
+        assert_eq!(parse_priority(&ctx, "USER.ERR").unwrap(), 11);
+        // kern / 0 remaps to user (1)
+        assert_eq!(parse_priority(&ctx, "kern.err").unwrap(), 11);
+        assert_eq!(parse_priority(&ctx, "0.err").unwrap(), 11);
+        // Bare 0..=7 is level under user; >7 rejected
+        assert_eq!(parse_priority(&ctx, "3").unwrap(), 11);
+        let err10 = parse_priority(&ctx, "10").unwrap_err();
+        assert!(err10.contains("unknown priority name: 10"), "{err10}");
+        // Split at first '.'
+        let err_dot = parse_priority(&ctx, "user.err.foo").unwrap_err();
+        assert!(
+            err_dot.contains("unknown priority name: err.foo"),
+            "{err_dot}"
+        );
+    }
+
+    #[test]
+    fn logger_msgid_file_size_octet_1960() {
+        let sb = ScratchCtx::new("logger_1960");
+        let ctx = sb.ctx();
+
+        // --msgid with space rejected
+        let mut h = MemIo::new("");
+        let rc = logger_cmd(
+            &os(&["--no-act", "-s", "--msgid", "bad id", "hello"]),
+            &mut h.split(),
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(rc, 1);
+        assert_eq!(h.err(), "logger: --msgid cannot contain space\n");
+
+        // --octet-count accepted, --octet-counting rejected
+        let mut h = MemIo::new("");
+        let rc = logger_cmd(
+            &os(&["--no-act", "-s", "-t", "tg", "--octet-count", "hi"]),
+            &mut h.split(),
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+        let mut h = MemIo::new("");
+        let rc = logger_cmd(
+            &os(&["--no-act", "-s", "--octet-counting", "hi"]),
+            &mut h.split(),
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(rc, 1);
+
+        // -S 0 truncates to empty message
+        let mut h = MemIo::new("");
+        let rc = logger_cmd(
+            &os(&["--no-act", "-s", "-t", "tg", "-S", "0", "hello"]),
+            &mut h.split(),
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(h.err(), "tg: \n");
+
+        // -f + message warns
+        let mut h = MemIo::new("");
+        let rc = logger_cmd(
+            &os(&["--no-act", "-s", "-t", "tg", "-f", "unused.txt", "hello"]),
+            &mut h.split(),
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+        assert!(
+            h.err().contains(
+                "logger: --file <file> and <message> are mutually exclusive, message is ignored"
+            ),
+            "{}",
+            h.err()
+        );
     }
 }
