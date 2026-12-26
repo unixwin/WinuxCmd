@@ -393,13 +393,6 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let strip_trailing_cr = parsed.has("strip-trailing-cr");
     let treat_as_text = parsed.has("text");
 
-    let width: i32 = match parsed.value_of("width") {
-        Some(w) => match w.parse() {
-            Ok(v) if v > 0 => v,
-            _ => return Ok(try_help(io, &format!("invalid width '{w}'"))),
-        },
-        None => 130,
-    };
     let tabsize: i32 = match parsed.value_of("tabsize") {
         Some(t) => match t.parse() {
             Ok(v) if v > 0 => v,
@@ -431,6 +424,28 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
     if files.len() > 2 {
         return Ok(try_help(io, &format!("extra operand '{}'", files[2])));
+    }
+    // GNU sdiff checks operand count before forwarding widths to diff.
+    let mut width = 130;
+    for (_, w) in parsed.values.iter().filter(|(key, _)| key == "width") {
+        match w.parse::<i32>() {
+            Ok(v) if v > 0 => width = v,
+            _ => {
+                if !output_file.is_empty() && files.iter().any(|f| de::operand_is_stdin(f)) {
+                    let _ = writeln!(io.stderr, "sdiff: cannot interactively merge standard input");
+                    return Ok(2);
+                }
+                let _ = writeln!(io.stderr, "diff: invalid width '{w}'");
+                let _ = writeln!(io.stderr, "diff: Try 'diff --help' for more information.");
+                if !output_file.is_empty() {
+                    let _ = writeln!(
+                        io.stderr,
+                        "sdiff: subsidiary program 'diff' failed (exit status 2)"
+                    );
+                }
+                return Ok(2);
+            }
+        }
     }
     let (file1_owned, file2_owned) = resolve_directory_operands(ctx, &files[0], &files[1]);
     let file1 = file1_owned.as_str();
@@ -856,13 +871,29 @@ mod tests {
         std::fs::write(sc.path("a.txt"), "one\n").unwrap();
         std::fs::write(sc.path("b.txt"), "one\n").unwrap();
         for bad in ["0", "-5"] {
-            let (rc, _, err) = run(&sc, &["-w", bad, "a.txt", "b.txt"], "");
+            let (rc, out, err) = run(&sc, &["-w", bad, "a.txt", "b.txt"], "");
             assert_eq!(rc, 2, "width={bad}");
-            assert!(
-                err.contains(&format!("invalid width '{bad}'")),
-                "width={bad}, err={err:?}"
+            assert!(out.is_empty());
+            assert_eq!(
+                err,
+                format!("diff: invalid width '{bad}'\ndiff: Try 'diff --help' for more information.\n")
             );
         }
+    }
+
+    #[test]
+    fn invalid_width_preserves_diagnostic_order() {
+        let sc = ScratchCtx::new("sdiff_width_order");
+        let expected = "diff: invalid width '0'\ndiff: Try 'diff --help' for more information.\n";
+        let (rc, out, err) = run(&sc, &["--width=0", "-w", "5", "a", "b"], "");
+        assert_eq!((rc, out.as_str(), err.as_str()), (2, "", expected));
+        let (_, _, err) = run(&sc, &["-w", "0", "a"], "");
+        assert!(err.starts_with("sdiff: missing operand after 'a'"));
+        let (_, _, err) = run(&sc, &["-o", "out", "-w", "0", "a", "b"], "");
+        assert_eq!(
+            err,
+            format!("{expected}sdiff: subsidiary program 'diff' failed (exit status 2)\n")
+        );
     }
 
     #[test]
