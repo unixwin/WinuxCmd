@@ -255,9 +255,9 @@ auto drain_result(const char* name, int status, winuxcmd_cbuf& out,
     // and let tee/xargs keep their own pipe-handling rules.
     if (is_stdout_pipe_closed() && std::string_view(name) != "tee" &&
         std::string_view(name) != "xargs") {
-      winuxcmd_free_buf(&out);
-      winuxcmd_free_buf(&err);
-      return status == 0 ? kSigpipeStatus : status;
+      if (status == 0) {
+        status = kSigpipeStatus;
+      }
     }
   }
   if (!stderr_first && err.ptr != nullptr && err.len > 0) {
