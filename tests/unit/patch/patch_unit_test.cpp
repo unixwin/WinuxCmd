@@ -26,6 +26,22 @@ TEST(patch, patch_basic) {
   EXPECT_EQ_TEXT(tmp.read("file.txt"), "world\n");
 }
 
+TEST(patch, invalid_get_cannot_be_overridden) {
+  TempDir tmp;
+  tmp.write("f", "a\n");
+  tmp.write("p.diff", "--- f\n+++ f\n@@ -1 +1 @@\n-a\n+b\n");
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.set_env(L"LC_ALL", L"C");
+  p.add(L"winuxcmd.exe", {L"patch", L"-gbad", L"-g0", L"-i", L"p.diff"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 2);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_EQ(r.stderr_text,
+            "patch: **** get option value bad is not a number\n");
+  EXPECT_EQ_TEXT(tmp.read("f"), "a\n");
+}
+
 TEST(patch, dry_run_reports_header_master_before_batch_skip) {
   TempDir tmp;
   tmp.write("sub/RCS/v c,v", "");

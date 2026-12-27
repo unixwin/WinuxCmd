@@ -8,6 +8,7 @@
 //! `--posix`, header safety enclave filtering, DWIM reversed-patch
 //! detection, and reject file generation.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -1061,15 +1062,21 @@ fn quotearg_simple(s: &str) -> String {
     if s.is_empty() {
         return "''".to_string();
     }
-    let safe = s.bytes().all(|c| {
-        c.is_ascii_alphanumeric()
-            || matches!(
-                c,
-                b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-'
-            )
-    });
-    if safe {
+    // GNU patch uses shell quoting here. '#' and '~' only need quoting
+    // initially, and braces only when they stand alone.
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"_@%+:,./-]".contains(&b);
+    if s.bytes().enumerate().all(|(i, b)| {
+        plain(b)
+            || !b.is_ascii()
+            || (i != 0 && matches!(b, b'#' | b'~'))
+            || (s.len() > 1 && matches!(b, b'{' | b'}'))
+    }) {
         return s.to_string();
+    }
+    // Prefer double quotes for an apostrophe when no other shell
+    // metacharacters would need escaping inside them.
+    if s.contains('\'') && s.bytes().all(|b| plain(b) || matches!(b, b' ' | b'\'')) {
+        return format!("\"{s}\"");
     }
     let mut out = String::from("'");
     for c in s.chars() {
@@ -1083,55 +1090,54 @@ fn quotearg_simple(s: &str) -> String {
     out
 }
 
-fn numeric_string(io: &mut Io, s: &str, argtype: &str) -> Option<i64> {
-    let bytes = s.as_bytes();
-    let mut i = 0usize;
-    let mut sign = 1i64;
-    if i < bytes.len() && (bytes[i] == b'-' || bytes[i] == b'+') {
-        sign = if bytes[i] == b'-' { -1 } else { 1 };
-        i += 1;
-    }
-    let mut value = 0i64;
-    let mut any_digits = false;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if !c.is_ascii_digit() {
+// GNU patch reads these option arguments as a signed C int. Strip and fuzz
+// additionally reject negative values, but -g and -x accept both signs.
+fn numeric_string(io: &mut Io, ctx: &Ctx, s: &str, key: &str) -> Option<i64> {
+    use std::num::IntErrorKind::{NegOverflow, PosOverflow};
+    let argtype = match key {
+        "get" => "get option value",
+        "debug" => "debugging option",
+        "strip" => "strip count",
+        "fuzz" => "fuzz factor",
+        _ => unreachable!(),
+    };
+    match s.parse::<i32>() {
+        Ok(n) if n < 0 && matches!(key, "strip" | "fuzz") => {
             let _ = writeln!(
                 io.stderr,
-                "patch: **** {argtype} {} is not a number",
+                "patch: **** {argtype} {} is negative",
                 quotearg_simple(s)
             );
-            return None;
         }
-        any_digits = true;
-        value = value * 10 + sign * ((c - b'0') as i64);
-        if value > i32::MAX as i64 || value < i32::MIN as i64 {
+        Ok(n) => return Some(i64::from(n)),
+        Err(e) if matches!(e.kind(), PosOverflow | NegOverflow) => {
             let _ = writeln!(
                 io.stderr,
                 "patch: **** {argtype} {} is too large",
                 quotearg_simple(s)
             );
-            return None;
         }
-        i += 1;
+        Err(_) => {
+            let value = quotearg_simple(s);
+            let message = match key {
+                "debug" => tr!(
+                    ctx,
+                    "command.patch.error.debug_option_not_number",
+                    "patch: **** debugging option {value} is not a number",
+                    value = value
+                ),
+                "get" => tr!(
+                    ctx,
+                    "command.patch.error.get_option_not_number",
+                    "patch: **** get option value {value} is not a number",
+                    value = value
+                ),
+                _ => format!("patch: **** {argtype} {value} is not a number"),
+            };
+            let _ = writeln!(io.stderr, "{message}");
+        }
     }
-    if !any_digits {
-        let _ = writeln!(
-            io.stderr,
-            "patch: **** {argtype} {} is not a number",
-            quotearg_simple(s)
-        );
-        return None;
-    }
-    if value < 0 {
-        let _ = writeln!(
-            io.stderr,
-            "patch: **** {argtype} {} is negative",
-            quotearg_simple(s)
-        );
-        return None;
-    }
-    Some(value)
+    None
 }
 
 /// Does this patch input look like an ed script? GNU patch autodetects one
@@ -1454,10 +1460,6 @@ enum VcMode {
     Existing,
 }
 
-fn get_value_not_a_number(value: Option<&str>) -> bool {
-    value.is_some_and(|v| v.parse::<i64>().is_err())
-}
-
 /// GNU version_controlled(): the master of a missing `name` is looked up as
 /// RCS/<base>,v, RCS/<base>, or <base>,v next to it (fetched with `co -l`) or
 /// as SCCS/s.<base> / s.<base> (fetched with `get -e`). The oracle's message
@@ -1531,6 +1533,26 @@ fn argmatch(words: &[&'static str], value: &str) -> ArgMatch {
         (Some(_), Some(_)) => ArgMatch::Ambiguous,
         _ => ArgMatch::NoMatch,
     }
+}
+
+fn parse_quoting_style(io: &mut Io, ctx: &Ctx, opt: &str) -> Option<&'static str> {
+    let message = match argmatch(QUOTING_STYLES, opt) {
+        ArgMatch::Exact(word) => return Some(word),
+        ArgMatch::NoMatch => tr!(
+            ctx,
+            "command.patch.error.invalid_quoting_style",
+            "invalid argument '{value}' for 'quoting style'",
+            value = opt
+        ),
+        ArgMatch::Ambiguous => tr!(
+            ctx,
+            "command.patch.error.ambiguous_quoting_style",
+            "ambiguous argument '{value}' for 'quoting style'",
+            value = opt
+        ),
+    };
+    let _ = usage_error_in(ctx, io, "patch", &message, TryHelpFamily::Prefixed);
+    None
 }
 
 fn quote_name(name: &str, quoting_style: &str) -> String {
@@ -1612,11 +1634,48 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
     let args = &norm_args[..];
-    let mut parsed =
-        match argopt::parse_family("patch", args, OPTS, io, ctx, 2, TryHelpFamily::Prefixed) {
-            Ok(p) => p,
-            Err(rc) => return Ok(rc),
-        };
+    // Validate as getopt consumes each value. An invalid argument must win
+    // over a later replacement, unknown option, --help or --version.
+    let debug = Cell::new(0);
+    let get = Cell::new(0);
+    let style = Cell::new(None);
+    let on_value = |key: &str, value: &str, io: &mut Io, ctx: &Ctx, _: &str| {
+        match key {
+            "debug" | "get" => {
+                let Some(n) = numeric_string(io, ctx, value, key) else {
+                    return Some(2);
+                };
+                if key == "debug" {
+                    debug.set(n);
+                } else {
+                    get.set(n);
+                }
+            }
+            "quoting-style" => {
+                let Some(word) = parse_quoting_style(io, ctx, value) else {
+                    return Some(2);
+                };
+                style.set(Some(word));
+            }
+            _ => {}
+        }
+        None
+    };
+    let mut parsed = match argopt::parse_with_family(
+        "patch",
+        args,
+        OPTS,
+        io,
+        ctx,
+        2,
+        None,
+        None,
+        Some(&on_value),
+        TryHelpFamily::Prefixed,
+    ) {
+        Ok(p) => p,
+        Err(rc) => return Ok(rc),
+    };
     if parsed.has("help") {
         let _ = write!(
             io.stdout,
@@ -1651,7 +1710,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut strip_components = 0i64;
     if strip_specified {
         let value = parsed.value_of("strip").unwrap_or("");
-        let Some(v) = numeric_string(io, value, "strip count") else {
+        let Some(v) = numeric_string(io, ctx, value, "strip") else {
             return Ok(2);
         };
         strip_components = v;
@@ -1660,7 +1719,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut maxfuzz = DEFAULT_FUZZ;
     if parsed.has("fuzz") {
         let value = parsed.value_of("fuzz").unwrap_or("");
-        let Some(v) = numeric_string(io, value, "fuzz factor") else {
+        let Some(v) = numeric_string(io, ctx, value, "fuzz") else {
             return Ok(2);
         };
         maxfuzz = v;
@@ -1675,15 +1734,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let dry_run = parsed.has("dry-run");
     let make_backups = parsed.has("backup");
     let backup_if_mismatch = !posix_mode;
-    let debug_level = if parsed.has("debug") {
-        parsed
-            .value_of("debug")
-            .unwrap_or("")
-            .parse::<i64>()
-            .unwrap_or(0)
-    } else {
-        0
-    };
+    let debug_level = debug.get();
+    let get = get.get();
     let binary = parsed.has("binary");
     let set_time = parsed.has("set-time") || parsed.has("set-utc");
     let ifdef_word = parsed.value_of("ifdef").unwrap_or("").to_string();
@@ -1787,94 +1839,16 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     };
 
-    let quoting_style = {
-        // Validate in argv order. A later valid word cannot undo an error.
-        let fallback = if parsed.has("quoting-style") {
-            None
-        } else {
-            ctx.env
-                .get("QUOTING_STYLE")
-                .map(|v| v.to_string_lossy().into_owned())
-                .filter(|v| !v.is_empty())
-        };
-        let mut style = "shell";
-        let words = parsed
-            .values
-            .iter()
-            .filter(|(key, _)| key == "quoting-style")
-            .map(|(_, value)| value.as_str());
-        for opt in words.chain(fallback.as_deref()) {
-            match argmatch(QUOTING_STYLES, opt) {
-                ArgMatch::Exact(word) => style = word,
-                ArgMatch::NoMatch => {
-                    let _ = usage_error_in(
-                        ctx,
-                        io,
-                        "patch",
-                        &tr!(
-                            ctx,
-                            "command.patch.error.invalid_quoting_style",
-                            "invalid argument '{value}' for 'quoting style'",
-                            value = opt
-                        ),
-                        TryHelpFamily::Prefixed,
-                    );
-                    return Ok(2);
-                }
-                ArgMatch::Ambiguous => {
-                    let _ = usage_error_in(
-                        ctx,
-                        io,
-                        "patch",
-                        &tr!(
-                            ctx,
-                            "command.patch.error.ambiguous_quoting_style",
-                            "ambiguous argument '{value}' for 'quoting style'",
-                            value = opt
-                        ),
-                        TryHelpFamily::Prefixed,
-                    );
-                    return Ok(2);
-                }
-            }
-        }
-        style.to_string()
-    };
-
-    // GNU validates the optional number of -x/--debug and -g/--get where
-    // getopt hands it over, and stops there without the `Try` hint.
-    if let Some(debug_value) = parsed.value_of("debug") {
-        if debug_value.parse::<i64>().is_err() {
-            let _ = writeln!(
-                io.stderr,
-                "{}",
-                tr!(
-                    ctx,
-                    "command.patch.error.debug_option_not_number",
-                    "patch: **** debugging option {value} is not a number",
-                    value = debug_value
-                )
-            );
+    let quoting_style = if let Some(word) = style.get() {
+        word
+    } else if let Some(raw) = ctx.env.get("QUOTING_STYLE").filter(|v| !v.is_empty()) {
+        let Some(word) = parse_quoting_style(io, ctx, &raw.to_string_lossy()) else {
             return Ok(2);
-        }
-    }
-    let get = parsed
-        .value_of("get")
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(0);
-    if parsed.has("get") && get_value_not_a_number(parsed.value_of("get")) {
-        let _ = writeln!(
-            io.stderr,
-            "{}",
-            tr!(
-                ctx,
-                "command.patch.error.get_option_not_number",
-                "patch: **** get option value {value} is not a number",
-                value = parsed.value_of("get").unwrap_or("")
-            )
-        );
-        return Ok(2);
-    }
+        };
+        word
+    } else {
+        "shell"
+    };
 
     let read_only_mode = parsed.value_of("read-only").unwrap_or("").to_string();
     if !read_only_mode.is_empty() && !matches!(read_only_mode.as_str(), "ignore" | "warn" | "fail")
@@ -2393,7 +2367,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let check_master = dry_run && get > 0 && !creation;
         let master_hint = |name: &str| {
             version_controlled_command(name, |master| file_exists(ctx, &with_dir(master)))
-                .map(|command| (quote_name(name, &quoting_style), command))
+                .map(|command| (quote_name(name, quoting_style), command))
         };
         let mut hint = None;
         let mut target = String::new();
@@ -2474,7 +2448,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         return false;
                     }
                     if refused.insert(c.name.clone()) && !silent {
-                        let qname = quote_name(&c.name, &quoting_style);
+                        let qname = quote_name(&c.name, quoting_style);
                         let msg = winux_core::i18n::format_with_fallback(
                             ctx.host
                                 .message("command.patch.warning.ignoring_dangerous_name"),
@@ -2701,12 +2675,12 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             };
             let display_target = display_target.as_str();
             let msg = if output_file.is_empty() {
-                format!("{verb}{}", quote_name(display_target, &quoting_style))
+                format!("{verb}{}", quote_name(display_target, quoting_style))
             } else {
                 format!(
                     "{verb}{} (read from {})",
-                    quote_name(&output_file, &quoting_style),
-                    quote_name(display_target, &quoting_style)
+                    quote_name(&output_file, quoting_style),
+                    quote_name(display_target, quoting_style)
                 )
             };
             // -o - writes the result to stdout, so the diagnostic goes to
@@ -3401,7 +3375,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     if write_rej {
                         format!(
                             " -- saving rejects to file {}",
-                            quote_name(&rej_path, &quoting_style)
+                            quote_name(&rej_path, quoting_style)
                         )
                     } else {
                         String::new()
@@ -3435,7 +3409,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 let _ = writeln!(
                     io.stdout,
                     "Not setting time of file {} (time mismatch)",
-                    quote_name(&target, &quoting_style)
+                    quote_name(&target, quoting_style)
                 );
             }
         }
@@ -3749,6 +3723,85 @@ mod tests {
         assert_eq!(out, "");
         assert_eq!(err, "patch: **** get option value -i is not a number\n");
         assert_eq!(std::fs::read_to_string(sc.path("f")).unwrap(), "a\nb\nc\n");
+    }
+
+    #[test]
+    fn option_errors_precede_later_help_version_and_replacements() {
+        let sc = ScratchCtx::new("patch-1968-order");
+        fx(&sc);
+        for (bad, good, error) in [
+            (
+                "-gbad",
+                "-g0",
+                "patch: **** get option value bad is not a number\n",
+            ),
+            (
+                "-xbad",
+                "-x0",
+                "patch: **** debugging option bad is not a number\n",
+            ),
+            (
+                "--quoting-style=bad",
+                "--quoting-style=shell",
+                concat!(
+                    "patch: invalid argument 'bad' for 'quoting style'\n",
+                    "patch: Try 'patch --help' for more information.\n"
+                ),
+            ),
+        ] {
+            for next in ["--help", "--version", "--unknown", good] {
+                let args = [bad, next, "-i", "p.diff"];
+                assert_eq!(
+                    run_in(&sc, &args, ""),
+                    (2, String::new(), error.to_string()),
+                    "{args:?}"
+                );
+                assert_eq!(std::fs::read(sc.path("f")).unwrap(), b"a\nb\nc\n");
+            }
+            for first in ["--help", "--version"] {
+                assert_eq!(run_in(&sc, &[first, bad], ""), run_in(&sc, &[first], ""));
+            }
+        }
+    }
+
+    #[test]
+    fn signed_option_values_use_gnu_int_bounds_and_quoting() {
+        let sc = ScratchCtx::new("patch-1968-int");
+        for (opt, label) in [
+            ("--get", "get option value"),
+            ("--debug", "debugging option"),
+        ] {
+            for (value, diagnostic) in [
+                ("bad word", "'bad word' is not a number"),
+                ("a'b", "\"a'b\" is not a number"),
+                ("a=b", "'a=b' is not a number"),
+                ("b#", "b# is not a number"),
+                ("中", "中 is not a number"),
+                ("", "'' is not a number"),
+                ("2147483648", "2147483648 is too large"),
+                ("-2147483649", "-2147483649 is too large"),
+                ("2147483648x", "2147483648x is too large"),
+            ] {
+                let args = [opt, value, "--dry-run"];
+                assert_eq!(
+                    run_in(&sc, &args, ""),
+                    (
+                        2,
+                        String::new(),
+                        format!("patch: **** {label} {diagnostic}\n")
+                    ),
+                    "{args:?}"
+                );
+            }
+            for valid in ["-2147483648", "-1", "+1", "2147483647"] {
+                let args = [opt, valid, "--help"];
+                assert_eq!(
+                    run_in(&sc, &args, ""),
+                    run_in(&sc, &["--help"], ""),
+                    "{args:?}"
+                );
+            }
+        }
     }
 
     #[test]
