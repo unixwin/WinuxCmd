@@ -67,3 +67,30 @@ what is masked and what is deliberately not masked. Locale sensitivity is
 handled by pinning, not masking: the runner runs both sides under
 `ORACLE_LOCALE` (`C` by default), so a verdict never depends on the host
 locale.
+
+## GNU coreutils 9.4 CLI cases
+
+Run this optional corpus separately from the GNU master cases. Record on
+Linux with a directory containing all four GNU programs. The recorder checks
+each program's exact `--version` banner before running any cases. An `exit`
+field declares an expected GNU error status and defaults to zero. Comparison
+uses the recorded exit status and raw stdout and stderr bytes, including NULs.
+
+```sh
+cd tests/differential
+python3 master-oracle.py --cases coreutils-9.4-cases.json --gnu-bin /path/to/coreutils-9.4/src --record gnu94.json
+```
+
+For native Windows, copy `gnu94.json` to the same checkout's
+`tests/differential` directory and run there in PowerShell.
+
+```powershell
+python master-oracle.py --cases coreutils-9.4-cases.json --winuxcmd ..\..\build-vs\usr\bin\winuxcmd.exe --compare gnu94.json
+```
+
+For Linux/Wine, pass an executable wrapper containing
+`exec wine /absolute/path/to/winuxcmd.exe "$@"` to `--winuxcmd`. Report the
+runtime and binary revision with the result. On Wine 10.0 with WinuxCmd
+v1.2.10 x64, `printf-reuse-after-errors` differed only in stderr. GNU quoted
+`'12x'` and `'bad'` while WinuxCmd printed both arguments without quotes.
+This difference remains visible and returns a nonzero comparison status.
