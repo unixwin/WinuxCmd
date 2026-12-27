@@ -683,27 +683,10 @@ fn render_table(
 
     let any_named = visible.iter().any(|&vi| !cols[vi].name.is_empty());
     let show_headings = !cfg.noheadings && any_named;
-    let mut widths: Vec<usize> = cols
-        .iter()
-        .map(|c| {
-            if show_headings {
-                text_width(&c.name)
-            } else {
-                0
-            }
-        })
-        .collect();
-    let mut min_widths: Vec<usize> = cols
-        .iter()
-        .map(|c| {
-            let hw = if show_headings {
-                text_width(&c.name)
-            } else {
-                0
-            };
-            hw.max(1)
-        })
-        .collect();
+    // libsmartcols 2.39.3 uses the name as a width floor even with -d.
+    // Only the emission of the heading row depends on show_headings.
+    let mut widths: Vec<usize> = cols.iter().map(|c| text_width(&c.name)).collect();
+    let mut min_widths: Vec<usize> = widths.iter().map(|&w| w.max(1)).collect();
     for row in rows {
         for (i, cell) in row.iter().enumerate() {
             if i < widths.len() {
@@ -737,8 +720,18 @@ fn render_table(
                 .map(|vi| widths[vi] - floor_of(vi))
                 .sum();
             if total_slack <= excess {
+                // With -d, don't force a one-character wrap if the names
+                // and separators alone already exceed the requested width.
+                let names_overflow = cfg.noheadings
+                    && any_named
+                    && visible
+                        .iter()
+                        .map(|&vi| text_width(&cols[vi].name))
+                        .sum::<usize>()
+                        .saturating_add(sep_total)
+                        > cfg.termwidth;
                 for &vi in &visible {
-                    if can_shrink(vi, widths[vi]) {
+                    if can_shrink(vi, widths[vi]) && !(names_overflow && cols[vi].wrap) {
                         widths[vi] = floor_of(vi);
                     }
                 }
@@ -1418,19 +1411,33 @@ mod tests {
     }
 
     #[test]
-    fn hidden_headings_do_not_inflate_fit_total_and_ties_shrink_rightmost_first() {
+    fn hidden_headings_keep_their_layout_width() {
         let sc = ScratchCtx::new("column-2262");
+        // util-linux 2.39.3: -d suppresses the heading row, not the name width.
+        for (names, limit, expected) in [
+            ("A,B", "30", "x  abcdefgh\n"),
+            ("LONGHEADERNAME,B", "30", "x               abcdefgh\n"),
+            ("LONGHEADERNAME,B", "12", "x               abcdefgh\n"),
+            (
+                "LONGHEADERNAME,B",
+                "20",
+                "x               abcd\n                efgh\n",
+            ),
+        ] {
+            let (rc, out, err) = run_in(
+                &sc,
+                "x abcdefgh\n",
+                &["-t", "-d", "-N", names, "-W", "2", "-c", limit],
+            );
+            assert_eq!(rc, 0);
+            assert_eq!(err, "");
+            assert_eq!(out, expected, "{names} -c {limit}");
+        }
+    }
 
-        // With -d, hidden headings must not inflate column width or force wrapping in other columns.
-        let (rc_d, out_d, err_d) = run_in(
-            &sc,
-            "x abcdefgh\n",
-            &["-t", "-d", "-N", "LONGHEADERNAME,B", "-W", "2", "-c", "12"],
-        );
-        assert_eq!(rc_d, 0);
-        assert_eq!(err_d, "");
-        assert_eq!(out_d, "x  abcdefgh\n");
-
+    #[test]
+    fn ties_shrink_rightmost_first() {
+        let sc = ScratchCtx::new("column-2262-tie");
         // Tied wrap columns distribute remainder units to the rightmost columns first (matches max_by_key).
         let (rc_tie, out_tie, err_tie) = run_in(
             &sc,
