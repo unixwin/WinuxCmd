@@ -5,6 +5,10 @@
 //! `GetSystemTimes`, `NtQuerySystemInformation`, `IOCTL_DISK_PERFORMANCE`,
 //! `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`) with deterministic non-Windows
 //! fallbacks for host unit tests.
+//!
+//! Column semantics follow upstream procps-ng 4.0.4 `src/vmstat.c`. The
+//! counters that have no Windows source (si/so, wa/st/gu, merged IO, the
+//! slab table, a cumulative fork count) are tracked by #1962.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -12,10 +16,15 @@ use std::thread;
 use std::time::Duration;
 
 use crate::argopt;
-use crate::gnuhelp;
-use winux_core::{usage_error, CmdResult, Ctx, Io};
+use winux_core::{i18n, tr, usage_error, CmdResult, Ctx, Io};
 
-const VMSTAT_HELP: &str = "\
+/// procps-ng release the port's output is pinned to (measured: `vmstat
+/// --version` on the oracle prints exactly `vmstat from procps-ng 4.0.4`).
+const PROCPS_VERSION: &str = "4.0.4";
+
+/// usage(): the src/vmstat.c usage block, byte for byte. USAGE_HEADER is
+/// "\nUsage:\n", so the text opens with a blank line.
+const VMSTAT_HELP: &str = "\n\
 Usage:
  vmstat [options] [delay [count]]
 
@@ -39,24 +48,22 @@ Options:
 For more details see vmstat(8).
 ";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Report,
-    Stats,
-    Disk,
-    DiskSum,
-    Partition,
-    Slabs,
-}
+/// statMode bits of src/vmstat.c: the options OR them together, and the
+/// switch at the end of main() runs the one mode that is set.
+const STAT_VMSTAT: u32 = 0;
+const STAT_DISK: u32 = 0x0000_0001;
+const STAT_SUM: u32 = 0x0000_0002;
+const STAT_SLAB: u32 = 0x0000_0004;
+const STAT_PARTITION: u32 = 0x0000_0008;
+const STAT_DISKSUM: u32 = 0x0000_0010;
 
 struct Config {
-    mode: Mode,
+    mode: u32,
     active: bool,
     wide: bool,
     one_header: bool,
     timestamp: bool,
     no_first: bool,
-    forks_only: bool,
     partition: String,
     data_unit: u64,
     unit_char: char,
@@ -69,13 +76,12 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            mode: Mode::Report,
+            mode: STAT_VMSTAT,
             active: false,
             wide: false,
             one_header: false,
             timestamp: false,
             no_first: false,
-            forks_only: false,
             partition: String::new(),
             data_unit: 1024,
             unit_char: 'K',
@@ -112,7 +118,8 @@ struct Sample {
     procs_running: u64,
     procs_blocked: u64,
     process_count: u64,
-    uptime_seconds: u64,
+    epoch: Duration,
+    uptime: Duration,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -129,7 +136,7 @@ struct DiskStats {
 
 #[cfg(windows)]
 mod sys {
-    use super::{DiskStats, Sample};
+    use super::{DiskStats, Duration, Sample};
     use std::ffi::c_void;
     use std::ptr;
 
@@ -379,9 +386,18 @@ mod sys {
         (u64::from(ft.high) << 32) | u64::from(ft.low)
     }
 
+    /// The uptime clock the sampler reads, in milliseconds (the #1962 row 14
+    /// pin compares the sampled uptime against it).
+    #[cfg(all(test, windows))]
+    pub fn tick_ms() -> u64 {
+        unsafe { GetTickCount64() }
+    }
+
     pub fn take_sample() -> Sample {
         let mut s = Sample {
-            uptime_seconds: (unsafe { GetTickCount64() } / 1000) + 1,
+            // Pair these clocks before collecting the slower system counters.
+            epoch: super::now_epoch(),
+            uptime: Duration::from_millis(unsafe { GetTickCount64() }),
             ..Sample::default()
         };
 
@@ -635,7 +651,7 @@ mod sys {
 
 #[cfg(not(windows))]
 mod sys {
-    use super::{DiskStats, Sample};
+    use super::{DiskStats, Duration, Sample};
 
     pub fn take_sample() -> Sample {
         Sample {
@@ -650,7 +666,8 @@ mod sys {
             cpu_user: 10_000_000,
             cpu_sys: 5_000_000,
             process_count: 64,
-            uptime_seconds: 100,
+            epoch: super::now_epoch(),
+            uptime: Duration::from_secs(100),
             ..Sample::default()
         }
     }
@@ -782,7 +799,7 @@ fn run_report(io: &mut Io, cfg: &Config) -> CmdResult {
     print_report_header(io, cfg)?;
     if !cfg.no_first {
         let cpu = cpu_percents(&previous);
-        let uptime = previous.uptime_seconds.max(1);
+        let uptime = previous.uptime.as_secs().max(1);
         let div_ticks = ((previous.cpu_user + previous.cpu_sys + previous.cpu_idle) / 100_000).max(1);
         let row = format_report_row(
             cfg,
@@ -853,44 +870,56 @@ fn run_report(io: &mut Io, cfg: &Config) -> CmdResult {
     Ok(0)
 }
 
+fn now_epoch() -> Duration {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+}
+
+/// sum_format(): the 28 `-s` lines for one sample, in print order.
+fn stats_lines(cfg: &Config, s: &Sample) -> Vec<String> {
+    let ticks = 100_000u64;
+    let boot_time = s.epoch.saturating_sub(s.uptime).as_secs();
+    let u = cfg.unit_char;
+    let mem = |label: &str, kib: u64| format!("{:13} {u} {label}", unit_convert(cfg, kib));
+    let ticks_line = |label: &str, value: u64| format!("{:13} {label}", value / ticks);
+    vec![
+        mem("total memory", s.phys_total_kib),
+        mem("used memory", s.phys_used_kib),
+        mem("active memory", s.mem_active_kib),
+        mem("inactive memory", s.mem_inactive_kib),
+        mem("free memory", s.mem_free_kib),
+        mem("buffer memory", s.mem_buffer_kib),
+        mem("swap cache", s.mem_cache_kib),
+        mem("total swap", s.swap_total_kib),
+        mem("used swap", s.swap_used_kib),
+        mem("free swap", s.swap_free_kib),
+        ticks_line("non-nice user cpu ticks", s.cpu_user),
+        ticks_line("nice user cpu ticks", 0),
+        ticks_line("system cpu ticks", s.cpu_sys),
+        ticks_line("idle cpu ticks", s.cpu_idle),
+        ticks_line("IO-wait cpu ticks", 0),
+        ticks_line("IRQ cpu ticks", 0),
+        ticks_line("softirq cpu ticks", 0),
+        ticks_line("stolen cpu ticks", 0),
+        ticks_line("non-nice guest cpu ticks", 0),
+        ticks_line("nice guest cpu ticks", 0),
+        format!("{:13} K paged in", s.pgpgin_kib),
+        format!("{:13} K paged out", s.pgpgout_kib),
+        format!("{:13} pages swapped in", s.pswpin_pages),
+        format!("{:13} pages swapped out", s.pswpout_pages),
+        format!("{:13} interrupts", s.interrupts),
+        format!("{:13} CPU context switches", s.ctx_switches),
+        format!("{:13} boot time", boot_time),
+        format!("{:13} forks", s.process_count),
+    ]
+}
+
 fn run_stats(io: &mut Io, cfg: &Config) -> CmdResult {
     let s = sys::take_sample();
-    let ticks = 100_000u64;
-    let epoch = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let boot_time = epoch.saturating_sub(s.uptime_seconds.saturating_sub(1));
-    let u = cfg.unit_char;
-
-    writeln!(io.stdout, "{:13} {u} total memory", unit_convert(cfg, s.phys_total_kib))?;
-    writeln!(io.stdout, "{:13} {u} used memory", unit_convert(cfg, s.phys_used_kib))?;
-    writeln!(io.stdout, "{:13} {u} active memory", unit_convert(cfg, s.mem_active_kib))?;
-    writeln!(io.stdout, "{:13} {u} inactive memory", unit_convert(cfg, s.mem_inactive_kib))?;
-    writeln!(io.stdout, "{:13} {u} free memory", unit_convert(cfg, s.mem_free_kib))?;
-    writeln!(io.stdout, "{:13} {u} buffer memory", unit_convert(cfg, s.mem_buffer_kib))?;
-    writeln!(io.stdout, "{:13} {u} swap cache", unit_convert(cfg, s.mem_cache_kib))?;
-    writeln!(io.stdout, "{:13} {u} total swap", unit_convert(cfg, s.swap_total_kib))?;
-    writeln!(io.stdout, "{:13} {u} used swap", unit_convert(cfg, s.swap_used_kib))?;
-    writeln!(io.stdout, "{:13} {u} free swap", unit_convert(cfg, s.swap_free_kib))?;
-    writeln!(io.stdout, "{:13} non-nice user cpu ticks", s.cpu_user / ticks)?;
-    writeln!(io.stdout, "{:13} nice user cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} system cpu ticks", s.cpu_sys / ticks)?;
-    writeln!(io.stdout, "{:13} idle cpu ticks", s.cpu_idle / ticks)?;
-    writeln!(io.stdout, "{:13} IO-wait cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} IRQ cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} softirq cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} stolen cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} non-nice guest cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} nice guest cpu ticks", 0u64)?;
-    writeln!(io.stdout, "{:13} K paged in", s.pgpgin_kib)?;
-    writeln!(io.stdout, "{:13} K paged out", s.pgpgout_kib)?;
-    writeln!(io.stdout, "{:13} pages swapped in", s.pswpin_pages)?;
-    writeln!(io.stdout, "{:13} pages swapped out", s.pswpout_pages)?;
-    writeln!(io.stdout, "{:13} interrupts", s.interrupts)?;
-    writeln!(io.stdout, "{:13} CPU context switches", s.ctx_switches)?;
-    writeln!(io.stdout, "{:13} boot time", boot_time)?;
-    writeln!(io.stdout, "{:13} forks", s.process_count)?;
+    for line in stats_lines(cfg, &s) {
+        writeln!(io.stdout, "{line}")?;
+    }
     Ok(0)
 }
 
@@ -922,18 +951,29 @@ fn print_disk_header(io: &mut Io, cfg: &Config) -> std::io::Result<()> {
     writeln!(io.stdout, "{line2}")
 }
 
-fn run_disk(io: &mut Io, cfg: &Config) -> CmdResult {
+/// diskformat(): `disks` is sampled once per update and `sleep` runs between
+/// updates (the process versions in [`run_disk`], no-ops in the pins).
+fn run_disk_with(
+    io: &mut Io,
+    cfg: &Config,
+    height: i64,
+    disks: &dyn Fn() -> Vec<DiskStats>,
+    sleep: &dyn Fn(Duration),
+) -> CmdResult {
     let more_headers = !cfg.one_header;
-    let height = sys::console_height();
     print_disk_header(io, cfg)?;
     let mut i = 0i64;
     while cfg.infinite || i < cfg.num_updates {
         if i > 0 {
-            thread::sleep(Duration::from_secs(cfg.delay));
+            sleep(Duration::from_secs(cfg.delay));
         }
-        let disks = enumerate_disks();
+        let disks = disks();
         for (j, d) in disks.iter().enumerate() {
-            if more_headers && height > 0 && j > 0 && ((j as i64) % height) == 0 {
+            // `if (moreheaders && ((j % height) == 0)) diskheader();`: j is 0
+            // at the head of every update. The header before the loop is the
+            // j == 0 of the first update.
+            let row = j as i64;
+            if more_headers && height > 0 && row % height == 0 && (i > 0 || j > 0) {
                 print_disk_header(io, cfg)?;
             }
             let name = format!("PhysicalDrive{}", d.index);
@@ -977,6 +1017,16 @@ fn run_disk(io: &mut Io, cfg: &Config) -> CmdResult {
         i += 1;
     }
     Ok(0)
+}
+
+fn run_disk(io: &mut Io, cfg: &Config) -> CmdResult {
+    run_disk_with(
+        io,
+        cfg,
+        sys::console_height(),
+        &enumerate_disks,
+        &thread::sleep,
+    )
 }
 
 fn run_disk_sum(io: &mut Io) -> CmdResult {
@@ -1057,18 +1107,40 @@ fn run_partition(io: &mut Io, cfg: &Config) -> CmdResult {
     Ok(0)
 }
 
-fn run_slabs(io: &mut Io, cfg: &Config) -> CmdResult {
+/// slabformat(): procps_slabinfo_new() has nothing to read on Windows, the
+/// state of a kernel built without /proc/slabinfo. There the oracle stops
+/// with xerr(EXIT_FAILURE, "Unable to create slabinfo structure") carrying
+/// the ENOENT of the open, and prints nothing.
+fn run_slabs(io: &mut Io, ctx: &Ctx) -> CmdResult {
+    let msg = i18n::text(
+        ctx,
+        "command.vmstat.error.slabinfo",
+        "Unable to create slabinfo structure",
+    );
     writeln!(
-        io.stdout,
-        "{:<24} {:>6} {:>6} {:>6} {:>6}",
-        "Cache", "Num", "Total", "Size", "Pages"
+        io.stderr,
+        "{}",
+        tr!(
+            ctx,
+            "command.vmstat.error.slabinfo_unavailable",
+            "vmstat: {message}: No such file or directory",
+            message = msg
+        )
     )?;
-    let mut i = 1i64;
-    while cfg.infinite || i < cfg.num_updates {
-        thread::sleep(Duration::from_secs(cfg.delay));
-        i += 1;
+    Ok(1)
+}
+
+/// usage(): the usage block goes to stdout with status 0 (`-h`) or to
+/// stderr with status 1 (conflicting modes, a surplus operand).
+fn usage(ctx: &Ctx, io: &mut Io, error: bool) -> CmdResult {
+    let text = i18n::text(ctx, "command.vmstat.usage", VMSTAT_HELP);
+    if error {
+        write!(io.stderr, "{text}")?;
+        Ok(1)
+    } else {
+        write!(io.stdout, "{text}")?;
+        Ok(0)
     }
-    Ok(0)
 }
 
 fn fail_usage(io: &mut Io, msg: &str) -> CmdResult {
@@ -1091,9 +1163,15 @@ fn apply_unit(cfg: &mut Config, text: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+// procps exits as soon as getopt returns 'f', even inside a short option group.
+fn run_forks(io: &mut Io) -> CmdResult {
+    let s = sys::take_sample();
+    writeln!(io.stdout, "{:13} forks", s.process_count)?;
+    Ok(0)
+}
+
 pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut cfg = Config::default();
-    let mut modes = 0u32;
     let mut positionals: Vec<String> = Vec::new();
     let mut no_more_opts = false;
     let mut i = 0usize;
@@ -1111,21 +1189,15 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             continue;
         }
         if s == "-h" || s == "--help" {
-            io.stdout.write_all(VMSTAT_HELP.as_bytes())?;
-            return Ok(0);
+            return usage(ctx, io, false);
         }
         if s == "-V" || s == "--version" {
-            write!(
-                io.stdout,
-                "{}",
-                gnuhelp::coreutils_version("vmstat", "WinuxCmd")
-            )?;
+            writeln!(io.stdout, "vmstat from procps-ng {PROCPS_VERSION}")?;
             return Ok(0);
         }
         if let Some(rest) = s.strip_prefix("--") {
             if let Some(val) = rest.strip_prefix("partition=") {
-                cfg.mode = Mode::Partition;
-                modes += 1;
+                cfg.mode |= STAT_PARTITION;
                 cfg.partition = val.strip_prefix("/dev/").unwrap_or(val).to_owned();
                 i += 1;
                 continue;
@@ -1143,23 +1215,15 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 "one-header" => cfg.one_header = true,
                 "timestamp" => cfg.timestamp = true,
                 "no-first" => cfg.no_first = true,
-                "forks" => cfg.forks_only = true,
-                "stats" => {
-                    cfg.mode = Mode::Stats;
-                    modes += 1;
-                }
-                "disk" => {
-                    cfg.mode = Mode::Disk;
-                    modes += 1;
-                }
-                "disk-sum" => {
-                    cfg.mode = Mode::DiskSum;
-                    modes += 1;
-                }
-                "slabs" => {
-                    cfg.mode = Mode::Slabs;
-                    modes += 1;
-                }
+                "forks" => return run_forks(io),
+                "stats" => cfg.mode |= STAT_SUM,
+
+                "disk" => cfg.mode |= STAT_DISK,
+
+                "disk-sum" => cfg.mode |= STAT_DISKSUM,
+
+                "slabs" => cfg.mode |= STAT_SLAB,
+
                 "partition" | "unit" => {
                     i += 1;
                     if i >= args.len() {
@@ -1173,8 +1237,7 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     }
                     let val = args[i].to_string_lossy();
                     if rest == "partition" {
-                        cfg.mode = Mode::Partition;
-                        modes += 1;
+                        cfg.mode |= STAT_PARTITION;
                         cfg.partition = val.strip_prefix("/dev/").unwrap_or(&val).to_owned();
                     } else if let Err(msg) = apply_unit(&mut cfg, &val) {
                         return fail_usage(io, msg);
@@ -1199,35 +1262,20 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     'n' => cfg.one_header = true,
                     't' => cfg.timestamp = true,
                     'y' => cfg.no_first = true,
-                    'f' => cfg.forks_only = true,
-                    'h' => {
-                        io.stdout.write_all(VMSTAT_HELP.as_bytes())?;
-                        return Ok(0);
-                    }
+                    'f' => return run_forks(io),
+                    'h' => return usage(ctx, io, false),
                     'V' => {
-                        write!(
-                            io.stdout,
-                            "{}",
-                            gnuhelp::coreutils_version("vmstat", "WinuxCmd")
-                        )?;
+                        writeln!(io.stdout, "vmstat from procps-ng {PROCPS_VERSION}")?;
                         return Ok(0);
                     }
-                    's' => {
-                        cfg.mode = Mode::Stats;
-                        modes += 1;
-                    }
-                    'd' => {
-                        cfg.mode = Mode::Disk;
-                        modes += 1;
-                    }
-                    'D' => {
-                        cfg.mode = Mode::DiskSum;
-                        modes += 1;
-                    }
-                    'm' => {
-                        cfg.mode = Mode::Slabs;
-                        modes += 1;
-                    }
+                    's' => cfg.mode |= STAT_SUM,
+
+                    'd' => cfg.mode |= STAT_DISK,
+
+                    'D' => cfg.mode |= STAT_DISKSUM,
+
+                    'm' => cfg.mode |= STAT_SLAB,
+
                     'p' | 'S' => {
                         let opt = chars[ci];
                         let val = if ci + 1 < chars.len() {
@@ -1247,8 +1295,7 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             return Ok(1);
                         };
                         if opt == 'p' {
-                            cfg.mode = Mode::Partition;
-                            modes += 1;
+                            cfg.mode |= STAT_PARTITION;
                             cfg.partition = val.strip_prefix("/dev/").unwrap_or(&val).to_owned();
                         } else if let Err(msg) = apply_unit(&mut cfg, &val) {
                             return fail_usage(io, msg);
@@ -1272,16 +1319,6 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
         positionals.push(s.into_owned());
         i += 1;
-    }
-
-    if cfg.forks_only {
-        let s = sys::take_sample();
-        writeln!(io.stdout, "{:13} forks", s.process_count)?;
-        return Ok(0);
-    }
-
-    if modes > 1 {
-        return fail_usage(io, "vmstat: only one of -s, -d, -D, -p and -m may be used");
     }
 
     if !positionals.is_empty() {
@@ -1313,16 +1350,18 @@ pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         cfg.infinite = false;
     }
     if positionals.len() > 2 {
-        return fail_usage(io, "vmstat: too many arguments");
+        return usage(ctx, io, true);
     }
 
+    // The default arm of main()'s switch: more than one mode bit is set.
     match cfg.mode {
-        Mode::Report => run_report(io, &cfg),
-        Mode::Stats => run_stats(io, &cfg),
-        Mode::Disk => run_disk(io, &cfg),
-        Mode::DiskSum => run_disk_sum(io),
-        Mode::Partition => run_partition(io, &cfg),
-        Mode::Slabs => run_slabs(io, &cfg),
+        STAT_VMSTAT => run_report(io, &cfg),
+        STAT_SUM => run_stats(io, &cfg),
+        STAT_DISK => run_disk(io, &cfg),
+        STAT_PARTITION => run_partition(io, &cfg),
+        STAT_SLAB => run_slabs(io, ctx),
+        STAT_DISKSUM => run_disk_sum(io),
+        _ => usage(ctx, io, true),
     }
 }
 
@@ -1360,7 +1399,7 @@ mod tests {
     }
 
     #[test]
-    fn stats_and_forks_and_slabs_modes() {
+    fn stats_and_forks_modes() {
         let (rc, out, _) = run_vmstat(&["-s"]);
         assert_eq!(rc, 0);
         assert!(out.contains("total memory"));
@@ -1371,10 +1410,6 @@ mod tests {
         assert_eq!(rc, 0);
         assert!(out.contains("forks"));
         assert!(!out.contains("procs ---"));
-
-        let (rc, out, _) = run_vmstat(&["-m"]);
-        assert_eq!(rc, 0);
-        assert!(out.contains("Cache"));
     }
 
     #[test]
@@ -1396,12 +1431,264 @@ mod tests {
         assert_eq!(rc, 1);
         assert!(err.contains("delay must be positive integer"), "{err}");
 
-        let (rc, _, err) = run_vmstat(&["-s", "-d"]);
-        assert_eq!(rc, 1);
-        assert!(err.contains("only one of -s, -d, -D, -p and -m"), "{err}");
-
         let (rc, _, err) = run_vmstat(&["-p", "NoSuchVolume12345"]);
         assert_eq!(rc, 1);
         assert!(err.contains("not found"), "{err}");
+    }
+
+    // ---- #1962 pins -------------------------------------------------------
+    // Expected values are the oracle's bytes: procps-ng 4.0.4 (`procps
+    // 2:4.0.4-4ubuntu3.3`) on WSL Ubuntu, captured 2026-12-16 with the
+    // command named in each pin. Where the oracle reads live counters the
+    // expectation is the src/vmstat.c formula evaluated on a fixed sample.
+
+    /// `vmstat --help` on the oracle: 723 bytes on stdout, first line blank.
+    const ORACLE_USAGE: &str = "\n\
+Usage:
+ vmstat [options] [delay [count]]
+
+Options:
+ -a, --active           active/inactive memory
+ -f, --forks            number of forks since boot
+ -m, --slabs            slabinfo
+ -n, --one-header       do not redisplay header
+ -s, --stats            event counter statistics
+ -d, --disk             disk statistics
+ -D, --disk-sum         summarize disk statistics
+ -p, --partition <dev>  partition specific statistics
+ -S, --unit <char>      define display unit
+ -w, --wide             wide output
+ -t, --timestamp        show timestamp
+ -y, --no-first         skips first line of output
+
+ -h, --help     display this help and exit
+ -V, --version  output version information and exit
+
+For more details see vmstat(8).\n";
+
+    #[test]
+    fn help_is_the_oracle_usage_block() {
+        // Oracle: `vmstat --help` == `vmstat -h`, 723 bytes on stdout,
+        // starting with a blank line (USAGE_HEADER is "\nUsage:\n").
+        assert_eq!(ORACLE_USAGE.len(), 723);
+        for args in [&["--help"][..], &["-h"][..]] {
+            let (rc, out, err) = run_vmstat(args);
+            assert_eq!(rc, 0, "{args:?}");
+            assert_eq!(out, ORACLE_USAGE, "{args:?}");
+            assert_eq!(err, "", "{args:?}");
+        }
+    }
+
+    #[test]
+    fn version_is_the_procps_banner() {
+        // Oracle: `vmstat -V` prints exactly one line, status 0.
+        for args in [&["--version"][..], &["-V"][..]] {
+            let (rc, out, err) = run_vmstat(args);
+            assert_eq!(rc, 0, "{args:?}");
+            assert_eq!(out, "vmstat from procps-ng 4.0.4\n", "{args:?}");
+            assert_eq!(err, "", "{args:?}");
+        }
+    }
+
+    #[test]
+    fn conflicting_modes_and_extra_operand_go_to_usage_on_stderr() {
+        // Oracle: `vmstat -s -d`, `-d -D`, `-m -p sda` and `vmstat 1 2 3`
+        // print the usage block on stderr (the same 723 bytes as --help),
+        // nothing on stdout, and exit 1.
+        for args in [
+            &["-s", "-d"][..],
+            &["-d", "-D"][..],
+            &["-m", "-p", "sda"][..],
+            &["1", "2", "3"][..],
+        ] {
+            let (rc, out, err) = run_vmstat(args);
+            assert_eq!(rc, 1, "{args:?}");
+            assert_eq!(out, "", "{args:?}");
+            assert_eq!(err, ORACLE_USAGE, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn repeating_one_mode_is_not_a_conflict() {
+        // Oracle: the mode bits are OR-ed, so `vmstat -s -s` is `vmstat -s`
+        // (status 0, the 28-line event-counter report).
+        let (rc, out, err) = run_vmstat(&["-s", "-s"]);
+        assert_eq!(rc, 0, "err={err}");
+        assert!(out.contains("total memory"), "{out}");
+        assert_eq!(out.lines().count(), 28, "{out}");
+    }
+
+    #[test]
+    fn boot_time_is_now_minus_uptime() {
+        let cfg = Config::default();
+        for (epoch_ms, uptime_ms, expected) in [
+            (1_000_000_000, 100_000, 999_900),
+            // Both samples have the same boot time, 999900.750 seconds.
+            (1_000_000_900, 100_150, 999_900),
+            (1_000_001_100, 100_350, 999_900),
+            (1_000_000_000, 0, 1_000_000),
+            (1_000_000_000, 1, 999_999),
+            (1, 2, 0),
+        ] {
+            let s = Sample {
+                epoch: Duration::from_millis(epoch_ms),
+                uptime: Duration::from_millis(uptime_ms),
+                ..Sample::default()
+            };
+            let lines = stats_lines(&cfg, &s);
+            assert_eq!(lines.len(), 28);
+            assert_eq!(
+                lines[26],
+                format!("{expected:13} boot time"),
+                "epoch_ms={epoch_ms} uptime_ms={uptime_ms}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sampled_uptime_preserves_tick_milliseconds() {
+        let before = Duration::from_millis(sys::tick_ms());
+        let s = sys::take_sample();
+        let after = Duration::from_millis(sys::tick_ms());
+        assert!((before..=after).contains(&s.uptime));
+    }
+
+    #[test]
+    fn slabs_without_a_slab_source_fail_like_upstream() {
+        // Oracle: on a kernel with no slabinfo the oracle exits 1 with
+        // `vmstat: Unable to create slabinfo structure: No such file or
+        // directory` and prints nothing. Windows has no slab source either.
+        let (rc, out, err) = run_vmstat(&["-m"]);
+        assert_eq!(rc, 1);
+        assert_eq!(out, "");
+        assert_eq!(
+            err,
+            "vmstat: Unable to create slabinfo structure: No such file or directory\n"
+        );
+    }
+
+    /// The `-m` failure line is reached through its catalog key, with the
+    /// translated fragment as its binding.
+    #[test]
+    fn catalog_entries_reach_the_slab_failure() {
+        use winux_core::host::MapHost;
+        use winux_core::{Ctx, MapEnv};
+
+        let sc = ScratchCtx::new("vmstat-i18n");
+        let mut host = MapHost::default();
+        host.messages.insert(
+            "command.vmstat.error.slabinfo".to_string(),
+            "SLAB-ZH".to_string(),
+        );
+        host.messages.insert(
+            "command.vmstat.error.slabinfo_unavailable".to_string(),
+            "[vmstat: {message}: ERRNO]".to_string(),
+        );
+        let env = MapEnv::new();
+        let ctx = Ctx::with_host(sc.dir.clone(), &env, &host);
+        let owned: Vec<OsString> = ["-m"].iter().map(Into::into).collect();
+        let mut io = MemIo::new("");
+        let rc = vmstat_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        assert_eq!(rc, 1);
+        assert_eq!(io.out(), "");
+        assert_eq!(io.err(), "[vmstat: SLAB-ZH: ERRNO]\n");
+    }
+
+    fn fake_disks(n: i32) -> Vec<DiskStats> {
+        (0..n)
+            .map(|index| DiskStats {
+                index,
+                reads: u64::try_from(index).unwrap_or(0) + 1,
+                read_sectors: 8,
+                read_ms: 3,
+                writes: 2,
+                write_sectors: 8,
+                write_ms: 4,
+                queue_depth: 0,
+            })
+            .collect()
+    }
+
+    /// diskformat() over `n` fake disks and a `height`-row window, with the
+    /// sleeps between updates removed.
+    fn disk_run(cfg: &Config, height: i64, n: i32) -> (u32, String) {
+        let mut io = MemIo::new("");
+        let rc = run_disk_with(&mut io.split(), cfg, height, &|| fake_disks(n), &|_| {}).unwrap();
+        (rc, io.out())
+    }
+
+    const DISK_TOP: &str =
+        "disk- ------------reads------------ ------------writes----------- -----IO------";
+
+    #[test]
+    fn disk_header_reprints_at_the_head_of_every_update() {
+        // src/vmstat.c diskformat(): `if (moreheaders && ((j % height) == 0))
+        // diskheader();` - j is 0 at the head of every update, so two
+        // updates of two disks carry two headers (the oracle's
+        // `vmstat -d 1 2` prints the "disk-" block once per update). -n
+        // keeps the single header printed before the loop.
+        let two = Config {
+            num_updates: 2,
+            delay: 1,
+            ..Config::default()
+        };
+        let (rc, out) = disk_run(&two, 21, 2);
+        assert_eq!(rc, 0);
+        assert_eq!(out.matches(DISK_TOP).count(), 2, "{out}");
+        assert_eq!(out.matches("PhysicalDrive1 ").count(), 2, "{out}");
+        // Two header lines and two rows, twice.
+        assert_eq!(out.lines().count(), 8, "{out}");
+
+        let one = Config {
+            one_header: true,
+            num_updates: 2,
+            delay: 1,
+            ..Config::default()
+        };
+        let (rc, out) = disk_run(&one, 21, 2);
+        assert_eq!(rc, 0);
+        assert_eq!(out.matches(DISK_TOP).count(), 1, "{out}");
+        assert_eq!(out.matches("PhysicalDrive1 ").count(), 2, "{out}");
+        // One header, then two rows per update.
+        assert_eq!(out.lines().count(), 6, "{out}");
+    }
+
+    #[test]
+    fn disk_header_reprints_every_height_rows() {
+        // The same line of diskformat(): within one update of 45 disks and
+        // a 21-row window the header precedes rows 21 and 42 as well.
+        let (rc, out) = disk_run(&Config::default(), 21, 45);
+        assert_eq!(rc, 0);
+        assert_eq!(out.matches(DISK_TOP).count(), 3, "{out}");
+        assert_eq!(out.matches("PhysicalDrive").count(), 45, "{out}");
+        assert_eq!(out.lines().count(), 6 + 45, "{out}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[2 + 21], DISK_TOP, "{out}");
+        assert_eq!(lines[2 + 21 + 2 + 21], DISK_TOP, "{out}");
+    }
+
+    #[test]
+    fn first_terminal_option_wins() {
+        for args in [&["-f", "-h"][..], &["-fV"], &["--forks", "--help"]] {
+            let (rc, out, err) = run_vmstat(args);
+            assert_eq!(rc, 0);
+            assert!(err.is_empty());
+            assert!(out.ends_with(" forks\n") && out.lines().count() == 1, "{out:?}");
+        }
+        assert_eq!(run_vmstat(&["-hf"]), run_vmstat(&["-h"]));
+        assert_eq!(run_vmstat(&["-Vf"]), run_vmstat(&["-V"]));
+    }
+
+    #[test]
+    fn forks_is_one_line() {
+        // Oracle: `vmstat -f` is "%13lu forks\n": one line, one trailing
+        // newline, no blank line after it.
+        let (rc, out, err) = run_vmstat(&["-f"]);
+        assert_eq!(rc, 0, "err={err}");
+        let digits: String = out.chars().filter(|c| c.is_ascii_digit()).collect();
+        let count: u64 = digits.parse().unwrap_or(0);
+        assert!(count > 0, "{out:?}");
+        assert_eq!(out, format!("{count:13} forks\n"));
     }
 }

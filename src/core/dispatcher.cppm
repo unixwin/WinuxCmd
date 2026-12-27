@@ -1332,6 +1332,22 @@ auto classify_args_for_dispatch(
   return roles;
 }
 
+// procps-ng vmstat exits at -f, before any later help, abbreviation
+// or structural error. Only call this for an option token. Within a
+// cluster, -p and -S consume the rest as a value, including any 'f'.
+auto vmstat_forks_prefix(std::string_view arg) -> std::string_view {
+  if (arg.starts_with("--")) {
+    constexpr std::string_view forks = "--forks";
+    if (arg.size() > 2 && forks.starts_with(arg)) return forks;
+  } else if (arg.starts_with('-')) {
+    const auto pos = arg.find_first_of("fpS", 1);
+    if (pos != std::string_view::npos && arg[pos] == 'f') {
+      return arg.substr(0, pos + 1);
+    }
+  }
+  return {};
+}
+
 // #1581: GNU getopt_long is streaming: the first terminating event in
 // argv order (an option error, or --help/--version) decides the outcome,
 // so a --help/--version token only intercepts when every option token
@@ -1758,6 +1774,13 @@ class RegistryImpl {
             classify_args_for_dispatch(cmdName, effective_args, options);
         for (size_t ai = 0; ai < effective_args.size(); ++ai) {
           std::string_view arg = effective_args[ai];
+          if (cmdName == "vmstat" && roles[ai] == ArgRole::Option) {
+            const auto prefix = vmstat_forks_prefix(arg);
+            if (!prefix.empty()) {
+              abbrev_storage.emplace_back(prefix);
+              break;
+            }
+          }
           if (roles[ai] != ArgRole::Option || !arg.starts_with("--")) {
             abbrev_storage.emplace_back(arg);
             continue;
