@@ -152,6 +152,29 @@ fn feed_byte(c: u8, flags: CatFlags, state: &mut CatState, out: &mut Vec<u8>) {
     }
 }
 
+// Win32 can report a missing path when an intermediate component is
+// a regular file. Only refine failed opens, stopping at the nearest
+// existing ancestor or an error other than a missing component.
+fn has_file_ancestor(ctx: &Ctx, file: &str) -> bool {
+    let path = crate::fsutil::resolve(ctx, file);
+    // Win32 may fold away a missing component before "..". Check that
+    // each such prefix is a directory before trusting normalized metadata.
+    let mut components = path.components();
+    while let Some(part) = components.next_back() {
+        if part == std::path::Component::ParentDir && !components.as_path().is_dir() {
+            return false;
+        }
+    }
+    for parent in path.ancestors().skip(1) {
+        match std::fs::metadata(parent) {
+            Ok(meta) => return meta.is_file(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 fn process_reader(
     reader: &mut dyn Read,
     out: &mut dyn Write,
@@ -338,6 +361,11 @@ pub fn cat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             Err(e) => {
                 let reason = if crate::fsutil::failed_open_is_directory(ctx, file) {
                     "Is a directory".to_string()
+                } else if cfg!(windows)
+                    && e.kind() == std::io::ErrorKind::NotFound
+                    && has_file_ancestor(ctx, file)
+                {
+                    "Not a directory".to_string()
                 } else {
                     crate::fsutil::gnu_open_reason(ctx, file, &e, false)
                 };
@@ -373,6 +401,34 @@ mod tests {
         let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
         let rc = cat_cmd(&os_args, &mut io.split(), &ctx).unwrap();
         (rc, io.out(), io.err())
+    }
+
+    #[test]
+    fn distinguishes_a_file_in_the_path_from_a_missing_parent() {
+        let sc = ScratchCtx::new("cat-file-parent");
+        std::fs::create_dir(sc.path("folder")).unwrap();
+        std::fs::write(sc.path("folder/plain"), b"ok\n").unwrap();
+        for (name, reason) in [
+            ("folder/plain/child", "Not a directory"),
+            ("folder/plain/sub/child", "Not a directory"),
+            ("folder/missing/child", "No such file or directory"),
+            ("missing/../folder/plain/child", "No such file or directory"),
+            (
+                "folder/missing/../../folder/plain/child",
+                "No such file or directory",
+            ),
+            ("folder/../folder/plain/child", "Not a directory"),
+            ("folder/missing", "No such file or directory"),
+            ("folder/", "Is a directory"),
+            ("folder/plain/", "Not a directory"),
+        ] {
+            let mut io = MemIo::new("");
+            let args = [OsString::from(name), OsString::from("folder/plain")];
+            let rc = cat_cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rc, 1, "{name}");
+            assert_eq!(io.err(), format!("cat: {name}: {reason}\n"));
+            assert_eq!(io.out(), "ok\n");
+        }
     }
 
     #[test]

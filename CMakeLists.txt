@@ -606,6 +606,18 @@ target_sources(winuxcmd-commands
         ${CXX_MODULE_FILES}
 )
 
+option(WINUXCMD_EXPERIMENT_EMBED_ZH "Verify embedded zh-CN in winuxcmd" OFF)
+if(WINUXCMD_EXPERIMENT_EMBED_ZH)
+    set(WINUXCMD_CATALOG_ROOT "" CACHE PATH "Pinned winuxcmd-i18n checkout")
+    include(cmake/ExperimentalCatalog.cmake)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input_version}")
+    target_sources(winuxcmd PRIVATE "${catalog_rc}")
+    target_compile_definitions(winuxcmd-commands PRIVATE WINUXCMD_EXPERIMENT_EMBED_ZH)
+    if(BUILD_MODE STREQUAL "DEV")
+        target_compile_definitions(winuxcmd-commands PRIVATE WINUXCMD_EXPERIMENT_DEV_FILE)
+    endif()
+endif()
+
 enable_unity_build(winuxcmd-commands)
 
 # Set C++ standard
@@ -711,6 +723,10 @@ if(WINUXCMD_ENABLE_RUST2)
     endif()
     set(WINUXCMD_RUST2_LIB "${WINUXCMD_RUST2_TARGET_DIR}/${WINUXCMD_RUST2_TARGET_TRIPLE}/release/winuxcmd_ffi.lib")
     set(WINUXCMD_RUST2_RUSTC_FLAGS)
+    if(WINUXCMD_EXPERIMENT_EMBED_ZH)
+        # Only this staticlib links with the private C++ catalog reader.
+        list(APPEND WINUXCMD_RUST2_RUSTC_FLAGS --cfg=winuxcmd_embedded_catalog)
+    endif()
     if(USE_STATIC_CRT)
         list(APPEND WINUXCMD_RUST2_RUSTC_FLAGS -C target-feature=+crt-static)
     endif()

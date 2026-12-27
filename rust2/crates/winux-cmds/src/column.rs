@@ -13,32 +13,136 @@ use crate::argopt::{self, OptSpec};
 use crate::{fsutil, glob};
 
 const OPTS: &[OptSpec] = &[
-    OptSpec { short: Some('c'), long: "output-width", takes_value: true },
-    OptSpec { short: None, long: "columns", takes_value: true },
-    OptSpec { short: Some('x'), long: "fillrows", takes_value: false },
-    OptSpec { short: Some('t'), long: "table", takes_value: false },
-    OptSpec { short: Some('J'), long: "json", takes_value: false },
-    OptSpec { short: Some('L'), long: "keep-empty-lines", takes_value: false },
-    OptSpec { short: None, long: "table-empty-lines", takes_value: false },
-    OptSpec { short: Some('s'), long: "separator", takes_value: true },
-    OptSpec { short: Some('o'), long: "output-separator", takes_value: true },
-    OptSpec { short: Some('N'), long: "table-columns", takes_value: true },
-    OptSpec { short: Some('C'), long: "table-column", takes_value: true },
-    OptSpec { short: Some('l'), long: "table-columns-limit", takes_value: true },
-    OptSpec { short: Some('n'), long: "table-name", takes_value: true },
-    OptSpec { short: Some('O'), long: "table-order", takes_value: true },
-    OptSpec { short: Some('E'), long: "table-noextreme", takes_value: true },
-    OptSpec { short: Some('d'), long: "table-noheadings", takes_value: false },
-    OptSpec { short: Some('e'), long: "table-header-repeat", takes_value: false },
-    OptSpec { short: Some('m'), long: "table-maxout", takes_value: false },
-    OptSpec { short: Some('H'), long: "table-hide", takes_value: true },
-    OptSpec { short: Some('R'), long: "table-right", takes_value: true },
-    OptSpec { short: Some('T'), long: "table-truncate", takes_value: true },
-    OptSpec { short: Some('W'), long: "table-wrap", takes_value: true },
-    OptSpec { short: Some('r'), long: "tree", takes_value: true },
-    OptSpec { short: Some('i'), long: "tree-id", takes_value: true },
-    OptSpec { short: Some('p'), long: "tree-parent", takes_value: true },
-    OptSpec { short: Some('V'), long: "version", takes_value: false },
+    OptSpec {
+        short: Some('c'),
+        long: "output-width",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "columns",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('x'),
+        long: "fillrows",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('t'),
+        long: "table",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('J'),
+        long: "json",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('L'),
+        long: "keep-empty-lines",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "table-empty-lines",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('s'),
+        long: "separator",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('o'),
+        long: "output-separator",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('N'),
+        long: "table-columns",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('C'),
+        long: "table-column",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('l'),
+        long: "table-columns-limit",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('n'),
+        long: "table-name",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('O'),
+        long: "table-order",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('E'),
+        long: "table-noextreme",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('d'),
+        long: "table-noheadings",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('e'),
+        long: "table-header-repeat",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('m'),
+        long: "table-maxout",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('H'),
+        long: "table-hide",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('R'),
+        long: "table-right",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('T'),
+        long: "table-truncate",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('W'),
+        long: "table-wrap",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('r'),
+        long: "tree",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('i'),
+        long: "tree-id",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('p'),
+        long: "tree-parent",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('V'),
+        long: "version",
+        takes_value: false,
+    },
 ];
 
 const USAGE: &str = concat!(
@@ -151,14 +255,17 @@ impl Default for Config {
     }
 }
 
-fn text_width(s: &str) -> usize {
-    let mut w = 0usize;
-    for b in s.bytes() {
-        if (0x20..0x7f).contains(&b) || b >= 0xc0 {
-            w += 1;
-        }
+fn char_width(ch: char) -> usize {
+    let w = crate::col_unicode::wcwidth(ch);
+    if w > 0 {
+        w as usize
+    } else {
+        0
     }
-    w
+}
+
+fn text_width(s: &str) -> usize {
+    s.chars().map(char_width).sum()
 }
 
 fn is_space_byte(b: u8) -> bool {
@@ -169,12 +276,53 @@ fn line_is_empty(line: &str) -> bool {
     line.bytes().all(is_space_byte)
 }
 
-fn parse_u32(text: &str) -> Option<usize> {
+enum U32ParseError {
+    Invalid,
+    Range,
+}
+
+fn parse_u32_checked(text: &str) -> Result<usize, U32ParseError> {
+    let text = text.trim_start();
+    if let Some(rest) = text.strip_prefix('-') {
+        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(U32ParseError::Range);
+        }
+        return Err(U32ParseError::Invalid);
+    }
     let s = text.strip_prefix('+').unwrap_or(text);
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(U32ParseError::Invalid);
+    }
+    s.parse::<u32>()
+        .map(|v| v as usize)
+        .map_err(|_| U32ParseError::Range)
+}
+
+fn parse_u32(text: &str) -> Option<usize> {
+    parse_u32_checked(text).ok()
+}
+
+fn parse_col_index(text: &str, ncols: usize, clamp_high: bool) -> Option<usize> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || ncols == 0 {
         return None;
     }
-    s.parse::<u32>().ok().map(|v| v as usize)
+    let val = trimmed.parse::<i64>().ok()?;
+    if val > 0 {
+        let idx = val as usize;
+        if clamp_high {
+            Some(idx.min(ncols) - 1)
+        } else if idx <= ncols {
+            Some(idx - 1)
+        } else {
+            None
+        }
+    } else if val < 0 {
+        let back = val.unsigned_abs() as usize;
+        ncols.checked_sub(back)
+    } else {
+        None
+    }
 }
 
 fn parse_coldef(props: &str) -> ColDef {
@@ -257,8 +405,10 @@ fn print_fill(io: &mut Io, cfg: &Config, ents: &[String], maxlength: usize) -> s
         let mut endcol = pitch;
         let mut chcnt = 0usize;
         let mut col = 0usize;
+        let mut row_has_entry = false;
         for (idx, ent) in ents.iter().enumerate() {
             out.push_str(ent);
+            row_has_entry = true;
             chcnt += text_width(ent);
             if idx + 1 == nents {
                 break;
@@ -268,6 +418,7 @@ fn print_fill(io: &mut Io, cfg: &Config, ents: &[String], maxlength: usize) -> s
                 chcnt = 0;
                 col = 0;
                 endcol = pitch;
+                row_has_entry = false;
                 out.push('\n');
             } else {
                 loop {
@@ -281,7 +432,7 @@ fn print_fill(io: &mut Io, cfg: &Config, ents: &[String], maxlength: usize) -> s
                 endcol += pitch;
             }
         }
-        if chcnt > 0 {
+        if row_has_entry {
             out.push('\n');
         }
     }
@@ -314,6 +465,9 @@ fn split_cells(line: &str, cfg: &Config) -> Vec<String> {
         return cells;
     }
 
+    if cfg.input_separator.is_empty() {
+        return vec![line.to_string()];
+    }
     let seps: Vec<char> = cfg.input_separator.chars().collect();
     let mut start = 0usize;
     loop {
@@ -341,38 +495,78 @@ fn split_cells(line: &str, cfg: &Config) -> Vec<String> {
     cells
 }
 
-fn resolve_columns(spec: &str, cols: &[ColDef]) -> Vec<usize> {
+fn split_col_range(token: &str) -> Option<(&str, &str)> {
+    // Find a '-' range delimiter after the first character (so a leading '-'
+    // on a negative start index like `-2--1` is preserved as part of `lhs`).
+    let bytes = token.as_bytes();
+    for i in 1..bytes.len() {
+        if bytes[i] == b'-' {
+            return Some((&token[..i], &token[i + 1..]));
+        }
+    }
+    None
+}
+
+fn is_numeric_selector(token: &str) -> bool {
+    let trimmed = token.trim();
+    let digits = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn resolve_columns(
+    spec: &str,
+    cols: &[ColDef],
+    allow_dash_sentinel: bool,
+) -> Result<Vec<usize>, String> {
     let mut out = Vec::new();
     for token in spec.split(',') {
         if token.is_empty() {
             continue;
         }
-        if let Some((lhs, rhs)) = token.split_once('-') {
-            if !lhs.is_empty() {
-                if let (Some(lo), Some(hi)) = (parse_u32(lhs), parse_u32(rhs)) {
-                    if lo >= 1 && hi >= lo {
-                        for n in lo..=hi.min(cols.len()) {
-                            out.push(n - 1);
-                        }
+        if allow_dash_sentinel && token == "-" {
+            continue;
+        }
+        if token.trim() == "0" {
+            out.extend(0..cols.len());
+            continue;
+        }
+        let mut numeric_selector = false;
+        if let Some((lhs, rhs)) = split_col_range(token) {
+            if !lhs.is_empty() && !rhs.is_empty() {
+                if let (Some(lo), Some(hi)) = (
+                    parse_col_index(lhs, cols.len(), false),
+                    parse_col_index(rhs, cols.len(), true),
+                ) {
+                    if hi >= lo {
+                        out.extend(lo..=hi);
                         continue;
                     }
                 }
+                if is_numeric_selector(lhs) && is_numeric_selector(rhs) {
+                    numeric_selector = true;
+                }
             }
         }
-        if let Some(num) = parse_u32(token) {
-            if num >= 1 && num <= cols.len() {
-                out.push(num - 1);
+        if !numeric_selector && is_numeric_selector(token) {
+            if let Some(idx) = parse_col_index(token, cols.len(), false) {
+                out.push(idx);
                 continue;
             }
+            numeric_selector = true;
         }
+        let mut matched = false;
         for (i, col) in cols.iter().enumerate() {
             if col.name == token {
                 out.push(i);
+                matched = true;
                 break;
             }
         }
+        if !matched && !numeric_selector {
+            return Err(token.to_string());
+        }
     }
-    out
+    Ok(out)
 }
 
 fn json_escape(s: &str) -> String {
@@ -399,24 +593,39 @@ fn render_table(
     mut cols: Vec<ColDef>,
     rows: &[Vec<String>],
 ) -> std::io::Result<u32> {
-    for i in resolve_columns(&cfg.colhide, &cols) {
+    macro_rules! resolve_or_err {
+        ($spec:expr, $allow_dash:expr) => {
+            match resolve_columns($spec, &cols, $allow_dash) {
+                Ok(idxs) => idxs,
+                Err(name) => {
+                    let _ = writeln!(io.stderr, "column: undefined column name '{}'", name);
+                    return Ok(1);
+                }
+            }
+        };
+        ($spec:expr) => {
+            resolve_or_err!($spec, false)
+        };
+    }
+
+    for i in resolve_or_err!(&cfg.colhide, true) {
         cols[i].hidden = true;
     }
-    for i in resolve_columns(&cfg.colright, &cols) {
+    for i in resolve_or_err!(&cfg.colright) {
         cols[i].right = true;
     }
-    for i in resolve_columns(&cfg.coltrunc, &cols) {
+    for i in resolve_or_err!(&cfg.coltrunc) {
         cols[i].trunc = true;
     }
-    for i in resolve_columns(&cfg.colwrap, &cols) {
+    for i in resolve_or_err!(&cfg.colwrap) {
         cols[i].wrap = true;
     }
-    for i in resolve_columns(&cfg.colnoextrem, &cols) {
+    for i in resolve_or_err!(&cfg.colnoextrem) {
         cols[i].noextreme = true;
     }
 
     let order: Vec<usize> = if !cfg.table_order.is_empty() {
-        let wanted = resolve_columns(&cfg.table_order, &cols);
+        let wanted = resolve_or_err!(&cfg.table_order);
         let mut used = vec![false; cols.len()];
         let mut ord = Vec::with_capacity(cols.len());
         for i in wanted {
@@ -472,34 +681,113 @@ fn render_table(
         return Ok(0);
     }
 
-    let mut widths: Vec<usize> = cols.iter().map(|c| text_width(&c.name)).collect();
+    let any_named = visible.iter().any(|&vi| !cols[vi].name.is_empty());
+    let show_headings = !cfg.noheadings && any_named;
+    let mut widths: Vec<usize> = cols
+        .iter()
+        .map(|c| {
+            if show_headings {
+                text_width(&c.name)
+            } else {
+                0
+            }
+        })
+        .collect();
+    let mut min_widths: Vec<usize> = cols
+        .iter()
+        .map(|c| {
+            let hw = if show_headings {
+                text_width(&c.name)
+            } else {
+                0
+            };
+            hw.max(1)
+        })
+        .collect();
     for row in rows {
         for (i, cell) in row.iter().enumerate() {
             if i < widths.len() {
                 widths[i] = widths[i].max(text_width(cell));
+                if cols[i].wrap {
+                    let max_ch = cell.chars().map(char_width).max().unwrap_or(0);
+                    min_widths[i] = min_widths[i].max(max_ch);
+                }
             }
         }
     }
 
     if cfg.termwidth > 0 {
-        loop {
-            let total: usize = visible
-                .iter()
-                .enumerate()
-                .map(|(k, &vi)| widths[vi] + if k > 0 { cfg.output_separator.len() } else { 0 })
-                .sum();
-            if total <= cfg.termwidth {
-                break;
-            }
-            let best = visible
+        let sep_w = text_width(&cfg.output_separator);
+        let sep_total = visible.len().saturating_sub(1).saturating_mul(sep_w);
+        let total: usize = visible
+            .iter()
+            .map(|&vi| widths[vi])
+            .sum::<usize>()
+            .saturating_add(sep_total);
+        if total > cfg.termwidth {
+            let mut excess = total - cfg.termwidth;
+            let floor_of = |vi: usize| if cols[vi].wrap { min_widths[vi] } else { 1 };
+            let can_shrink = |vi: usize, w: usize| {
+                (cols[vi].trunc || cols[vi].noextreme || cols[vi].wrap) && w > floor_of(vi)
+            };
+            let total_slack: usize = visible
                 .iter()
                 .copied()
-                .filter(|&vi| (cols[vi].trunc || cols[vi].noextreme) && widths[vi] > 1)
-                .max_by_key(|&vi| widths[vi]);
-            let Some(vi) = best else {
-                break;
-            };
-            widths[vi] -= 1;
+                .filter(|&vi| can_shrink(vi, widths[vi]))
+                .map(|vi| widths[vi] - floor_of(vi))
+                .sum();
+            if total_slack <= excess {
+                for &vi in &visible {
+                    if can_shrink(vi, widths[vi]) {
+                        widths[vi] = floor_of(vi);
+                    }
+                }
+            } else {
+                while excess > 0 {
+                    let mut max_w = 0usize;
+                    let mut second_w = 0usize;
+                    for &vi in &visible {
+                        let w = widths[vi];
+                        if !can_shrink(vi, w) {
+                            continue;
+                        }
+                        if w > max_w {
+                            second_w = max_w;
+                            max_w = w;
+                        } else if w < max_w && w > second_w {
+                            second_w = w;
+                        }
+                    }
+                    if max_w == 0 {
+                        break;
+                    }
+                    let group: Vec<usize> = visible
+                        .iter()
+                        .copied()
+                        .filter(|&vi| can_shrink(vi, widths[vi]) && widths[vi] == max_w)
+                        .collect();
+                    let min_slack = group
+                        .iter()
+                        .map(|&vi| widths[vi] - floor_of(vi))
+                        .min()
+                        .unwrap_or(0);
+                    let step = min_slack.min(max_w - second_w);
+                    let batch = step.saturating_mul(group.len());
+                    if batch <= excess {
+                        for &vi in &group {
+                            widths[vi] -= step;
+                        }
+                        excess -= batch;
+                    } else {
+                        let full = excess / group.len();
+                        let rem = excess % group.len();
+                        for (idx, &vi) in group.iter().rev().enumerate() {
+                            widths[vi] -= full + usize::from(idx < rem);
+                        }
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -509,12 +797,15 @@ fn render_table(
         for (k, &vi) in visible.iter().enumerate() {
             let mut cell = cells.get(vi).cloned().unwrap_or_default();
             let w = widths[vi];
-            if !is_header && (cols[vi].trunc || cols[vi].noextreme) && text_width(&cell) > w {
+            if !is_header
+                && !cols[vi].wrap
+                && (cols[vi].trunc || cols[vi].noextreme)
+                && text_width(&cell) > w
+            {
                 let mut cut = String::new();
                 let mut cw = 0usize;
                 for ch in cell.chars() {
-                    let b = ch as u32;
-                    let add = usize::from((0x20..0x7f).contains(&b) || b >= 0xc0);
+                    let add = char_width(ch);
                     if cw + add > w {
                         break;
                     }
@@ -524,12 +815,19 @@ fn render_table(
                 cell = cut;
             }
             if !is_header && cols[vi].wrap && w > 0 && text_width(&cell) > w {
-                let bytes = cell.as_bytes();
-                let mut b = 0usize;
-                while b < bytes.len() {
-                    let end = (b + w).min(bytes.len());
-                    segments[k].push(String::from_utf8_lossy(&bytes[b..end]).into_owned());
-                    b = end;
+                let mut cur = String::new();
+                let mut cw = 0usize;
+                for ch in cell.chars() {
+                    let add = char_width(ch);
+                    if cw + add > w && !cur.is_empty() {
+                        segments[k].push(std::mem::take(&mut cur));
+                        cw = 0;
+                    }
+                    cur.push(ch);
+                    cw += add;
+                }
+                if !cur.is_empty() {
+                    segments[k].push(cur);
                 }
             } else {
                 segments[k].push(cell);
@@ -566,8 +864,7 @@ fn render_table(
     };
 
     let mut out = String::new();
-    let any_named = visible.iter().any(|&vi| !cols[vi].name.is_empty());
-    if !cfg.noheadings && any_named {
+    if show_headings {
         let header: Vec<String> = cols.iter().map(|c| c.name.clone()).collect();
         for l in render_row(&header, true) {
             out.push_str(&l);
@@ -689,11 +986,21 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 cfg.termwidth_given = true;
                 if v == "unlimited" {
                     cfg.termwidth = 0;
-                } else if let Some(n) = parse_u32(v) {
-                    cfg.termwidth = n;
                 } else {
-                    writeln!(io.stderr, "column: invalid columns argument: '{v}'")?;
-                    return Ok(1);
+                    match parse_u32_checked(v) {
+                        Ok(n) => cfg.termwidth = n,
+                        Err(U32ParseError::Range) => {
+                            writeln!(
+                                io.stderr,
+                                "column: invalid columns argument: '{v}': Numerical result out of range"
+                            )?;
+                            return Ok(1);
+                        }
+                        Err(U32ParseError::Invalid) => {
+                            writeln!(io.stderr, "column: invalid columns argument: '{v}'")?;
+                            return Ok(1);
+                        }
+                    }
                 }
             }
             "table-columns-limit" => {
@@ -713,10 +1020,10 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             "separator" => {
                 let v = ev.value.as_deref().unwrap_or("");
                 cfg.input_separator = v.to_string();
-                cfg.separator_given = !v.is_empty();
+                cfg.separator_given = true;
             }
             "output-separator" => {
-                if let Some(v) = ev.value.as_deref().filter(|s| !s.is_empty()) {
+                if let Some(v) = ev.value.as_deref() {
                     cfg.output_separator = v.to_string();
                 }
             }
@@ -867,7 +1174,13 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             return Ok(if eval > 0 { 1 } else { 0 });
         }
         let rc = render_table(io, &cfg, cols, &rows)?;
-        return Ok(if rc != 0 { rc } else if eval > 0 { 1 } else { 0 });
+        return Ok(if rc != 0 {
+            rc
+        } else if eval > 0 {
+            1
+        } else {
+            0
+        });
     }
 
     let mut ents = Vec::new();
@@ -936,5 +1249,196 @@ mod tests {
         let (rc2, _, err2) = run_in(&sc, "", &["-N", "A,B"]);
         assert_eq!(rc2, 1);
         assert!(err2.contains("option --table required for all --table-*"));
+    }
+
+    #[test]
+    fn empty_separators_and_leading_whitespace_width_match_util_linux() {
+        let sc = ScratchCtx::new("column-1979");
+        let (rc_o, out_o, _) = run_in(&sc, "a b\nc d\n", &["-t", "-o", ""]);
+        assert_eq!(rc_o, 0);
+        assert_eq!(out_o, "ab\ncd\n");
+
+        let (rc_s, out_s, _) = run_in(&sc, "a b\nc d\n", &["-t", "-s", ""]);
+        assert_eq!(rc_s, 0);
+        assert_eq!(out_s, "a b\nc d\n");
+
+        let (rc_c, out_c, _) = run_in(&sc, "a\nb\nc\nd\n", &["-x", "-c", " 20"]);
+        assert_eq!(rc_c, 0);
+        assert_eq!(out_c, "a\tb\nc\td\n");
+    }
+
+    #[test]
+    fn width_range_error_and_zero_negative_column_selectors() {
+        let sc = ScratchCtx::new("column-1979-range");
+
+        let (rc_neg, _, err_neg) = run_in(&sc, "", &["-c", "-5"]);
+        assert_eq!(rc_neg, 1);
+        assert_eq!(
+            err_neg.trim(),
+            "column: invalid columns argument: '-5': Numerical result out of range"
+        );
+
+        let (rc_ovf, _, err_ovf) = run_in(&sc, "", &["-c", "99999999999"]);
+        assert_eq!(rc_ovf, 1);
+        assert_eq!(
+            err_ovf.trim(),
+            "column: invalid columns argument: '99999999999': Numerical result out of range"
+        );
+
+        let (rc_inv, _, err_inv) = run_in(&sc, "", &["-c", "abc"]);
+        assert_eq!(rc_inv, 1);
+        assert_eq!(err_inv.trim(), "column: invalid columns argument: 'abc'");
+
+        // -R 0 right-aligns all columns.
+        let (rc_all, out_all, _) = run_in(&sc, "a 1\nbbb 22\n", &["-t", "-R", "0"]);
+        assert_eq!(rc_all, 0);
+        assert_eq!(out_all, "  a   1\nbbb  22\n");
+
+        // -R -1 right-aligns the last column.
+        let (rc_last, out_last, _) = run_in(&sc, "a 1\nbbb 22\n", &["-t", "-R", "-1"]);
+        assert_eq!(rc_last, 0);
+        assert_eq!(out_last, "a     1\nbbb  22\n");
+
+        // -R 2--1 right-aligns columns 2 through last.
+        let (rc_rng, out_rng, _) = run_in(&sc, "a 1 x\nbbb 22 yyy\n", &["-t", "-R", "2--1"]);
+        assert_eq!(rc_rng, 0);
+        assert_eq!(out_rng, "a     1    x\nbbb  22  yyy\n");
+
+        // -R 1-10 clamps the upper endpoint to the column count instead of dropping the range.
+        let (rc_clamp, out_clamp, _) = run_in(&sc, "a 1 x\nbbb 22 yyy\n", &["-t", "-R", "1-10"]);
+        assert_eq!(rc_clamp, 0);
+        assert_eq!(out_clamp, "  a   1    x\nbbb  22  yyy\n");
+
+        // -R -4 with 3 columns must not underflow/panic; out-of-range selector is ignored.
+        let (rc_oob, out_oob, _) = run_in(&sc, "a 1 x\nbbb 22 yyy\n", &["-t", "-R", "-4"]);
+        assert_eq!(rc_oob, 0);
+        assert_eq!(out_oob, "a    1   x\nbbb  22  yyy\n");
+    }
+
+    #[test]
+    fn undefined_column_name_exits_one() {
+        let sc = ScratchCtx::new("column-1979-undef");
+        let (rc, out, err) = run_in(
+            &sc,
+            "a 1\nb 2\n",
+            &["-t", "-N", "Name,Val", "-R", "Missing"],
+        );
+        assert_eq!(rc, 1);
+        assert_eq!(out, "");
+        assert_eq!(err.trim(), "column: undefined column name 'Missing'");
+
+        // Out-of-range integer exceeding i64::MAX stays a numeric selector (ignored, rc=0).
+        let (rc_ovf, out_ovf, err_ovf) = run_in(&sc, "a 1\n", &["-t", "-R", "9223372036854775808"]);
+        assert_eq!(rc_ovf, 0);
+        assert_eq!(out_ovf, "a  1\n");
+        assert_eq!(err_ovf, "");
+
+        // Unresolved numeric selector still falls back to an exact matching column name.
+        let (rc_num_name, out_num_name, err_num_name) =
+            run_in(&sc, "a 1\nbbb 22\n", &["-t", "-N", "9,Val", "-R", "9"]);
+        assert_eq!(rc_num_name, 0);
+        assert_eq!(out_num_name, "  9  Val\n  a  1\nbbb  22\n");
+        assert_eq!(err_num_name, "");
+
+        // `--table-hide -` sentinel hides unnamed extra columns instead of erroring.
+        let (rc_dash, out_dash, err_dash) = run_in(
+            &sc,
+            "a 1\n",
+            &["-t", "-J", "-N", "Name", "--table-hide", "-"],
+        );
+        assert_eq!(rc_dash, 0);
+        assert!(out_dash.contains("\"name\": \"a\""));
+        assert_eq!(err_dash, "");
+    }
+
+    #[test]
+    fn wide_wrap_table_batches_width_reductions() {
+        let sc = ScratchCtx::new("column-1979-batch-wrap");
+        let cell = "a".repeat(200);
+        let input = format!("{} {} {}\n", cell, cell, cell);
+        let (rc, out, err) = run_in(&sc, &input, &["-t", "-W", "0", "-c", "40"]);
+        assert_eq!(rc, 0, "stderr={err}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(!lines.is_empty());
+        assert!(lines.iter().all(|l| text_width(l) <= 40), "out={out}");
+    }
+
+    #[test]
+    fn cjk_display_width_and_table_wrap() {
+        let sc = ScratchCtx::new("column-1979-wcwidth-wrap");
+
+        // CJK characters have display width 2, so "中文" (width 4) aligns with "abcd" (width 4).
+        let (rc_cjk, out_cjk, err_cjk) = run_in(&sc, "中文 1\nabcd 2\n", &["-t"]);
+        assert_eq!(rc_cjk, 0);
+        assert_eq!(err_cjk, "");
+        assert_eq!(out_cjk, "中文  1\nabcd  2\n");
+
+        // Combining acute accent has width 0, so "e\u{0301}x" (width 2) aligns with "ab" (width 2).
+        let (rc_comb, out_comb, err_comb) = run_in(&sc, "e\u{0301}x 1\nab 2\n", &["-t"]);
+        assert_eq!(rc_comb, 0);
+        assert_eq!(err_comb, "");
+        assert_eq!(out_comb, "e\u{0301}x  1\nab  2\n");
+
+        // -W shrinks the wrapped column to fit -c and wraps ASCII cells across continuation lines.
+        let (rc_wrap, out_wrap, err_wrap) =
+            run_in(&sc, "k1 abcdefghij\nk2 xy\n", &["-t", "-c", "8", "-W", "2"]);
+        assert_eq!(rc_wrap, 0);
+        assert_eq!(err_wrap, "");
+        assert_eq!(out_wrap, "k1  abcd\n    efgh\n    ij\nk2  xy\n");
+
+        // -W wraps CJK cells on display-width char boundaries without corrupting UTF-8.
+        let (rc_cjk_wrap, out_cjk_wrap, err_cjk_wrap) =
+            run_in(&sc, "a 中文测试\n", &["-t", "-c", "8", "-W", "2"]);
+        assert_eq!(rc_cjk_wrap, 0);
+        assert_eq!(err_cjk_wrap, "");
+        assert_eq!(out_cjk_wrap, "a  中文\n   测试\n");
+
+        // Zero-width combining mark alone in -x still emits its trailing newline.
+        let (rc_zw, out_zw, err_zw) = run_in(&sc, "\u{0301}\n", &["-x", "-c", "8"]);
+        assert_eq!(rc_zw, 0);
+        assert_eq!(err_zw, "");
+        assert_eq!(out_zw, "\u{0301}\n");
+
+        // Wrapping column keeps at least its widest character's display width (CJK = 2).
+        let (rc_minw, out_minw, err_minw) =
+            run_in(&sc, "abcd 中文\n", &["-t", "-W", "0", "-c", "5"]);
+        assert_eq!(rc_minw, 0);
+        assert_eq!(err_minw, "");
+        assert_eq!(out_minw, "a  中\nb  文\nc  \nd  \n");
+
+        // Wrap-only column preserves heading width so headings stay aligned with body columns.
+        let (rc_hdr, out_hdr, err_hdr) = run_in(
+            &sc,
+            "abcd x\n",
+            &["-t", "-N", "Name,V", "-W", "1", "-c", "4"],
+        );
+        assert_eq!(rc_hdr, 0);
+        assert_eq!(err_hdr, "");
+        assert_eq!(out_hdr, "Name  V\nabcd  x\n");
+    }
+
+    #[test]
+    fn hidden_headings_do_not_inflate_fit_total_and_ties_shrink_rightmost_first() {
+        let sc = ScratchCtx::new("column-2262");
+
+        // With -d, hidden headings must not inflate column width or force wrapping in other columns.
+        let (rc_d, out_d, err_d) = run_in(
+            &sc,
+            "x abcdefgh\n",
+            &["-t", "-d", "-N", "LONGHEADERNAME,B", "-W", "2", "-c", "12"],
+        );
+        assert_eq!(rc_d, 0);
+        assert_eq!(err_d, "");
+        assert_eq!(out_d, "x  abcdefgh\n");
+
+        // Tied wrap columns distribute remainder units to the rightmost columns first (matches max_by_key).
+        let (rc_tie, out_tie, err_tie) = run_in(
+            &sc,
+            "aaaaaaaaaa bbbbbbbbbb\n",
+            &["-t", "-W", "0", "-c", "19"],
+        );
+        assert_eq!(rc_tie, 0);
+        assert_eq!(err_tie, "");
+        assert_eq!(out_tie, "aaaaaaaaa  bbbbbbbb\na          bb\n");
     }
 }

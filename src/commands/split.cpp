@@ -90,5 +90,5 @@ REGISTER_COMMAND(
     "  split -t '\\0' null-delimited.txt\n"
     "  split -b 1M -x --additional-suffix=.bin input.dat output",
     "csplit(1)", "WinuxCmd", "Copyright © 2026 WinuxCmd", SPLIT_OPTIONS) {
-  return winux::rust2::run_command_with_stdin_streaming("split", ctx.raw_args);
+  return winux::rust2::run_command_streaming("split", ctx.raw_args);
 }
