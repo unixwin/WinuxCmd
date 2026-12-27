@@ -2089,6 +2089,9 @@ fn english_keys(cfg: &Cfg, ctx: &Ctx, buf: &[u8], lines: &[Ln]) -> Option<Vec<Ve
     if !(locale.eq_ignore_ascii_case("en_US.UTF-8") || locale.eq_ignore_ascii_case("en_US.utf8")) {
         return None;
     }
+    // Keep one key format per run. Applying ASCII weights to Unicode
+    // text would reorder, for example, decomposed and precomposed accents.
+    let ascii_separators = buf.is_ascii();
     lines
         .iter()
         .map(|line| {
@@ -2113,6 +2116,19 @@ fn english_keys(cfg: &Cfg, ctx: &Ctx, buf: &[u8], lines: &[Ln]) -> Option<Vec<Ve
                 0
             };
             append_sort_key(&mut key, &wide, NORM_IGNORESYMBOLS | fold)?;
+            // For en_US whole-line ties GNU 9.4 orders space before
+            // hyphen. NLS string sort can reverse them. Compare separator
+            // positions and ASCII values first, with zero ending this level.
+            if ascii_separators {
+                key.extend(bytes.iter().map(|&b| {
+                    if b.is_ascii_whitespace() || b.is_ascii_punctuation() {
+                        b
+                    } else {
+                        u8::MAX
+                    }
+                }));
+                key.push(0);
+            }
             append_sort_key(&mut key, &wide, SORT_STRINGSORT | fold)?;
             if fold != 0 && !cfg.stable && !cfg.unique {
                 append_sort_key(&mut key, &wide, SORT_STRINGSORT)?;
@@ -3734,6 +3750,18 @@ mod tests {
             assert_eq!(check("", "en_US.utf8", args, input), (0, expected.into()));
             assert_eq!(check("", "", args, input), (0, expected.into()));
         }
+        // GNU 9.4 en_US: symbols break whole-line ties after letters and case.
+        let marks = "ab\na_b\na/b\na.b\na-b\na+b\na!b\na b\n";
+        let by_mark = "a b\na!b\na+b\na-b\na.b\na/b\na_b\nab\n";
+        for args in [&[][..], &["-f"], &["-fu"]] {
+            assert_eq!(check("en_US.UTF-8", "C", args, marks), (0, by_mark.into()));
+        }
+        assert_eq!(check("", "", &["-C"], by_mark).0, 0);
+        assert_eq!(check("", "", &["-C"], "a-b\na b\n").0, 1);
+        assert_eq!(
+            check("", "en_US.utf8", &["-fu"], "A-b\na b\na-b\nab\n"),
+            (0, "a b\nA-b\nab\n".into())
+        );
         assert_eq!(check("", "", &["-C"], expected).0, 0);
         assert_eq!(check("", "", &["-C"], input).0, 1);
         for loc in ["C", "POSIX", "C.UTF-8"] {

@@ -31,6 +31,24 @@ TEST(sort, whole_line_locale_at_product_entry) {
                     "árvore\n中文行\n日本語\n");
 }
 
+// #2145: GNU 9.4 orders space before hyphen in an en_US whole-line tie.
+TEST(sort, whole_line_locale_symbol_ties) {
+  for (const bool fold : {false, true}) {
+    Pipeline p;
+    p.set_env(L"LC_ALL", L"en_US.UTF-8");
+    p.set_stdin("a-b\na b\na_b\nab\n");
+    if (fold) {
+      p.add(L"winuxcmd.exe", {L"sort", L"-fu"});
+    } else {
+      p.add(L"winuxcmd.exe", {L"sort"});
+    }
+    const auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_EQ(r.stdout_text, "a b\na-b\na_b\nab\n");
+    EXPECT_TRUE(r.stderr_text.empty());
+  }
+}
+
 TEST(sort, sort_basic_lexicographic) {
   TempDir tmp;
   tmp.write("a.txt", "pear\napple\nbanana\n");
