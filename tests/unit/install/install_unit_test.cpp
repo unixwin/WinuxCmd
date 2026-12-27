@@ -438,8 +438,8 @@ TEST(install, issue_1288_compare_skips_identical_past_max_path) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_NE(r.stderr_text.find("skipping identical destination"),
-            std::string::npos);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_TRUE(r.stderr_text.empty());
 }
 
 // [#1357] --backup=numbered names the backup "<dest>.~1~"; the CONTROL

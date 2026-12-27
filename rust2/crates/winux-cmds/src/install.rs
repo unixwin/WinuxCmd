@@ -941,9 +941,6 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             && files_match(ctx, source, &dest)
             && dest_mode_matches
         {
-            if verbose {
-                let _ = writeln!(io.stderr, "install: skipping identical destination '{dest}'");
-            }
             continue;
         }
 
@@ -984,7 +981,6 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
                 Ok(m) if m.is_dir() => {
                     let _ = writeln!(io.stderr, "install: omitting directory '{source}'");
-                    had_failure = true;
                     continue;
                 }
                 Ok(_) => {}
@@ -1027,17 +1023,6 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
         }
 
-        if verbose {
-            if made_backup_path.is_empty() {
-                let _ = writeln!(io.stdout, "'{source}' -> '{dest}'");
-            } else {
-                let _ = writeln!(
-                    io.stdout,
-                    "'{source}' -> '{dest}' (backup: '{made_backup_path}')"
-                );
-            }
-        }
-
         if src_is_stdin {
             if copy_stdin_to_dest(ctx, io, &dest).is_err() {
                 let _ = writeln!(io.stderr, "install: cannot create regular file '{dest}'");
@@ -1054,6 +1039,17 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 );
                 had_failure = true;
                 continue;
+            }
+        }
+
+        if verbose {
+            if made_backup_path.is_empty() {
+                let _ = writeln!(io.stdout, "'{source}' -> '{dest}'");
+            } else {
+                let _ = writeln!(
+                    io.stdout,
+                    "'{source}' -> '{dest}' (backup: '{made_backup_path}')"
+                );
             }
         }
 
@@ -1158,9 +1154,10 @@ mod tests {
         let sc = ScratchCtx::new("install_cmp_bak");
         fs::write(sc.path("a.txt"), b"same").unwrap();
         fs::write(sc.path("b.txt"), b"same").unwrap();
-        let (rc, _out, err) = run_in(&sc, &["-C", "-v", "a.txt", "b.txt"], "");
+        let (rc, out, err) = run_in(&sc, &["-C", "-v", "a.txt", "b.txt"], "");
         assert_eq!(rc, 0, "err={err}");
-        assert!(err.contains("skipping identical destination"), "err={err}");
+        assert!(out.is_empty(), "out={out}");
+        assert!(err.is_empty(), "err={err}");
 
         fs::write(sc.path("a.txt"), b"updated").unwrap();
         let (rc2, _out2, err2) = run_in(&sc, &["--backup=numbered", "a.txt", "b.txt"], "");
@@ -1237,6 +1234,17 @@ mod tests {
         std::os::windows::fs::symlink_file(orig, link).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(orig, link).unwrap();
+    }
+
+    #[test]
+    fn omitting_directory_exits_zero() {
+        let sc = ScratchCtx::new("install_omit_dir");
+        fs::create_dir(sc.path("dir1")).unwrap();
+        fs::create_dir(sc.path("dst")).unwrap();
+        let (rc, out, err) = run_in(&sc, &["dir1", "dst"], "");
+        assert_eq!(rc, 0, "out={out} err={err}");
+        assert!(out.is_empty(), "out={out}");
+        assert_eq!(err, "install: omitting directory 'dir1'\n");
     }
 
     #[test]
