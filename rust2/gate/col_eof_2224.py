@@ -10,7 +10,7 @@ import subprocess
 import time
 
 
-def check(prefix, args):
+def check(prefix, args, product=False):
     # Keep a separate writer. communicate() must never send EOF on our behalf.
     r, w = os.pipe()
     with os.fdopen(w, 'wb', buffering=0) as writer, os.fdopen(r, 'rb') as reader:
@@ -37,6 +37,14 @@ def check(prefix, args):
     out = out.replace(b'\r\n', b'\n')
     if not args:
         match = out == b'abc\n'
+    elif product and args[0] in ('-V', '--version', '--help'):
+        # Product dispatcher owns these three banners. Keep -H on util-linux.
+        marker = (b'Usage: col [OPTION]...\n' if args[0] == '--help'
+                  else b'col (WinuxCmd) ')
+        reference = subprocess.run(prefix + ['col'] + args, stdin=subprocess.DEVNULL,
+                                   capture_output=True, timeout=3)
+        match = (out.startswith(marker) and not reference.returncode and not reference.stderr
+                 and out == reference.stdout.replace(b'\r\n', b'\n'))
     elif args[0] in ('-V', '--version'):
         match = out.startswith(b'col from util-linux ')
     else:
@@ -68,8 +76,8 @@ def main():
         for args in tests:
             print(subprocess.list2cmdline(prefix + ['col'] + args), end=' ', flush=True)
             try:
-                check(prefix, args)
-            except (ValueError, OSError) as exc:
+                check(prefix, args, bool(opts.product and prefix == [str(opts.product.resolve())]))
+            except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
                 print('FAIL', exc, flush=True)
                 failed = True
                 if isinstance(exc, OSError):
