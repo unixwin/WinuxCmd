@@ -390,6 +390,22 @@ TEST(cat, cat_missing_input_reports_gnu_shaped_diagnostic) {
       std::string::npos);
 }
 
+TEST(cat, apostrophes_in_failed_operands_at_product_entry) {
+  TempDir tmp;
+  tmp.write("plain", "ok\n");
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.set_env(L"LC_ALL", L"C");
+  p.add(L"winuxcmd.exe", {L"cat", L"x'y", L"x y'z", L"x'$y", L"plain"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_EQ(r.stdout_text, "ok\n");
+  EXPECT_EQ(r.stderr_text,
+            "cat: \"x'y\": No such file or directory\n"
+            "cat: \"x y'z\": No such file or directory\n"
+            "cat: 'x'\\''$y': No such file or directory\n");
+}
+
 TEST(cat, cat_number_uses_gnu_tab_separator) {
   TempDir tmp;
   tmp.write("n.txt", "alpha\n");

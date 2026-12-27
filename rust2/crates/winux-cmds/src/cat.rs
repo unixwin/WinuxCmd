@@ -203,14 +203,22 @@ fn process_reader(
     Ok(())
 }
 
-// rubash #2027 (637e671d, MIT, unixwin team) escapes an apostrophe
-// inside a quoted operand by closing and reopening the single quotes.
-// Keep that policy local to cat; other applets share the plain wrapper.
+// GNU cat 9.4 uses double quotes for apostrophes when the spelling
+// is compatible with both C and shell quoting. Otherwise keep the
+// single-quote splice. This local rule covers printable ASCII in LC_ALL=C.
 fn diagnostic_operand(file: &str) -> String {
-    if file.contains('\'') {
-        winux_core::quoteaf(&file.replace('\'', "'\\''"))
+    if !file.contains('\'') {
+        return crate::fsutil::quotef(file);
+    }
+    let compatible = file.bytes().enumerate().all(|(i, b)| {
+        b.is_ascii_alphanumeric()
+            || b" %'+,-./:@]_".contains(&b)
+            || (i == 0 && matches!(b, b'#' | b'~'))
+    });
+    if compatible {
+        format!("\"{file}\"")
     } else {
-        crate::fsutil::quotef(file)
+        winux_core::quoteaf(&file.replace('\'', "'\\''"))
     }
 }
 
@@ -466,14 +474,26 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_escapes_apostrophe_in_failed_operand() {
+    fn dispatch_quotes_apostrophes_like_gnu_cat() {
         let sc = ScratchCtx::new("cat-quote");
-        let mut io = MemIo::new("");
-        let args = [OsString::from("x'y")];
-        let result = crate::run("cat", &args, &mut io.split(), &sc.ctx());
-        assert!(matches!(result, Some(winux_core::Outcome::Status(1))));
-        assert!(io.output.is_empty());
-        assert_eq!(io.err(), "cat: 'x'\\''y': No such file or directory\n");
+        for (name, quoted) in [
+            ("x'y", "\"x'y\""),
+            ("x y'z", "\"x y'z\""),
+            ("x''y", "\"x''y\""),
+            ("#x'y", "\"#x'y\""),
+            ("x'y#", "'x'\\''y#'"),
+            ("x'$y", "'x'\\''$y'"),
+        ] {
+            let mut io = MemIo::new("");
+            let args = [OsString::from(name)];
+            let result = crate::run("cat", &args, &mut io.split(), &sc.ctx());
+            assert!(matches!(result, Some(winux_core::Outcome::Status(1))));
+            assert!(io.output.is_empty());
+            assert_eq!(
+                io.err(),
+                format!("cat: {quoted}: No such file or directory\n")
+            );
+        }
     }
 
     #[test]
