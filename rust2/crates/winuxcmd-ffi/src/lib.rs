@@ -63,9 +63,8 @@ use winux_core::{
 };
 
 /// The `HostServices` one ABI run hands its command: the stream facts
-/// the host declared plus its page source for this invocation. Message
-/// lookup stays at the default (no catalog), which is the ABI's
-/// documented behaviour.
+/// the host declared plus its page source for this invocation. Standalone ABI users have no
+/// catalog. Only the experimental static product shares its host's messages.
 struct RunHost {
     stdio: StdioMeta,
     console_size: ConsoleSize,
@@ -87,6 +86,28 @@ impl RunHost {
 }
 
 impl HostServices for RunHost {
+    #[cfg(winuxcmd_embedded_catalog)]
+    fn message(&self, key: &str) -> Option<&str> {
+        // Private static link only. No change to HostV4 or the exported ABI.
+        unsafe extern "C" {
+            fn winuxcmd_internal_catalog_message(
+                key: *const u8,
+                len: usize,
+                size: *mut usize,
+            ) -> *const u8;
+        }
+        let mut size = 0;
+        // SAFETY: the host reads the key only during the call and writes one
+        // usize. It returns null or a view into the immutable C++ catalog,
+        // initialized once and alive throughout every synchronous command.
+        let ptr = unsafe { winuxcmd_internal_catalog_message(key.as_ptr(), key.len(), &mut size) };
+        if ptr.is_null() || size == 0 || size > isize::MAX as usize {
+            return None;
+        }
+        // SAFETY: the returned string is contiguous and stable as above.
+        std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, size) }).ok()
+    }
+
     fn page_source(&self) -> PageSource {
         self.page_source
     }
