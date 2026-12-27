@@ -120,7 +120,8 @@ struct Sample {
     procs_running: u64,
     procs_blocked: u64,
     process_count: u64,
-    uptime_seconds: u64,
+    epoch: Duration,
+    uptime: Duration,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -137,7 +138,7 @@ struct DiskStats {
 
 #[cfg(windows)]
 mod sys {
-    use super::{DiskStats, Sample};
+    use super::{DiskStats, Duration, Sample};
     use std::ffi::c_void;
     use std::ptr;
 
@@ -396,7 +397,9 @@ mod sys {
 
     pub fn take_sample() -> Sample {
         let mut s = Sample {
-            uptime_seconds: unsafe { GetTickCount64() } / 1000,
+            // Pair these clocks before collecting the slower system counters.
+            epoch: super::now_epoch(),
+            uptime: Duration::from_millis(unsafe { GetTickCount64() }),
             ..Sample::default()
         };
 
@@ -650,7 +653,7 @@ mod sys {
 
 #[cfg(not(windows))]
 mod sys {
-    use super::{DiskStats, Sample};
+    use super::{DiskStats, Duration, Sample};
 
     pub fn take_sample() -> Sample {
         Sample {
@@ -665,7 +668,8 @@ mod sys {
             cpu_user: 10_000_000,
             cpu_sys: 5_000_000,
             process_count: 64,
-            uptime_seconds: 100,
+            epoch: super::now_epoch(),
+            uptime: Duration::from_secs(100),
             ..Sample::default()
         }
     }
@@ -797,7 +801,7 @@ fn run_report(io: &mut Io, cfg: &Config) -> CmdResult {
     print_report_header(io, cfg)?;
     if !cfg.no_first {
         let cpu = cpu_percents(&previous);
-        let uptime = previous.uptime_seconds.max(1);
+        let uptime = previous.uptime.as_secs().max(1);
         let div_ticks = ((previous.cpu_user + previous.cpu_sys + previous.cpu_idle) / 100_000).max(1);
         let row = format_report_row(
             cfg,
@@ -868,17 +872,16 @@ fn run_report(io: &mut Io, cfg: &Config) -> CmdResult {
     Ok(0)
 }
 
-fn now_epoch() -> u64 {
+fn now_epoch() -> Duration {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .unwrap_or_default()
 }
 
 /// sum_format(): the 28 `-s` lines for one sample, in print order.
-fn stats_lines(cfg: &Config, s: &Sample, epoch: u64) -> Vec<String> {
+fn stats_lines(cfg: &Config, s: &Sample) -> Vec<String> {
     let ticks = 100_000u64;
-    let boot_time = epoch.saturating_sub(s.uptime_seconds);
+    let boot_time = s.epoch.saturating_sub(s.uptime).as_secs();
     let u = cfg.unit_char;
     let mem = |label: &str, kib: u64| format!("{:13} {u} {label}", unit_convert(cfg, kib));
     let ticks_line = |label: &str, value: u64| format!("{:13} {label}", value / ticks);
@@ -916,8 +919,7 @@ fn stats_lines(cfg: &Config, s: &Sample, epoch: u64) -> Vec<String> {
 
 fn run_stats(io: &mut Io, cfg: &Config) -> CmdResult {
     let s = sys::take_sample();
-    let epoch = now_epoch();
-    for line in stats_lines(cfg, &s, epoch) {
+    for line in stats_lines(cfg, &s) {
         writeln!(io.stdout, "{line}")?;
     }
     Ok(0)
@@ -1519,36 +1521,38 @@ For more details see vmstat(8).\n";
 
     #[test]
     fn boot_time_is_now_minus_uptime() {
-        // Oracle: the `boot time` line of `vmstat -s` equals /proc/stat's
-        // btime, the wall clock at boot. On Windows that is now - uptime
-        // (#1962 row 14: no +1 fudge on either side): 1_000_000 - 100.
         let cfg = Config::default();
-        let s = Sample {
-            uptime_seconds: 100,
-            ..Sample::default()
-        };
-        let lines = stats_lines(&cfg, &s, 1_000_000);
-        assert_eq!(lines.len(), 28);
-        assert_eq!(lines[26], format!("{:13} boot time", 999_900u64));
-        // A sample taken in the first second after boot still reports the
-        // boot second itself.
-        let fresh = stats_lines(&cfg, &Sample::default(), 1_000_000);
-        assert_eq!(fresh[26], format!("{:13} boot time", 1_000_000u64));
+        for (epoch_ms, uptime_ms, expected) in [
+            (1_000_000_000, 100_000, 999_900),
+            // Both samples have the same boot time, 999900.750 seconds.
+            (1_000_000_900, 100_150, 999_900),
+            (1_000_001_100, 100_350, 999_900),
+            (1_000_000_000, 0, 1_000_000),
+            (1_000_000_000, 1, 999_999),
+            (1, 2, 0),
+        ] {
+            let s = Sample {
+                epoch: Duration::from_millis(epoch_ms),
+                uptime: Duration::from_millis(uptime_ms),
+                ..Sample::default()
+            };
+            let lines = stats_lines(&cfg, &s);
+            assert_eq!(lines.len(), 28);
+            assert_eq!(
+                lines[26],
+                format!("{expected:13} boot time"),
+                "epoch_ms={epoch_ms} uptime_ms={uptime_ms}"
+            );
+        }
     }
 
     #[cfg(windows)]
     #[test]
-    fn sampled_uptime_is_the_tick_clock_in_whole_seconds() {
-        // #1962 row 14: the sample's uptime is GetTickCount64()/1000, with
-        // no +1 on top of it.
-        let before = sys::tick_ms();
+    fn sampled_uptime_preserves_tick_milliseconds() {
+        let before = Duration::from_millis(sys::tick_ms());
         let s = sys::take_sample();
-        let after = sys::tick_ms();
-        assert!(
-            s.uptime_seconds >= before / 1000 && s.uptime_seconds <= after / 1000,
-            "uptime={} before={before} after={after}",
-            s.uptime_seconds
-        );
+        let after = Duration::from_millis(sys::tick_ms());
+        assert!((before..=after).contains(&s.uptime));
     }
 
     #[test]
