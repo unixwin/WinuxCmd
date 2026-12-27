@@ -307,6 +307,19 @@ TEST(column, empty_lines_dropped_unless_kept) {
   EXPECT_EQ_TEXT(r_kept.stdout_text, "a\t\tb\n");
 }
 
+TEST(column, header_repeat_alone_at_product_entry) {
+  for (const auto* flag : {L"-e", L"--table-header-repeat"}) {
+    Pipeline p;
+    p.set_env(L"COLUMNS", L"80");
+    p.set_stdin("a b\nc d\ne f\n");
+    p.add(L"winuxcmd.exe", {L"column", flag});
+    const auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_EQ(r.stdout_text, "a b\tc d\te f\n");
+    EXPECT_TRUE(r.stderr_text.empty());
+  }
+}
+
 // [refs #1127] -e/--table-header-repeat has no header to repeat
 // without named columns: the oracle enables header repeat on the
 // table only when -N/-C names exist (column.c:246-248) and prints

@@ -885,7 +885,8 @@ fn render_table(
     // between records. A wrapped record may cross the page boundary.
     let mut body_lines = 0usize;
     for row in rows {
-        if cfg.header_repeat && show_headings && cfg.termheight > 0 && body_lines >= cfg.termheight {
+        if cfg.header_repeat && show_headings && cfg.termheight > 0 && body_lines >= cfg.termheight
+        {
             write_header(&mut out);
             body_lines = 0;
         }
@@ -1037,10 +1038,8 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             "keep-empty-lines" | "table-empty-lines" => cfg.keep_empty_lines = true,
             "table-noheadings" => cfg.noheadings = true,
-            "table-header-repeat" => {
-                saw_table_opt = true;
-                cfg.header_repeat = true;
-            }
+            // util-linux accepts -e outside table mode, where it has no effect.
+            "table-header-repeat" => cfg.header_repeat = true,
             "separator" => {
                 let v = ev.value.as_deref().unwrap_or("");
                 cfg.input_separator = v.to_string();
@@ -1480,6 +1479,20 @@ mod tests {
     }
 
     #[test]
+    fn header_repeat_alone_preserves_default_columnation() {
+        let sc = ScratchCtx::new("column-header-repeat-alone");
+        for flag in ["-e", "--table-header-repeat"] {
+            let (rc, out, err) = run_in(&sc, "a b\nc d\ne f\n", &[flag]);
+            assert_eq!(rc, 0, "{flag}: {err}");
+            assert_eq!(out, "a b\tc d\te f\n");
+            assert_eq!(err, "");
+        }
+        let (rc, _, err) = run_in(&sc, "", &["-e", "-N", "A,B"]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("option --table required for all --table-*"));
+    }
+
+    #[test]
     fn table_header_repeat_repeats_per_page() {
         let mut sc = ScratchCtx::new("column-header-repeat");
         sc.env.set("LINES", "3");
@@ -1490,11 +1503,14 @@ mod tests {
 
         // A literal separator does not advance the record counter.
         sc.env.set("LINES", "4");
-        let (rc_nl, out_nl, err_nl) =
-            run_in(&sc, "1 2\n3 4\n", &["-t", "-e", "-N", "A,B", "-o", "\n"]);
+        let (rc_nl, out_nl, err_nl) = run_in(
+            &sc,
+            "1 2\n3 4\n5 6\n",
+            &["-t", "-e", "-N", "A,B", "-o", "\n"],
+        );
         assert_eq!(rc_nl, 0);
         assert_eq!(err_nl, "");
-        assert_eq!(out_nl, "A\nB\n1\n2\n3\n4\n");
+        assert_eq!(out_nl, "A\nB\n1\n2\n3\n4\n5\n6\n");
 
         sc.env.set("LINES", "2");
         let (rc_pipe, out_pipe, err_pipe) =
@@ -1503,12 +1519,15 @@ mod tests {
         assert_eq!(err_pipe, "");
         assert_eq!(out_pipe, "N\n1\n2\n3\n");
 
-        // Do not repeat the heading before any body content has been emitted on the page.
+        // A wrapped row fills the page before the next record.
         sc.env.set("LINES", "3");
-        let (rc_tall, out_tall, err_tall) =
-            run_in(&sc, "abc\n", &["-t", "-e", "-N", "A", "-W", "1", "-c", "1"]);
+        let (rc_tall, out_tall, err_tall) = run_in(
+            &sc,
+            "abc\nd\n",
+            &["-t", "-e", "-N", "A", "-W", "1", "-c", "1"],
+        );
         assert_eq!(rc_tall, 0);
         assert_eq!(err_tall, "");
-        assert_eq!(out_tall, "A\na\nb\nc\n");
+        assert_eq!(out_tall, "A\na\nb\nc\nA\nd\n");
     }
 }
