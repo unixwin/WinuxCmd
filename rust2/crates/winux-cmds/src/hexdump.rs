@@ -1521,12 +1521,10 @@ fn render_string(
         let mut rep = 0usize;
         let mut rep_width = 0usize;
         let unit_start = out.len();
+        // A counted address or literal can print more than once at the
+        // same offset. Only the unbounded star loop needs a cursor check.
         while rep < reps {
-            let before = cursor;
             if !apply_unit(unit, block, block_offset, &mut cursor, color, out) {
-                break;
-            }
-            if cursor == before && !unit.consumes_input {
                 break;
             }
             if rep == 0 {
@@ -2810,6 +2808,21 @@ mod tests {
         // The retained count 1..8 and the leading-zero spelling 08 stay.
         check(&["-e", r#"*/1 "%d ""#], b"abc", (0, b"97 98 99 ", b""));
         check(&["-e", r#"*/08 "%d ""#], b"abc", (0, b"6513249 ", b""));
+    }
+
+    #[test]
+    fn counted_addresses_repeat_at_the_same_input_offset() {
+        for (format, data, expected) in [
+            (r#"2/1 "%_ad ""#, "ab", "0 0"),
+            (r#"2/1 "%_ad ""#, "abcd", "0 02 2"),
+            (r#"2/1 "x ""#, "ab", "x x"),
+            (r#"2/1 "%_ad " 2/1 "%02x ""#, "abcd", "0 061 62"),
+        ] {
+            let (rc, out, err) = run_bytes(&["-e", format], data.as_bytes());
+            assert_eq!(rc, 0, "{format}");
+            assert!(err.is_empty(), "{format}");
+            assert_eq!(out, expected.as_bytes(), "{format}");
+        }
     }
 
     #[test]
