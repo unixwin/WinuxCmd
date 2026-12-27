@@ -620,13 +620,11 @@ fn takes_next_word(token: &str) -> bool {
         if rest.is_empty() || rest.contains('=') {
             return false;
         }
-        return OPTS.iter().any(|o| {
-            o.takes_value
-                && !o.long.is_empty()
-                && o.long != "backup"
-                && o.long != "context"
-                && o.long.starts_with(rest)
-        });
+        // Resolve exactly as the parser does: --strip wins over --strip-program.
+        return matches!(
+            argopt::match_long(OPTS, rest),
+            argopt::LongMatch::Spec(o) if o.takes_value && !matches!(o.long, "backup" | "context")
+        );
     }
     let Some(short) = token.strip_prefix('-') else {
         return false;
@@ -1585,6 +1583,46 @@ mod tests {
             err,
             "install: WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled\n"
         );
+    }
+
+    #[test]
+    fn strip_is_a_flag_but_strip_program_takes_a_value() {
+        use winux_core::test_support::os;
+
+        for (bare, short) in [("--context", "-Z"), ("--backup", "-b")] {
+            assert_eq!(
+                super::normalize_optional_long_args(&os(&["--strip", bare, "a", "b", "out"])),
+                os(&["--strip", short, "a", "b", "out"])
+            );
+            for option in ["--strip-program", "--strip-p"] {
+                let args = os(&[option, bare, "a", "b", "out"]);
+                assert_eq!(super::normalize_optional_long_args(&args), args);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn strip_then_bare_context_installs_both_sources() {
+        let sc = ScratchCtx::new("install_strip_context");
+        fs::write(sc.path("a"), b"first").unwrap();
+        fs::write(sc.path("b"), b"second").unwrap();
+        fs::create_dir(sc.path("out")).unwrap();
+        // Use a local no-op so the test needs neither binutils nor real binaries.
+        let program = sc.path("noop.cmd");
+        fs::write(&program, b"@exit /b 0\r\n").unwrap();
+        let args = [
+            "--strip-program",
+            program.to_str().unwrap(),
+            "--strip",
+            "--context",
+            "a",
+            "b",
+            "out",
+        ];
+        assert_eq!(run_in(&sc, &args, ""), (0, String::new(), String::new()));
+        assert_eq!(fs::read(sc.path("out/a")).unwrap(), b"first");
+        assert_eq!(fs::read(sc.path("out/b")).unwrap(), b"second");
     }
 
     /// getopt hands the word after a value-taking option to that option
