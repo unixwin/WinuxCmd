@@ -3,6 +3,32 @@
  */
 #include "framework/winuxtest.h"
 
+// #1971: exercise the packaged dispatcher and stdin database, not just fnmatch.
+// GNU coreutils 9.4 treats the quoted star and question mark as literal bytes.
+TEST(dircolors, escaped_terminal_patterns_at_product_entry) {
+  const auto check = [](const wchar_t* term, const wchar_t* colorterm,
+                        const char* database, const char* expected) {
+    Pipeline p;
+    p.set_env(L"TERM", term);
+    p.set_env(L"COLORTERM", colorterm);
+    p.set_stdin(database);
+    p.add(L"winuxcmd.exe", {L"dircolors", L"-b", L"-"});
+    const auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_EQ(r.stdout_text, expected);
+    EXPECT_TRUE(r.stderr_text.empty());
+  };
+
+  constexpr auto selected = "LS_COLORS='di=01;33:';\nexport LS_COLORS\n";
+  constexpr auto skipped = "LS_COLORS='';\nexport LS_COLORS\n";
+  constexpr auto term_db = "TERM xterm\\*\nDIR 01;33\n";
+  constexpr auto color_db = "COLORTERM *\\?x\nDIR 01;33\n";
+  check(L"xterm*", L"unused", term_db, selected);
+  check(L"xterms", L"unused", term_db, skipped);
+  check(L"unused", L"ab?x", color_db, selected);
+  check(L"unused", L"abax", color_db, skipped);
+}
+
 TEST(dircolors, dircolors_default_bourne) {
   Pipeline p;
   p.add(L"dircolors.exe", {});
