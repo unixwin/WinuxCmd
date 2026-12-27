@@ -1466,8 +1466,15 @@ fn version_controlled_command(name: &str, master_exists: impl Fn(&str) -> bool) 
     let path = Path::new(name);
     let base = path.file_name()?.to_string_lossy().into_owned();
     let dir = path.parent().unwrap_or(Path::new(""));
-    let in_dir =
-        |relative: &str| -> String { dir.join(relative).to_string_lossy().replace('\\', "/") };
+    let in_dir = |relative: &str| -> String {
+        let joined = dir.join(relative);
+        let path = joined.to_string_lossy();
+        if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path.into_owned()
+        }
+    };
     for master in [
         format!("RCS/{base},v"),
         format!("RCS/{base}"),
@@ -3807,6 +3814,30 @@ mod tests {
         let (rc, out, err) = run_in(&sc, &args, "");
         assert_eq!(rc, 0, "{err}");
         assert_eq!(out, "patching file 'f'\n");
+    }
+
+    #[test]
+    fn master_lookup_in_a_subdirectory_uses_forward_slashes() {
+        for (master, expected) in [
+            ("sub/RCS/v.c,v", "co -l sub/v.c"),
+            ("sub/SCCS/s.v.c", "get -e sub/SCCS/s.v.c"),
+        ] {
+            let hint = version_controlled_command("sub/v.c", |path| path == master);
+            assert_eq!(hint.as_deref(), Some(expected));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn master_lookup_preserves_literal_backslashes() {
+        let name = r"weird\name";
+        for master in [r"RCS/weird\name", r"RCS/weird\name,v", r"SCCS/s.weird\name"] {
+            assert!(
+                version_controlled_command(name, |path| path == master).is_some(),
+                "missed {master}"
+            );
+        }
+        assert!(version_controlled_command(name, |path| path == "RCS/weird/name").is_none());
     }
 
     #[test]
