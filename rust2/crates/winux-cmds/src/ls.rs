@@ -2539,7 +2539,7 @@ fn push_utf8_octal(out: &mut String, c: char) {
     }
 }
 
-fn c_escape_into(out: &mut String, c: char, utf8: bool) {
+pub(crate) fn c_escape_into(out: &mut String, c: char, utf8: bool) {
     match c {
         '\u{7}' => out.push_str("\\a"),
         '\u{8}' => out.push_str("\\b"),

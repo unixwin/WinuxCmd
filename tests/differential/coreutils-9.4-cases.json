@@ -1,0 +1,17 @@
+{
+  "coreutils_version": "9.4",
+  "cases": [
+    {"id": "printf-negative-precision-reuse", "command": "printf", "args": ["[%.*s]", "-1", "abcd", "0", "efgh"]},
+    {"id": "printf-reuse-after-errors", "command": "printf", "args": ["%d\\0", "12x", "bad", "7"], "exit": 1},
+    {"id": "printf-reused-b-stop", "command": "printf", "args": ["<%b>", "A", "B\\cC", "D"]},
+    {"id": "seq-empty-separator-descending", "command": "seq", "args": ["--separator=", "3", "-1", "0"]},
+    {"id": "seq-repeated-separator", "command": "seq", "args": ["-s", "old", "--separator=::", "8", "10"]},
+    {"id": "seq-format-star-width", "command": "seq", "args": ["-f", "%*g", "2"], "exit": 1},
+    {"id": "basename-last-suffix-wins", "command": "basename", "args": ["-s", ".old", "--suffix=.new", "d/a.old", "d/b.new"]},
+    {"id": "basename-suffix-after-slashes", "command": "basename", "args": ["-zs.txt", "p/.txt///", "q/a.txt.txt/"]},
+    {"id": "basename-missing-suffix-value", "command": "basename", "args": ["--suffix"], "exit": 1},
+    {"id": "dirname-interior-slashes", "command": "dirname", "args": ["a///b//c///", "d//./e"]},
+    {"id": "dirname-zero-after-operand", "command": "dirname", "args": ["a/b", "--zero", "c/d"]},
+    {"id": "dirname-zero-unexpected-value", "command": "dirname", "args": ["--zero=yes", "a/b"], "exit": 1}
+  ]
+}
