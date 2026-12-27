@@ -26,6 +26,25 @@ TEST(patch, patch_basic) {
   EXPECT_EQ_TEXT(tmp.read("file.txt"), "world\n");
 }
 
+TEST(patch, dry_run_reports_header_master_before_batch_skip) {
+  TempDir tmp;
+  tmp.write("sub/RCS/v c,v", "");
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.set_env(L"LC_ALL", L"C");
+  p.set_stdin(
+      "--- v c\t2020-01-01\n+++ v c\t2020-01-02\n@@ -1 +1 @@\n-a\n+b\n");
+  p.add(L"winuxcmd.exe", {L"patch", L"--dry-run", L"--get=1", L"--batch", L"-d",
+                          L"sub", L"--quoting-style=c"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 2);
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_EQ(r.stderr_text,
+            "patch: **** can't do dry run on nonexistent version-controlled "
+            "file \"v c\"; invoke 'co -l 'v c'' and try again\n");
+  EXPECT_FALSE(std::filesystem::exists(tmp.path / "sub" / "v c"));
+}
+
 TEST(patch, patch_multiple_hunks_use_cumulative_offsets) {
   TempDir tmp;
   tmp.write("file.txt", "a\nb\nc\nd\n");

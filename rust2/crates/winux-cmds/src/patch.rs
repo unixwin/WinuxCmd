@@ -1462,31 +1462,30 @@ fn get_value_not_a_number(value: Option<&str>) -> bool {
 /// RCS/<base>,v, RCS/<base>, or <base>,v next to it (fetched with `co -l`) or
 /// as SCCS/s.<base> / s.<base> (fetched with `get -e`). The oracle's message
 /// names the fetch command, so the command is what is returned.
-fn version_controlled_command(ctx: &Ctx, name: &str) -> Option<String> {
+fn version_controlled_command(name: &str, master_exists: impl Fn(&str) -> bool) -> Option<String> {
     let path = Path::new(name);
     let base = path.file_name()?.to_string_lossy().into_owned();
     let dir = path.parent().unwrap_or(Path::new(""));
-    let in_dir = |relative: &str| -> String {
-        dir.join(relative).to_string_lossy().replace('\\', "/")
-    };
+    let in_dir =
+        |relative: &str| -> String { dir.join(relative).to_string_lossy().replace('\\', "/") };
     for master in [
         format!("RCS/{base},v"),
         format!("RCS/{base}"),
         format!("{base},v"),
     ] {
-        if file_exists(ctx, &in_dir(&master)) {
-            return Some(format!("co -l {name}"));
+        if master_exists(&in_dir(&master)) {
+            return Some(format!("co -l {}", quote_name(name, "shell")));
         }
     }
     for master in [format!("SCCS/s.{base}"), format!("s.{base}")] {
         let resolved = in_dir(&master);
-        if file_exists(ctx, &resolved) {
+        if master_exists(&resolved) {
             let display = if dir.as_os_str().is_empty() {
                 format!("./{master}")
             } else {
                 resolved
             };
-            return Some(format!("get -e {display}"));
+            return Some(format!("get -e {}", quote_name(&display, "shell")));
         }
     }
     None
@@ -2382,11 +2381,22 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let creation = is_dev_null(&group.old_name);
         let deletion = is_dev_null(&group.new_name);
 
+        // -d affects the lookup only. Keep the original spelling in both
+        // parts of the dry-run diagnostic and never invoke the displayed tool.
+        let check_master = dry_run && get > 0 && !creation;
+        let master_hint = |name: &str| {
+            version_controlled_command(name, |master| file_exists(ctx, &with_dir(master)))
+                .map(|command| (quote_name(name, &quoting_style), command))
+        };
+        let mut hint = None;
         let mut target = String::new();
         let mut target_from_argv = false;
         if !orig_file_arg.is_empty() {
             target = with_dir(&orig_file_arg);
             target_from_argv = true;
+            if check_master && !file_exists(ctx, &target) {
+                hint = master_hint(&orig_file_arg);
+            }
         } else {
             #[derive(Clone)]
             struct Candidate {
@@ -2502,6 +2512,19 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     chosen = best_safe_of(existing, &mut refused_names, &mut io.stdout);
                 }
             }
+            // An existing file wins. Otherwise check eligible header names
+            // in order before the batch-mode missing-target skip.
+            if chosen.is_empty() && check_master {
+                for c in &candidates {
+                    if refuse_candidate(c, &mut refused_names, &mut io.stdout) {
+                        continue;
+                    }
+                    hint = master_hint(&c.name);
+                    if hint.is_some() {
+                        break;
+                    }
+                }
+            }
             if chosen.is_empty() && creation && !candidates.is_empty() {
                 let new_dirs = |n: &str| -> usize {
                     let Some(slash) = n.rfind(['/', '\\']) else {
@@ -2544,6 +2567,21 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             if !chosen.is_empty() {
                 target = with_dir(&chosen);
             }
+        }
+
+        if let Some((file, command)) = hint {
+            let _ = writeln!(
+                io.stderr,
+                "{}",
+                tr!(
+                    ctx,
+                    "command.patch.error.get_dry_run_version_controlled",
+                    "patch: **** can't do dry run on nonexistent version-controlled file {file}; invoke '{invoke}' and try again",
+                    file = file,
+                    invoke = command
+                )
+            );
+            return Ok(2);
         }
 
         let mut argv_missing = false;
@@ -2636,26 +2674,6 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
         if target_from_argv && !creation && !file_exists(ctx, &target) {
             argv_missing = !dry_run;
-        }
-
-        // GNU get_file(): under --dry-run a positive --get does not fetch a
-        // missing file that has an RCS or SCCS master; patch stops before
-        // the "checking file" line.
-        if dry_run && get > 0 && !creation && !file_exists(ctx, &target) {
-            if let Some(command) = version_controlled_command(ctx, &target) {
-                let _ = writeln!(
-                    io.stderr,
-                    "{}",
-                    tr!(
-                        ctx,
-                        "command.patch.error.get_dry_run_version_controlled",
-                        "patch: **** can't do dry run on nonexistent version-controlled file {file}; invoke '{invoke}' and try again",
-                        file = target,
-                        invoke = command
-                    )
-                );
-                return Ok(2);
-            }
         }
 
         if !silent {
@@ -3789,6 +3807,56 @@ mod tests {
         let (rc, out, err) = run_in(&sc, &args, "");
         assert_eq!(rc, 0, "{err}");
         assert_eq!(out, "patching file 'f'\n");
+    }
+
+    #[test]
+    fn get_dry_run_checks_header_masters_before_batch_skip() {
+        let diff = "--- old\n+++ new\n@@ -1 +1 @@\n-a\n+b\n";
+        let sc = ScratchCtx::new("patch-1968-header");
+        std::fs::write(sc.path("new,v"), "").unwrap();
+        let args = ["--dry-run", "--get=1", "--batch"];
+        let (rc, out, err) = run_in(&sc, &args, diff);
+        assert_eq!(rc, 2);
+        assert!(out.is_empty());
+        assert_eq!(err, "patch: **** can't do dry run on nonexistent version-controlled file new; invoke 'co -l new' and try again\n");
+        assert!(!sc.path("new").exists());
+
+        let (rc, _, err) = run_in(&sc, &["--dry-run", "--get=0", "--batch"], diff);
+        assert_eq!(rc, 1);
+        assert!(err.is_empty());
+        std::fs::write(sc.path("old"), "a\n").unwrap();
+        let (rc, out, err) = run_in(&sc, &args, diff);
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(out, "checking file old\n");
+        assert_eq!(std::fs::read(sc.path("old")).unwrap(), b"a\n");
+    }
+
+    #[test]
+    fn get_dry_run_quotes_the_hint_independently_of_the_file_style() {
+        let diff = "--- v c\t2020-01-01\n+++ v c\t2020-01-02\n@@ -1 +1 @@\n-a\n+b\n";
+        for (master, hint) in [
+            ("RCS/v c,v", "co -l 'v c'"),
+            ("SCCS/s.v c", "get -e './SCCS/s.v c'"),
+        ] {
+            let sc = ScratchCtx::new("patch-1968-spaces");
+            let path = sc.path(master);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+            for (style, file) in [("shell", "'v c'"), ("literal", "v c"), ("c", "\"v c\"")] {
+                let opt = format!("--quoting-style={style}");
+                let mut args = vec!["--dry-run", "--get=1", "--batch", opt.as_str()];
+                for explicit in [false, true] {
+                    if explicit {
+                        args.push("v c");
+                    }
+                    let (rc, out, err) = run_in(&sc, &args, diff);
+                    assert_eq!(rc, 2);
+                    assert!(out.is_empty());
+                    assert_eq!(err, format!("patch: **** can't do dry run on nonexistent version-controlled file {file}; invoke '{hint}' and try again\n"));
+                    assert!(!sc.path("v c").exists());
+                }
+            }
+        }
     }
 
     #[test]
