@@ -5,7 +5,7 @@
 //! (rust2/target/sort-probe/p1..p5.sh) and is covered by the unit tests and
 //! the gate cases (gate/cases/sort.tsv).
 //!
-//! Pipeline (LC_ALL=C shape; no locale tables are consulted):
+//! Pipeline (C locale unless explicit en_US UTF-8 whole-line collation applies):
 //! * Inputs are concatenated in argument order ("-"/no operand = stdin) and
 //!   split in memory (the v1 whole-buffer ABI; the in-memory sort replaces
 //!   GNU's temp-file spill without observable output difference). A file
@@ -2062,9 +2062,119 @@ struct Ln {
     klim: usize,
 }
 
+// An explicit en_US UTF-8 locale selects Windows NLS for whole lines.
+// Do not change the process locale. Build all keys before comparing: if
+// any input cannot be mapped, use one byte ordering for the entire run.
+#[cfg(windows)]
+fn english_keys(cfg: &Cfg, ctx: &Ctx, buf: &[u8], lines: &[Ln]) -> Option<Vec<Vec<u8>>> {
+    // --debug advertises byte comparison. Explicit keys and specialized
+    // ordering modes retain their existing comparators.
+    if cfg.debug {
+        return None;
+    }
+    if !cfg.keys.is_empty() {
+        if !cfg.gkey_only || !cfg.gkey.translate {
+            return None;
+        }
+        let mut key = cfg.gkey.clone();
+        key.translate = false;
+        if !key.default_compare() {
+            return None;
+        }
+    }
+    let locale = ["LC_ALL", "LC_COLLATE", "LANG"]
+        .iter()
+        .find_map(|name| ctx.env.get(name).filter(|s| !s.is_empty()))?;
+    let locale = locale.to_str()?;
+    if !(locale.eq_ignore_ascii_case("en_US.UTF-8") || locale.eq_ignore_ascii_case("en_US.utf8")) {
+        return None;
+    }
+    lines
+        .iter()
+        .map(|line| {
+            let bytes = &buf[line.start..line.start + line.len - 1];
+            if bytes.contains(&0) {
+                return None;
+            }
+            let text = std::str::from_utf8(bytes).ok()?;
+            if text.is_empty() {
+                return Some(Vec::new());
+            }
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            let mut key = Vec::new();
+            // Ignore punctuation at the primary level, then distinguish it
+            // so that -u does not collapse distinct records like "a" and "_a".
+            const NORM_IGNORESYMBOLS: u32 = 4;
+            const NORM_IGNORECASE: u32 = 1;
+            const SORT_STRINGSORT: u32 = 0x1000;
+            let fold = if cfg.gkey.translate {
+                NORM_IGNORECASE
+            } else {
+                0
+            };
+            append_sort_key(&mut key, &wide, NORM_IGNORESYMBOLS | fold)?;
+            append_sort_key(&mut key, &wide, SORT_STRINGSORT | fold)?;
+            if fold != 0 && !cfg.stable && !cfg.unique {
+                append_sort_key(&mut key, &wide, SORT_STRINGSORT)?;
+            }
+            Some(key)
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn append_sort_key(key: &mut Vec<u8>, wide: &[u16], flags: u32) -> Option<()> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LCMapStringEx(
+            locale: *const u16,
+            flags: u32,
+            src: *const u16,
+            len: i32,
+            dst: *mut u8,
+            size: i32,
+            version: *const std::ffi::c_void,
+            reserved: *const std::ffi::c_void,
+            handle: isize,
+        ) -> i32;
+    }
+    const EN_US: &[u16] = &[101, 110, 45, 85, 83, 0];
+    const LCMAP_SORTKEY: u32 = 0x400;
+    let len = i32::try_from(wide.len()).ok()?;
+    // SAFETY: the locale is NUL terminated and src has len UTF-16 units.
+    // LCMAP_SORTKEY uses byte counts for both the result and destination.
+    let map = |dst: &mut [u8]| unsafe {
+        LCMapStringEx(
+            EN_US.as_ptr(),
+            LCMAP_SORTKEY | flags,
+            wide.as_ptr(),
+            len,
+            if dst.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                dst.as_mut_ptr()
+            },
+            dst.len() as i32,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        )
+    };
+    let size = map(&mut []);
+    if size <= 0 {
+        return None;
+    }
+    let start = key.len();
+    key.resize(start.checked_add(size as usize)?, 0);
+    (map(&mut key[start..]) == size).then_some(())
+}
+
 /// Compare driver (sort.c compare): keys, then the last-resort whole-line
 /// comparison unless -s/-u; the last resort is reversed by global -r only.
 struct Cmp<'a> {
+    lines: &'a [Ln],
+    #[cfg(windows)]
+    locale_keys: Option<Vec<Vec<u8>>>,
     buf: &'a [u8],
     keys: &'a [KeyField],
     tab: Option<u8>,
@@ -2079,7 +2189,17 @@ impl<'a> Cmp<'a> {
         &self.buf[l.start..l.start + l.len - 1]
     }
 
-    fn compare(&self, a: &Ln, b: &Ln) -> i32 {
+    fn compare(&self, i: usize, j: usize) -> i32 {
+        #[cfg(windows)]
+        if let Some(keys) = &self.locale_keys {
+            let order = keys[i].cmp(&keys[j]);
+            // Preserve the existing equality rules for -u, including when
+            // Windows maps distinct character sequences to the same key.
+            if !order.is_eq() {
+                return (if self.reverse { order.reverse() } else { order }) as i32;
+            }
+        }
+        let (a, b) = (&self.lines[i], &self.lines[j]);
         if !self.keys.is_empty() {
             let diff = self.keycompare(a, b);
             if diff != 0 || self.unique || self.stable {
@@ -3320,7 +3440,12 @@ fn run_sort(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
+    #[cfg(windows)]
+    let locale_keys = english_keys(cfg, ctx, &buf, &lines);
     let cmp = Cmp {
+        lines: &lines,
+        #[cfg(windows)]
+        locale_keys,
         buf: &buf,
         keys: &cfg.keys,
         tab: cfg.tab,
@@ -3345,7 +3470,7 @@ fn run_sort(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
                     match best {
                         None => best = Some(fi),
                         Some(bi) => {
-                            if cmp.compare(&lines[pos], &lines[cur[bi]]) < 0 {
+                            if cmp.compare(pos, cur[bi]) < 0 {
                                 best = Some(fi);
                             }
                         }
@@ -3363,7 +3488,7 @@ fn run_sort(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
                 // mergefps: keep the first line of every equal-key run
                 let mut deduped: Vec<usize> = Vec::with_capacity(merged.len());
                 for (k, &idx) in merged.iter().enumerate() {
-                    if k > 0 && cmp.compare(&lines[merged[k - 1]], &lines[idx]) == 0 {
+                    if k > 0 && cmp.compare(merged[k - 1], idx) == 0 {
                         continue;
                     }
                     deduped.push(idx);
@@ -3408,14 +3533,14 @@ fn run_sort(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
             // Sort in place to avoid a second buffer of ranked entries.
             ranked.sort_unstable_by(|&(a, x), &(b, y)| {
                 a.cmp(&b)
-                    .then_with(|| cmp.compare(&lines[x], &lines[y]).cmp(&0))
+                    .then_with(|| cmp.compare(x, y).cmp(&0))
                     .then(x.cmp(&y))
             });
             ranked.into_iter().map(|(_, i)| i).collect()
         } else {
             let mut order: Vec<_> = (0..lines.len()).collect();
             order.sort_by(|&x, &y| {
-                let d = cmp.compare(&lines[x], &lines[y]);
+                let d = cmp.compare(x, y);
                 d.cmp(&0).then(x.cmp(&y))
             });
             order
@@ -3424,7 +3549,7 @@ fn run_sort(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
             // keep the first line of every equal-key run
             let mut kept: Vec<usize> = Vec::with_capacity(order.len());
             for (k, &idx) in order.iter().enumerate() {
-                if k > 0 && cmp.compare(&lines[order[k - 1]], &lines[idx]) == 0 {
+                if k > 0 && cmp.compare(order[k - 1], idx) == 0 {
                     continue;
                 }
                 kept.push(idx);
@@ -3543,7 +3668,12 @@ fn run_check(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
             precompute_key0(&buf, ln, k0, cfg.tab);
         }
     }
+    #[cfg(windows)]
+    let locale_keys = english_keys(cfg, ctx, &buf, &lines);
     let cmp = Cmp {
+        lines: &lines,
+        #[cfg(windows)]
+        locale_keys,
         buf: &buf,
         keys: &cfg.keys,
         tab: cfg.tab,
@@ -3554,7 +3684,7 @@ fn run_check(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
     };
     let mut ordered = true;
     for i in 1..lines.len() {
-        let d = cmp.compare(&lines[i - 1], &lines[i]);
+        let d = cmp.compare(i - 1, i);
         let disorder = if cfg.unique { d >= 0 } else { d > 0 };
         if disorder {
             if cfg.checkonly == Some('c') {
@@ -3581,6 +3711,38 @@ fn run_check(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
 mod tests {
     use std::ffi::OsString;
     use winux_core::test_support::{MemIo, ScratchCtx};
+
+    #[cfg(windows)]
+    #[test]
+    fn whole_line_en_us_collation_and_precedence() {
+        let input = "apple\nBanana\nbanana\nÄpfel\nárvore\n中文行\n日本語\nzebra\n10\n2\n_under\n";
+        let expected =
+            "10\n2\nÄpfel\napple\nárvore\nbanana\nBanana\n_under\nzebra\n中文行\n日本語\n";
+        let check = |all: &str, collate: &str, args: &[&str], data: &str| {
+            let mut sc = ScratchCtx::new("sort-collate");
+            sc.env.set("LC_ALL", all);
+            sc.env.set("LC_COLLATE", collate);
+            sc.env.set("LANG", "en_US.UTF-8");
+            let mut io = MemIo::new(data);
+            let args: Vec<OsString> = args.iter().map(Into::into).collect();
+            let rc = super::sort_cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(io.err(), "");
+            (rc, io.out())
+        };
+        for args in [&[][..], &["-f"]] {
+            assert_eq!(check("en_US.UTF-8", "C", args, input), (0, expected.into()));
+            assert_eq!(check("", "en_US.utf8", args, input), (0, expected.into()));
+            assert_eq!(check("", "", args, input), (0, expected.into()));
+        }
+        assert_eq!(check("", "", &["-C"], expected).0, 0);
+        assert_eq!(check("", "", &["-C"], input).0, 1);
+        for loc in ["C", "POSIX", "C.UTF-8"] {
+            assert_eq!(
+                check(loc, "en_US.UTF-8", &[], "a\nB\n"),
+                (0, "B\na\n".into())
+            );
+        }
+    }
 
     fn run(args: &[&str], stdin: &str) -> (u32, String, String) {
         let mut io = MemIo::new(stdin);
