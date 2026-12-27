@@ -2089,9 +2089,6 @@ fn english_keys(cfg: &Cfg, ctx: &Ctx, buf: &[u8], lines: &[Ln]) -> Option<Vec<Ve
     if !(locale.eq_ignore_ascii_case("en_US.UTF-8") || locale.eq_ignore_ascii_case("en_US.utf8")) {
         return None;
     }
-    // Keep one key format per run. Applying ASCII weights to Unicode
-    // text would reorder, for example, decomposed and precomposed accents.
-    let ascii_separators = buf.is_ascii();
     lines
         .iter()
         .map(|line| {
@@ -2116,18 +2113,26 @@ fn english_keys(cfg: &Cfg, ctx: &Ctx, buf: &[u8], lines: &[Ln]) -> Option<Vec<Ve
                 0
             };
             append_sort_key(&mut key, &wide, NORM_IGNORESYMBOLS | fold)?;
-            // For en_US whole-line ties GNU 9.4 orders space before
-            // hyphen. NLS string sort can reverse them. Compare separator
-            // positions and ASCII values first, with zero ending this level.
-            if ascii_separators {
-                key.extend(bytes.iter().map(|&b| {
-                    if b.is_ascii_whitespace() || b.is_ascii_punctuation() {
-                        b
-                    } else {
-                        u8::MAX
-                    }
-                }));
+            // Never let another file change a record's key during -m. A
+            // separator before a letter sorts before the plain spelling
+            // (a b < ab), a trailing separator after it (ab < ab!). Leave
+            // non-ASCII records at the plain level so NLS still orders them
+            // against the plain spelling and each other.
+            let separator = |b: &u8| b.is_ascii_whitespace() || b.is_ascii_punctuation();
+            let first = if bytes.is_ascii() {
+                bytes.iter().position(separator)
+            } else {
+                None
+            };
+            if let Some(i) = first {
+                let trailing = bytes[i..].iter().all(separator);
+                key.push(if trailing { 2 } else { 0 });
+                for &b in bytes {
+                    key.push(if separator(&b) { b } else { u8::MAX });
+                }
                 key.push(0);
+            } else {
+                key.push(1);
             }
             append_sort_key(&mut key, &wide, SORT_STRINGSORT | fold)?;
             if fold != 0 && !cfg.stable && !cfg.unique {
@@ -3770,6 +3775,31 @@ mod tests {
                 (0, "B\na\n".into())
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn en_us_merge_keeps_the_order_of_individually_sorted_inputs() {
+        let mut sc = ScratchCtx::new("sort-merge-collate");
+        sc.env.set("LC_ALL", "en_US.UTF-8");
+        std::fs::write(sc.path("first"), "a b\na-b\n").unwrap();
+        std::fs::write(sc.path("second"), "a-b\né\n").unwrap();
+        let check = |args: &[&str], input: &str, expected: &str| {
+            let mut io = MemIo::new(input);
+            let args = winux_core::test_support::os(args);
+            let rc = super::sort_cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!((rc, io.err()), (0, String::new()), "{args:?}");
+            assert_eq!(io.out(), expected, "{args:?}");
+        };
+        for file in ["first", "second"] {
+            check(&["-Cu", file], "", "");
+        }
+        let expected = "a b\na-b\né\n";
+        for option in ["-mu", "-u", "-fmu"] {
+            check(&[option, "first", "second"], "", expected);
+        }
+        check(&["-Cu"], expected, "");
+        check(&[], "ab!\nab\na-b\né\n", "a-b\nab\nab!\né\n");
     }
 
     fn run(args: &[&str], stdin: &str) -> (u32, String, String) {

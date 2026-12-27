@@ -49,6 +49,21 @@ TEST(sort, whole_line_locale_symbol_ties) {
   }
 }
 
+// The second file must not change the order of the first file's ASCII ties.
+TEST(sort, whole_line_locale_merge_unique) {
+  TempDir tmp;
+  tmp.write("first", "a b\na-b\n");
+  tmp.write("second", "a-b\né\n");
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.set_env(L"LC_ALL", L"en_US.UTF-8");
+  p.add(L"winuxcmd.exe", {L"sort", L"-mu", L"first", L"second"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text, "a b\na-b\né\n");
+  EXPECT_TRUE(r.stderr_text.empty());
+}
+
 TEST(sort, sort_basic_lexicographic) {
   TempDir tmp;
   tmp.write("a.txt", "pear\napple\nbanana\n");
