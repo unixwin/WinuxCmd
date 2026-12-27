@@ -2,6 +2,27 @@
 // Copyright (c) 2026 caomengxuan666 <caomengxuan666@users.noreply.github.com>
 #include "framework/winuxtest.h"
 
+// #2262: util-linux 2.39.3 keeps the title width when -d hides the
+// heading row. A width too small for the names must not collapse the data.
+TEST(column, hidden_name_width_at_product_entry) {
+  const auto check = [](const wchar_t* names, const wchar_t* width,
+                        const char* expected) {
+    Pipeline p;
+    p.set_stdin("x abcdefgh\n");
+    p.add(L"winuxcmd.exe", {L"column", L"-t", L"-d", L"-N", names,
+                            L"-W", L"2", L"-c", width});
+    const auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_EQ(r.stdout_text, expected);
+    EXPECT_TRUE(r.stderr_text.empty());
+  };
+  check(L"LONGHEADERNAME,B", L"12", "x               abcdefgh\n");
+  check(L"LONGHEADERNAME,B", L"20", "x               abcd\n"
+                                     "                efgh\n");
+  check(L"LONGHEADERNAME,B", L"30", "x               abcdefgh\n");
+  check(L"A,B", L"30", "x  abcdefgh\n");
+}
+
 TEST(column, column_table_mode) {
   Pipeline p;
   p.set_stdin("name\tage\tcity\nAlice\t30\tNY\nBob\t25\tLA\n");
