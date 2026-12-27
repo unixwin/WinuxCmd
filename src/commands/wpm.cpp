@@ -4755,24 +4755,24 @@ auto compare_versions(std::string_view left, std::string_view right)
 auto compare_package_versions(std::string_view name, std::string_view left,
                               std::string_view right) -> std::optional<int> {
   if (name != "kustomize") return compare_versions(left, right);
-  auto release = [](std::string_view text) {
+  auto release = [](std::string_view text) -> std::optional<std::string_view> {
     constexpr std::string_view prefix = "kustomize/v";
-    const auto original = text;
     if (text.starts_with(prefix))
       text.remove_prefix(prefix.size());
     else if (text.starts_with('v'))
       text.remove_prefix(1);
-    else
-      return original;
 
-    // Leave unknown tags (including prereleases) opaque. The numeric parser
-    // still rejects empty components and oversized numbers.
+    // Only normalize a pair of stable releases. Keep the original fallback
+    // when either operand is opaque, including an unprefixed prerelease.
     if (std::count(text.begin(), text.end(), '.') != 2 ||
         text.find_first_not_of("0123456789.") != std::string_view::npos)
-      return original;
+      return std::nullopt;
     return text;
   };
-  return compare_versions(release(left), release(right));
+  const auto a = release(left);
+  const auto b = release(right);
+  if (!a || !b) return compare_versions(left, right);
+  return compare_versions(*a, *b);
 }
 
 // True when `path` resolves strictly inside `root` (guards receipt-driven

@@ -1898,6 +1898,8 @@ TEST(wpm, wpm_outdated_orders_kustomize_release_tags_only_for_kustomize) {
   check("kustomize", "v5.8.3", "kustomize/v5.8.1", false);
   check("kustomize", "kustomize/v5.8.3", "5.8.1", false);
   check("kustomize", "api/v5.8.3", "api/v5.8.1", true);
+  check("kustomize", "5.8.3-rc1", "kustomize/v5.8.3", true);
+  check("kustomize", "v5.8.3", "5.8.2-rc1", true);
   check("kustomize", "kustomize/v5.8.3-rc1", "kustomize/v5.8.1", true);
   check("other", "kustomize/v5.8.3", "kustomize/v5.8.1", true);
   check("other", "5.8.3-unixwin1", "5.8.3-unixwin2", true);
