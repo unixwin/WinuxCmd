@@ -595,10 +595,65 @@ function Update-UserPathEntry {
         $parts = $userPath -split ";" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
     }
 
-    $filtered = foreach ($part in $parts) {
-        if ($part -ne $BinDir) {
-            $part
+    $tempRoot = $null
+    try {
+        $rawTemp = [System.IO.Path]::GetTempPath()
+        if (-not [string]::IsNullOrWhiteSpace($rawTemp)) {
+            $tempRoot = [System.IO.Path]::GetFullPath($rawTemp).TrimEnd('\') + '\'
         }
+    } catch {
+        $tempRoot = $null
+    }
+
+    $normalizedBin = $null
+    $binIsFullyQualified = ($BinDir -match '^[A-Za-z]:[\\/]') -or ($BinDir -match '^[\\/]{2}[^\\/]+[\\/][^\\/]+')
+    if (-not [string]::IsNullOrWhiteSpace($BinDir) -and $binIsFullyQualified) {
+        try {
+            $normalizedBin = [System.IO.Path]::GetFullPath($BinDir).TrimEnd('\')
+        } catch {
+            $normalizedBin = $BinDir.TrimEnd('\')
+        }
+    }
+
+    $filtered = foreach ($part in $parts) {
+        # Preserve relative, rooted-without-drive, and drive-relative PATH entries
+        # before GetFullPath() so they are never resolved against the installer CWD.
+        $isFullyQualified = ($part -match '^[A-Za-z]:[\\/]') -or ($part -match '^[\\/]{2}[^\\/]+[\\/][^\\/]+')
+        if (-not $isFullyQualified) {
+            # Keep drive-relative entries (e.g. `C:`) distinct from drive roots (e.g. `C:\`)
+            # before trimming trailing separators.
+            $binIsDriveRoot = $BinDir -match '^[A-Za-z]:[\\/]+$'
+            $partIsDriveRelative = $part -match '^[A-Za-z]:$'
+            if ($BinDir -and -not ($binIsDriveRoot -and $partIsDriveRelative) -and
+                $part.TrimEnd('\', '/').Equals($BinDir.TrimEnd('\', '/'), [System.StringComparison]::OrdinalIgnoreCase)) {
+                continue
+            }
+            $part
+            continue
+        }
+        $normalizedPart = $null
+        try {
+            $normalizedPart = [System.IO.Path]::GetFullPath($part).TrimEnd('\')
+        } catch {
+            $normalizedPart = $part.TrimEnd('\')
+        }
+
+        if ($normalizedBin -and $normalizedPart.Equals($normalizedBin, [System.StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
+
+        # Prune dead per-test wct-* temp-root entries leaked by earlier runs
+        # (Refs #2187). Strictly require canonical containment under %TEMP%
+        # so relative '..\' segments cannot match outside %TEMP%.
+        if ($tempRoot -and
+            $normalizedPart.StartsWith($tempRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $rel = $normalizedPart.Substring($tempRoot.Length)
+            if ($rel -match '^wct-[^\\/]+([\\/]|$)' -and -not (Test-Path -LiteralPath $normalizedPart)) {
+                continue
+            }
+        }
+
+        $part
     }
 
     $updated = if ($Present) { @($BinDir) + @($filtered) } else { @($filtered) }

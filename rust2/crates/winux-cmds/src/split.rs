@@ -491,7 +491,11 @@ fn quoteaf_verbose(name: &str) -> String {
 /// GNU `quote()` (gnulib C-locale quoting) for multi-character `-t`
 /// separator diagnostics (#1977): wrap in ASCII single quotes and escape
 /// embedded `'`, `\`, and ASCII control bytes like GNU coreutils `split`.
-fn quote_separator(s: &str) -> String {
+fn quote_separator(s: &str, ctx: &Ctx) -> String {
+    let byte_locale = matches!(
+        winux_core::locale::effective_locale_ci(ctx.env).as_deref(),
+        Some("C" | "POSIX")
+    );
     let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');
     for ch in s.chars() {
@@ -508,6 +512,13 @@ fn quote_separator(s: &str) -> String {
             c if (c as u32) < 0x20 || c as u32 == 0x7f => {
                 use std::fmt::Write;
                 let _ = write!(out, "\\{:03o}", c as u32);
+            }
+            // In the C locale gnulib quotes each non-ASCII byte separately.
+            c if byte_locale && !c.is_ascii() => {
+                use std::fmt::Write;
+                for b in c.encode_utf8(&mut [0; 4]).bytes() {
+                    let _ = write!(out, "\\{:03o}", b);
+                }
             }
             c => out.push(c),
         }
@@ -1091,7 +1102,7 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             let _ = writeln!(
                 io.stderr,
                 "split: multi-character separator {}",
-                quote_separator(s)
+                quote_separator(s, ctx)
             );
             return Ok(1);
         }
@@ -1837,6 +1848,24 @@ mod tests {
             let rc = split_cmd(&args, &mut io.split(), &ctx).unwrap();
             assert_eq!(rc, 1, "sep={sep:?}");
             assert_eq!(io.err().trim_end(), expected, "sep={sep:?}");
+        }
+    }
+
+    #[test]
+    fn separator_quotes_non_ascii_bytes_in_c_locale() {
+        let sc = ScratchCtx::new("split-sep-locale");
+        for locale in ["C", "POSIX"] {
+            let mut env = winux_core::MapEnv::new();
+            env.set("LC_ALL", locale);
+            env.set("LANG", "C.UTF-8");
+            let ctx = Ctx::new(sc.ctx().cwd, &env);
+            let mut io = MemIo::new("");
+            let args = [OsString::from("-t"), OsString::from("é")];
+            assert_eq!(split_cmd(&args, &mut io.split(), &ctx).unwrap(), 1);
+            assert_eq!(
+                io.err().trim_end(),
+                r"split: multi-character separator '\303\251'"
+            );
         }
     }
 

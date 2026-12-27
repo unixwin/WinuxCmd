@@ -2,6 +2,72 @@
 // Copyright (c) 2026 caomengxuan666 <caomengxuan666@users.noreply.github.com>
 #include "framework/winuxtest.h"
 
+// #2262: util-linux 2.39.3 keeps the title width when -d hides the
+// heading row. A width too small for the names must not collapse the data.
+TEST(column, hidden_name_width_at_product_entry) {
+  const auto check = [](const wchar_t* names, const wchar_t* width,
+                        const char* expected) {
+    Pipeline p;
+    p.set_stdin("x abcdefgh\n");
+    p.add(L"winuxcmd.exe", {L"column", L"-t", L"-d", L"-N", names,
+                            L"-W", L"2", L"-c", width});
+    const auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_EQ(r.stdout_text, expected);
+    EXPECT_TRUE(r.stderr_text.empty());
+  };
+  check(L"LONGHEADERNAME,B", L"12", "x               abcdefgh\n");
+  check(L"LONGHEADERNAME,B", L"20", "x               abcd\n"
+                                     "                efgh\n");
+  check(L"LONGHEADERNAME,B", L"30", "x               abcdefgh\n");
+  check(L"A,B", L"30", "x  abcdefgh\n");
+}
+
+TEST(column, one_cell_hidden_names_below_minimum_width_at_product_entry) {
+  Pipeline p;
+  p.set_stdin("x abcdefghij\n");
+  p.add(L"winuxcmd.exe",
+        {L"column", L"-t", L"-d", L"-N", L"A,B", L"-W", L"2", L"-c", L"3"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text,
+            "x  a\n   b\n   c\n   d\n   e\n   f\n   g\n   h\n   i\n   j\n");
+  EXPECT_TRUE(r.stderr_text.empty());
+}
+
+// #2262: equal-width wrap reductions, checked against util-linux 2.39.3.
+TEST(column, equal_wrap_widths_at_product_entry) {
+  const auto check = [](const char* input, const wchar_t* wrap,
+                        const wchar_t* width, const char* expected) {
+    Pipeline p;
+    p.set_stdin(input);
+    p.add(L"winuxcmd.exe", {L"column", L"-t", L"-W", wrap, L"-c", width});
+    const auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_EQ(r.stdout_text, expected);
+    EXPECT_TRUE(r.stderr_text.empty());
+  };
+  check("aaaaaaaaaa bbbbbbbbbb\n", L"0", L"19",
+        "aaaaaaaaaa  bbbbbbb\n            bbb\n");
+  check("aaaaaaaaaa bbbbbbbbbb cccccccccc\n", L"1,2,3", L"28",
+        "aaaaaaaaa  bbbbbbbbb  cccccc\na          b          cccc\n");
+  check("aaaaaaaaaa bbbbbbbbbb\naa bb\n", L"0", L"19",
+        "aaaaaaaaaa  bbbbbbb\n            bbb\naa          bb\n");
+  check("aaaaaaaaaa bbbbbbbbbb x\n", L"1,2", L"22",
+        "aaaaaaaaaa  bbbbbbb  x\n            bbb      \n");
+}
+
+TEST(column, equal_wrap_hidden_names_at_product_entry) {
+  Pipeline p;
+  p.set_stdin("aaaaaaaaaa bbbbbbbbbb\n");
+  p.add(L"winuxcmd.exe", {L"column", L"-t", L"-N", L"A,B", L"-d",
+                          L"-W", L"0", L"-c", L"19"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text, "aaaaaaaaaa  bbbbbbb\n            bbb\n");
+  EXPECT_TRUE(r.stderr_text.empty());
+}
+
 TEST(column, column_table_mode) {
   Pipeline p;
   p.set_stdin("name\tage\tcity\nAlice\t30\tNY\nBob\t25\tLA\n");
@@ -19,6 +85,35 @@ TEST(column, column_table_mode) {
                  "name   age  city\n"
                  "Alice  30   NY\n"
                  "Bob    25   LA\n");
+}
+
+TEST(column, table_maxout_at_product_entry) {
+  Pipeline odd;
+  odd.set_stdin("a b\n");
+  odd.add(L"winuxcmd.exe", {L"column", L"-t", L"-m", L"-c", L"9"});
+  const auto r = odd.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text, "a    b   \n");
+  EXPECT_TRUE(r.stderr_text.empty());
+
+  Pipeline tab;
+  tab.set_stdin("a b\n");
+  tab.add(L"winuxcmd.exe",
+          {L"column", L"-t", L"--table-maxout", L"-c", L"10", L"-o", L"\t"});
+  const auto t = tab.run();
+  EXPECT_EQ(t.exit_code, 0);
+  EXPECT_EQ(t.stdout_text, "a    \tb    \n");
+  EXPECT_TRUE(t.stderr_text.empty());
+}
+
+TEST(column, table_maxout_pads_rows_without_growing_columns) {
+  Pipeline p;
+  p.set_stdin("1 a\n2 bbb\n");
+  p.add(L"winuxcmd.exe", {L"column", L"-t", L"-m", L"-c", L"6"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text, "1  a  \n2  bbb\n");
+  EXPECT_TRUE(r.stderr_text.empty());
 }
 
 TEST(column, column_custom_separator) {

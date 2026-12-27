@@ -654,8 +654,30 @@ fn numeric_issue_message(ctx: &Ctx, issue: NumericIssue, arg: &str) -> String {
     }
 }
 
+// GNU verify_numeric quotes the entire operand, escaping the active
+// closing mark. Keep zero-width spaces and joiners intact in UTF-8 text.
+fn quote_numeric_operand(arg: &str, utf8: bool) -> String {
+    let (open, close) = if utf8 { ('‘', '’') } else { ('\'', '\'') };
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push(open);
+    for c in arg.chars() {
+        match c {
+            c if c == close => {
+                out.push('\\');
+                out.push(c);
+            }
+            '"' => out.push(c),
+            '\u{200b}'..='\u{200d}' | '\u{feff}' if utf8 => out.push(c),
+            _ => ls::c_escape_into(&mut out, c, utf8),
+        }
+    }
+    out.push(close);
+    out
+}
+
 fn warn_numeric(arg: &str, issue: NumericIssue, had_error: &mut bool, ctx: &Ctx, io: &mut Io) {
-    let msg = numeric_issue_message(ctx, issue, arg);
+    let quoted = quote_numeric_operand(arg, winux_core::locale::locale_is_utf8_ci(ctx.env));
+    let msg = numeric_issue_message(ctx, issue, &quoted);
     let _ = writeln!(io.stderr, "printf: {msg}");
     *had_error = true;
 }
@@ -2392,6 +2414,29 @@ mod tests {
         let (rc3, out3, _) = run(&["%a\\n", "1e-4935"]);
         assert_eq!(rc3, 1);
         assert_eq!(out3, "0x0.009bf0c3ba2738bp-16385\n");
+    }
+
+    #[test]
+    fn numeric_diagnostics_quote_the_original_operand_in_the_selected_locale() {
+        for (locale, operand, quoted) in [
+            ("C", "a'b\t", "'a\\'b\\t'"),
+            ("C.UTF-8", "a'b\t", "‘a'b\\t’"),
+            ("C.UTF-8", "a‘b’c", "‘a‘b\\’c’"),
+            ("C.UTF-8", "👩\u{200d}🔧", "‘👩\u{200d}🔧’"),
+            ("C.UTF-8", "a\u{200b}\u{feff}b", "‘a\u{200b}\u{feff}b’"),
+            ("C.UTF-8", "a\u{2028}b", "‘a\\342\\200\\250b’"),
+        ] {
+            let mut sc = ScratchCtx::new("printf-numeric-quote");
+            sc.env.set("LC_ALL", locale);
+            let mut io = MemIo::new("");
+            let args = ["%d".into(), operand.into()];
+            assert_eq!(printf_cmd(&args, &mut io.split(), &sc.ctx()).unwrap(), 1);
+            assert_eq!(io.out(), "0");
+            assert_eq!(
+                io.err(),
+                format!("printf: {quoted}: expected a numeric value\n")
+            );
+        }
     }
 
     #[test]

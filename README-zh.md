@@ -1,6 +1,3 @@
-<!-- 2.0.0 文档草稿：数据核对于 origin/main f0cf6b17（2026-11-14）。
-     WP-S 在发布 tag 时需刷新计数、产物名与链接。 -->
-
 <a id="top"></a>
 
 <div align="center">
@@ -9,7 +6,7 @@
 
 **真正的 Unix 命令，原生的 Windows 路径，一个原生可执行文件。**
 无需 WSL · 无需 Cygwin · 无需 MSYS2 · 没有路径转换的坑
-**v2.0.0 —— Rust 命令核心。** 🎉
+**Rust 命令核心。** 🎉
 
 **[unixwin.dev](https://unixwin.dev) — 文档与下载 (Docs & downloads)**
 

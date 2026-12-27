@@ -11,3 +11,6 @@ vm09-zero-delay	exit				0
 vm10-bad-part	exit				-p	NoSuchVolume12345
 vm11-version	win				-V
 vm12-help	win				--help
+vm13-conflict-modes	strict				-s	-d
+vm14-extra-operand	strict				1	2	3
+vm15-repeat-mode	exit				-s	-s
