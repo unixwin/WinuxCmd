@@ -2062,11 +2062,53 @@ struct Ln {
     klim: usize,
 }
 
+#[cfg(windows)]
+struct EnglishKeys<'a> {
+    weights: Vec<Vec<u8>>,
+    comparison: std::borrow::Cow<'a, [u8]>,
+}
+
+// In glibc en_US.UTF-8 an undefined byte has the same weight as SOH.
+// Unassigned and private-use scalars also contribute one undefined
+// weight per UTF-8 byte. Use the existing glibc nonprint table, excluding
+// controls and line/paragraph separators which have their own weights.
+// Only comparison sees this length-preserving copy. Keep the original
+// records for output, including the first member of a -u equivalence class.
+#[cfg(windows)]
+fn english_comparison(buf: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let mut out = std::borrow::Cow::Borrowed(buf);
+    if buf.is_ascii() && !buf.contains(&1) {
+        return out;
+    }
+    let mut start = 0;
+    for chunk in buf.utf8_chunks() {
+        for (offset, c) in chunk.valid().char_indices() {
+            if c == '\x01'
+                || matches!(c as u32, 0xe000..=0xf8ff | 0xf0000..=0x10ffff)
+                || (!c.is_ascii()
+                    && !c.is_control()
+                    && !c.is_whitespace()
+                    && !crate::col_unicode::iswprint(c))
+            {
+                let i = start + offset;
+                out.to_mut()[i..i + c.len_utf8()].fill(0xff);
+            }
+        }
+        start += chunk.valid().len();
+        let end = start + chunk.invalid().len();
+        if end != start {
+            out.to_mut()[start..end].fill(0xff);
+        }
+        start = end;
+    }
+    out
+}
+
 // An explicit en_US UTF-8 locale selects Windows NLS for whole lines.
 // Build keys up front without changing the process locale. A record's
 // ordering must not depend on the other inputs to a merge.
 #[cfg(windows)]
-fn english_keys(cfg: &Cfg, ctx: &Ctx, buf: &[u8], lines: &[Ln]) -> Option<Vec<Vec<u8>>> {
+fn english_keys<'a>(cfg: &Cfg, ctx: &Ctx, buf: &'a [u8], lines: &[Ln]) -> Option<EnglishKeys<'a>> {
     // --debug advertises byte comparison. Explicit keys and specialized
     // ordering modes retain their existing comparators.
     if cfg.debug {
@@ -2089,10 +2131,11 @@ fn english_keys(cfg: &Cfg, ctx: &Ctx, buf: &[u8], lines: &[Ln]) -> Option<Vec<Ve
     if !(locale.eq_ignore_ascii_case("en_US.UTF-8") || locale.eq_ignore_ascii_case("en_US.utf8")) {
         return None;
     }
-    lines
+    let comparison = english_comparison(buf);
+    let weights = lines
         .iter()
         .map(|line| {
-            let bytes = &buf[line.start..line.start + line.len - 1];
+            let bytes = &comparison[line.start..line.start + line.len - 1];
             let mut key = Vec::new();
             let mut case = Vec::new();
             // GNU compares NUL-separated fields in sequence. Do not
@@ -2116,7 +2159,11 @@ fn english_keys(cfg: &Cfg, ctx: &Ctx, buf: &[u8], lines: &[Ln]) -> Option<Vec<Ve
             }
             Some(key)
         })
-        .collect()
+        .collect::<Option<Vec<_>>>()?;
+    Some(EnglishKeys {
+        weights,
+        comparison,
+    })
 }
 
 #[cfg(windows)]
@@ -2126,15 +2173,15 @@ fn append_english_field(
     bytes: &[u8],
     cfg: &Cfg,
 ) -> Option<()> {
-    // Invalid bytes carry no letter weight. Keep the original bytes for
-    // separator positions and for the existing last-resort comparison.
+    // Undefined bytes carry no letter weight, but their number and
+    // position still participate in the comparison.
     let clean;
     let text = match std::str::from_utf8(bytes) {
         Ok(s) => s,
         Err(_) => {
             clean = bytes.utf8_chunks().map(|c| c.valid()).collect::<String>();
             if clean.is_empty() {
-                key.push(1);
+                key.extend(bytes.iter().map(|_| 1));
                 return Some(());
             }
             &clean
@@ -2257,7 +2304,7 @@ fn append_sort_key(key: &mut Vec<u8>, wide: &[u16], flags: u32) -> Option<()> {
 struct Cmp<'a> {
     lines: &'a [Ln],
     #[cfg(windows)]
-    locale_keys: Option<Vec<Vec<u8>>>,
+    locale_keys: Option<EnglishKeys<'a>>,
     buf: &'a [u8],
     keys: &'a [KeyField],
     tab: Option<u8>,
@@ -2268,14 +2315,19 @@ struct Cmp<'a> {
 }
 
 impl<'a> Cmp<'a> {
-    fn content(&self, l: &Ln) -> &'a [u8] {
-        &self.buf[l.start..l.start + l.len - 1]
+    fn content(&self, l: &Ln) -> &[u8] {
+        let span = l.start..l.start + l.len - 1;
+        #[cfg(windows)]
+        if let Some(keys) = &self.locale_keys {
+            return &keys.comparison[span];
+        }
+        &self.buf[span]
     }
 
     fn compare(&self, i: usize, j: usize) -> i32 {
         #[cfg(windows)]
         if let Some(keys) = &self.locale_keys {
-            let order = keys[i].cmp(&keys[j]);
+            let order = keys.weights[i].cmp(&keys.weights[j]);
             // Preserve the existing equality rules for -u, including when
             // Windows maps distinct character sequences to the same key.
             if !order.is_eq() {
@@ -3912,6 +3964,46 @@ mod tests {
                 "a$b\na£b\na¥b\na€b\na0\n！ab\na b\na+b\nab\nab!\nab！\nab€\n"
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn en_us_undefined_weights_keep_the_first_original_record() {
+        let mut sc = ScratchCtx::new("sort-undefined");
+        sc.env.set("LC_ALL", "en_US.UTF-8");
+        let check = |args: &[&str], data: &[u8], status: u32, expected: &[u8]| {
+            let mut io = MemIo::new("");
+            io.input = std::io::Cursor::new(data.to_vec());
+            let args = winux_core::test_support::os(args);
+            let rc = super::sort_cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!((rc, io.err()), (status, String::new()), "{args:?}");
+            assert_eq!(io.output, expected, "{args:?}");
+        };
+        for pair in [
+            b"\x01\n\xff\n".as_slice(),
+            b"\xff\n\x01\n",
+            b"z\x01a\nz\xffa\n",
+            b"\xcd\xb8\x80\n\xff\xff\xff\n",
+            b"\xee\x80\x80\n\xff\xff\xff\n",
+            b"z\0\xff\nz\0\xfe\n",
+        ] {
+            check(&["-C"], pair, 0, b"");
+            check(&["-Cu"], pair, 1, b"");
+            check(&["-s"], pair, 0, pair);
+            check(&["-u"], pair, 0, &pair[..pair.len() / 2]);
+        }
+        check(&["-fu"], b"Z\xff\nz\x80\nz\xfe\n", 0, b"Z\xff\n");
+        check(
+            &["-u"],
+            b"z\x80\nz\x80\xff\nz\xff\n",
+            0,
+            b"z\x80\nz\x80\xff\n",
+        );
+        check(&["-u"], b"\xffx\nx\xff\n", 0, b"\xffx\nx\xff\n");
+        std::fs::write(sc.path("left"), b"zz\xff\n").unwrap();
+        std::fs::write(sc.path("right"), b"zz\x80\n").unwrap();
+        check(&["-mu", "left", "right"], b"", 0, b"zz\xff\n");
+        check(&["-mu", "right", "left"], b"", 0, b"zz\x80\n");
     }
 
     fn run(args: &[&str], stdin: &str) -> (u32, String, String) {
