@@ -172,6 +172,14 @@ add_test(
 )
 set_tests_properties(winux_activate_profile_cleanup PROPERTIES LABELS "WinuxCmd;PowerShell")
 
+# Exercise the installer function with an in-memory PATH, never the user profile.
+add_test(
+    NAME winux_activate_user_path
+    COMMAND ${POWERSHELL_EXE} -NoProfile -NonInteractive -File
+            "${CMAKE_CURRENT_SOURCE_DIR}/scripts/winux_activate_user_path_test.ps1"
+)
+set_tests_properties(winux_activate_user_path PROPERTIES LABELS "WinuxCmd;PowerShell")
+
 add_test(
     NAME winux_command_discovery
     COMMAND ${POWERSHELL_EXE} -NoProfile -ExecutionPolicy Bypass -File
