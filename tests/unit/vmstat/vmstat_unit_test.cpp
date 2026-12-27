@@ -79,6 +79,50 @@ TEST(vmstat, vmstat_forks_only) {
   EXPECT_TRUE(r.stdout_text.find("procs ---") == std::string::npos);
 }
 
+TEST(vmstat, forks_stops_the_product_parser_in_option_order) {
+  // A later help request, a bad option or an ambiguous abbreviation
+  // must not preempt the fork count, even within one option group.
+  for (const auto &args :
+       std::vector<std::vector<std::wstring>>{{L"vmstat", L"-f", L"--help"},
+                                              {L"vmstat", L"--forks", L"-V"},
+                                              {L"vmstat", L"-nwfX"},
+                                              {L"vmstat", L"--for", L"--d"}}) {
+    Pipeline p;
+    p.add(L"winuxcmd.exe", args);
+    const auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_TRUE(r.stderr_text.empty());
+    EXPECT_EQ(count_lines(r.stdout_text), 1);
+    EXPECT_TRUE(r.stdout_text.ends_with(" forks\n"));
+  }
+}
+
+TEST(vmstat, forks_does_not_override_a_value_or_an_earlier_error) {
+  Pipeline bad_unit;
+  bad_unit.add(L"vmstat.exe", {L"-S", L"z", L"-f"});
+  const auto bad = bad_unit.run();
+  EXPECT_EQ(bad.exit_code, 1);
+  EXPECT_TRUE(bad.stdout_text.empty());
+  EXPECT_FALSE(bad.stderr_text.empty());
+
+  Pipeline version;
+  version.add(L"vmstat.exe", {L"--version"});
+  const auto baseline = version.run();
+  EXPECT_EQ(baseline.exit_code, 0);
+  EXPECT_FALSE(baseline.stdout_text.empty());
+  for (const auto &args :
+       std::vector<std::vector<std::wstring>>{{L"--version", L"-f"},
+                                              {L"-p", L"-f", L"--version"},
+                                              {L"-pf", L"--version"}}) {
+    Pipeline p;
+    p.add(L"vmstat.exe", args);
+    const auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_TRUE(r.stderr_text.empty());
+    EXPECT_EQ(r.stdout_text, baseline.stdout_text);
+  }
+}
+
 // -d / -D print disk statistics.
 TEST(vmstat, vmstat_disk_modes) {
   {
