@@ -518,6 +518,19 @@ mod tests {
     }
 
     #[test]
+    fn multiline_replacement_backslash_parity() {
+        // #2275: match GNU sed 4.9 backslash-newline handling in s/// RHS.
+        assert_eq!(run(&["s/ /\\\n/g"], "a b c\n").1, "a\nb\nc\n");
+        assert_eq!(run(&["s/ /\\\\\\\n/g"], "a b c\n").1, "a\\\nb\\\nc\n");
+        let (rc, _, err) = run(&["s/ /\\\\\n/g"], "a b c\n");
+        assert_eq!(rc, 1);
+        assert!(
+            err.contains("unterminated `s' command"),
+            "unexpected err: {err}"
+        );
+    }
+
+    #[test]
     fn case_conversion_follows_setup_replacement() {
         assert_eq!(
             run(&[r"s/\(hello\) \(world\)/\U\1\E \u\2/"], "hello world\n").1,
