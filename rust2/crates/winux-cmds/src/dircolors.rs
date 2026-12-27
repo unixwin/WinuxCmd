@@ -390,6 +390,9 @@ fn fnmatch(pat: &[u8], text: &[u8]) -> bool {
     let mut star_ti = 0usize;
 
     while ti < text.len() {
+        // Outside bracket expressions, fnmatch(..., 0) quotes the next byte.
+        // A trailing backslash has no literal byte and cannot match.
+        let literal = pi + usize::from(pat.get(pi) == Some(&b'\\'));
         if pi < pat.len() && pat[pi] == b'*' {
             star_pi = Some(pi);
             star_ti = ti;
@@ -434,8 +437,8 @@ fn fnmatch(pat: &[u8], text: &[u8]) -> bool {
             } else {
                 return false;
             }
-        } else if pi < pat.len() && pat[pi] == text[ti] {
-            pi += 1;
+        } else if pat.get(literal) == Some(&text[ti]) {
+            pi = literal + 1;
             ti += 1;
         } else if let Some(sp) = star_pi {
             pi = sp + 1;
@@ -888,6 +891,28 @@ pub fn dircolors_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 mod tests {
     use super::*;
     use winux_core::test_support::{MemIo, ScratchCtx};
+
+    #[test]
+    fn escaped_term_patterns_match_literal_bytes() {
+        for (pattern, value, expected) in [
+            (r"xterm\*", "xterm*", true),
+            (r"xterm\*", r"xterm\abc", false),
+            (r"x\?", "xy", false),
+            (r"x\[a]", "x[a]", true),
+            (r"x\\", r"x\", true),
+            (r"x\", r"x\", false),
+            (r"x\term", "xterm", true),
+            (r"*\?x", "ab?x", true),
+            (r"*\?x", "abax", false),
+            ("x[a-z]", "xy", true),
+        ] {
+            assert_eq!(
+                fnmatch(pattern.as_bytes(), value.as_bytes()),
+                expected,
+                "{pattern:?} vs {value:?}"
+            );
+        }
+    }
 
     #[test]
     fn default_bourne_and_last_wins_csh() {
