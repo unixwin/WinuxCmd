@@ -2539,7 +2539,7 @@ fn push_utf8_octal(out: &mut String, c: char) {
     }
 }
 
-fn c_escape_into(out: &mut String, c: char, utf8: bool) {
+pub(crate) fn c_escape_into(out: &mut String, c: char, utf8: bool) {
     match c {
         '\u{7}' => out.push_str("\\a"),
         '\u{8}' => out.push_str("\\b"),
@@ -2599,7 +2599,7 @@ fn escape_style_display_name(name: &str, extra_chars: &str, utf8: bool) -> Strin
 /// '...' form renders it \'), `"` stays literal under the ‘...’/‘...'’
 /// forms, `\` always doubles, and non-printables take the named/octal
 /// escapes (probed 9.4: C.UTF-8 ‘a'b’ keeps the apostrophe, C 'a\'b').
-pub(crate) fn locale_quote_display_name(name: &str, utf8: bool, clocale: bool) -> String {
+fn locale_quote_display_name(name: &str, utf8: bool, clocale: bool) -> String {
     if !utf8 && clocale {
         return format!("\"{}\"", escape_display_name(name, utf8));
     }
