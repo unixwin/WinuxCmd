@@ -2063,8 +2063,8 @@ struct Ln {
 }
 
 // An explicit en_US UTF-8 locale selects Windows NLS for whole lines.
-// Do not change the process locale. Build all keys before comparing: if
-// any input cannot be mapped, use one byte ordering for the entire run.
+// Build keys up front without changing the process locale. A record's
+// ordering must not depend on the other inputs to a merge.
 #[cfg(windows)]
 fn english_keys(cfg: &Cfg, ctx: &Ctx, buf: &[u8], lines: &[Ln]) -> Option<Vec<Vec<u8>>> {
     // --debug advertises byte comparison. Explicit keys and specialized
@@ -2093,54 +2093,116 @@ fn english_keys(cfg: &Cfg, ctx: &Ctx, buf: &[u8], lines: &[Ln]) -> Option<Vec<Ve
         .iter()
         .map(|line| {
             let bytes = &buf[line.start..line.start + line.len - 1];
-            if bytes.contains(&0) {
-                return None;
-            }
-            let text = std::str::from_utf8(bytes).ok()?;
-            if text.is_empty() {
-                return Some(Vec::new());
-            }
-            let wide: Vec<u16> = text.encode_utf16().collect();
             let mut key = Vec::new();
-            // Ignore punctuation at the primary level, then distinguish it
-            // so that -u does not collapse distinct records like "a" and "_a".
-            const NORM_IGNORESYMBOLS: u32 = 4;
-            const NORM_IGNORECASE: u32 = 1;
-            const SORT_STRINGSORT: u32 = 0x1000;
-            let fold = if cfg.gkey.translate {
-                NORM_IGNORECASE
-            } else {
-                0
-            };
-            append_sort_key(&mut key, &wide, NORM_IGNORESYMBOLS | fold)?;
-            // Never let another file change a record's key during -m. A
-            // separator before a letter sorts before the plain spelling
-            // (a b < ab), a trailing separator after it (ab < ab!). Leave
-            // non-ASCII records at the plain level so NLS still orders them
-            // against the plain spelling and each other.
-            let separator = |b: &u8| b.is_ascii_whitespace() || b.is_ascii_punctuation();
-            let first = if bytes.is_ascii() {
-                bytes.iter().position(separator)
-            } else {
-                None
-            };
-            if let Some(i) = first {
-                let trailing = bytes[i..].iter().all(separator);
-                key.push(if trailing { 2 } else { 0 });
-                for &b in bytes {
-                    key.push(if separator(&b) { b } else { u8::MAX });
+            let mut case = Vec::new();
+            // GNU compares NUL-separated fields in sequence. Do not
+            // switch the order of unrelated lines on malformed UTF-8.
+            for (i, field) in bytes.split(|&b| b == 0).enumerate() {
+                if i != 0 {
+                    key.extend_from_slice(&[0, 1]);
+                    if !case.is_empty() {
+                        case.push(0);
+                    }
                 }
-                key.push(0);
-            } else {
-                key.push(1);
+                if !field.is_empty() {
+                    append_english_field(&mut key, &mut case, field, cfg)?;
+                }
             }
-            append_sort_key(&mut key, &wide, SORT_STRINGSORT | fold)?;
-            if fold != 0 && !cfg.stable && !cfg.unique {
-                append_sort_key(&mut key, &wide, SORT_STRINGSORT)?;
+            // -f compares all folded fields before breaking ties by case.
+            // End of record sorts before another field, even for a prefix.
+            if !case.is_empty() {
+                key.extend_from_slice(&[0, 0]);
+                key.extend(case);
             }
             Some(key)
         })
         .collect()
+}
+
+#[cfg(windows)]
+fn append_english_field(
+    key: &mut Vec<u8>,
+    case: &mut Vec<u8>,
+    bytes: &[u8],
+    cfg: &Cfg,
+) -> Option<()> {
+    // Invalid bytes carry no letter weight. Keep the original bytes for
+    // separator positions and for the existing last-resort comparison.
+    let clean;
+    let text = match std::str::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(_) => {
+            clean = bytes.utf8_chunks().map(|c| c.valid()).collect::<String>();
+            if clean.is_empty() {
+                key.push(1);
+                return Some(());
+            }
+            &clean
+        }
+    };
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    // Ignore punctuation at the primary level, then distinguish it
+    // so that -u does not collapse distinct records like "a" and "_a".
+    const NORM_IGNORESYMBOLS: u32 = 4;
+    const NORM_IGNORECASE: u32 = 1;
+    const SORT_STRINGSORT: u32 = 0x1000;
+    let fold = if cfg.gkey.translate {
+        NORM_IGNORECASE
+    } else {
+        0
+    };
+    // NORM_IGNORESYMBOLS also strips currency signs, which have primary
+    // weight in en_US. Preserve Latin-1 signs and the Currency Symbols
+    // block between runs. Tag 3 follows the three separator levels below.
+    let primary = NORM_IGNORESYMBOLS | fold;
+    let mut rest = wide.as_slice();
+    while let Some(i) = rest
+        .iter()
+        .position(|&c| matches!(c, 0x24 | 0xa2..=0xa5 | 0x20a0..=0x20cf))
+    {
+        if i != 0 {
+            append_sort_key(key, &rest[..i], primary)?;
+        }
+        key.push(3);
+        key.extend_from_slice(&rest[i].to_be_bytes());
+        rest = &rest[i + 1..];
+    }
+    if !rest.is_empty() {
+        append_sort_key(key, rest, primary)?;
+    }
+
+    // Compare separator positions before their NLS spellings. Malformed
+    // bytes have low weight, then ASCII, then Unicode punctuation. Keep
+    // combining marks out of this level so NLS can compare accents.
+    let weights = bytes.utf8_chunks().flat_map(|chunk| {
+        let valid = chunk.valid().chars().map(|c| {
+            if c.is_ascii_whitespace() || c.is_ascii_punctuation() {
+                c as u8
+            } else if c.is_whitespace()
+                || matches!(c, '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205e}')
+                || (('\u{ff01}'..='\u{ff5e}').contains(&c) && !c.is_alphanumeric())
+            {
+                u8::MAX - 1
+            } else {
+                u8::MAX
+            }
+        });
+        valid.chain(chunk.invalid().iter().map(|_| 1))
+    });
+    let mut scan = weights.clone();
+    if scan.any(|w| w != u8::MAX) {
+        // a b < ab < ab!
+        key.push(if scan.all(|w| w != u8::MAX) { 2 } else { 0 });
+        key.extend(weights);
+        key.push(0);
+    } else {
+        key.push(1);
+    }
+    append_sort_key(key, &wide, SORT_STRINGSORT | fold)?;
+    if fold != 0 && !cfg.stable && !cfg.unique {
+        append_sort_key(case, &wide, SORT_STRINGSORT)?;
+    }
+    Some(())
 }
 
 #[cfg(windows)]
@@ -3800,6 +3862,56 @@ mod tests {
         }
         check(&["-Cu"], expected, "");
         check(&[], "ab!\nab\na-b\né\n", "a-b\nab\nab!\né\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn en_us_merge_with_non_text_bytes_keeps_earlier_inputs_sorted() {
+        let mut sc = ScratchCtx::new("sort-merge-bytes");
+        sc.env.set("LC_ALL", "en_US.UTF-8");
+        let check = |args: &[&str], data: &[u8], expected: &[u8]| {
+            let mut io = MemIo::new("");
+            io.input = std::io::Cursor::new(data.to_vec());
+            let args = winux_core::test_support::os(args);
+            let rc = super::sort_cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!((rc, io.err()), (0, String::new()), "{args:?}");
+            assert_eq!(io.output, expected, "{args:?}");
+        };
+        std::fs::write(sc.path("first"), b"apple\nZebra\n").unwrap();
+        for second in [b"Zebra\nzz\xff\n".as_slice(), b"Zebra\nzz\0x\n"] {
+            std::fs::write(sc.path("second"), second).unwrap();
+            for file in ["first", "second"] {
+                check(&["-Cu", file], b"", b"");
+            }
+            let expected = [b"apple\n".as_slice(), second].concat();
+            for option in ["-mu", "-u", "-fmu"] {
+                check(&[option, "first", "second"], b"", &expected);
+            }
+            check(&["-Cu"], &expected, b"");
+        }
+        check(&["-f"], b"b\0z\nB\0a\nB\n", b"B\nB\0a\nb\0z\n");
+        check(
+            &["-u"],
+            b"Zebra\nb\xff\nb\0x\napple\n\xff\na\xffz\n",
+            b"\xff\napple\na\xffz\nb\0x\nb\xff\nZebra\n",
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn en_us_currency_precedes_internal_separators() {
+        let mut sc = ScratchCtx::new("sort-currency");
+        sc.env.set("LC_ALL", "en_US.UTF-8");
+        for flag in ["-u", "-fu"] {
+            let mut io = MemIo::new("a+b\na€b\na b\na$b\na¥b\na£b\nab\na0\nab！\nab!\nab€\n！ab\n");
+            let args = winux_core::test_support::os(&[flag]);
+            let rc = super::sort_cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!((rc, io.err()), (0, String::new()));
+            assert_eq!(
+                io.out(),
+                "a$b\na£b\na¥b\na€b\na0\n！ab\na b\na+b\nab\nab!\nab！\nab€\n"
+            );
+        }
     }
 
     fn run(args: &[&str], stdin: &str) -> (u32, String, String) {
