@@ -2,6 +2,32 @@
 // Copyright (c) 2026 caomengxuan666 <caomengxuan666@users.noreply.github.com>
 #include "framework/winuxtest.h"
 
+// #2147: distinguish a file in the path from an absent parent. In both
+// cases cat must still read the next operand.
+TEST(cat, file_parent_diagnostic_at_product_entry) {
+  TempDir tmp;
+  tmp.write("plain", "ok\n");
+  const auto check = [&](const wchar_t* path, const char* diagnostic) {
+    Pipeline p;
+    p.set_cwd(tmp.wpath());
+    p.set_env(L"LC_ALL", L"C");
+    p.add(L"winuxcmd.exe", {L"cat", path, L"plain"});
+    const auto r = p.run();
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.stdout_text, "ok\n");
+    EXPECT_EQ(r.stderr_text, diagnostic);
+  };
+  check(L"plain/sub", "cat: plain/sub: Not a directory\n");
+  check(L"plain/sub/deeper", "cat: plain/sub/deeper: Not a directory\n");
+  check(L"missing/child", "cat: missing/child: No such file or directory\n");
+  check(L"plain/", "cat: plain/: Not a directory\n");
+  tmp.write("folder/inside", "ok\n");
+  check(L"missing/../plain/child",
+        "cat: missing/../plain/child: No such file or directory\n");
+  check(L"folder/../plain/child",
+        "cat: folder/../plain/child: Not a directory\n");
+}
+
 TEST(cat, cat_basic_file) {
   TempDir tmp;
   tmp.write("a.txt", "hello\nworld\n");
