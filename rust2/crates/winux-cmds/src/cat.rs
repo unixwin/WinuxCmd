@@ -157,6 +157,14 @@ fn feed_byte(c: u8, flags: CatFlags, state: &mut CatState, out: &mut Vec<u8>) {
 // existing ancestor or an error other than a missing component.
 fn has_file_ancestor(ctx: &Ctx, file: &str) -> bool {
     let path = crate::fsutil::resolve(ctx, file);
+    // Win32 may fold away a missing component before "..". Check that
+    // each such prefix is a directory before trusting normalized metadata.
+    let mut components = path.components();
+    while let Some(part) = components.next_back() {
+        if part == std::path::Component::ParentDir && !components.as_path().is_dir() {
+            return false;
+        }
+    }
     for parent in path.ancestors().skip(1) {
         match std::fs::metadata(parent) {
             Ok(meta) => return meta.is_file(),
@@ -404,6 +412,12 @@ mod tests {
             ("folder/plain/child", "Not a directory"),
             ("folder/plain/sub/child", "Not a directory"),
             ("folder/missing/child", "No such file or directory"),
+            ("missing/../folder/plain/child", "No such file or directory"),
+            (
+                "folder/missing/../../folder/plain/child",
+                "No such file or directory",
+            ),
+            ("folder/../folder/plain/child", "Not a directory"),
             ("folder/missing", "No such file or directory"),
             ("folder/", "Is a directory"),
             ("folder/plain/", "Not a directory"),

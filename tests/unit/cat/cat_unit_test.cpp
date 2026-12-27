@@ -21,6 +21,11 @@ TEST(cat, file_parent_diagnostic_at_product_entry) {
   check(L"plain/sub/deeper", "cat: plain/sub/deeper: Not a directory\n");
   check(L"missing/child", "cat: missing/child: No such file or directory\n");
   check(L"plain/", "cat: plain/: Not a directory\n");
+  tmp.write("folder/inside", "ok\n");
+  check(L"missing/../plain/child",
+        "cat: missing/../plain/child: No such file or directory\n");
+  check(L"folder/../plain/child",
+        "cat: folder/../plain/child: Not a directory\n");
 }
 
 TEST(cat, cat_basic_file) {
