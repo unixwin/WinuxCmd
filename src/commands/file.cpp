@@ -41,6 +41,9 @@ auto constexpr FILE_OPTIONS = std::array{
     // [GNU]
     OPTION("-f", "--files-from", "read the filenames from FILE", STRING_TYPE),
     // [GNU]
+    OPTION("-F", "--separator", "use STRING instead of ':' after the filename",
+           STRING_TYPE),
+    // [GNU]
     OPTION("-k", "--keep-going", "don't stop at first match"),
     // [DIFFERS] magic file not supported on Windows; prints stub
     OPTION("-m", "--magic-file", "use FILE as magic file", STRING_TYPE),

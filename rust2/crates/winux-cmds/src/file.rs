@@ -17,6 +17,7 @@ const OPTS: &[OptSpec] = &[
     OptSpec { short: Some('b'), long: "brief", takes_value: false },
     OptSpec { short: Some('c'), long: "checking-printout", takes_value: false },
     OptSpec { short: Some('f'), long: "files-from", takes_value: true },
+    OptSpec { short: Some('F'), long: "separator", takes_value: true },
     OptSpec { short: Some('k'), long: "keep-going", takes_value: false },
     OptSpec { short: Some('m'), long: "magic-file", takes_value: true },
     OptSpec { short: Some('h'), long: "no-dereference", takes_value: false },
@@ -48,6 +49,7 @@ Determine type of FILEs.
                                performed for file
       --exclude-quiet=TEST   like --exclude, ignoring unknown tests
   -f, --files-from=FILE      read the filenames to be examined from FILE
+  -F, --separator=STRING     use STRING instead of ':' after the filename
   -h, --no-dereference       don't follow symlinks
   -i, --mime                 output MIME type strings
       --mime-encoding        output the MIME encoding
@@ -814,7 +816,6 @@ fn render_mode(c: &Classification, mode: OutputMode) -> String {
 fn process_file(
     ctx: &Ctx,
     operand: &str,
-    brief: bool,
     deref: bool,
     mode: OutputMode,
     excl: &Exclusions,
@@ -828,18 +829,13 @@ fn process_file(
     let meta = match meta {
         Ok(m) => m,
         Err(e) => {
-            let detail = tr!(
+            return tr!(
                 ctx,
                 "command.file.detail.cannot_open",
                 "cannot open '{path}' ({reason})",
                 path = operand,
                 reason = fsutil::gnu_open_reason(ctx, operand, &e, false)
             );
-            return if brief {
-                detail
-            } else {
-                format!("{operand}: {detail}")
-            };
         }
     };
 
@@ -851,12 +847,7 @@ fn process_file(
     } else {
         classify_content(&resolved, excl)
     };
-    let val = render_mode(&c, mode);
-    if brief {
-        val
-    } else {
-        format!("{operand}: {val}")
-    }
+    render_mode(&c, mode)
 }
 
 pub fn file_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
@@ -990,6 +981,7 @@ pub fn file_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     let brief = parsed.has("brief");
+    let separator = parsed.value_of("separator").unwrap_or(":");
     let deref = parsed.has("dereference") && !parsed.has("no-dereference");
     let debug = parsed.has("debug");
 
@@ -1095,8 +1087,12 @@ pub fn file_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 )
             )?;
         }
-        let line = process_file(ctx, path, brief, deref, mode, &excl);
-        writeln!(io.stdout, "{line}")?;
+        let detail = process_file(ctx, path, deref, mode, &excl);
+        if brief {
+            writeln!(io.stdout, "{detail}")?;
+        } else {
+            writeln!(io.stdout, "{path}{separator} {detail}")?;
+        }
     }
 
     Ok(0)
@@ -1118,6 +1114,28 @@ mod tests {
     /// newline-delimited JSON.
     fn says_json(data: &[u8]) -> bool {
         json_documents(data) != Json::None
+    }
+
+    #[test]
+    fn separator_applies_to_filename_prefix_only() {
+        let sc = ScratchCtx::new("file-separator");
+        fs::write(sc.path("t"), b"Hello\n").unwrap();
+        fs::write(sc.path("e"), b"").unwrap();
+        for (args, expected) in [
+            (&["-F", "::", "t", "e"][..], "t:: ASCII text\ne:: empty\n"),
+            (&["--separator=", "t"], "t ASCII text\n"),
+            (&["-F:", "--separator=/", "t"], "t/ ASCII text\n"),
+            (&["-F@", "-b", "t"], "ASCII text\n"),
+            (&["t"], "t: ASCII text\n"),
+        ] {
+            let (rc, out, err) = run(&sc, args);
+            assert_eq!(rc, 0, "{args:?}: {err}");
+            assert_eq!(out, expected, "{args:?}");
+            assert!(err.is_empty(), "{args:?}: {err}");
+        }
+        let (rc, out, _) = run(&sc, &["-F@", "missing"]);
+        assert_eq!(rc, 0);
+        assert!(out.starts_with("missing@ cannot open "));
     }
 
     #[test]
