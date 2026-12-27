@@ -2599,7 +2599,7 @@ fn escape_style_display_name(name: &str, extra_chars: &str, utf8: bool) -> Strin
 /// '...' form renders it \'), `"` stays literal under the ‘...’/‘...'’
 /// forms, `\` always doubles, and non-printables take the named/octal
 /// escapes (probed 9.4: C.UTF-8 ‘a'b’ keeps the apostrophe, C 'a\'b').
-fn locale_quote_display_name(name: &str, utf8: bool, clocale: bool) -> String {
+pub(crate) fn locale_quote_display_name(name: &str, utf8: bool, clocale: bool) -> String {
     if !utf8 && clocale {
         return format!("\"{}\"", escape_display_name(name, utf8));
     }

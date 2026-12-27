@@ -108,6 +108,22 @@ TEST(printf, printf_warns_for_invalid_numeric_conversion) {
             std::string::npos);
 }
 
+TEST(printf, printf_reuses_format_after_numeric_errors_with_quoted_operands) {
+  Pipeline p;
+  p.set_env(L"LC_ALL", L"C");
+  p.add(L"printf.exe", {L"%d\\0", L"12x", L"bad", L"7"});
+  auto r = p.run();
+
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_EQ(r.stdout_text, std::string("12\0"
+                                       "0\0"
+                                       "7\0",
+                                       7));
+  EXPECT_EQ_TEXT(r.stderr_text,
+                 "printf: '12x': value not completely converted\n"
+                 "printf: 'bad': expected a numeric value\n");
+}
+
 TEST(printf, printf_dynamic_width_precision_and_shell_quote) {
   Pipeline p;
   p.add(L"printf.exe",

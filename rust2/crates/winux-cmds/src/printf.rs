@@ -655,7 +655,10 @@ fn numeric_issue_message(ctx: &Ctx, issue: NumericIssue, arg: &str) -> String {
 }
 
 fn warn_numeric(arg: &str, issue: NumericIssue, had_error: &mut bool, ctx: &Ctx, io: &mut Io) {
-    let msg = numeric_issue_message(ctx, issue, arg);
+    // GNU verify_numeric uses locale-style quote(s) for the whole operand.
+    let quoted =
+        ls::locale_quote_display_name(arg, winux_core::locale::locale_is_utf8_ci(ctx.env), false);
+    let msg = numeric_issue_message(ctx, issue, &quoted);
     let _ = writeln!(io.stderr, "printf: {msg}");
     *had_error = true;
 }
@@ -2392,6 +2395,22 @@ mod tests {
         let (rc3, out3, _) = run(&["%a\\n", "1e-4935"]);
         assert_eq!(rc3, 1);
         assert_eq!(out3, "0x0.009bf0c3ba2738bp-16385\n");
+    }
+
+    #[test]
+    fn numeric_diagnostics_quote_the_original_operand_in_the_selected_locale() {
+        for (locale, quoted) in [("C", "'a\\'b\\t'"), ("C.UTF-8", "‘a'b\\t’")] {
+            let mut sc = ScratchCtx::new("printf-numeric-quote");
+            sc.env.set("LC_ALL", locale);
+            let mut io = MemIo::new("");
+            let args = ["%d".into(), "a'b\t".into()];
+            assert_eq!(printf_cmd(&args, &mut io.split(), &sc.ctx()).unwrap(), 1);
+            assert_eq!(io.out(), "0");
+            assert_eq!(
+                io.err(),
+                format!("printf: {quoted}: expected a numeric value\n")
+            );
+        }
     }
 
     #[test]
