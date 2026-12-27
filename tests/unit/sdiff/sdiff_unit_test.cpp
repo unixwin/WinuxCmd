@@ -118,6 +118,54 @@ TEST(sdiff, sdiff_ignore_tab_expansion_matches_gnu_comparison) {
   EXPECT_EQ(r.exit_code, 0);
 }
 
+TEST(sdiff, invalid_width_at_product_entry) {
+  TempDir tmp;
+  tmp.write("a", "left\n");
+  tmp.write("b", "right\n");
+  const auto check = [&](const std::vector<std::wstring>& args,
+                         const char* expected) {
+    Pipeline p;
+    p.set_cwd(tmp.wpath());
+    p.add(L"winuxcmd.exe", args);
+    const auto r = p.run();
+    EXPECT_EQ(r.exit_code, 2);
+    EXPECT_TRUE(r.stdout_text.empty());
+    EXPECT_EQ(r.stderr_text, expected);
+  };
+  check({L"sdiff", L"-w", L"x", L"a", L"b"},
+        "diff: invalid width 'x'\ndiff: Try 'diff --help' for more "
+        "information.\n");
+  check({L"sdiff", L"--width=", L"a", L"b"},
+        "diff: invalid width ''\ndiff: Try 'diff --help' for more "
+        "information.\n");
+  check({L"sdiff", L"-w", L"x", L"a"},
+        "sdiff: missing operand after 'a'\nsdiff: Try 'sdiff --help' for more "
+        "information.\n");
+}
+
+TEST(sdiff, width_validation_preserves_dispatcher_options) {
+  Pipeline help;
+  help.add(L"winuxcmd.exe", {L"sdiff", L"--help"});
+  const auto h = help.run();
+  EXPECT_EQ(h.exit_code, 0);
+  EXPECT_CONTAINS(h.stdout_text, "--width NUM");
+  EXPECT_TRUE(h.stderr_text.empty());
+
+  Pipeline version;
+  version.add(L"winuxcmd.exe", {L"sdiff", L"--version"});
+  const auto v = version.run();
+  EXPECT_EQ(v.exit_code, 0);
+  EXPECT_CONTAINS(v.stdout_text, "sdiff (WinuxCmd)");
+  EXPECT_TRUE(v.stderr_text.empty());
+
+  Pipeline tab;
+  tab.add(L"winuxcmd.exe", {L"sdiff", L"--tabsize=z", L"a", L"b"});
+  const auto t = tab.run();
+  EXPECT_EQ(t.exit_code, 2);
+  EXPECT_TRUE(t.stdout_text.empty());
+  EXPECT_CONTAINS(t.stderr_text, "invalid argument 'z' for '--tabsize'");
+}
+
 TEST(sdiff, sdiff_width_difference_returns_one) {
   TempDir tmp;
   tmp.write("a.txt", "hello\n");

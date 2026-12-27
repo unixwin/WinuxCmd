@@ -6,6 +6,9 @@ import :opt;
 export auto option_policy_for_command(std::string_view command)
     -> OptionParsePolicy {
   OptionParsePolicy policy;
+  if (command == "sdiff") {
+    policy.defer_sdiff_width = true;
+  }
   policy.allow_unknown_short_options_as_positionals =
       command == "printf" || command == "expr" || command == "test" ||
       command == "[" || command == "stty" || command == "kill" ||
@@ -495,7 +498,16 @@ CommandContext<N> make_context(
     std::span<std::string_view> args,
     const std::array<cmd::meta::OptionMeta, N>& metas, bool& ok,
     OptionParsePolicy policy) {
-  auto parsed = parse_command(args, metas, policy);
+  auto parsed = [&] {
+    if (!policy.defer_sdiff_width) return parse_command(args, metas, policy);
+    // Keep NUM in sdiff's registered help and leave --tabsize numeric. The
+    // Rust handler checks operands before forwarding even an empty width.
+    auto parse_metas = metas;
+    for (auto& opt : parse_metas) {
+      if (opt.long_name == "--width") opt.type = cmd::meta::OptionType::String;
+    }
+    return parse_command(args, parse_metas, policy);
+  }();
   ok = parsed.ok;
 
   CommandContext<N> ctx;

@@ -249,6 +249,8 @@ export struct OptionParsePolicy {
   // reach the command body, which produces the GNU diagnostics itself
   // (expand-common.c:208 invalid character; unexpand.c:277 '?' -> usage).
   bool digit_led_short_tokens_as_positionals = false;
+  // Only sdiff defers width validation until after operand checks (#2001).
+  bool defer_sdiff_width = false;
 };
 
 export ParseResultRuntime parse_command_runtime(
