@@ -3,6 +3,33 @@
  */
 #include "framework/winuxtest.h"
 
+TEST(cpio, mode_conflict_precedes_later_help_or_version) {
+  for (const auto *flag : {L"--help", L"--version"}) {
+    for (const auto &args : std::vector<std::vector<std::wstring>>{
+             {L"-oi", flag}, {L"-oo", flag}, {L"--extract", L"-p", flag},
+             {L"-oH", L"newc", L"-i", flag}, {L"-oi"}}) {
+      Pipeline p;
+      p.set_stdin("");
+      p.add(L"cpio.exe", args);
+      auto r = p.run();
+      EXPECT_EQ(r.exit_code, 2);
+      EXPECT_TRUE(r.stdout_text.empty());
+      EXPECT_NE(r.stderr_text.find("Mode already defined"), std::string::npos);
+    }
+    for (const auto &args : std::vector<std::vector<std::wstring>>{
+             {flag, L"-oi"}, {L"-o", flag, L"-i"}, {L"-it", flag},
+             {L"-o", L"-F", L"-i", flag}, {L"-oF-i", flag}}) {
+      Pipeline p;
+      p.set_stdin("");
+      p.add(L"cpio.exe", args);
+      auto r = p.run();
+      EXPECT_EQ(r.exit_code, 0);
+      EXPECT_FALSE(r.stdout_text.empty());
+      EXPECT_TRUE(r.stderr_text.empty());
+    }
+  }
+}
+
 TEST(cpio, cpio_basic) {
   // [#1462] Names that do not exist are per-file errors in GNU cpio
   // ("cpio: <name>: No such file or directory") and the run fails;

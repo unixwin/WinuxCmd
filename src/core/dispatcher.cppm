@@ -1431,6 +1431,22 @@ auto prefix_occurrences(
           parsed.options.occurrences().end()};
 }
 
+// GNU cpio 2.15 rejects the second -o/-i/-p, including repeats.
+// Count parsed occurrences so -t and option values like -F -i do not count.
+auto cpio_prefix_has_mode_conflict(
+    std::span<std::string_view> prefix,
+    std::span<const cmd::meta::OptionMeta> options) -> bool {
+  bool seen = false;
+  for (const auto &occurrence : prefix_occurrences("cpio", prefix, options)) {
+    const auto name = options[occurrence.index].long_name;
+    if (name == "--create" || name == "--extract" || name == "--pass-through") {
+      if (seen) return true;
+      seen = true;
+    }
+  }
+  return false;
+}
+
 // [GNU] xdectoumax's value grammar (the coreutils count syntax for
 // head/tail -n/-c): an optional sign, digits, and at most one size
 // suffix; a lone suffix char is also a valid count ("K" == 1K).
@@ -1917,6 +1933,14 @@ class RegistryImpl {
                                           options)) {
             // An earlier option already terminates the parse with an
             // error: no interception, the handler reports it.
+            break;
+          }
+          if (cmdName == "cpio" &&
+              (event == Event::Help || event == Event::Version) &&
+              cpio_prefix_has_mode_conflict(effective_args.first(i), options)) {
+            // #1959: let cpio diagnose the earlier conflict. The framework
+            // flags themselves are not part of cpio's option table.
+            effective_args = effective_args.first(i);
             break;
           }
           if (cmdName == "getopt" &&
