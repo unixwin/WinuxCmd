@@ -21,6 +21,25 @@ TEST(column, column_table_mode) {
                  "Bob    25   LA\n");
 }
 
+TEST(column, table_maxout_at_product_entry) {
+  Pipeline odd;
+  odd.set_stdin("a b\n");
+  odd.add(L"winuxcmd.exe", {L"column", L"-t", L"-m", L"-c", L"9"});
+  const auto r = odd.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text, "a    b   \n");
+  EXPECT_TRUE(r.stderr_text.empty());
+
+  Pipeline tab;
+  tab.set_stdin("a b\n");
+  tab.add(L"winuxcmd.exe",
+          {L"column", L"-t", L"--table-maxout", L"-c", L"10", L"-o", L"\t"});
+  const auto t = tab.run();
+  EXPECT_EQ(t.exit_code, 0);
+  EXPECT_EQ(t.stdout_text, "a    \tb    \n");
+  EXPECT_TRUE(t.stderr_text.empty());
+}
+
 TEST(column, column_custom_separator) {
   Pipeline p;
   p.set_stdin("name,age,city\nAlice,30,NY\nBob,25,LA\n");

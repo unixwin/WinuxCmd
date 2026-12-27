@@ -727,24 +727,6 @@ fn render_table(
             .map(|&vi| widths[vi])
             .sum::<usize>()
             .saturating_add(sep_total);
-        let maxout_total = if cfg.maxout && cfg.output_separator.contains('\t') {
-            let mut pos = 0usize;
-            for (idx, &vi) in visible.iter().enumerate() {
-                pos = pos.saturating_add(widths[vi]);
-                if idx + 1 < visible.len() {
-                    for ch in cfg.output_separator.chars() {
-                        if ch == '\t' {
-                            pos = pos.saturating_add(8 - (pos % 8));
-                        } else {
-                            pos = pos.saturating_add(char_width(ch));
-                        }
-                    }
-                }
-            }
-            pos
-        } else {
-            total
-        };
         if total > cfg.termwidth {
             let mut excess = total - cfg.termwidth;
             let floor_of = |vi: usize| if cols[vi].wrap { min_widths[vi] } else { 1 };
@@ -809,14 +791,13 @@ fn render_table(
                     }
                 }
             }
-        } else if cfg.maxout && !visible.is_empty() && maxout_total < cfg.termwidth {
-            // util-linux libsmartcols -m / --table-maxout: distribute unused
-            // horizontal space evenly across visible columns so the table
-            // fills the available output width.
-            let extra = cfg.termwidth - maxout_total;
+        } else if cfg.maxout && !visible.is_empty() && total < cfg.termwidth {
+            // libsmartcols uses the separator's display width without expanding
+            // tabs, then grows visible columns one cell at a time from the right.
+            let extra = cfg.termwidth - total;
             let add = extra / visible.len();
             let rem = extra % visible.len();
-            for (idx, &vi) in visible.iter().enumerate() {
+            for (idx, &vi) in visible.iter().rev().enumerate() {
                 widths[vi] += add + usize::from(idx < rem);
             }
             maxout_expanded = true;
@@ -1474,6 +1455,20 @@ mod tests {
     }
 
     #[test]
+    fn table_maxout_distributes_remainder_from_the_right() {
+        let sc = ScratchCtx::new("column-maxout-remainder");
+        let (rc, out, err) = run_in(&sc, "a b\n", &["-t", "-m", "-c", "9"]);
+        assert_eq!(rc, 0);
+        assert_eq!(err, "");
+        assert_eq!(out, "a    b   \n");
+
+        let (rc, out, err) = run_in(&sc, "a b c\n", &["-t", "-m", "-c", "12"]);
+        assert_eq!(rc, 0);
+        assert_eq!(err, "");
+        assert_eq!(out, "a   b    c  \n");
+    }
+
+    #[test]
     fn table_maxout_fills_available_width() {
         let sc = ScratchCtx::new("column-1979-maxout");
 
@@ -1490,7 +1485,7 @@ mod tests {
         assert_eq!(err1, "");
         assert_eq!(out1, "a         \n");
 
-        // Remainder distribution across 2 columns with extra = 5 -> +3, +2 (widths = 4, 3).
+        // The second column receives the extra cell before right alignment.
         let (rc2, out2, err2) = run_in(
             &sc,
             "a b\n",
@@ -1506,11 +1501,11 @@ mod tests {
         assert_eq!(err3, "");
         assert_eq!(out3, "abcdef  ghijkl\n");
 
-        // Tab separators count toward 8-cell tab stops during maxout sizing.
+        // libsmartcols measures separators without expanding tab stops.
         let (rc4, out4, err4) = run_in(&sc, "a b\n", &["-t", "-m", "-c", "10", "-o", "\t"]);
         assert_eq!(rc4, 0);
         assert_eq!(err4, "");
-        assert_eq!(out4, "a \tb\n");
+        assert_eq!(out4, "a    \tb    \n");
 
         // Do not pad trailing spaces on the final column when maxout did not expand.
         let (rc5, out5, err5) = run_in(&sc, "a abcdefgh\nb x\n", &["-t", "-m", "-c", "3"]);
