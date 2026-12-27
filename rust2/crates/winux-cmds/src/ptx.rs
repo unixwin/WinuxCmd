@@ -568,8 +568,10 @@ pub fn ptx_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     // Collect occurrences.
     let mut longest_word = 0;
+    let mut left_reference_width = 0;
     let mut occurrences: Vec<Occurrence> = Vec::new();
     for (source_index, source) in sources.iter().enumerate() {
+        let first = occurrences.len();
         let bytes = &source.text;
         let text_end = trim_right(bytes).len();
         let mut sentence = 0..0;
@@ -624,6 +626,13 @@ pub fn ptx_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 key: lookup,
             });
         }
+        if use_sentences && cfg.auto_reference && !cfg.right_side_refs {
+            // GNU sizes the shared left field from the last indexed line
+            // in each input, reserving one extra ordinal for an incomplete line.
+            let last = occurrences[first..].last().map_or(1, |occ| occ.line_number);
+            let digits = (last + 1).to_string().len();
+            left_reference_width = left_reference_width.max(source.name.len() + 1 + digits);
+        }
     }
 
     occurrences.sort_by(|a, b| {
@@ -637,9 +646,15 @@ pub fn ptx_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     for occ in &occurrences {
         let source = &sources[occ.source_index];
         match cfg.output_format {
-            OutputFormat::Dumb => {
-                emit_dumb_line(source, occ, &cfg, &breaks, longest_word, &mut io.stdout)
-            }
+            OutputFormat::Dumb => emit_dumb_line(
+                source,
+                occ,
+                &cfg,
+                &breaks,
+                longest_word,
+                left_reference_width,
+                &mut io.stdout,
+            ),
             OutputFormat::Roff => emit_roff_line(source, occ, &cfg, &mut io.stdout),
             OutputFormat::Tex => emit_tex_line(source, occ, &cfg, &mut io.stdout),
         }
@@ -661,6 +676,7 @@ fn emit_dumb_line(
     cfg: &Config,
     breaks: &BTreeSet<u8>,
     longest_word: usize,
+    left_reference_width: usize,
     out: &mut dyn std::io::Write,
 ) {
     let gap = cfg.gap_size;
@@ -674,7 +690,8 @@ fn emit_dumb_line(
             line.extend_from_slice(reference.as_bytes());
             line.push(b':');
             // The colon occupies the first column of the gap.
-            append_spaces(&mut line, gap - 1);
+            let padding = left_reference_width.saturating_sub(reference.len());
+            append_spaces(&mut line, padding + gap - 1);
             width = width.saturating_sub(line.len());
         } else {
             append_spaces(&mut line, gap);
@@ -955,6 +972,27 @@ mod tests {
         let r = run(&[("hw.txt", HW)], "", &["-t", "hw.txt"]);
         assert_eq!(r.rc, 0);
         assert!(r.out.starts_with(".xx "));
+    }
+
+    #[test]
+    fn auto_reference_reserves_a_shared_left_column() {
+        // GNU 9.4 reserves one extra line ordinal, including the 9 -> 10 boundary.
+        for (last, label) in [(9, ":9:            "), (10, ":10:           ")] {
+            let input = format!("alpha.{}zebra.\n", "\n".repeat(last - 1));
+            let r = run(&[], &input, &["-A", "-w", "24"]);
+            assert_eq!(r.rc, 0);
+            assert!(r.err.is_empty());
+            assert_eq!(r.out, format!(":1:            alpha.\n{label}zebra.\n"));
+        }
+
+        let r = run(
+            &[("m", "a.\n"), ("long.txt", "z.\n")],
+            "",
+            &["-A", "-w", "24", "m", "long.txt"],
+        );
+        assert_eq!(r.rc, 0);
+        assert!(r.err.is_empty());
+        assert_eq!(r.out, "m:1:              a.\nlong.txt:1:       z.\n");
     }
 
     #[test]
