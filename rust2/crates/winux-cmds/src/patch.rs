@@ -1636,20 +1636,36 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let args = &norm_args[..];
     // Validate as getopt consumes each value. An invalid argument must win
     // over a later replacement, unknown option, --help or --version.
+    let strip = Cell::new(0);
+    let fuzz = Cell::new(DEFAULT_FUZZ);
     let debug = Cell::new(0);
     let get = Cell::new(0);
     let style = Cell::new(None);
     let on_value = |key: &str, value: &str, io: &mut Io, ctx: &Ctx, _: &str| {
         match key {
-            "debug" | "get" => {
+            "strip" | "fuzz" | "debug" | "get" => {
                 let Some(n) = numeric_string(io, ctx, value, key) else {
                     return Some(2);
                 };
-                if key == "debug" {
-                    debug.set(n);
-                } else {
-                    get.set(n);
+                match key {
+                    "strip" => strip.set(n),
+                    "fuzz" => fuzz.set(n),
+                    "debug" => debug.set(n),
+                    _ => get.set(n),
                 }
+            }
+            "reject-format" if !matches!(value, "context" | "unified") => {
+                // GNU emits only the program-prefixed hint for this option.
+                let _ = writeln!(io.stderr, "patch: {}", try_help(ctx, "patch"));
+                return Some(2);
+            }
+            "prefix" if value.is_empty() => {
+                let _ = writeln!(io.stderr, "patch: **** backup prefix is empty");
+                return Some(2);
+            }
+            "basename-prefix" if value.is_empty() => {
+                let _ = writeln!(io.stderr, "patch: **** backup basename prefix is empty");
+                return Some(2);
             }
             "quoting-style" => {
                 let Some(word) = parse_quoting_style(io, ctx, value) else {
@@ -1707,23 +1723,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let posix_mode = posixly_env || parsed.has("posix");
 
     let strip_specified = parsed.has("strip");
-    let mut strip_components = 0i64;
-    if strip_specified {
-        let value = parsed.value_of("strip").unwrap_or("");
-        let Some(v) = numeric_string(io, ctx, value, "strip") else {
-            return Ok(2);
-        };
-        strip_components = v;
-    }
-
-    let mut maxfuzz = DEFAULT_FUZZ;
-    if parsed.has("fuzz") {
-        let value = parsed.value_of("fuzz").unwrap_or("");
-        let Some(v) = numeric_string(io, ctx, value, "fuzz") else {
-            return Ok(2);
-        };
-        maxfuzz = v;
-    }
+    let strip_components = strip.get();
+    let maxfuzz = fuzz.get();
 
     let reverse = parsed.has("reverse");
     let force = parsed.has("force");
@@ -1741,12 +1742,6 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let ifdef_word = parsed.value_of("ifdef").unwrap_or("").to_string();
     let merge = parsed.has("merge");
     let reject_format = parsed.value_of("reject-format").unwrap_or("").to_string();
-    if !reject_format.is_empty() && !matches!(reject_format.as_str(), "context" | "unified") {
-        // Oracle: the hint line alone, `common.try_help` with the family prefix.
-        let _ = writeln!(io.stderr, "patch: {}", try_help(ctx, "patch"));
-        return Ok(2);
-    }
-
     let output_file = parsed.value_of("output").unwrap_or("").to_string();
     let reject_file_opt = parsed.value_of("reject-file").unwrap_or("").to_string();
     let mut backup_suffix = match &obsolete_suffix {
@@ -1795,14 +1790,6 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     let backup_prefix = parsed.value_of("prefix").unwrap_or("").to_string();
     let backup_basename_prefix = parsed.value_of("basename-prefix").unwrap_or("").to_string();
-    if parsed.has("prefix") && backup_prefix.is_empty() {
-        let _ = writeln!(io.stderr, "patch: **** backup prefix is empty");
-        return Ok(2);
-    }
-    if parsed.has("basename-prefix") && backup_basename_prefix.is_empty() {
-        let _ = writeln!(io.stderr, "patch: **** backup basename prefix is empty");
-        return Ok(2);
-    }
 
     let compute_backup_name = |target: &str| -> String {
         // GNU applies -B to the whole name and -Y to the basename, so the two
@@ -3760,6 +3747,55 @@ mod tests {
             }
             for first in ["--help", "--version"] {
                 assert_eq!(run_in(&sc, &[first, bad], ""), run_in(&sc, &[first], ""));
+            }
+        }
+    }
+
+    #[test]
+    fn first_bad_value_wins_across_option_kinds() {
+        let sc = ScratchCtx::new("patch-1968-mixed");
+        let cases = [
+            (
+                "-pbad",
+                "-p0",
+                "patch: **** strip count bad is not a number\n",
+            ),
+            ("-F-1", "-F0", "patch: **** fuzz factor -1 is negative\n"),
+            (
+                "--get=bogus",
+                "-g0",
+                "patch: **** get option value bogus is not a number\n",
+            ),
+            (
+                "-xbad",
+                "-x0",
+                "patch: **** debugging option bad is not a number\n",
+            ),
+            (
+                "--reject-format=bad",
+                "--reject-format=context",
+                "patch: Try 'patch --help' for more information.\n",
+            ),
+            ("--prefix=", "-Bbak", "patch: **** backup prefix is empty\n"),
+            (
+                "--basename-prefix=",
+                "-Ybak",
+                "patch: **** backup basename prefix is empty\n",
+            ),
+        ];
+        for (first, replacement, message) in cases {
+            let later = cases.iter().map(|case| case.0).chain([
+                replacement,
+                "--help",
+                "--quoting-style=bad",
+            ]);
+            for second in later {
+                let args = ["--dry-run", first, second];
+                assert_eq!(
+                    run_in(&sc, &args, ""),
+                    (2, String::new(), message.to_owned()),
+                    "{args:?}"
+                );
             }
         }
     }
