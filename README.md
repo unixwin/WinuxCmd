@@ -1,6 +1,3 @@
-<!-- 2.0.0 docs draft: verified against origin/main f0cf6b17 (2026-11-14).
-     WP-S must refresh counts, artifact names and links at the release tag. -->
-
 <a id="top"></a>
 
 <div align="center">
@@ -9,7 +6,7 @@
 
 **Real Unix commands. Real Windows paths. One native executable.**
 No WSL · No Cygwin · No MSYS2 · No path-translation pain
-**v2.0.0 — the Rust command core is here.** 🎉
+**The Rust command core is here.** 🎉
 
 **[unixwin.dev](https://unixwin.dev) — Docs & downloads**
 
