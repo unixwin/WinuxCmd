@@ -2,6 +2,35 @@
 // Copyright (c) 2026 caomengxuan666 <caomengxuan666@users.noreply.github.com>
 #include "framework/winuxtest.h"
 
+// #2145: the reported eleven lines, compared with GNU sort 9.4. Exercise
+// the product dispatcher, including LC_ALL overriding LC_COLLATE.
+TEST(sort, whole_line_locale_at_product_entry) {
+  const auto check = [](const wchar_t* locale, bool fold, const char* expected) {
+    Pipeline p;
+    p.set_env(L"LC_ALL", locale);
+    p.set_env(L"LC_COLLATE", L"en_US.UTF-8");
+    p.set_stdin("apple\nBanana\nbanana\nÄpfel\nárvore\n中文行\n日本語\nzebra\n"
+                "10\n2\n_under\n");
+    if (fold) {
+      p.add(L"winuxcmd.exe", {L"sort", L"-f"});
+    } else {
+      p.add(L"winuxcmd.exe", {L"sort"});
+    }
+    const auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_EQ(r.stdout_text, expected);
+    EXPECT_TRUE(r.stderr_text.empty());
+  };
+  constexpr auto english = "10\n2\nÄpfel\napple\nárvore\nbanana\nBanana\n_under\n"
+                           "zebra\n中文行\n日本語\n";
+  check(L"en_US.UTF-8", false, english);
+  check(L"en_US.UTF-8", true, english);
+  check(L"C", false, "10\n2\nBanana\n_under\napple\nbanana\nzebra\nÄpfel\n"
+                     "árvore\n中文行\n日本語\n");
+  check(L"C", true, "10\n2\napple\nBanana\nbanana\nzebra\n_under\nÄpfel\n"
+                    "árvore\n中文行\n日本語\n");
+}
+
 TEST(sort, sort_basic_lexicographic) {
   TempDir tmp;
   tmp.write("a.txt", "pear\napple\nbanana\n");
