@@ -735,6 +735,28 @@ fn render_table(
                         widths[vi] = floor_of(vi);
                     }
                 }
+            } else if visible.len() >= 2
+                && visible.len() == cols.len()
+                && cfg.table_order.is_empty()
+                && !any_named
+                && cols.iter().all(|c| c.wrap && !c.trunc && !c.noextreme)
+                && min_widths.iter().all(|&w| w == 1)
+                && rows.iter().all(|row| {
+                    row.len() == cols.len() && row.iter().all(|cell| text_width(cell) == widths[0])
+                })
+            {
+                // With uniform cells the deviations tie. libsmartcols 2.39.3
+                // takes up to three from the last column, then one from each
+                // other column right to left. Batch whole rounds and give any
+                // excess past the last column's floor to the others.
+                let last = widths.len() - 1;
+                let round = last + 3;
+                let right = (excess / round * 3 + (excess % round).min(3)).min(widths[last] - 1);
+                widths[last] -= right;
+                let rest = excess - right;
+                for (i, w) in widths[..last].iter_mut().rev().enumerate() {
+                    *w -= rest / last + usize::from(i < rest % last);
+                }
             } else {
                 while excess > 0 {
                     let mut max_w = 0usize;
@@ -1436,16 +1458,43 @@ mod tests {
     }
 
     #[test]
-    fn ties_shrink_rightmost_first() {
+    fn equal_wrap_widths_follow_util_linux_2393() {
         let sc = ScratchCtx::new("column-2262-tie");
-        // Tied wrap columns distribute remainder units to the rightmost columns first (matches max_by_key).
-        let (rc_tie, out_tie, err_tie) = run_in(
+        // -W 0 selects both columns. With three cells of excess the
+        // entire first reduction goes to the rightmost column.
+        for (limit, expected) in [
+            ("18", "aaaaaaaaa  bbbbbbb\na          bbb\n"),
+            ("19", "aaaaaaaaaa  bbbbbbb\n            bbb\n"),
+            ("20", "aaaaaaaaaa  bbbbbbbb\n            bb\n"),
+            ("21", "aaaaaaaaaa  bbbbbbbbb\n            b\n"),
+            ("22", "aaaaaaaaaa  bbbbbbbbbb\n"),
+        ] {
+            let (rc, out, err) = run_in(
+                &sc,
+                "aaaaaaaaaa bbbbbbbbbb\n",
+                &["-t", "-W", "0", "-c", limit],
+            );
+            assert_eq!(rc, 0, "{err}");
+            assert_eq!(err, "");
+            assert_eq!(out, expected, "-c {limit}");
+        }
+        // Three columns, with a partial reduction in the second round.
+        let (rc, out, err) = run_in(
             &sc,
-            "aaaaaaaaaa bbbbbbbbbb\n",
-            &["-t", "-W", "0", "-c", "19"],
+            "aaaaaaaaaa bbbbbbbbbb cccccccccc\n",
+            &["-t", "-W", "1,2,3", "-c", "28"],
         );
-        assert_eq!(rc_tie, 0);
-        assert_eq!(err_tie, "");
-        assert_eq!(out_tie, "aaaaaaaaa  bbbbbbbb\na          bb\n");
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(err, "");
+        assert_eq!(
+            out,
+            "aaaaaaaaa  bbbbbbbbb  cccccc\na          b          cccc\n"
+        );
+
+        // Once the last column hits its floor, the next reduction moves left.
+        let (rc, out, err) = run_in(&sc, "aaa bbb ccc\n", &["-t", "-W", "0", "-c", "10"]);
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(err, "");
+        assert_eq!(out, "aaa  bb  c\n     b   c\n         c\n");
     }
 }

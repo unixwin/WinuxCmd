@@ -23,6 +23,24 @@ TEST(column, hidden_name_width_at_product_entry) {
   check(L"A,B", L"30", "x  abcdefgh\n");
 }
 
+// #2262: equal-width wrap reductions, checked against util-linux 2.39.3.
+TEST(column, equal_wrap_widths_at_product_entry) {
+  const auto check = [](const char* input, const wchar_t* wrap,
+                        const wchar_t* width, const char* expected) {
+    Pipeline p;
+    p.set_stdin(input);
+    p.add(L"winuxcmd.exe", {L"column", L"-t", L"-W", wrap, L"-c", width});
+    const auto r = p.run();
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_EQ(r.stdout_text, expected);
+    EXPECT_TRUE(r.stderr_text.empty());
+  };
+  check("aaaaaaaaaa bbbbbbbbbb\n", L"0", L"19",
+        "aaaaaaaaaa  bbbbbbb\n            bbb\n");
+  check("aaaaaaaaaa bbbbbbbbbb cccccccccc\n", L"1,2,3", L"28",
+        "aaaaaaaaa  bbbbbbbbb  cccccc\na          b          cccc\n");
+}
+
 TEST(column, column_table_mode) {
   Pipeline p;
   p.set_stdin("name\tage\tcity\nAlice\t30\tNY\nBob\t25\tLA\n");
