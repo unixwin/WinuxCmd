@@ -589,6 +589,48 @@ fn json_escape(s: &str) -> String {
     out
 }
 
+// When wrap columns have identical width profiles, their deviations tie.
+// A narrower, constant non-wrap field cannot take priority over that tie.
+// Handle only the first reduction. Later rounds depend on the deviation.
+fn first_wrap_tie(
+    cols: &[ColDef],
+    rows: &[Vec<String>],
+    widths: &[usize],
+    excess: usize,
+) -> Option<(usize, usize)> {
+    if excess > 3 || cols.iter().any(|c| c.trunc || c.noextreme || c.right) {
+        return None;
+    }
+    let last_wrap = cols.iter().rposition(|c| c.wrap)?;
+    if widths[last_wrap] < 4 || !cols[..last_wrap].iter().any(|c| c.wrap) {
+        return None;
+    }
+    let fixed = cols
+        .iter()
+        .zip(widths)
+        .filter_map(|(c, &w)| (!c.wrap).then_some(w))
+        .max()
+        .unwrap_or(0);
+    let fixed_tail = last_wrap + 1 != cols.len();
+    for row in rows {
+        if row.len() != cols.len() {
+            return None;
+        }
+        let tied = text_width(&row[last_wrap]);
+        if tied <= fixed || (fixed_tail && tied != widths[last_wrap]) {
+            return None;
+        }
+        for ((c, cell), &width) in cols.iter().zip(row).zip(widths) {
+            let expected = if c.wrap { tied } else { width };
+            if text_width(cell) != expected {
+                return None;
+            }
+        }
+    }
+    // libsmartcols pads any spare cells back on the last output column.
+    Some((last_wrap, if fixed_tail { 3 } else { excess }))
+}
+
 fn render_table(
     io: &mut Io,
     cfg: &Config,
@@ -685,27 +727,10 @@ fn render_table(
 
     let any_named = visible.iter().any(|&vi| !cols[vi].name.is_empty());
     let show_headings = !cfg.noheadings && any_named;
-    let mut widths: Vec<usize> = cols
-        .iter()
-        .map(|c| {
-            if show_headings {
-                text_width(&c.name)
-            } else {
-                0
-            }
-        })
-        .collect();
-    let mut min_widths: Vec<usize> = cols
-        .iter()
-        .map(|c| {
-            let hw = if show_headings {
-                text_width(&c.name)
-            } else {
-                0
-            };
-            hw.max(1)
-        })
-        .collect();
+    // libsmartcols 2.39.3 uses the name as a width floor even with -d.
+    // Only the emission of the heading row depends on show_headings.
+    let mut widths: Vec<usize> = cols.iter().map(|c| text_width(&c.name)).collect();
+    let mut min_widths: Vec<usize> = widths.iter().map(|&w| w.max(1)).collect();
     for row in rows {
         for (i, cell) in row.iter().enumerate() {
             if i < widths.len() {
@@ -746,11 +771,50 @@ fn render_table(
                 pad_last = false;
             }
             if total_slack <= excess {
+                // One-cell names add no extra width to the wrap floor. Keep
+                // wrapping even if the separator makes that floor too wide.
+                let names_overflow = cfg.noheadings
+                    && any_named
+                    && !visible.iter().all(|&vi| text_width(&cols[vi].name) == 1)
+                    && visible
+                        .iter()
+                        .map(|&vi| text_width(&cols[vi].name))
+                        .sum::<usize>()
+                        .saturating_add(sep_total)
+                        > cfg.termwidth;
                 for &vi in &visible {
-                    if can_shrink(vi, widths[vi]) {
+                    if can_shrink(vi, widths[vi]) && !(names_overflow && cols[vi].wrap) {
                         widths[vi] = floor_of(vi);
                     }
                 }
+            } else if visible.len() >= 2
+                && visible.len() == cols.len()
+                && cfg.table_order.is_empty()
+                && cols.iter().all(|c| c.wrap && !c.trunc && !c.noextreme)
+                && min_widths.iter().all(|&w| w == 1)
+                && rows.iter().all(|row| {
+                    row.len() == cols.len() && row.iter().all(|cell| text_width(cell) == widths[0])
+                })
+            {
+                // With uniform cells the deviations tie. libsmartcols 2.39.3
+                // takes up to three from the last column, then one from each
+                // other column right to left. Batch whole rounds and give any
+                // excess past the last column's floor to the others.
+                let last = widths.len() - 1;
+                let round = last + 3;
+                let right = (excess / round * 3 + (excess % round).min(3)).min(widths[last] - 1);
+                widths[last] -= right;
+                let rest = excess - right;
+                for (i, w) in widths[..last].iter_mut().rev().enumerate() {
+                    *w -= rest / last + usize::from(i < rest % last);
+                }
+            } else if let Some((last, take)) = (visible.len() == cols.len()
+                && cfg.table_order.is_empty()
+                && min_widths.iter().all(|&w| w == 1))
+            .then(|| first_wrap_tie(&cols, rows, &widths, excess))
+            .flatten()
+            {
+                widths[last] -= take;
             } else {
                 while excess > 0 {
                     let mut max_w = 0usize;
@@ -1436,28 +1500,121 @@ mod tests {
     }
 
     #[test]
-    fn hidden_headings_do_not_inflate_fit_total_and_ties_shrink_rightmost_first() {
+    fn hidden_headings_keep_their_layout_width() {
         let sc = ScratchCtx::new("column-2262");
+        // util-linux 2.39.3: -d suppresses the heading row, not the name width.
+        for (names, limit, expected) in [
+            ("A,B", "30", "x  abcdefgh\n"),
+            ("LONGHEADERNAME,B", "30", "x               abcdefgh\n"),
+            ("LONGHEADERNAME,B", "12", "x               abcdefgh\n"),
+            (
+                "LONGHEADERNAME,B",
+                "20",
+                "x               abcd\n                efgh\n",
+            ),
+        ] {
+            let (rc, out, err) = run_in(
+                &sc,
+                "x abcdefgh\n",
+                &["-t", "-d", "-N", names, "-W", "2", "-c", limit],
+            );
+            assert_eq!(rc, 0);
+            assert_eq!(err, "");
+            assert_eq!(out, expected, "{names} -c {limit}");
+        }
+    }
 
-        // With -d, hidden headings must not inflate column width or force wrapping in other columns.
-        let (rc_d, out_d, err_d) = run_in(
-            &sc,
-            "x abcdefgh\n",
-            &["-t", "-d", "-N", "LONGHEADERNAME,B", "-W", "2", "-c", "12"],
-        );
-        assert_eq!(rc_d, 0);
-        assert_eq!(err_d, "");
-        assert_eq!(out_d, "x  abcdefgh\n");
+    #[test]
+    fn one_cell_hidden_names_keep_wrapping_below_minimum_width() {
+        let sc = ScratchCtx::new("column-2262-minimum");
+        // Three cells cannot fit two one-cell fields and the separator.
+        // Keep the four-cell layout instead of abandoning wrapping.
+        for limit in ["3", "4"] {
+            let (rc, out, err) = run_in(
+                &sc,
+                "x abcdefghij\n",
+                &["-t", "-d", "-N", "A,B", "-W", "2", "-c", limit],
+            );
+            assert_eq!(rc, 0);
+            assert_eq!(err, "");
+            assert_eq!(
+                out,
+                "x  a\n   b\n   c\n   d\n   e\n   f\n   g\n   h\n   i\n   j\n"
+            );
+        }
+    }
 
-        // Tied wrap columns distribute remainder units to the rightmost columns first (matches max_by_key).
-        let (rc_tie, out_tie, err_tie) = run_in(
+    #[test]
+    fn equal_wrap_profiles_keep_the_rightmost_reduction() {
+        let sc = ScratchCtx::new("column-tied-profiles");
+        for (data, args, expected) in [
+            (
+                "aaaaaaaaaa bbbbbbbbbb\n",
+                &["-t", "-N", "A,B", "-d", "-W", "0", "-c", "19"][..],
+                "aaaaaaaaaa  bbbbbbb\n            bbb\n",
+            ),
+            (
+                "aaaaaaaaaa bbbbbbbbbb\naa bb\n",
+                &["-t", "-W", "0", "-c", "19"][..],
+                "aaaaaaaaaa  bbbbbbb\n            bbb\naa          bb\n",
+            ),
+            (
+                "aaaaaaaaaa bbbbbbbbbb xx\n",
+                &["-t", "-W", "1,2", "-c", "23"][..],
+                "aaaaaaaaaa  bbbbbbb  xx\n            bbb      \n",
+            ),
+            (
+                "aaaaaaaaaa bbbbbbbbbb x\n",
+                &["-t", "-W", "1,2", "-c", "22"][..],
+                "aaaaaaaaaa  bbbbbbb  x\n            bbb      \n",
+            ),
+        ] {
+            let (rc, out, err) = run_in(&sc, data, args);
+            assert_eq!(rc, 0, "{err}");
+            assert_eq!(err, "");
+            assert_eq!(out, expected, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn equal_wrap_widths_follow_util_linux_2393() {
+        let sc = ScratchCtx::new("column-2262-tie");
+        // -W 0 selects both columns. With three cells of excess the
+        // entire first reduction goes to the rightmost column.
+        for (limit, expected) in [
+            ("18", "aaaaaaaaa  bbbbbbb\na          bbb\n"),
+            ("19", "aaaaaaaaaa  bbbbbbb\n            bbb\n"),
+            ("20", "aaaaaaaaaa  bbbbbbbb\n            bb\n"),
+            ("21", "aaaaaaaaaa  bbbbbbbbb\n            b\n"),
+            ("22", "aaaaaaaaaa  bbbbbbbbbb\n"),
+        ] {
+            let (rc, out, err) = run_in(
+                &sc,
+                "aaaaaaaaaa bbbbbbbbbb\n",
+                &["-t", "-W", "0", "-c", limit],
+            );
+            assert_eq!(rc, 0, "{err}");
+            assert_eq!(err, "");
+            assert_eq!(out, expected, "-c {limit}");
+        }
+        // Three columns, with a partial reduction in the second round.
+        let (rc, out, err) = run_in(
             &sc,
-            "aaaaaaaaaa bbbbbbbbbb\n",
-            &["-t", "-W", "0", "-c", "19"],
+            "aaaaaaaaaa bbbbbbbbbb cccccccccc\n",
+            &["-t", "-W", "1,2,3", "-c", "28"],
         );
-        assert_eq!(rc_tie, 0);
-        assert_eq!(err_tie, "");
-        assert_eq!(out_tie, "aaaaaaaaa  bbbbbbbb\na          bb\n");
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(err, "");
+        assert_eq!(
+            out,
+            "aaaaaaaaa  bbbbbbbbb  cccccc\na          b          cccc\n"
+        );
+
+        // Once the last column hits its floor, the next reduction moves left.
+        let (rc, out, err) = run_in(&sc, "aaa bbb ccc\n", &["-t", "-W", "0", "-c", "10"]);
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(err, "");
+        assert_eq!(out, "aaa  bb  c\n     b   c\n         c\n");
     }
 
     #[test]
