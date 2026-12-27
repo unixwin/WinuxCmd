@@ -493,7 +493,13 @@ fn collect_stream_entries(
             if let Some(close) = line.find('>') {
                 if close <= 5 {
                     if let Some(pri) = parse_small_int(&line[1..close], 191) {
-                        priority = pri;
+                        // util-linux logger_stdin: a bare severity inherits
+                        // the configured facility, never the previous line's.
+                        priority = if pri < 8 {
+                            (default_pri & !7) | pri
+                        } else {
+                            pri
+                        };
                         line = &line[close + 1..];
                     }
                 }
@@ -817,6 +823,34 @@ pub fn logger_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 mod tests {
     use super::*;
     use winux_core::test_support::{os, MemIo, ScratchCtx};
+
+    #[test]
+    fn prefix_without_a_facility_inherits_the_configured_facility() {
+        let mut entries = Vec::new();
+        let local3_info = (19 << 3) | 6;
+        collect_stream_entries(
+            "<3>alpha\n<11>beta\n<0>gamma\n<7>delta\n<191>end\n<192>invalid\n",
+            local3_info,
+            true,
+            false,
+            &mut entries,
+        );
+        let actual: Vec<_> = entries
+            .iter()
+            .map(|e| (e.priority, e.text.as_str()))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (155, "alpha"),
+                (11, "beta"),
+                (152, "gamma"),
+                (159, "delta"),
+                (191, "end"),
+                (158, "<192>invalid"),
+            ]
+        );
+    }
 
     #[test]
     fn logger_no_act_stderr() {
