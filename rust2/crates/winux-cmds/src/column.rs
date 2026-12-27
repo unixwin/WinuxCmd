@@ -206,6 +206,7 @@ struct Config {
     keep_empty_lines: bool,
     json: bool,
     noheadings: bool,
+    maxout: bool,
     input_separator: String,
     separator_given: bool,
     output_separator: String,
@@ -234,6 +235,7 @@ impl Default for Config {
             keep_empty_lines: false,
             json: false,
             noheadings: false,
+            maxout: false,
             input_separator: String::new(),
             separator_given: false,
             output_separator: "  ".to_string(),
@@ -716,6 +718,9 @@ fn render_table(
         }
     }
 
+    // Maxout pads to the final column widths even for an exact fit
+    // or an unlimited output width, where no columns need to grow.
+    let mut pad_last = cfg.maxout;
     if cfg.termwidth > 0 {
         let sep_w = text_width(&cfg.output_separator);
         let sep_total = visible.len().saturating_sub(1).saturating_mul(sep_w);
@@ -736,6 +741,10 @@ fn render_table(
                 .filter(|&vi| can_shrink(vi, widths[vi]))
                 .map(|vi| widths[vi] - floor_of(vi))
                 .sum();
+            // Preserve overflow behavior when even the narrowest table cannot fit.
+            if total_slack < excess {
+                pad_last = false;
+            }
             if total_slack <= excess {
                 for &vi in &visible {
                     if can_shrink(vi, widths[vi]) {
@@ -787,6 +796,15 @@ fn render_table(
                         break;
                     }
                 }
+            }
+        } else if cfg.maxout && !visible.is_empty() && total < cfg.termwidth {
+            // libsmartcols uses the separator's display width without expanding
+            // tabs, then grows visible columns one cell at a time from the right.
+            let extra = cfg.termwidth - total;
+            let add = extra / visible.len();
+            let rem = extra % visible.len();
+            for (idx, &vi) in visible.iter().rev().enumerate() {
+                widths[vi] += add + usize::from(idx < rem);
             }
         }
     }
@@ -850,7 +868,7 @@ fn render_table(
                     line.push_str(cell);
                 } else {
                     line.push_str(cell);
-                    if !last && cw < w {
+                    if (!last || pad_last) && cw < w {
                         line.extend(std::iter::repeat_n(' ', w - cw));
                     }
                 }
@@ -863,25 +881,24 @@ fn render_table(
         out_lines
     };
 
-    let mut out = String::new();
     if show_headings {
         let header: Vec<String> = cols.iter().map(|c| c.name.clone()).collect();
         for l in render_row(&header, true) {
-            out.push_str(&l);
-            out.push('\n');
+            io.stdout.write_all(l.as_bytes())?;
+            io.stdout.write_all(b"\n")?;
         }
     }
     for row in rows {
-        if row.is_empty() {
-            out.push('\n');
+        // Kept blank rows also need the separators and padding of a fitted table.
+        if row.is_empty() && !pad_last {
+            io.stdout.write_all(b"\n")?;
             continue;
         }
         for l in render_row(row, false) {
-            out.push_str(&l);
-            out.push('\n');
+            io.stdout.write_all(l.as_bytes())?;
+            io.stdout.write_all(b"\n")?;
         }
     }
-    io.stdout.write_all(out.as_bytes())?;
     Ok(0)
 }
 
@@ -1017,6 +1034,7 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             "keep-empty-lines" | "table-empty-lines" => cfg.keep_empty_lines = true,
             "table-noheadings" => cfg.noheadings = true,
+            "table-maxout" => cfg.maxout = true,
             "separator" => {
                 let v = ev.value.as_deref().unwrap_or("");
                 cfg.input_separator = v.to_string();
@@ -1440,5 +1458,93 @@ mod tests {
         assert_eq!(rc_tie, 0);
         assert_eq!(err_tie, "");
         assert_eq!(out_tie, "aaaaaaaaa  bbbbbbbb\na          bb\n");
+    }
+
+    #[test]
+    fn table_maxout_distributes_remainder_from_the_right() {
+        let sc = ScratchCtx::new("column-maxout-remainder");
+        let (rc, out, err) = run_in(&sc, "a b\n", &["-t", "-m", "-c", "9"]);
+        assert_eq!(rc, 0);
+        assert_eq!(err, "");
+        assert_eq!(out, "a    b   \n");
+
+        let (rc, out, err) = run_in(&sc, "a b c\n", &["-t", "-m", "-c", "12"]);
+        assert_eq!(rc, 0);
+        assert_eq!(err, "");
+        assert_eq!(out, "a   b    c  \n");
+    }
+
+    #[test]
+    fn table_maxout_pads_fitted_and_wrapped_rows() {
+        let sc = ScratchCtx::new("column-maxout-fit");
+        let check = |args: &[&str], expected: &str| {
+            let (rc, out, err) = run_in(&sc, "1 a\n2 bbb\n", args);
+            assert_eq!((rc, err), (0, String::new()), "{args:?}");
+            assert_eq!(out, expected, "{args:?}");
+        };
+        for width in ["6", "0", "unlimited"] {
+            check(&["-t", "-m", "-c", width], "1  a  \n2  bbb\n");
+        }
+        check(
+            &["-t", "--table-maxout", "-c", "5", "-W", "2"],
+            "1  a \n2  bb\n   b \n",
+        );
+        check(&["-t", "-m", "-c", "5", "-T", "2"], "1  a \n2  bb\n");
+        check(&["-t", "-c", "6"], "1  a\n2  bbb\n");
+        check(&["-t", "-m", "-c", "6", "-R", "2"], "1    a\n2  bbb\n");
+
+        let (rc, out, err) = run_in(
+            &sc,
+            "a bbb\n\nx y\n",
+            &["-t", "-m", "-c", "10", "-o", "|", "-L"],
+        );
+        assert_eq!((rc, err), (0, String::new()));
+        assert_eq!(out, "a  |bbb   \n   |      \nx  |y     \n");
+    }
+
+    #[test]
+    fn table_maxout_fills_available_width() {
+        let sc = ScratchCtx::new("column-1979-maxout");
+
+        // Two visible columns with default 2-space separator: base width = 1 + 2 + 1 = 4.
+        // With -c 10 and -m, extra = 6 -> +3 to each column (widths = 4, 4).
+        let (rc, out, err) = run_in(&sc, "a b\n", &["-t", "-m", "-c", "10"]);
+        assert_eq!(rc, 0);
+        assert_eq!(err, "");
+        assert_eq!(out, "a     b   \n");
+
+        // Single visible column still receives maxout padding.
+        let (rc1, out1, err1) = run_in(&sc, "a\n", &["-t", "-m", "-c", "10"]);
+        assert_eq!(rc1, 0);
+        assert_eq!(err1, "");
+        assert_eq!(out1, "a         \n");
+
+        // The second column receives the extra cell before right alignment.
+        let (rc2, out2, err2) = run_in(
+            &sc,
+            "a b\n",
+            &["-t", "--table-maxout", "-R", "2", "-c", "9"],
+        );
+        assert_eq!(rc2, 0);
+        assert_eq!(err2, "");
+        assert_eq!(out2, "a       b\n");
+
+        // When -c is smaller than natural width, -m does not override shrinking.
+        let (rc3, out3, err3) = run_in(&sc, "abcdef ghijkl\n", &["-t", "-m", "-c", "10"]);
+        assert_eq!(rc3, 0);
+        assert_eq!(err3, "");
+        assert_eq!(out3, "abcdef  ghijkl\n");
+
+        // libsmartcols measures separators without expanding tab stops.
+        let (rc4, out4, err4) = run_in(&sc, "a b\n", &["-t", "-m", "-c", "10", "-o", "\t"]);
+        assert_eq!(rc4, 0);
+        assert_eq!(err4, "");
+        assert_eq!(out4, "a    \tb    \n");
+
+        // Do not pad the final column when the table cannot fit.
+        let (rc5, out5, err5) = run_in(&sc, "a abcdefgh\nb x\n", &["-t", "-m", "-c", "3"]);
+        assert_eq!(rc5, 0);
+        assert_eq!(err5, "");
+        assert_eq!(out5, "a  abcdefgh\nb  x\n");
     }
 }
