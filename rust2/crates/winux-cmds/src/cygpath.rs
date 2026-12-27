@@ -250,7 +250,12 @@ fn windows_to_unix(path: &str, proc_cygdrive: bool, ctx: &Ctx) -> String {
 }
 
 fn unix_to_windows(path: &str, mixed: bool, ctx: &Ctx) -> String {
-    let mut path = path.to_string();
+    // Invert -U only for drive paths, leaving other /proc children alone.
+    let mut path = path
+        .strip_prefix("/proc/cygdrive")
+        .filter(|drive| drive.starts_with('/'))
+        .and_then(winux_core::path::fold_drive_dialect)
+        .unwrap_or_else(|| path.to_string());
     if path.starts_with('/') {
         let folded = winux_core::path::prepare_operand(ctx.env, &path);
         if has_windows_drive(&folded) {
@@ -568,6 +573,33 @@ pub fn cygpath_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 mod tests {
     use super::*;
     use winux_core::test_support::{os, MemIo, ScratchCtx};
+
+    #[test]
+    fn proc_cygdrive_round_trip_and_non_drive_children() {
+        let sb = ScratchCtx::new("cygpath-proc");
+        let ctx = sb.ctx();
+        let convert = |args: &[&str]| {
+            let mut h = MemIo::new("");
+            assert_eq!(cygpath_cmd(&os(args), &mut h.split(), &ctx).unwrap(), 0);
+            assert_eq!(h.err(), "");
+            h.out()
+        };
+        let posix = convert(&["-U", "-u", r"D:\work dir\file.txt"]);
+        assert_eq!(posix, "/proc/cygdrive/d/work dir/file.txt\n");
+        assert_eq!(
+            convert(&["-w", posix.trim_end()]),
+            "D:\\work dir\\file.txt\n"
+        );
+        assert_eq!(convert(&["-m", "/proc/cygdrive/D"]), "D:/\n");
+        assert_eq!(
+            convert(&["-m", "/proc/cygdrive/data/a"]),
+            "/proc/cygdrive/data/a\n"
+        );
+        assert_eq!(
+            convert(&["-m", "/proc/cygdriveX/d/a"]),
+            "/proc/cygdriveX/d/a\n"
+        );
+    }
 
     #[test]
     fn cygpath_unix_windows_mixed() {
