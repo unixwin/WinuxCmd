@@ -1004,6 +1004,21 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Ok(p) => p,
         Err(rc) => return Ok(rc),
     };
+    // GNU cpio selects a mode once, even for repeated identical flags.
+    // Listing (-t) is a modifier and can accompany extraction (-it).
+    if p.order
+        .iter()
+        .filter(|key| matches!(key.as_str(), "create" | "extract" | "pass-through"))
+        .count()
+        > 1
+    {
+        writeln!(io.stderr, "cpio: Mode already defined")?;
+        writeln!(
+            io.stderr,
+            "Try 'cpio --help' or 'cpio --usage' for more information."
+        )?;
+        return Ok(2);
+    }
     if p.has(argopt::HELP) {
         write!(io.stdout, "{CPIO_HELP}")?;
         return Ok(0);
@@ -1169,6 +1184,32 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 mod tests {
     use super::*;
     use winux_core::test_support::{os, MemIo, ScratchCtx};
+
+    #[test]
+    fn rejects_a_second_operation_before_opening_the_archive() {
+        let sb = ScratchCtx::new("cpio-mode");
+        let ctx = sb.ctx();
+        for args in [
+            &["-oi"][..],
+            &["-ip"],
+            &["-po"],
+            &["-oo"],
+            &["--extract", "-i"],
+            &["-p", "--pass-through"],
+            &["--create", "--extract", "-F", "out.cpio"],
+        ] {
+            let mut h = MemIo::new("");
+            let rc = cpio_cmd(&os(args), &mut h.split(), &ctx).unwrap();
+            assert_eq!(rc, 2, "{args:?}");
+            assert!(h.out().is_empty(), "{args:?}");
+            assert_eq!(
+                h.err(),
+                "cpio: Mode already defined\nTry 'cpio --help' or 'cpio --usage' for more information.\n",
+                "{args:?}"
+            );
+            assert!(!sb.path("out.cpio").exists());
+        }
+    }
 
     #[test]
     fn cpio_create_and_list_roundtrip() {
