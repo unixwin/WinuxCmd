@@ -587,6 +587,48 @@ fn json_escape(s: &str) -> String {
     out
 }
 
+// When wrap columns have identical width profiles, their deviations tie.
+// A narrower, constant non-wrap field cannot take priority over that tie.
+// Handle only the first reduction. Later rounds depend on the deviation.
+fn first_wrap_tie(
+    cols: &[ColDef],
+    rows: &[Vec<String>],
+    widths: &[usize],
+    excess: usize,
+) -> Option<(usize, usize)> {
+    if excess > 3 || cols.iter().any(|c| c.trunc || c.noextreme || c.right) {
+        return None;
+    }
+    let last_wrap = cols.iter().rposition(|c| c.wrap)?;
+    if widths[last_wrap] < 4 || !cols[..last_wrap].iter().any(|c| c.wrap) {
+        return None;
+    }
+    let fixed = cols
+        .iter()
+        .zip(widths)
+        .filter_map(|(c, &w)| (!c.wrap).then_some(w))
+        .max()
+        .unwrap_or(0);
+    let fixed_tail = last_wrap + 1 != cols.len();
+    for row in rows {
+        if row.len() != cols.len() {
+            return None;
+        }
+        let tied = text_width(&row[last_wrap]);
+        if tied <= fixed || (fixed_tail && tied != widths[last_wrap]) {
+            return None;
+        }
+        for ((c, cell), &width) in cols.iter().zip(row).zip(widths) {
+            let expected = if c.wrap { tied } else { width };
+            if text_width(cell) != expected {
+                return None;
+            }
+        }
+    }
+    // libsmartcols pads any spare cells back on the last output column.
+    Some((last_wrap, if fixed_tail { 3 } else { excess }))
+}
+
 fn render_table(
     io: &mut Io,
     cfg: &Config,
@@ -738,7 +780,6 @@ fn render_table(
             } else if visible.len() >= 2
                 && visible.len() == cols.len()
                 && cfg.table_order.is_empty()
-                && !any_named
                 && cols.iter().all(|c| c.wrap && !c.trunc && !c.noextreme)
                 && min_widths.iter().all(|&w| w == 1)
                 && rows.iter().all(|row| {
@@ -757,6 +798,13 @@ fn render_table(
                 for (i, w) in widths[..last].iter_mut().rev().enumerate() {
                     *w -= rest / last + usize::from(i < rest % last);
                 }
+            } else if let Some((last, take)) = (visible.len() == cols.len()
+                && cfg.table_order.is_empty()
+                && min_widths.iter().all(|&w| w == 1))
+            .then(|| first_wrap_tie(&cols, rows, &widths, excess))
+            .flatten()
+            {
+                widths[last] -= take;
             } else {
                 while excess > 0 {
                     let mut max_w = 0usize;
@@ -1454,6 +1502,38 @@ mod tests {
             assert_eq!(rc, 0);
             assert_eq!(err, "");
             assert_eq!(out, expected, "{names} -c {limit}");
+        }
+    }
+
+    #[test]
+    fn equal_wrap_profiles_keep_the_rightmost_reduction() {
+        let sc = ScratchCtx::new("column-tied-profiles");
+        for (data, args, expected) in [
+            (
+                "aaaaaaaaaa bbbbbbbbbb\n",
+                &["-t", "-N", "A,B", "-d", "-W", "0", "-c", "19"][..],
+                "aaaaaaaaaa  bbbbbbb\n            bbb\n",
+            ),
+            (
+                "aaaaaaaaaa bbbbbbbbbb\naa bb\n",
+                &["-t", "-W", "0", "-c", "19"][..],
+                "aaaaaaaaaa  bbbbbbb\n            bbb\naa          bb\n",
+            ),
+            (
+                "aaaaaaaaaa bbbbbbbbbb xx\n",
+                &["-t", "-W", "1,2", "-c", "23"][..],
+                "aaaaaaaaaa  bbbbbbb  xx\n            bbb      \n",
+            ),
+            (
+                "aaaaaaaaaa bbbbbbbbbb x\n",
+                &["-t", "-W", "1,2", "-c", "22"][..],
+                "aaaaaaaaaa  bbbbbbb  x\n            bbb      \n",
+            ),
+        ] {
+            let (rc, out, err) = run_in(&sc, data, args);
+            assert_eq!(rc, 0, "{err}");
+            assert_eq!(err, "");
+            assert_eq!(out, expected, "{args:?}");
         }
     }
 

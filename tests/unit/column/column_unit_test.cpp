@@ -39,6 +39,21 @@ TEST(column, equal_wrap_widths_at_product_entry) {
         "aaaaaaaaaa  bbbbbbb\n            bbb\n");
   check("aaaaaaaaaa bbbbbbbbbb cccccccccc\n", L"1,2,3", L"28",
         "aaaaaaaaa  bbbbbbbbb  cccccc\na          b          cccc\n");
+  check("aaaaaaaaaa bbbbbbbbbb\naa bb\n", L"0", L"19",
+        "aaaaaaaaaa  bbbbbbb\n            bbb\naa          bb\n");
+  check("aaaaaaaaaa bbbbbbbbbb x\n", L"1,2", L"22",
+        "aaaaaaaaaa  bbbbbbb  x\n            bbb      \n");
+}
+
+TEST(column, equal_wrap_hidden_names_at_product_entry) {
+  Pipeline p;
+  p.set_stdin("aaaaaaaaaa bbbbbbbbbb\n");
+  p.add(L"winuxcmd.exe", {L"column", L"-t", L"-N", L"A,B", L"-d",
+                          L"-W", L"0", L"-c", L"19"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text, "aaaaaaaaaa  bbbbbbb\n            bbb\n");
+  EXPECT_TRUE(r.stderr_text.empty());
 }
 
 TEST(column, column_table_mode) {
