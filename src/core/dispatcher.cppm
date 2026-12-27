@@ -1431,17 +1431,21 @@ auto prefix_occurrences(
           parsed.options.occurrences().end()};
 }
 
-// GNU cpio 2.15 rejects the second -o/-i/-p, including repeats.
+// GNU cpio 2.15 rejects a second mode or format before later help/version.
 // Count parsed occurrences so -t and option values like -F -i do not count.
-auto cpio_prefix_has_mode_conflict(
+auto cpio_prefix_has_conflict(
     std::span<std::string_view> prefix,
     std::span<const cmd::meta::OptionMeta> options) -> bool {
-  bool seen = false;
+  bool mode_seen = false;
+  bool format_seen = false;
   for (const auto &occurrence : prefix_occurrences("cpio", prefix, options)) {
     const auto name = options[occurrence.index].long_name;
     if (name == "--create" || name == "--extract" || name == "--pass-through") {
-      if (seen) return true;
-      seen = true;
+      if (mode_seen) return true;
+      mode_seen = true;
+    } else if (name == "--format") {
+      if (format_seen) return true;
+      format_seen = true;
     }
   }
   return false;
@@ -1937,7 +1941,7 @@ class RegistryImpl {
           }
           if (cmdName == "cpio" &&
               (event == Event::Help || event == Event::Version) &&
-              cpio_prefix_has_mode_conflict(effective_args.first(i), options)) {
+              cpio_prefix_has_conflict(effective_args.first(i), options)) {
             // #1959: let cpio diagnose the earlier conflict. The framework
             // flags themselves are not part of cpio's option table.
             effective_args = effective_args.first(i);

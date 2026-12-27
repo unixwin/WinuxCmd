@@ -30,6 +30,27 @@ TEST(cpio, mode_conflict_precedes_later_help_or_version) {
   }
 }
 
+TEST(cpio, repeated_format_precedes_help_but_copy_pass_validation_follows_it) {
+  for (const auto *flag : {L"--help", L"--version"}) {
+    Pipeline repeated;
+    repeated.set_stdin("");
+    repeated.add(L"cpio.exe", {L"-oHnewc", L"--format=crc", flag});
+    auto r = repeated.run();
+    EXPECT_EQ(r.exit_code, 2);
+    EXPECT_TRUE(r.stdout_text.empty());
+    EXPECT_NE(r.stderr_text.find("Archive format multiply defined"),
+              std::string::npos);
+
+    Pipeline pass;
+    pass.set_stdin("");
+    pass.add(L"cpio.exe", {L"-pHnewc", flag, L"."});
+    auto h = pass.run();
+    EXPECT_EQ(h.exit_code, 0);
+    EXPECT_FALSE(h.stdout_text.empty());
+    EXPECT_TRUE(h.stderr_text.empty());
+  }
+}
+
 TEST(cpio, cpio_basic) {
   // [#1462] Names that do not exist are per-file errors in GNU cpio
   // ("cpio: <name>: No such file or directory") and the run fails;

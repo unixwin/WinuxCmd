@@ -999,25 +999,49 @@ fn run_list(cfg: &Config, archive: &[u8], io: &mut Io, ctx: &Ctx) -> CmdResult {
     Ok(0)
 }
 
+fn usage_failure(io: &mut Io, message: &str) -> CmdResult {
+    writeln!(io.stderr, "cpio: {message}")?;
+    writeln!(
+        io.stderr,
+        "Try 'cpio --help' or 'cpio --usage' for more information."
+    )?;
+    Ok(2)
+}
+
 pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let p = match argopt::parse("cpio", args, OPTS, io, ctx, 1) {
         Ok(p) => p,
         Err(rc) => return Ok(rc),
     };
-    // GNU cpio selects a mode once, even for repeated identical flags.
-    // Listing (-t) is a modifier and can accompany extraction (-it).
-    if p.order
-        .iter()
-        .filter(|key| matches!(key.as_str(), "create" | "extract" | "pass-through"))
-        .count()
-        > 1
-    {
-        writeln!(io.stderr, "cpio: Mode already defined")?;
-        writeln!(
-            io.stderr,
-            "Try 'cpio --help' or 'cpio --usage' for more information."
-        )?;
-        return Ok(2);
+    // GNU diagnoses the first conflict in option order. Listing is a modifier.
+    let mut mode_seen = false;
+    let mut format_seen = false;
+    for event in &p.events {
+        match event.key.as_str() {
+            "create" | "extract" | "pass-through" => {
+                if mode_seen {
+                    return usage_failure(io, "Mode already defined");
+                }
+                mode_seen = true;
+            }
+            "format" => {
+                if format_seen {
+                    return usage_failure(io, "Archive format multiply defined");
+                }
+                let fmt = event.value.as_deref().unwrap_or_default();
+                let known = [
+                    "newc", "crc", "odc", "bin", "ustar", "tar", "hpodc", "hpbin",
+                ];
+                if !known.contains(&fmt.to_ascii_lowercase().as_str()) {
+                    return usage_failure(
+                        io,
+                        &format!("invalid archive format `{fmt}'; valid formats are:\ncrc newc odc bin ustar tar (all-caps also recognized)"),
+                    );
+                }
+                format_seen = true;
+            }
+            _ => {}
+        }
     }
     if p.has(argopt::HELP) {
         write!(io.stdout, "{CPIO_HELP}")?;
@@ -1039,6 +1063,15 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             "Usage: cpio -o | cpio -i | cpio -t | cpio -p dest"
         )?;
         return Ok(2);
+    }
+    // Unlike a repeated -H, this is checked after help and destination arity.
+    if pass_through && format_seen {
+        let message = match p.positionals.len() {
+            0 => "Not enough arguments",
+            1 => "Archive format is not specified in copy-pass mode (use --format option)",
+            _ => "Too many arguments",
+        };
+        return usage_failure(io, message);
     }
     if list && (create || pass_through) {
         writeln!(
@@ -1101,16 +1134,6 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut crc_format = false;
     if let Some(fmt) = p.value_of("format") {
         let lower = fmt.to_ascii_lowercase();
-        let known = [
-            "newc", "crc", "odc", "bin", "ustar", "tar", "hpodc", "hpbin",
-        ];
-        if !known.contains(&lower.as_str()) {
-            writeln!(
-                io.stderr,
-                "cpio: invalid archive format `{fmt}'; valid formats are:\ncrc newc odc bin ustar tar (all-caps also recognized)"
-            )?;
-            return Ok(2);
-        }
         if lower != "newc" && lower != "crc" {
             let op = if create { "--create" } else { "reading" };
             // Fatal refusal, so status 2 like every other fatal error here.
@@ -1184,6 +1207,33 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 mod tests {
     use super::*;
     use winux_core::test_support::{os, MemIo, ScratchCtx};
+
+    #[test]
+    fn rejects_format_conflicts_in_argument_order() {
+        let sb = ScratchCtx::new("cpio-format");
+        let ctx = sb.ctx();
+        let repeated = "Archive format multiply defined";
+        let pass = "Archive format is not specified in copy-pass mode (use --format option)";
+        for (args, message) in [
+            (&["-oHnewc", "-Hcrc"][..], repeated),
+            (&["-H", "crc", "--format=crc", "-oi"], repeated),
+            (&["-Hnewc", "-oi", "-Hcrc"], "Mode already defined"),
+            (&["-pHcrc", "."], pass),
+            (&["--format=newc", "--pass-through", "."], pass),
+            (&["-p", "-Hnewc"], "Not enough arguments"),
+            (&["-p", "-Hcrc", ".", "."], "Too many arguments"),
+        ] {
+            let mut h = MemIo::new("");
+            let rc = cpio_cmd(&os(args), &mut h.split(), &ctx).unwrap();
+            assert_eq!(rc, 2, "{args:?}");
+            assert!(h.out().is_empty(), "{args:?}");
+            assert_eq!(
+                h.err(),
+                format!("cpio: {message}\nTry 'cpio --help' or 'cpio --usage' for more information.\n"),
+                "{args:?}"
+            );
+        }
+    }
 
     #[test]
     fn rejects_a_second_operation_before_opening_the_archive() {
