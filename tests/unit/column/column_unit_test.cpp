@@ -40,6 +40,16 @@ TEST(column, table_maxout_at_product_entry) {
   EXPECT_TRUE(t.stderr_text.empty());
 }
 
+TEST(column, table_maxout_pads_rows_without_growing_columns) {
+  Pipeline p;
+  p.set_stdin("1 a\n2 bbb\n");
+  p.add(L"winuxcmd.exe", {L"column", L"-t", L"-m", L"-c", L"6"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text, "1  a  \n2  bbb\n");
+  EXPECT_TRUE(r.stderr_text.empty());
+}
+
 TEST(column, column_custom_separator) {
   Pipeline p;
   p.set_stdin("name,age,city\nAlice,30,NY\nBob,25,LA\n");

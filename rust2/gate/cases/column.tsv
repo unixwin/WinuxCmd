@@ -9,3 +9,7 @@ cl07-mutex-tx	exit				-t	-x
 cl08-table-opt-no-t	exit				-N	A,B
 cl09-version	win				-V
 cl10-help	win				--help
+cl11-maxout-fit	strict			@ESC@1 a\n2 bbb\n	-t	-m	-c	6
+cl12-maxout-wrap	strict			@ESC@1 a\n2 bbb\n	-t	--table-maxout	-c	5	-W	2
+cl13-maxout-odd	strict			@ESC@a b\n	-t	-m	-c	9
+cl14-maxout-blank	strict			@ESC@a bbb\n\nx y\n	-t	-m	-c	10	-o	|	-L

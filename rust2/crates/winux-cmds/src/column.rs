@@ -718,7 +718,9 @@ fn render_table(
         }
     }
 
-    let mut maxout_expanded = false;
+    // Maxout pads to the final column widths even for an exact fit
+    // or an unlimited output width, where no columns need to grow.
+    let mut pad_last = cfg.maxout;
     if cfg.termwidth > 0 {
         let sep_w = text_width(&cfg.output_separator);
         let sep_total = visible.len().saturating_sub(1).saturating_mul(sep_w);
@@ -739,6 +741,10 @@ fn render_table(
                 .filter(|&vi| can_shrink(vi, widths[vi]))
                 .map(|vi| widths[vi] - floor_of(vi))
                 .sum();
+            // Preserve overflow behavior when even the narrowest table cannot fit.
+            if total_slack < excess {
+                pad_last = false;
+            }
             if total_slack <= excess {
                 for &vi in &visible {
                     if can_shrink(vi, widths[vi]) {
@@ -800,7 +806,6 @@ fn render_table(
             for (idx, &vi) in visible.iter().rev().enumerate() {
                 widths[vi] += add + usize::from(idx < rem);
             }
-            maxout_expanded = true;
         }
     }
 
@@ -863,7 +868,7 @@ fn render_table(
                     line.push_str(cell);
                 } else {
                     line.push_str(cell);
-                    if (!last || maxout_expanded) && cw < w {
+                    if (!last || pad_last) && cw < w {
                         line.extend(std::iter::repeat_n(' ', w - cw));
                     }
                 }
@@ -884,7 +889,8 @@ fn render_table(
         }
     }
     for row in rows {
-        if row.is_empty() {
+        // Kept blank rows also need the separators and padding of a fitted table.
+        if row.is_empty() && !pad_last {
             io.stdout.write_all(b"\n")?;
             continue;
         }
@@ -1469,6 +1475,34 @@ mod tests {
     }
 
     #[test]
+    fn table_maxout_pads_fitted_and_wrapped_rows() {
+        let sc = ScratchCtx::new("column-maxout-fit");
+        let check = |args: &[&str], expected: &str| {
+            let (rc, out, err) = run_in(&sc, "1 a\n2 bbb\n", args);
+            assert_eq!((rc, err), (0, String::new()), "{args:?}");
+            assert_eq!(out, expected, "{args:?}");
+        };
+        for width in ["6", "0", "unlimited"] {
+            check(&["-t", "-m", "-c", width], "1  a  \n2  bbb\n");
+        }
+        check(
+            &["-t", "--table-maxout", "-c", "5", "-W", "2"],
+            "1  a \n2  bb\n   b \n",
+        );
+        check(&["-t", "-m", "-c", "5", "-T", "2"], "1  a \n2  bb\n");
+        check(&["-t", "-c", "6"], "1  a\n2  bbb\n");
+        check(&["-t", "-m", "-c", "6", "-R", "2"], "1    a\n2  bbb\n");
+
+        let (rc, out, err) = run_in(
+            &sc,
+            "a bbb\n\nx y\n",
+            &["-t", "-m", "-c", "10", "-o", "|", "-L"],
+        );
+        assert_eq!((rc, err), (0, String::new()));
+        assert_eq!(out, "a  |bbb   \n   |      \nx  |y     \n");
+    }
+
+    #[test]
     fn table_maxout_fills_available_width() {
         let sc = ScratchCtx::new("column-1979-maxout");
 
@@ -1507,7 +1541,7 @@ mod tests {
         assert_eq!(err4, "");
         assert_eq!(out4, "a    \tb    \n");
 
-        // Do not pad trailing spaces on the final column when maxout did not expand.
+        // Do not pad the final column when the table cannot fit.
         let (rc5, out5, err5) = run_in(&sc, "a abcdefgh\nb x\n", &["-t", "-m", "-c", "3"]);
         assert_eq!(rc5, 0);
         assert_eq!(err5, "");
