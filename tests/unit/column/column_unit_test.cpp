@@ -23,6 +23,18 @@ TEST(column, hidden_name_width_at_product_entry) {
   check(L"A,B", L"30", "x  abcdefgh\n");
 }
 
+TEST(column, one_cell_hidden_names_below_minimum_width_at_product_entry) {
+  Pipeline p;
+  p.set_stdin("x abcdefghij\n");
+  p.add(L"winuxcmd.exe",
+        {L"column", L"-t", L"-d", L"-N", L"A,B", L"-W", L"2", L"-c", L"3"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text,
+            "x  a\n   b\n   c\n   d\n   e\n   f\n   g\n   h\n   i\n   j\n");
+  EXPECT_TRUE(r.stderr_text.empty());
+}
+
 // #2262: equal-width wrap reductions, checked against util-linux 2.39.3.
 TEST(column, equal_wrap_widths_at_product_entry) {
   const auto check = [](const char* input, const wchar_t* wrap,

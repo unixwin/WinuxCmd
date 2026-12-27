@@ -762,10 +762,11 @@ fn render_table(
                 .map(|vi| widths[vi] - floor_of(vi))
                 .sum();
             if total_slack <= excess {
-                // With -d, don't force a one-character wrap if the names
-                // and separators alone already exceed the requested width.
+                // One-cell names add no extra width to the wrap floor. Keep
+                // wrapping even if the separator makes that floor too wide.
                 let names_overflow = cfg.noheadings
                     && any_named
+                    && !visible.iter().all(|&vi| text_width(&cols[vi].name) == 1)
                     && visible
                         .iter()
                         .map(|&vi| text_width(&cols[vi].name))
@@ -1502,6 +1503,26 @@ mod tests {
             assert_eq!(rc, 0);
             assert_eq!(err, "");
             assert_eq!(out, expected, "{names} -c {limit}");
+        }
+    }
+
+    #[test]
+    fn one_cell_hidden_names_keep_wrapping_below_minimum_width() {
+        let sc = ScratchCtx::new("column-2262-minimum");
+        // Three cells cannot fit two one-cell fields and the separator.
+        // Keep the four-cell layout instead of abandoning wrapping.
+        for limit in ["3", "4"] {
+            let (rc, out, err) = run_in(
+                &sc,
+                "x abcdefghij\n",
+                &["-t", "-d", "-N", "A,B", "-W", "2", "-c", limit],
+            );
+            assert_eq!(rc, 0);
+            assert_eq!(err, "");
+            assert_eq!(
+                out,
+                "x  a\n   b\n   c\n   d\n   e\n   f\n   g\n   h\n   i\n   j\n"
+            );
         }
     }
 
