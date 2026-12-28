@@ -1735,10 +1735,36 @@ fn find_match(
 }
 
 /// Top line that shows a match with the predecessor's page/3 context,
-/// measured in screen rows so wrapped context cannot push the match off.
+/// measured in screen rows. The context never takes rows the matching
+/// line needs, so a tall match is not cut before its text.
 fn top_for_match(rows: &[usize], match_line: usize, max_top: usize, page_size: usize) -> usize {
     let context = if page_size > 4 { page_size / 3 } else { 0 };
+    let need = rows.get(match_line).copied().unwrap_or(1);
+    let context = context.min(page_size.saturating_sub(need));
     top_back(rows, match_line, context, false).min(max_top)
+}
+
+/// Byte length of the escape sequence at the start of `bytes` (which
+/// begins with ESC): CSI (`ESC [ ... final`), OSC (`ESC ] ... BEL` or
+/// `ESC ] ... ESC \`), or any other two-byte escape. An unterminated
+/// sequence runs to the end of the line, as the terminal swallows it.
+fn escape_len(bytes: &[u8]) -> usize {
+    match bytes.get(1) {
+        Some(b'[') => bytes[2..]
+            .iter()
+            .position(|b| (0x40..=0x7E).contains(b))
+            .map_or(bytes.len(), |p| p + 3),
+        Some(b']') => {
+            let body = &bytes[2..];
+            match body.iter().position(|&b| b == 0x07 || b == 0x1B) {
+                Some(p) if body[p] == 0x07 => p + 3,
+                Some(p) => (p + 4).min(bytes.len()),
+                None => bytes.len(),
+            }
+        }
+        Some(_) => 2,
+        None => 1,
+    }
 }
 
 /// Screen rows a rendered line occupies on a terminal `width` columns
@@ -1748,7 +1774,10 @@ fn top_for_match(rows: &[usize], match_line: usize, max_top: usize, page_size: u
 /// tab advances to the next multiple of 8, a wide character that does
 /// not fit in the last column moves to the next row, and a line that
 /// ends exactly at the right edge stays on one row (VT delayed wrap).
-/// Undecodable bytes count one column each, as the console shows U+FFFD.
+/// Escape sequences (colors) take no columns and are never split; CR
+/// returns to column 0 and BS steps back one, as the terminal moves the
+/// cursor. Widths are glibc's wcwidth; undecodable bytes count one
+/// column each, as the console shows U+FFFD.
 fn wrap_rows(bytes: &[u8], width: usize, limit: usize) -> (usize, usize) {
     if width == 0 {
         return (1, bytes.len());
@@ -1757,6 +1786,23 @@ fn wrap_rows(bytes: &[u8], width: usize, limit: usize) -> (usize, usize) {
     let mut i = 0usize;
     while i < bytes.len() {
         let lead = bytes[i];
+        match lead {
+            0x1B => {
+                i += escape_len(&bytes[i..]);
+                continue;
+            }
+            b'\r' => {
+                col = 0;
+                i += 1;
+                continue;
+            }
+            0x08 => {
+                col = col.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
         let len = match lead {
             0xC0..=0xDF => 2,
             0xE0..=0xEF => 3,
@@ -1770,8 +1816,7 @@ fn wrap_rows(bytes: &[u8], width: usize, limit: usize) -> (usize, usize) {
             .map_or(('\u{FFFD}', 1), |c| (c, len));
         let w = match ch {
             '\t' => 8 - col % 8,
-            c if (c as u32) < 0x20 || c == '\u{7F}' => 0,
-            c => char_display_width(c),
+            c => crate::col_unicode::wcwidth(c).max(0) as usize,
         };
         if w > 0 {
             if col + w > width && !(ch == '\t' && col < width) {
@@ -2234,6 +2279,11 @@ fn run_pager(
             } else {
                 let (_, cut) = wrap_rows(&rendered, width, left);
                 let _ = io.stdout.write_all(&rendered[..cut]);
+                // The line's own color reset may lie past the cut; never
+                // let its rendition leak into the prompt.
+                if rendered[..cut].contains(&0x1B) {
+                    let _ = io.stdout.write_all(b"\x1b[0m");
+                }
                 used = page_size;
                 partial = true;
             }
@@ -2244,7 +2294,10 @@ fn run_pager(
         for _ in used..page_size {
             let _ = io.stdout.write_all(b"\n");
         }
-        let at_eof = idx >= lines.len() && !partial;
+        // A cut final line is the end only when it alone fills the page:
+        // it can never be shown further (rows are paged by whole lines),
+        // and without this the pager could never reach EOF on it.
+        let at_eof = idx >= lines.len() && (!partial || top_line == bottom);
 
         // Prompt (#1999 item 14, GNU 710 shape): the bare filename,
         // then only the suffixes GNU shows — the position in the file
@@ -2772,8 +2825,8 @@ fn less_with_console(
 #[cfg(test)]
 mod tests {
     use super::{
-        less_cmd, less_with_console, max_top_for, top_back, top_forward, wrap_rows, ConsoleSize,
-        HELP, VERSION,
+        less_cmd, less_with_console, max_top_for, top_back, top_for_match, top_forward, wrap_rows,
+        ConsoleSize, HELP, VERSION,
     };
     use std::ffi::OsString;
     use std::fs;
@@ -4576,5 +4629,73 @@ mod tests {
         )
         .unwrap();
         assert!(io.out().ends_with("\n(END)"), "{:?}", io.out());
+    }
+
+    #[test]
+    fn wrap_rows_skips_escapes_and_follows_cursor_controls() {
+        // Colors take no columns and a sequence is never cut apart.
+        assert_eq!(wrap_rows(b"\x1b[31mabcd\x1b[0m", 4, usize::MAX), (1, 13));
+        assert_eq!(wrap_rows(b"\x1b[31mabcde\x1b[0m", 4, 1), (2, 9));
+        assert_eq!(wrap_rows(b"\x1b]0;title\x07ab", 4, usize::MAX), (1, 12));
+        // CR returns to column 0, BS steps back (man-page overstrike).
+        assert_eq!(wrap_rows(b"abcd\rX", 4, usize::MAX), (1, 6));
+        assert_eq!(
+            wrap_rows(b"a\x08ab\x08bc\x08cd\x08d", 4, usize::MAX),
+            (1, 12)
+        );
+        // East Asian Wide symbols outside the CJK blocks count two.
+        assert_eq!(wrap_rows("abc\u{2705}".as_bytes(), 4, usize::MAX), (2, 6));
+    }
+
+    /// Search context never takes the rows the matching line needs.
+    #[test]
+    fn search_context_leaves_room_for_a_tall_match() {
+        // Lines: 3 rows, 8 rows (the match), then ten short lines.
+        let mut rows = vec![3, 8];
+        rows.extend([1; 10]);
+        let max_top = max_top_for(&rows, 9);
+        assert_eq!(top_for_match(&rows, 1, max_top, 9), 1);
+        // A short match keeps its page/3 context.
+        assert_eq!(top_for_match(&rows, 5, max_top, 9), 2);
+    }
+
+    /// A single line taller than the page still reaches EOF, so `-E`
+    /// quits and the prompt shows (END).
+    #[test]
+    fn oversized_final_line_reaches_eof() {
+        let sc = ScratchCtx::new("less_tall_eof");
+        fs::write(sc.path("one.txt"), "y".repeat(41) + "\n").unwrap();
+        let mut io = MemIo::new("");
+        let rc = less_with_console(
+            &osv(&["-E", "one.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(10, 5),
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+        assert!(io.out().ends_with("one.txt (END)"), "{:?}", io.out());
+    }
+
+    /// A colored line cut at the page bottom resets the rendition
+    /// before the prompt.
+    #[test]
+    fn cut_colored_line_resets_rendition() {
+        let sc = ScratchCtx::new("less_cut_color");
+        let line = format!("\x1b[31m{}\x1b[0m\nnext\n", "x".repeat(50));
+        fs::write(sc.path("c.txt"), line.as_bytes()).unwrap();
+        let mut io = MemIo::new("q");
+        less_with_console(
+            &osv(&["c.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(10, 5),
+        )
+        .unwrap();
+        let out = io.out();
+        assert!(out.contains("\x1b[0m\n"), "{out:?}");
+        assert!(out.ends_with("c.txt"), "{out:?}");
     }
 }
