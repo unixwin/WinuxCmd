@@ -1734,10 +1734,165 @@ fn find_match(
     None
 }
 
-/// Top line that shows a match with the predecessor's page/3 context.
-fn top_for_match(match_line: usize, max_top: usize, page_size: usize) -> usize {
+/// Top line that shows a match with the predecessor's page/3 context,
+/// measured in screen rows. The context never takes rows the matching
+/// line needs, so a tall match is not cut before its text.
+fn top_for_match(rows: &[usize], match_line: usize, max_top: usize, page_size: usize) -> usize {
     let context = if page_size > 4 { page_size / 3 } else { 0 };
-    match_line.saturating_sub(context).min(max_top)
+    let need = rows.get(match_line).copied().unwrap_or(1);
+    let context = context.min(page_size.saturating_sub(need));
+    top_back(rows, match_line, context, false).min(max_top)
+}
+
+/// Byte length of the escape sequence at the start of `bytes` (which
+/// begins with ESC): CSI (`ESC [ ... final`), OSC (`ESC ] ... BEL` or
+/// `ESC ] ... ESC \`), or any other two-byte escape. An unterminated
+/// sequence runs to the end of the line, as the terminal swallows it.
+fn escape_len(bytes: &[u8]) -> usize {
+    match bytes.get(1) {
+        Some(b'[') => bytes[2..]
+            .iter()
+            .position(|b| (0x40..=0x7E).contains(b))
+            .map_or(bytes.len(), |p| p + 3),
+        Some(b']') => {
+            let body = &bytes[2..];
+            match body.iter().position(|&b| b == 0x07 || b == 0x1B) {
+                Some(p) if body[p] == 0x07 => p + 3,
+                Some(p) => (p + 4).min(bytes.len()),
+                None => bytes.len(),
+            }
+        }
+        Some(_) => 2,
+        None => 1,
+    }
+}
+
+/// Screen rows a rendered line occupies on a terminal `width` columns
+/// wide, and the byte length that fits into the first `limit` rows.
+///
+/// The terminal wraps, not the pager, so this mirrors what it does: a
+/// tab advances to the next multiple of 8, a wide character that does
+/// not fit in the last column moves to the next row, and a line that
+/// ends exactly at the right edge stays on one row (VT delayed wrap).
+/// Escape sequences (colors) take no columns and are never split; CR
+/// returns to column 0 and BS steps back one, as the terminal moves the
+/// cursor. Widths are glibc's wcwidth; undecodable bytes count one
+/// column each, as the console shows U+FFFD.
+fn wrap_rows(bytes: &[u8], width: usize, limit: usize) -> (usize, usize) {
+    if width == 0 {
+        return (1, bytes.len());
+    }
+    let (mut rows, mut col, mut cut) = (1usize, 0usize, bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let lead = bytes[i];
+        match lead {
+            0x1B => {
+                i += escape_len(&bytes[i..]);
+                continue;
+            }
+            b'\r' => {
+                col = 0;
+                i += 1;
+                continue;
+            }
+            0x08 => {
+                col = col.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        let len = match lead {
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF7 => 4,
+            _ => 1,
+        };
+        let (ch, len) = bytes
+            .get(i..i + len)
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .and_then(|s| s.chars().next())
+            .map_or(('\u{FFFD}', 1), |c| (c, len));
+        let w = match ch {
+            '\t' => 8 - col % 8,
+            c => crate::col_unicode::wcwidth(c).max(0) as usize,
+        };
+        if w > 0 {
+            if col + w > width && !(ch == '\t' && col < width) {
+                if rows == limit && cut == bytes.len() {
+                    cut = i;
+                }
+                rows += 1;
+                col = 0;
+            }
+            col = (col + w).min(width);
+        }
+        i += len;
+    }
+    (rows, cut)
+}
+
+/// Rows each line takes on screen: always one under `-S`, which chops.
+fn layout_rows(cfg: &Config, lines: &[Vec<u8>], width: usize) -> Vec<usize> {
+    if cfg.chop_long_lines {
+        return vec![1; lines.len()];
+    }
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| wrap_rows(&render_line(cfg, i, l, width), width, usize::MAX).0)
+        .collect()
+}
+
+/// The first line reached by moving forward from `top` over at most
+/// `budget` rows; always at least one line, so a line taller than the
+/// page cannot pin the pager in place.
+fn top_forward(rows: &[usize], top: usize, budget: usize) -> usize {
+    let (mut t, mut acc) = (top, 0usize);
+    while t < rows.len() {
+        if t > top && acc + rows[t] > budget {
+            break;
+        }
+        acc += rows[t];
+        t += 1;
+    }
+    t
+}
+
+/// The earliest line whose rows up to `from` (exclusive) fit `budget`.
+/// With `at_least_one` a nonzero budget always moves one line, so a line
+/// taller than the page is still reachable backward.
+fn top_back(rows: &[usize], from: usize, budget: usize, at_least_one: bool) -> usize {
+    if budget == 0 {
+        return from;
+    }
+    let (mut t, mut acc) = (from, 0usize);
+    while t > 0 {
+        let r = rows[t - 1];
+        if (t < from || !at_least_one) && acc + r > budget {
+            break;
+        }
+        acc += r;
+        t -= 1;
+    }
+    t
+}
+
+/// The last top line that still fills the page down to the end; the
+/// final line on its own when that alone is taller than the page.
+fn max_top_for(rows: &[usize], page_size: usize) -> usize {
+    let mut t = rows.len();
+    let mut acc = 0usize;
+    while t > 0 && acc + rows[t - 1] <= page_size {
+        acc += rows[t - 1];
+        t -= 1;
+    }
+    if t == rows.len() {
+        rows.len().saturating_sub(1)
+    } else {
+        t
+    }
 }
 
 /// What the pager wants to do with the file it was showing.
@@ -2044,11 +2199,17 @@ fn run_pager(
         cfg.window_size.min(visible_rows).max(1)
     };
 
+    // Screen rows per line at the current width: paging counts rows,
+    // because a line wider than the terminal wraps, and counting lines
+    // made every page overflow and scroll its first lines away.
+    let mut rows = layout_rows(cfg, &lines, width);
+    let mut rows_width = width;
+
     // `-F`: quit only when the whole file fits the real screen, and only
     // when a single file is being shown (GNU main.c: "If more than one
     // file, -F cannot be used"; get_one_screen: nlines + shell_lines <=
     // sc_height).
-    if cfg.quit_one_screen && file_count == 1 && lines.len() <= page_size {
+    if cfg.quit_one_screen && file_count == 1 && rows.iter().sum::<usize>() <= page_size {
         for (i, l) in lines.iter().enumerate() {
             let _ = io.stdout.write_all(&render_line(cfg, i, l, width));
             let _ = io.stdout.write_all(b"\n");
@@ -2072,6 +2233,7 @@ fn run_pager(
     // drawn, so a follow-mode reload between the key press and the
     // draw cannot leave it describing a stale snapshot.
     let mut status_request = false;
+    let mut first_draw = true;
 
     loop {
         if follow && name != "-" {
@@ -2084,24 +2246,58 @@ fn run_pager(
                 if f.read_to_end(&mut fresh).is_ok() && fresh.as_slice() != snapshot.as_ref() {
                     snapshot = std::borrow::Cow::Owned(fresh);
                     lines = split_lines(&snapshot);
+                    rows = layout_rows(cfg, &lines, width);
                 }
             }
         }
-        let max_top = lines.len().saturating_sub(page_size);
-        top_line = top_line.min(max_top);
-        let at_eof = top_line + page_size >= lines.len();
-
-        for i in 0..page_size {
-            let idx = top_line + i;
-            if idx >= lines.len() {
-                let _ = io.stdout.write_all(b"\n");
-            } else {
-                let _ = io
-                    .stdout
-                    .write_all(&render_line(cfg, idx, &lines[idx], width));
-                let _ = io.stdout.write_all(b"\n");
-            }
+        if rows_width != width {
+            rows = layout_rows(cfg, &lines, width);
+            rows_width = width;
         }
+        let max_top = max_top_for(&rows, page_size);
+        top_line = top_line.min(max_top);
+
+        // The previous prompt sits on the current row; erase it so the
+        // page does not start glued to it (`more` does the same).
+        if !first_draw {
+            let _ = io.stdout.write_all(b"\r\x1b[K");
+        }
+        first_draw = false;
+
+        // Fill exactly page_size screen rows. A line that does not fit
+        // the rows left is cut at a row boundary, as GNU shows it.
+        let mut used = 0usize;
+        let mut idx = top_line;
+        let mut bottom = top_line;
+        let mut partial = false;
+        while used < page_size && idx < lines.len() {
+            let rendered = render_line(cfg, idx, &lines[idx], width);
+            let left = page_size - used;
+            if rows[idx] <= left {
+                let _ = io.stdout.write_all(&rendered);
+                used += rows[idx];
+            } else {
+                let (_, cut) = wrap_rows(&rendered, width, left);
+                let _ = io.stdout.write_all(&rendered[..cut]);
+                // The line's own color reset may lie past the cut; never
+                // let its rendition leak into the prompt.
+                if rendered[..cut].contains(&0x1B) {
+                    let _ = io.stdout.write_all(b"\x1b[0m");
+                }
+                used = page_size;
+                partial = true;
+            }
+            let _ = io.stdout.write_all(b"\n");
+            bottom = idx;
+            idx += 1;
+        }
+        for _ in used..page_size {
+            let _ = io.stdout.write_all(b"\n");
+        }
+        // A cut final line is the end only when it alone fills the page:
+        // it can never be shown further (rows are paged by whole lines),
+        // and without this the pager could never reach EOF on it.
+        let at_eof = idx >= lines.len() && (!partial || top_line == bottom);
 
         // Prompt (#1999 item 14, GNU 710 shape): the bare filename,
         // then only the suffixes GNU shows — the position in the file
@@ -2135,15 +2331,25 @@ fn run_pager(
             prompt.extend_from_slice(tr!(ctx, "command.less.pager.bytes", "  bytes ").as_bytes());
             prompt.extend_from_slice(format!("{}/{}", snapshot.len(), snapshot.len()).as_bytes());
         }
+        // Without a name (piped input) GNU's short prompt has no
+        // leading filename to separate from, and falls back to a bare
+        // ":" — never a blank last row.
+        if disp.is_empty() {
+            let trimmed = prompt
+                .iter()
+                .position(|&b| b != b' ')
+                .unwrap_or(prompt.len());
+            prompt.drain(..trimmed);
+            if prompt.is_empty() {
+                prompt.push(b':');
+            }
+        }
         if let Some(msg) = status_msg.take() {
             prompt.extend_from_slice(b"  ");
             prompt.extend_from_slice(msg.as_bytes());
         }
         if status_request {
             status_request = false;
-            let bottom = (top_line + page_size)
-                .min(lines.len())
-                .saturating_sub(1);
             prompt = eq_status_text(
                 name,
                 file_index,
@@ -2217,13 +2423,13 @@ fn run_pager(
                         return PagerExit::Quit;
                     }
                 } else {
-                    top_line = (top_line + page_size).min(max_top);
+                    top_line = top_forward(&rows, top_line, page_size).min(max_top);
                     last_match = None;
                     eof_count = 0;
                 }
             }
             b'b' | b'B' | 0x02 => {
-                top_line = top_line.saturating_sub(page_size);
+                top_line = top_back(&rows, top_line, page_size, true);
                 last_match = None;
                 eof_count = 0;
             }
@@ -2245,12 +2451,12 @@ fn run_pager(
                 eof_count = 0;
             }
             b'd' | 0x04 => {
-                top_line = (top_line + (page_size / 2).max(1)).min(max_top);
+                top_line = top_forward(&rows, top_line, (page_size / 2).max(1)).min(max_top);
                 last_match = None;
                 eof_count = 0;
             }
             b'u' | 0x15 => {
-                top_line = top_line.saturating_sub((page_size / 2).max(1));
+                top_line = top_back(&rows, top_line, (page_size / 2).max(1), true);
                 last_match = None;
                 eof_count = 0;
             }
@@ -2274,7 +2480,7 @@ fn run_pager(
                     top_line
                 } else {
                     // 'M' marks the last displayed line (0-based).
-                    (top_line + page_size).min(lines.len()).saturating_sub(1)
+                    bottom
                 };
                 if let Some(letter) = read_key(io) {
                     marks.insert(letter, at);
@@ -2324,7 +2530,7 @@ fn run_pager(
                 if let Some(search) = compile_search(cfg, &pat, forward) {
                     match find_match(&lines, &search.needle, search.icase, top_line, forward) {
                         Some(m) => {
-                            top_line = top_for_match(m.line, max_top, page_size);
+                            top_line = top_for_match(&rows, m.line, max_top, page_size);
                             last_match = Some(m);
                         }
                         None => {
@@ -2349,7 +2555,7 @@ fn run_pager(
                     let anchor = last_match.map(|m| m.line).unwrap_or(top_line);
                     match find_match(&lines, &search.needle, search.icase, anchor, forward) {
                         Some(m) => {
-                            top_line = top_for_match(m.line, max_top, page_size);
+                            top_line = top_for_match(&rows, m.line, max_top, page_size);
                             last_match = Some(m);
                         }
                         None => {
@@ -2375,8 +2581,9 @@ fn run_pager(
             _ => {}
         }
         // A width change between key presses is picked up, like GNU's
-        // per-loop scrsize() (width only affects -S columns; the page height
-        // is fixed once per document to keep the loop bounded).
+        // per-loop scrsize() (width drives -S columns and the row layout;
+        // the page height is fixed once per document to keep the loop
+        // bounded).
         if let Some(c) = ctx.env.get("COLUMNS") {
             if let Ok(w) = c.to_string_lossy().trim().parse::<usize>() {
                 if w > 0 {
@@ -2617,7 +2824,10 @@ fn less_with_console(
 
 #[cfg(test)]
 mod tests {
-    use super::{less_cmd, less_with_console, ConsoleSize, HELP, VERSION};
+    use super::{
+        less_cmd, less_with_console, max_top_for, top_back, top_for_match, top_forward, wrap_rows,
+        ConsoleSize, HELP, VERSION,
+    };
     use std::ffi::OsString;
     use std::fs;
     use winux_core::test_support::{MemIo, ScratchCtx};
@@ -4286,5 +4496,206 @@ mod tests {
             String::from_utf8_lossy(&out.sink),
             "alpha\nbetamissing.txt: No such file or directory\n"
         );
+    }
+
+    #[test]
+    fn wrap_rows_follows_the_terminal() {
+        // Exactly the width stays on one row (delayed wrap); one more wraps.
+        assert_eq!(wrap_rows(b"abcd", 4, usize::MAX), (1, 4));
+        assert_eq!(wrap_rows(b"abcde", 4, usize::MAX), (2, 5));
+        assert_eq!(wrap_rows(b"", 4, usize::MAX), (1, 0));
+        // The cut is the byte length of the first `limit` rows.
+        assert_eq!(wrap_rows(b"abcdefghij", 4, 2), (3, 8));
+        // A tab runs to the next stop of 8 and never wraps by itself.
+        assert_eq!(wrap_rows(b"a\tb", 10, usize::MAX), (1, 3));
+        assert_eq!(wrap_rows(b"a\tb", 8, usize::MAX), (2, 3));
+        // A wide character that misses the last column moves down.
+        assert_eq!(wrap_rows("abc\u{4E2D}".as_bytes(), 4, usize::MAX), (2, 6));
+        // Undecodable bytes count one column each.
+        assert_eq!(wrap_rows(b"\xff\xfe\xfd", 2, usize::MAX), (2, 3));
+    }
+
+    #[test]
+    fn row_navigation_helpers() {
+        let rows = [1, 3, 1, 1, 2];
+        assert_eq!(top_forward(&rows, 0, 4), 2);
+        // A line taller than the budget still advances one line.
+        assert_eq!(top_forward(&rows, 1, 2), 2);
+        assert_eq!(top_back(&rows, 4, 2, true), 2);
+        assert_eq!(top_back(&rows, 2, 2, true), 1);
+        assert_eq!(top_back(&rows, 2, 2, false), 2);
+        assert_eq!(top_back(&rows, 3, 0, true), 3);
+        assert_eq!(max_top_for(&rows, 4), 2);
+        assert_eq!(max_top_for(&[9], 4), 0);
+        assert_eq!(max_top_for(&[], 4), 0);
+    }
+
+    /// Wrapped lines take several screen rows; a page counted in lines
+    /// overflowed the screen and scrolled its first lines away.
+    #[test]
+    fn wrapped_lines_keep_the_first_page_on_screen() {
+        let sc = ScratchCtx::new("less_wrap");
+        let body: String = (1..=30)
+            .map(|i| format!("L{i:02} {}\n", "x".repeat(60)))
+            .collect();
+        fs::write(sc.path("long.txt"), body.as_bytes()).unwrap();
+        let mut io = MemIo::new("q");
+        less_with_console(
+            &osv(&["long.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(40, 10),
+        )
+        .unwrap();
+        let out = io.out();
+        // 9 rows: L01-L04 take two rows each, L05 is cut to its first row.
+        let (page, prompt) = out.rsplit_once('\n').unwrap();
+        assert_eq!(prompt, "long.txt");
+        let screen_rows: usize = page
+            .split('\n')
+            .map(|l| wrap_rows(l.as_bytes(), 40, usize::MAX).0)
+            .sum();
+        assert_eq!(screen_rows, 9, "{out:?}");
+        assert!(out.starts_with("L01 "), "{out:?}");
+        assert!(out.contains("\nL05 "), "{out:?}");
+        assert!(!out.contains("L06"), "{out:?}");
+
+        // `-F` counts rows too: three lines that wrap into 6 rows do not
+        // fit a 5-row screen, so the pager stays.
+        fs::write(
+            sc.path("three.txt"),
+            "x".repeat(70) + "\n" + &"y".repeat(70) + "\nz\n",
+        )
+        .unwrap();
+        let mut io = MemIo::new("q");
+        less_with_console(
+            &osv(&["-F", "three.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(40, 5),
+        )
+        .unwrap();
+        assert!(io.out().ends_with("three.txt"), "{:?}", io.out());
+    }
+
+    /// Paging forward resumes at the first line not fully shown, and
+    /// each redraw first erases the previous prompt.
+    #[test]
+    fn page_forward_over_wrapped_lines_clears_the_prompt() {
+        let sc = ScratchCtx::new("less_wrap_page");
+        let body: String = (1..=30)
+            .map(|i| format!("L{i:02} {}\n", "x".repeat(60)))
+            .collect();
+        fs::write(sc.path("long.txt"), body.as_bytes()).unwrap();
+        let mut io = MemIo::new(" q");
+        less_with_console(
+            &osv(&["long.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(40, 10),
+        )
+        .unwrap();
+        let out = io.out();
+        assert!(out.contains("long.txt\r\x1b[KL05 "), "{out:?}");
+    }
+
+    /// Piped input has no name; the prompt is GNU's bare ":" and
+    /// "(END)" without a separating space.
+    #[test]
+    fn stdin_prompt_is_a_colon() {
+        let sc = ScratchCtx::new("less_stdin_prompt");
+        let body: String = (1..=30).map(|i| format!("line{i}\n")).collect();
+        let mut io = MemIo::new(&(body + "q"));
+        less_with_console(
+            &[],
+            &mut io.split(),
+            &sc.ctx(),
+            &StdioMeta::with_tty([false, true, false]),
+            ConsoleSize::new(80, 6),
+        )
+        .unwrap();
+        assert!(io.out().ends_with("line5\n:"), "{:?}", io.out());
+
+        let mut io = MemIo::new("one\ntwo\nq");
+        less_with_console(
+            &[],
+            &mut io.split(),
+            &sc.ctx(),
+            &StdioMeta::with_tty([false, true, false]),
+            ConsoleSize::new(80, 6),
+        )
+        .unwrap();
+        assert!(io.out().ends_with("\n(END)"), "{:?}", io.out());
+    }
+
+    #[test]
+    fn wrap_rows_skips_escapes_and_follows_cursor_controls() {
+        // Colors take no columns and a sequence is never cut apart.
+        assert_eq!(wrap_rows(b"\x1b[31mabcd\x1b[0m", 4, usize::MAX), (1, 13));
+        assert_eq!(wrap_rows(b"\x1b[31mabcde\x1b[0m", 4, 1), (2, 9));
+        assert_eq!(wrap_rows(b"\x1b]0;title\x07ab", 4, usize::MAX), (1, 12));
+        // CR returns to column 0, BS steps back (man-page overstrike).
+        assert_eq!(wrap_rows(b"abcd\rX", 4, usize::MAX), (1, 6));
+        assert_eq!(
+            wrap_rows(b"a\x08ab\x08bc\x08cd\x08d", 4, usize::MAX),
+            (1, 12)
+        );
+        // East Asian Wide symbols outside the CJK blocks count two.
+        assert_eq!(wrap_rows("abc\u{2705}".as_bytes(), 4, usize::MAX), (2, 6));
+    }
+
+    /// Search context never takes the rows the matching line needs.
+    #[test]
+    fn search_context_leaves_room_for_a_tall_match() {
+        // Lines: 3 rows, 8 rows (the match), then ten short lines.
+        let mut rows = vec![3, 8];
+        rows.extend([1; 10]);
+        let max_top = max_top_for(&rows, 9);
+        assert_eq!(top_for_match(&rows, 1, max_top, 9), 1);
+        // A short match keeps its page/3 context.
+        assert_eq!(top_for_match(&rows, 5, max_top, 9), 2);
+    }
+
+    /// A single line taller than the page still reaches EOF, so `-E`
+    /// quits and the prompt shows (END).
+    #[test]
+    fn oversized_final_line_reaches_eof() {
+        let sc = ScratchCtx::new("less_tall_eof");
+        fs::write(sc.path("one.txt"), "y".repeat(41) + "\n").unwrap();
+        let mut io = MemIo::new("");
+        let rc = less_with_console(
+            &osv(&["-E", "one.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(10, 5),
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+        assert!(io.out().ends_with("one.txt (END)"), "{:?}", io.out());
+    }
+
+    /// A colored line cut at the page bottom resets the rendition
+    /// before the prompt.
+    #[test]
+    fn cut_colored_line_resets_rendition() {
+        let sc = ScratchCtx::new("less_cut_color");
+        let line = format!("\x1b[31m{}\x1b[0m\nnext\n", "x".repeat(50));
+        fs::write(sc.path("c.txt"), line.as_bytes()).unwrap();
+        let mut io = MemIo::new("q");
+        less_with_console(
+            &osv(&["c.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(10, 5),
+        )
+        .unwrap();
+        let out = io.out();
+        assert!(out.contains("\x1b[0m\n"), "{out:?}");
+        assert!(out.ends_with("c.txt"), "{out:?}");
     }
 }
