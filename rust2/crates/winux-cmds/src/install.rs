@@ -981,6 +981,7 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 }
                 Ok(m) if m.is_dir() => {
                     let _ = writeln!(io.stderr, "install: omitting directory '{source}'");
+                    had_failure = true;
                     continue;
                 }
                 Ok(_) => {}
@@ -1023,6 +1024,17 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
         }
 
+        if verbose {
+            if made_backup_path.is_empty() {
+                let _ = writeln!(io.stdout, "'{source}' -> '{dest}'");
+            } else {
+                let _ = writeln!(
+                    io.stdout,
+                    "'{source}' -> '{dest}' (backup: '{made_backup_path}')"
+                );
+            }
+        }
+
         if src_is_stdin {
             if copy_stdin_to_dest(ctx, io, &dest).is_err() {
                 let _ = writeln!(io.stderr, "install: cannot create regular file '{dest}'");
@@ -1039,17 +1051,6 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 );
                 had_failure = true;
                 continue;
-            }
-        }
-
-        if verbose {
-            if made_backup_path.is_empty() {
-                let _ = writeln!(io.stdout, "'{source}' -> '{dest}'");
-            } else {
-                let _ = writeln!(
-                    io.stdout,
-                    "'{source}' -> '{dest}' (backup: '{made_backup_path}')"
-                );
             }
         }
 
@@ -1237,12 +1238,12 @@ mod tests {
     }
 
     #[test]
-    fn omitting_directory_exits_zero() {
+    fn omitting_directory_exits_one() {
         let sc = ScratchCtx::new("install_omit_dir");
         fs::create_dir(sc.path("dir1")).unwrap();
         fs::create_dir(sc.path("dst")).unwrap();
         let (rc, out, err) = run_in(&sc, &["dir1", "dst"], "");
-        assert_eq!(rc, 0, "out={out} err={err}");
+        assert_eq!(rc, 1, "out={out} err={err}");
         assert!(out.is_empty(), "out={out}");
         assert_eq!(err, "install: omitting directory 'dir1'\n");
     }

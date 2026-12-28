@@ -512,7 +512,7 @@ TEST(install, issue1357_install_strip_program_missing) {
 }
 
 // [#1357 / #1987] A directory source is reported as "omitting directory",
-// the destination is not created, and exit status matches GNU coreutils 9.4 (0).
+// the destination is not created, and exit status matches GNU coreutils 9.4 (1).
 TEST(install, issue1357_install_directory_source) {
   TempDir tmp;
   std::filesystem::create_directory(tmp.path / "sdir");
@@ -522,7 +522,7 @@ TEST(install, issue1357_install_directory_source) {
   p.add(L"install.exe", {L"sdir", L"dest"});
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.exit_code, 1);
   EXPECT_EQ_TEXT(r.stderr_text, "install: omitting directory 'sdir'\n");
   EXPECT_FALSE(std::filesystem::exists(tmp.path / "dest"));
 }
