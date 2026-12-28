@@ -344,6 +344,32 @@ def write_source_hashes(path: Path, base: dict) -> int:
     return len(payload["keys"])
 
 
+def keep_out_new_legacy(previous: dict, current: dict) -> list[tuple[str, str, str]]:
+    """Drop legacy.<hash> items the previous baseline did not record.
+
+    --update-baseline re-records whatever a run measures, so a branch that
+    merges main and refreshes the baseline would otherwise record every
+    legacy literal a port absorbed or retired. Those go through a
+    winuxcmd-i18n PR instead (captain ruling, 2026-12-08 / 2026-12-23).
+    Entries the previous baseline already held are kept, so main's standing
+    record is never rewritten. Mutates current; returns what it dropped.
+    """
+    dropped = []
+    for locale, buckets in current.items():
+        for bucket, items in buckets.items():
+            was = set(previous.get(locale, {}).get(bucket, []))
+            keep = []
+            for item in items:
+                if str(item).startswith("legacy.") and item not in was:
+                    dropped.append((locale, bucket, str(item)))
+                else:
+                    keep.append(item)
+            buckets[bucket] = keep
+        for bucket in [b for b, items in buckets.items() if not items]:
+            del buckets[bucket]
+    return sorted(dropped)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--i18n-repo", type=Path, required=True,
@@ -356,6 +382,10 @@ def main() -> int:
                              "(the source_changed anchor)")
     parser.add_argument("--update-baseline", action="store_true",
                         help="record the currently measured drift as the baseline")
+    parser.add_argument("--allow-legacy", action="store_true",
+                        help="with --update-baseline: also record new legacy.<hash> "
+                             "entries (only on the captain's explicit ruling; the "
+                             "i18n-baseline-growth job still flags them)")
     args = parser.parse_args()
     batch = _load_batch()
     try:
@@ -365,6 +395,17 @@ def main() -> int:
     current = measure(batch, base, args.i18n_repo)
     naming = command_name_drift(batch, args.source, base)
     if args.update_baseline:
+        previous = {}
+        if args.baseline.is_file():
+            previous = json.loads(args.baseline.read_text(encoding="utf-8")).get("locales", {})
+        kept_out = [] if args.allow_legacy else keep_out_new_legacy(previous, current)
+        for locale, bucket, item in kept_out:
+            print(f"{locale}: not recording legacy entry ({bucket}): {item}")
+        if kept_out:
+            print(f"left {len(kept_out)} new legacy.<hash> entr"
+                  f"{'y' if len(kept_out) == 1 else 'ies'} out of the baseline: legacy "
+                  "records are retired through a winuxcmd-i18n PR, never recorded here "
+                  "(scripts/check_i18n_baseline_growth.py)")
         payload = {
             "format": 1,
             "recorded_at": datetime.now(timezone.utc).isoformat(),
