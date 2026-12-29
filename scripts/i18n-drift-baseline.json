@@ -540,7 +540,6 @@
       "placeholder_mismatch": [
         "command.look.synopsis",
         "command.lsof.synopsis",
-        "command.stdbuf.error.invalid_mode",
         "command.stdbuf.synopsis",
         "command.xxd.error.cannot_create",
         "command.xxd.error.cannot_open",
