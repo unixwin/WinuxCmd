@@ -258,7 +258,19 @@ fn parse_codepage(value: &str) -> Option<u32> {
     if value.is_empty() {
         return Some(0);
     }
-    value.trim_start().parse::<u32>().ok()
+    // cygpath.cc checks strtoul's end pointer only. Cygwin uses a
+    // 64-bit unsigned long and then casts to the 32-bit UINT code page.
+    let trimmed = value.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let digits = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let value = match digits.parse::<u64>() {
+        Ok(n) if trimmed.starts_with('-') => n.wrapping_neg(),
+        Ok(n) => n,
+        Err(_) => u64::MAX,
+    };
+    Some(value as u32)
 }
 
 /// `-F`'s `sscanf("%i")`: decimal, `0x` hex or leading-0 octal, not negative.
@@ -1210,6 +1222,11 @@ mod tests {
 
     #[test]
     fn codepage_selects_the_output_encoding() {
+        assert_eq!(super::parse_codepage("4294967296"), Some(0));
+        assert_eq!(super::parse_codepage("4295032297"), Some(65001));
+        assert_eq!(super::parse_codepage("-1"), Some(u32::MAX));
+        assert_eq!(super::parse_codepage("1252x"), None);
+        assert_eq!(super::parse_codepage("18446744073709551616"), Some(u32::MAX));
         let sb = ScratchCtx::new("cygpath-cp");
         let ctx = sb.ctx();
         let mut h = MemIo::new("");

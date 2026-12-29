@@ -14,7 +14,7 @@
 //!   modifiers that are meaningless in the selected mode. Usage errors exit
 //!   2 (PAXEXIT_FAILURE), as do the run-time errors of the ERROR class
 //!   ("Cannot stat", "Cannot open", ...), reported at the end of the run.
-//! * Formats: copy-out writes bin (explicit -H bin; little-endian 070707),
+//! * Formats: copy-out writes bin (default or -H bin; little-endian 070707),
 //!   odc (`-c`, `-H odc`/`hpodc`), newc and crc (uppercase hex like
 //!   to_ascii()); `-H`/`-c` may be given once ("Archive format multiply
 //!   defined"), never in copy-pass mode. Copy-in detects newc/odc/crc/bin
@@ -1181,8 +1181,7 @@ fn check_usage(ctx: &Ctx, o: &mut Opts, operands: &[String]) -> Result<(), Strin
                 ));
             }
             if o.format.is_none() {
-                // Keep the documented WinuxCmd default. See DOCS/cpio-default-format.md.
-                o.format = Some(Fmt::Newc);
+                o.format = Some(Fmt::Bin);
             }
             if let Some(name) = o.output_archive.take() {
                 o.archive_name = Some(name);
@@ -3889,11 +3888,15 @@ mod tests {
     }
 
     #[test]
-    fn default_format_is_newc() {
+    fn default_format_is_binary() {
         let sb = ScratchCtx::new("cpio-newc");
         let (rc, out, _) = run(&sb, &["-o", "--quiet"], b"");
         assert_eq!(rc, 0);
-        assert_eq!(&out[..6], b"070701");
+        assert_eq!(&out[..2], &[0xc7, 0x71]);
+        assert_eq!(out, run(&sb, &["-o", "--quiet", "-H", "bin"], b"").1);
+        let (rc, ascii, _) = run(&sb, &["-o", "--quiet", "-H", "newc"], b"");
+        assert_eq!(rc, 0);
+        assert_eq!(&ascii[..6], b"070701");
     }
 
     #[test]

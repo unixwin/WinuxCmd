@@ -77,8 +77,8 @@ REGISTER_COMMAND(
 
     /* description */
     "Copy files to and from archives.\n"
-    "Copy files to and from cpio archives in the new ASCII formats\n"
-    "(newc 070701, crc 070702 with checksum verification). Supports\n"
+    "Create binary archives by default. Use -H newc for ASCII or\n"
+    "-H crc for ASCII with checksum verification. Supports\n"
     "creating, extracting, listing archive contents, and copy-pass\n"
     "mode (-p).",
 
