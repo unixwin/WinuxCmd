@@ -443,3 +443,43 @@ fn failed_sample_flush_stops_before_sleep() {
     assert!(!output.0.is_empty());
     assert!(fake.sleeps.borrow().is_empty());
 }
+
+#[test]
+fn paging_counters_wrap_before_conversion_to_kib() {
+    let f = Fake::new();
+    {
+        let mut samples = f.samples.borrow_mut();
+        samples[0].pswpin = u64::from(u32::MAX - 1);
+        samples[1].pswpin = 1;
+        samples[0].pswpout = u64::from(u32::MAX);
+        samples[1].pswpout = 1;
+    }
+    let (rc, out, err) = run_with(&f, &["1", "2"]);
+    assert_eq!(rc, 0, "{err}");
+    let fields: Vec<_> = out.lines().last().unwrap().split_whitespace().collect();
+    assert_eq!(&fields[6..8], &["12", "8"]);
+}
+
+#[test]
+fn memory_lists_exclude_modified_pages_and_repurposed_counts() {
+    let mut sample = Sample {
+        mem_total: 400,
+        mem_used: 340,
+        page_kib: 4,
+        ..Default::default()
+    };
+    let mut words = [0usize; 22];
+    words[..6].copy_from_slice(&[1, 2, 3, 4, 0, 12]);
+    words[13] = 1000;
+    let bytes = words
+        .into_iter()
+        .flat_map(usize::to_ne_bytes)
+        .collect::<Vec<_>>();
+    apply_memory_lists(&mut sample, &bytes);
+    assert_eq!(
+        (sample.mem_free, sample.mem_inactive, sample.mem_active),
+        (12, 48, 312)
+    );
+    apply_memory_lists(&mut sample, &bytes[..8]);
+    assert_eq!(sample.mem_active, 312);
+}

@@ -11,7 +11,7 @@
 //! | swpd, swap totals   | commit limit/available (the model `free` uses)     |
 //! | free                | available physical memory minus the standby list   |
 //! | buff                | system file-cache working set                      |
-//! | cache, inact        | standby list (system cache minus file-cache WS)    |
+//! | cache, inact        | standby list (fallback: cache minus file-cache WS)    |
 //! | active              | physical memory in use (total - available)         |
 //! | si / so             | hard-fault page reads / modified pages written to  |
 //! |                     | paging files (SystemPerformanceInformation)        |
@@ -68,6 +68,27 @@ pub struct Sample {
     pub boot_time: u64,
     pub uptime: f64,
     pub page_kib: u64,
+}
+
+// Only the first 13 SIZE_T fields describe disjoint lists. The remaining
+// fields include historical counts and subsets of those same pages.
+fn apply_memory_lists(s: &mut Sample, bytes: &[u8]) {
+    const WORD: usize = std::mem::size_of::<usize>();
+    if bytes.len() < 13 * WORD {
+        return;
+    }
+    let mut pages = [0u64; 13];
+    for (n, bytes) in pages.iter_mut().zip(bytes.chunks_exact(WORD)) {
+        *n = (usize::from_ne_bytes(bytes.try_into().unwrap()) as u64).saturating_mul(s.page_kib);
+    }
+    let listed = pages.iter().copied().fold(0u64, u64::saturating_add);
+    if listed == 0 || listed > s.mem_total {
+        return;
+    }
+    s.mem_active = s.mem_total - listed;
+    s.mem_inactive = pages[5..13].iter().sum();
+    s.mem_cached = s.mem_inactive;
+    s.mem_free = pages[0] + pages[1];
 }
 
 /// One disk row (diskstats fields), times in ms.
@@ -729,6 +750,9 @@ fn new_format(
         }
         let divo2 = div / 2;
         let pct = |v: i64| ((100 * v + divo2) / div).max(0) as u64;
+        // SystemPerformanceInformation returns ULONG paging and switch
+        // counters. Subtract at the source width before scaling to KiB.
+        let delta32 = |now: u64, then: u64| u64::from((now as u32).wrapping_sub(then as u32));
         let rate = |d: u64| (d + sleep_half) / o.sleep_time.max(1);
         let row = report_row(
             o,
@@ -741,19 +765,16 @@ fn new_format(
                 unit_convert(o, mem5(&cur)),
                 rate(unit_convert(
                     o,
-                    cur.pswpin.wrapping_sub(prev.pswpin) * kb_per_page,
+                    delta32(cur.pswpin, prev.pswpin) * kb_per_page,
                 )),
                 rate(unit_convert(
                     o,
-                    cur.pswpout.wrapping_sub(prev.pswpout) * kb_per_page,
+                    delta32(cur.pswpout, prev.pswpout) * kb_per_page,
                 )),
                 rate(cur.pgpgin.saturating_sub(prev.pgpgin)),
                 rate(cur.pgpgout.saturating_sub(prev.pgpgout)),
                 rate(cur.interrupts.saturating_sub(prev.interrupts)),
-                // the kernel counter is 32-bit: deltas wrap
-                rate(u64::from(
-                    (cur.ctx_switches as u32).wrapping_sub(prev.ctx_switches as u32),
-                )),
+                rate(delta32(cur.ctx_switches, prev.ctx_switches)),
                 pct(cpu_use),
                 pct(cpu_sys),
                 pct(cpu_idl),
@@ -1109,6 +1130,12 @@ mod win {
                 s.mem_cached = standby;
                 s.mem_inactive = standby;
                 s.mem_free = avail.saturating_sub(standby);
+                // SystemMemoryListInformation: five counters, eight standby
+                // lists, eight repurposed counts and the modified subset.
+                let word = std::mem::size_of::<usize>();
+                if let Some(bytes) = sys::query_system_fixed(80, &[22 * word, 21 * word]) {
+                    super::apply_memory_lists(&mut s, &bytes);
+                }
             }
             if let Some((reads, writes, switches)) = sys::paging_and_switches() {
                 s.pswpin = u64::from(reads);
