@@ -1,0 +1,95 @@
+diff --git a/VERSION b/VERSION
+index fd4300d..60d3ab5 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-0.6.87
+\ No newline at end of file
++0.6.88
+\ No newline at end of file
+diff --git a/catalogs/zh-CN/catalog.json b/catalogs/zh-CN/catalog.json
+index ac8af37..dca009b 100644
+--- a/catalogs/zh-CN/catalog.json
++++ b/catalogs/zh-CN/catalog.json
+@@ -762,4 +762,28 @@
+     "command.file.option.uncompress": "尝试解压缩文件",
+     "command.file.synopsis": "确定文件类型",
++    "command.file.checking.builtin_detection": "file: 使用基于文件内容的魔术数字检测编译",
++    "command.file.checking.no_magic_format": "file: Windows 上没有魔术文件格式",
++    "command.file.debug.builtin_tests": "file: [debug] 使用内置魔术测试",
++    "command.file.debug.classifying": "file: [debug] 正在分类 '{path}'",
++    "command.file.detail.cannot_open": "无法打开 `{path}'（{reason}）",
++    "command.file.error.builtin_only": "file: 在 Windows 上，文件类型检测使用内置的内容测试",
++    "command.file.error.cannot_open": "file: 无法打开 '{file}'：没有那个文件或目录",
++    "command.file.error.compile_unavailable": "file: [DIFFERS] --compile 在 Windows 上不可用：魔术数据库是内置的",
++    "command.file.error.invalid_test": "file: '{name}' 不是有效的测试",
++    "command.file.error.magic_file_unsupported": "file: Windows 上不支持 --magic-file",
++    "command.file.list.bmp": "0\tstring\tBM\tPC bitmap image data",
++    "command.file.list.elf": "0\tstring\t\\x7fELF\tELF executable",
++    "command.file.list.gif": "0\tstring\tGIF8\tGIF image data",
++    "command.file.list.gzip": "0\tstring\t\\x1f\\x8b\tgzip compressed data",
++    "command.file.list.header": "file: 内置魔术表 [DIFFERS: Windows 上没有外部魔术文件]",
++    "command.file.list.jpeg": "0\tstring\t\\xff\\xd8\\xff\tJPEG image data",
++    "command.file.list.mz": "0\tstring\tMZ\tMS-DOS executable",
++    "command.file.list.pdf": "0\tstring\t%PDF-\tPDF document",
++    "command.file.list.png": "0\tstring\t\\x89PNG\tPNG image data",
++    "command.file.list.zip": "0\tstring\tPK\\x03\\x04\tZip archive data",
++    "command.file.pdf_version": "PDF 文档，版本 {version}",
++    "command.file.symlink_target": "指向 {target} 的符号链接",
++    "command.file.usage": "用法：file [OPTION...] [FILE...]\n确定 FILE 的类型。\n\n  -b, --brief                不在输出行前添加文件名\n  -c, --checking-printout    打印检查格式\n  -C, --compile              编译由 -m 指定的魔术文件\n  -d, --debug                打印调试消息\n  -e, --exclude=TEST         从对 file 执行的测试列表中排除 TEST\n      --exclude-quiet=TEST   类似 --exclude，但忽略未知测试\n  -F, --separator=STRING     使用 STRING 分隔文件名和结果\n  -0, --print0               使用 NUL 字节结束文件名\n      --mime-type            仅输出 MIME 类型\n  -Z, --uncompress-noreport  仅报告压缩文件的内容\n  -f, --files-from=FILE      从 FILE 中读取要检查的文件名\n  -h, --no-dereference       不跟随符号链接\n  -i, --mime                 输出 MIME 类型字符串\n      --mime-encoding        输出 MIME 编码\n      --extension            输出以斜杠分隔的扩展名列表\n      --apple                输出 Apple CREATOR/TYPE\n  -k, --keep-going           不要在第一个匹配处停止\n  -l, --list                 列出魔术强度\n  -L, --dereference          跟随符号链接\n  -m, --magic-file=LIST      将 LIST 用作以冒号分隔的魔术文件列表\n  -n, --no-buffer            不缓冲输出\n  -N, --no-pad               不填充输出\n  -z, --uncompress           尝试查看压缩文件内部\n      --help                 显示此帮助并退出\n  -v, --version              输出版本信息并退出\n",
++    "command.file.usage_line": "用法：file [OPTION...] [FILE]...",
+     "command.find.description": "在目录层次结构中搜索文件。\n如果未提供路径，则使用 '.'。",
+     "command.find.error.binary_operator_without_left": "无效表达式；二元运算符 '{operator}' 前没有内容。",
+@@ -4030,13 +4054,9 @@
+     "command.updatedb.status.walking": "正在遍历 {root}...",
+     "command.updatedb.status.written": "数据库已写入 {output}。",
+-    "legacy.0c6e647208e2b97a": "0\tstring\t\\xff\\xd8\\xff\tJPEG image data",
+     "legacy.0e47af2df5af195a": " -h, --help                       display this help",
+     "legacy.0f83aed601664d2c": "column: read failed: Is a directory",
+     "legacy.17ba1ff05bb11bda": " -x, --fillrows                   fill rows before columns",
+-    "legacy.198b17e2108dca91": "0\tstring\tBM\tPC bitmap image data",
+-    "legacy.1a5c1d81061e82f8": "file: no magic file format on Windows",
+     "legacy.22d21d2dc8949445": " -m, --table-maxout               fill all available space",
+     "legacy.2864c2d35a33a31d": " after byte ",
+-    "legacy.2e3d2c013ffa35b9": "Usage: file [OPTION...] [FILE]...",
+     "legacy.30b383df217483e5": " -N, --table-columns <names>      comma separated columns names",
+     "legacy.32f5a7c6cd2797a1": " differ: byte ",
+@@ -4047,9 +4067,7 @@
+     "legacy.3f3e13faf9980e53": " -d, --table-noheadings           don't print header",
+     "legacy.4432aac866b6fd5b": " -r, --tree <column>              column to use tree-like output for the table",
+-    "legacy.466e3f590cf67399": "0\tstring\t\\x89PNG\tPNG image data",
+     "legacy.480bd10045b0d4b9": " which is empty",
+     "legacy.496fbc703c8ff060": "column (WinuxCmd) 1.0",
+     "legacy.498045a04517f165": "cmp: ",
+-    "legacy.4a8c4d147b90536c": "': No such file or directory\n",
+     "legacy.4e5c2105e5cc5d52": " -n, --table-name <name>          table name for JSON output",
+     "legacy.513e5a145950f47b": " -L, --keep-empty-lines           don't ignore empty lines",
+@@ -4060,21 +4078,12 @@
+     "legacy.5eac3323ab7fe24d": " -T, --table-truncate <columns>   truncate text in the columns when necessary",
+     "legacy.6001e57044817b78": " -p, --tree-parent <column>       parent to specify child-parent relation",
+-    "legacy.608b77ca6f08d91c": "0\tstring\t%PDF-\tPDF document",
+-    "legacy.611a4ea8388ae98a": "0\tstring\tGIF8\tGIF image data",
+     "legacy.615da14f527ec26a": "cmp: EOF on ",
+-    "legacy.659e47bb9368d2bb": "file: cannot open '",
+     "legacy.6dd946a5ee180963": " -i, --tree-id <column>           line ID to specify child-parent relation",
+     "legacy.6e2438c1d02abd58": " -C, --table-column <properties>  define column",
+-    "legacy.71d5734c40a03bbd": "0\tstring\t\\x1f\\x8b\tgzip compressed data",
+     "legacy.7e50bdbcce55aea3": "Try 'cmp --help' for more information.",
+-    "legacy.8f5c216d6652a48c": "file: --magic-file is not supported on Windows\n",
+-    "legacy.9792c40899cd431f": "file: compiled with magic number detection based on file contents",
+     "legacy.9f7e30c84b94c13b": " differ: char ",
+     "legacy.a1651e82a79d7b90": " -o, --output-separator <string>  columns separator for table output (default is two spaces)",
+-    "legacy.a1faae5306418048": "0\tstring\t\\x7fELF\tELF executable",
+-    "legacy.a7904c86152c9e35": "0\tstring\tMZ\tMS-DOS executable",
+     "legacy.abec4f79595ac8d0": " -V, --version                    display version",
+     "legacy.acb0df4a82aca035": " -H, --table-hide <columns>       don't print the columns",
+-    "legacy.ace2835fa289cde0": "file: file type detection uses built-in content tests on Windows\n",
+     "legacy.c49d10ed16ea896c": "column: columns limit must be greater than zero",
+     "legacy.c6306344b30d8496": "Usage:",
+@@ -4086,6 +4095,4 @@
+     "legacy.e11d7f46920271d1": ", line ",
+     "legacy.e54657220bd5a693": " -E, --table-noextreme <columns>  don't count long text from the columns to column width",
+-    "legacy.f5f09205be542242": "file: [debug] using built-in magic tests",
+-    "legacy.f7ec8a595719d952": "0\tstring\tPK\\x03\\x04\tZip archive data",
+     "legacy.fdc47485cdb36a26": " -l, --table-columns-limit <num>  maximal number of input columns",
+     "command.whereis.option.help": "显示此帮助并退出",
