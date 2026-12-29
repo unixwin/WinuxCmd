@@ -406,7 +406,8 @@ pub struct SdiffColumns {
     pub separator_column: usize,
 }
 
-pub fn sdiff_columns(width: i32, tabsize: i32, expand_tabs: bool) -> SdiffColumns {
+pub fn sdiff_columns(width: impl Into<i64>, tabsize: i32, expand_tabs: bool) -> SdiffColumns {
+    let width = width.into();
     let t = if expand_tabs {
         1usize
     } else if tabsize > 0 {
