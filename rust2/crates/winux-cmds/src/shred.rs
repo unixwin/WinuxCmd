@@ -7,7 +7,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use winux_core::{CmdResult, Ctx, Io};
+use winux_core::{tr, CmdResult, Ctx, Io};
 
 use crate::argopt::{self, OptSpec};
 use crate::{fsutil, glob, gnuhelp};
@@ -614,6 +614,15 @@ fn remove_one(
 }
 
 pub fn shred_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+    shred_with_truncate(args, io, ctx, |file| file.set_len(0))
+}
+
+fn shred_with_truncate(
+    args: &[OsString],
+    io: &mut Io,
+    ctx: &Ctx,
+    truncate: impl Fn(&File) -> std::io::Result<()>,
+) -> CmdResult {
     let (remove_vals, rest_args) = argopt::extract_optional_long_values(args, "remove", "remove");
     let parsed = match argopt::parse("shred", &rest_args, OPTS, io, ctx, 1) {
         Ok(p) => p,
@@ -930,14 +939,9 @@ pub fn shred_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 size = size.div_ceil(block) * block;
             }
 
-            if size == 0 {
-                drop(file);
-                if remove && !remove_one(&resolved, &exp, &remove_how, verbose, io) {
-                    exit_code = 1;
-                }
-                continue;
-            }
-
+            // Even -s 0 must truncate before unlinking, but does no passes.
+            let passes = if size == 0 { 0 } else { passes };
+            let zero_fill = zero_fill && size != 0;
             let total_passes = passes + if zero_fill { 1 } else { 0 };
             let mut wipe_ok = true;
             let mut buf = vec![0u8; 64 * 1024];
@@ -1001,7 +1005,27 @@ pub fn shred_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
 
             if remove && wipe_ok {
-                let _ = file.set_len(0);
+                if let Err(e) = truncate(&file) {
+                    // GNU ignores truncate failures on non-regular targets.
+                    // Preserve the name if the file type is unknown.
+                    if !file.metadata().is_ok_and(|m| !m.is_file()) {
+                        // fsutil::reason interprets InvalidInput as a path error.
+                        let reason = if e.kind() == std::io::ErrorKind::InvalidInput {
+                            "Invalid argument"
+                        } else {
+                            fsutil::reason(&e)
+                        };
+                        let detail = tr!(
+                            ctx,
+                            "command.shred.error.truncate",
+                            "error truncating: {reason}",
+                            reason = reason
+                        );
+                        let _ = writeln!(io.stderr, "shred: {exp}: {detail}");
+                        wipe_ok = false;
+                        exit_code = 1;
+                    }
+                }
             }
             drop(file);
             if remove && wipe_ok && !remove_one(&resolved, &exp, &remove_how, verbose, io) {
@@ -1045,6 +1069,23 @@ mod tests {
         ];
         assert_eq!(shred_cmd(&args2, &mut io2.split(), &ctx).unwrap(), 0);
         assert!(!sc.path("s.bin").exists());
+    }
+
+    #[test]
+    fn failed_truncate_keeps_the_file() {
+        let sc = ScratchCtx::new("shred-truncate");
+        let path = sc.path("f");
+        std::fs::write(&path, b"data").unwrap();
+        for size in ["4", "0"] {
+            let mut io = MemIo::new("");
+            let args = ["-n", "0", "-s", size, "-u", "f"].map(OsString::from);
+            let rc = shred_with_truncate(&args, &mut io.split(), &sc.ctx(), |_| {
+                Err(std::io::ErrorKind::InvalidInput.into())
+            });
+            assert_eq!(rc.unwrap(), 1);
+            assert_eq!(io.err(), "shred: f: error truncating: Invalid argument\n");
+            assert_eq!(std::fs::read(&path).unwrap(), b"data");
+        }
     }
 
     #[test]
