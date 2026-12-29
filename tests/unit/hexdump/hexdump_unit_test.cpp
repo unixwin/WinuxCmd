@@ -9,6 +9,26 @@ static void write_binary_file(const std::filesystem::path& path,
   out.write(data.data(), static_cast<std::streamsize>(data.size()));
 }
 
+TEST(hexdump, counted_addresses_repeat_at_the_same_offset) {
+  Pipeline p;
+  p.set_stdin("abcd");
+  p.add(L"winuxcmd.exe", {L"hexdump", L"-e", L"2/1 \"%_ad \""});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text, "0 02 2");
+  EXPECT_TRUE(r.stderr_text.empty());
+}
+
+TEST(hexdump, string_precision_preserves_explicit_byte_consumption) {
+  Pipeline p;
+  p.set_stdin("abcdefghijklmnopQ");
+  p.add(L"winuxcmd.exe", {L"hexdump", L"-e", L"/16 \"%.2s\" /1 \"%02x\""});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ(r.stdout_text, "ab51");
+  EXPECT_TRUE(r.stderr_text.empty());
+}
+
 TEST(hexdump, hexdump_canonical_matches_util_linux_shape) {
   TempDir tmp;
   write_binary_file(tmp.path / "test.bin", "0123456789abcdefABCDEFGHIJKLMNOP");
