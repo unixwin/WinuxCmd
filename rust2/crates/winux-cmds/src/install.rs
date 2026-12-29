@@ -953,8 +953,10 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             if parsed.has("debug") {
                 let detail = winux_core::tr!(
                     ctx, "command.install.debug.copy_result",
-                    "copy offload: {offload}, reflink: unsupported, sparse detection: no",
-                    offload = if copy.is_ok() { "yes" } else { "unknown" }
+                    "copy offload: {offload}, reflink: {reflink}, sparse detection: {sparse}",
+                    offload = if copy.is_ok() { "yes" } else { "unknown" },
+                    reflink = if copy.is_ok() { "unsupported" } else { "unknown" },
+                    sparse = if copy.is_ok() { "no" } else { "unknown" }
                 );
                 writeln!(io.stdout, "{detail}")?;
             }
@@ -1089,6 +1091,16 @@ mod tests {
             let (rc, out, err) = run_in(&sc, &args, "");
             assert_eq!((rc, out, err), (0, String::new(), String::new()));
         }
+    }
+
+    #[test]
+    fn failed_copy_has_no_debug_results() {
+        let sc = ScratchCtx::new("install-failed-copy");
+        fs::write(sc.path("src"), b"data").unwrap();
+        let (rc, out, err) = run_in(&sc, &["--debug", "--context=", "src", "missing/dst"], "");
+        assert_eq!(rc, 1);
+        assert!(err.contains("ignoring --context"), "{err}");
+        assert!(out.ends_with("copy offload: unknown, reflink: unknown, sparse detection: unknown\n"), "{out}");
     }
 
     #[test]
