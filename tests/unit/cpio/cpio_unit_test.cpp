@@ -363,7 +363,7 @@ TEST(cpio, pass_through_requires_destination) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 2);
-  EXPECT_NE(r.stderr_text.find("destination directory"), std::string::npos);
+  EXPECT_NE(r.stderr_text.find("cpio: Not enough arguments"), std::string::npos);
 }
 
 
