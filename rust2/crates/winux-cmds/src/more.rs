@@ -53,6 +53,20 @@ struct Config {
     files: Vec<String>,
 }
 
+pub fn stdin_document(args: &[OsString], io: &mut Io, ctx: &Ctx) -> bool {
+    let norm = normalize_num_args(args);
+    let Ok(parsed) = argopt::parse("more", &norm, OPTS, io, ctx, 1) else {
+        return true;
+    };
+    let mut files = parsed.positionals.iter().filter(|arg| {
+        let s = arg.to_string_lossy();
+        !s.strip_prefix('+').is_some_and(|v| {
+            v.starts_with('/') || (!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        })
+    }).peekable();
+    files.peek().is_none() || files.any(|file| file.is_empty() || file == "-")
+}
+
 fn normalize_num_args(args: &[OsString]) -> Vec<OsString> {
     let mut out = Vec::with_capacity(args.len() * 2);
     let mut after_dd = false;

@@ -63,7 +63,8 @@ export class ConsoleInputMode {
   auto try_activate(bool processed_input) -> bool {
     if (input_ == nullptr) return false;
     if (!GetConsoleMode(input_, &original_mode_)) return false;
-    DWORD raw_mode = original_mode_ & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+    DWORD raw_mode = original_mode_ & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT |
+                                        ENABLE_VIRTUAL_TERMINAL_INPUT);
     if (!processed_input) raw_mode &= ~ENABLE_PROCESSED_INPUT;
     active_ = SetConsoleMode(input_, raw_mode) != 0;
     return active_;
@@ -336,7 +337,7 @@ auto read_action(HANDLE input, std::vector<std::wstring>& search_history)
     }
 
     const auto& key = record.Event.KeyEvent;
-    char ch = key.uChar.AsciiChar;
+    const wchar_t ch = key.uChar.UnicodeChar;
     if (ch == 'q' || ch == 'Q') return {Action::Quit};
     if (ch == ' ' || ch == 'f' || ch == 6 || ch == 22) {
       return {Action::NextPage};
@@ -489,14 +490,15 @@ auto render(const Options& options, const std::vector<std::string>& lines,
           current_match->begin,
           std::min(current_match->end, static_cast<size_t>(line.size()))};
     }
-    safePrintLn(highlighted_line(line, search, current_range));
+    safePrintRaw(highlighted_line(line, search, current_range));
+    safePrintRaw("\n");
   }
 
   bool at_eof = top_line + page_size >= lines.size();
   safePrint(":");
   if (at_eof) safePrint(winux::i18n::translate("utils.pager.end", "(END) "));
   if (!options.title.empty()) {
-    safePrint(options.title);
+    safePrintRaw(options.title);
     safePrint("  ");
   }
   size_t top_display = lines.empty() ? 0 : top_line + 1;
@@ -516,8 +518,8 @@ auto render(const Options& options, const std::vector<std::string>& lines,
 
 export auto page_text(std::string_view content, const Options& options = {})
     -> int {
-  if (!isOutputConsole() || !isInputConsole()) {
-    safePrint(content);
+  if (!isOutputConsole()) {
+    safePrintRaw(content);
     return 0;
   }
 
@@ -525,13 +527,13 @@ export auto page_text(std::string_view content, const Options& options = {})
   auto [initial_width, initial_height] = getConsoleViewportSize();
   size_t page_size = page_size_for(options, initial_height);
   if (options.quit_if_one_screen && lines.size() <= page_size) {
-    safePrint(content);
+    safePrintRaw(content);
     return 0;
   }
 
   ConsoleInputMode input_mode;
   if (!input_mode.active()) {
-    safePrint(content);
+    safePrintRaw(content);
     return 0;
   }
 

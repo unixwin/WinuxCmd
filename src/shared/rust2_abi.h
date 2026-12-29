@@ -175,6 +175,9 @@ int winuxcmd_command_names(winuxcmd_cbuf* out);
 // stays 2 (no run-contract change).
 int winuxcmd_grep_uses_perl(int argc, const char* const* argv,
                             int posixly_correct);
+int winuxcmd_pager_stdin_document(const char* name, int argc,
+                                  const char* const* argv,
+                                  const char* const* envp, const char* cwd);
 }
 
 // Version of the ABI this header describes (lib.rs winuxcmd_abi_version()).

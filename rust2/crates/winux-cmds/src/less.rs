@@ -3024,6 +3024,22 @@ fn compile_search(cfg: &Config, pat: &[u8], forward: bool) -> Option<SearchState
     })
 }
 
+fn scan_options(args: &[OsString], io: &mut Io, ctx: &Ctx) -> LessScan {
+    let mut scanner = Scanner::new(ctx);
+    if let Some(less) = ctx.env.get("LESS") {
+        scanner.scan(io, &less.to_string_lossy(), false);
+    }
+    for arg in args {
+        scanner.scan(io, &arg.to_string_lossy(), true);
+    }
+    scanner.finish()
+}
+
+pub fn stdin_document(args: &[OsString], io: &mut Io, ctx: &Ctx) -> bool {
+    let scan = scan_options(args, io, ctx);
+    scan.files.is_empty() || scan.files.iter().any(|file| file.is_empty() || file == "-")
+}
+
 pub fn less_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     less_with_console(args, io, ctx, &ctx.host.stdio(), ctx.host.console_size())
 }
@@ -3043,14 +3059,7 @@ fn less_with_console(
     // `argopt` cannot express any of that, so it is no longer used
     // here (its `-h` -> help hijack, item 15, is preserved by the
     // scanner's first-letter rule).
-    let mut scanner = Scanner::new(ctx);
-    if let Some(less) = ctx.env.get("LESS") {
-        scanner.scan(io, &less.to_string_lossy(), false);
-    }
-    for arg in args {
-        scanner.scan(io, &arg.to_string_lossy(), true);
-    }
-    let scan = scanner.finish();
+    let scan = scan_options(args, io, ctx);
     if let Some(desc) = scan.missing_value_desc {
         let _ = writeln!(
             io.stderr,

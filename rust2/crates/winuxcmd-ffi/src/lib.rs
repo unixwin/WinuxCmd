@@ -898,3 +898,31 @@ pub unsafe extern "C" fn winuxcmd_grep_uses_perl(
         None => 0,
     })
 }
+
+/// Determine the pager's first input phase using its own option grammar.
+/// Discard diagnostics here. The command emits them once during dispatch.
+///
+/// # Safety
+/// The pointers follow the same rules as winuxcmd_run.
+#[no_mangle]
+pub unsafe extern "C" fn winuxcmd_pager_stdin_document(
+    name: *const c_char,
+    argc: c_int,
+    argv: *const *const c_char,
+    envp: *const *const c_char,
+    cwd: *const c_char,
+) -> c_int {
+    contain(1, || {
+        if name.is_null() || cwd.is_null() { return 1; }
+        let Some(args) = host_args(argc, argv) else { return 1 };
+        let env = host_env(envp);
+        let ctx = Ctx::new(c_str(cwd).into(), &env);
+        let (mut input, mut out, mut err) = (std::io::empty(), std::io::sink(), std::io::sink());
+        let mut io = Io::new(&mut input, &mut out, &mut err);
+        c_int::from(match c_str(name).as_str() {
+            "less" => winux_cmds::less::stdin_document(&args, &mut io, &ctx),
+            "more" => winux_cmds::more::stdin_document(&args, &mut io, &ctx),
+            _ => true,
+        })
+    })
+}
