@@ -52,8 +52,8 @@
 //!   stat/id RID formula). Only explicit -R identities are applied on extraction.
 //! * modes map to the read-only attribute; devices and FIFOs cannot be
 //!   created ("Cannot mknod");
-//!   `-M`/`--rsh-command`/`--force-local` are accepted no-ops (no tape
-//!   volumes, no remote archives: archive names are always local).
+//!   `-M` changes media on a named Windows tape device. Archive
+//!   names are local, without remote-shell support.
 //! * `-r` prompts on the console (CONIN$/CONOUT$) instead of /dev/tty.
 
 use std::collections::{HashMap, HashSet};
@@ -625,6 +625,7 @@ struct Opts {
     verbose: bool,
     dot: bool,
     quiet: bool,
+    media_message: Option<String>,
     archive_name: Option<String>,
     input_archive: Option<String>,
     output_archive: Option<String>,
@@ -673,6 +674,7 @@ impl Default for Opts {
             verbose: false,
             dot: false,
             quiet: false,
+            media_message: None,
             archive_name: None,
             input_archive: None,
             output_archive: None,
@@ -1013,9 +1015,7 @@ fn apply_option(ctx: &Ctx, o: &mut Opts, key: Key, arg: Option<String>) -> Resul
         Key::Short(b'l') => o.link = true,
         Key::Short(b'L') => o.deref = true,
         Key::Short(b'm') => o.retain_time = true,
-        // New-volume message: an archive file never reaches the end of a
-        // tape volume, so the message is never shown.
-        Key::Short(b'M') => {}
+        Key::Short(b'M') => o.media_message = Some(arg),
         Key::Short(b'n') => o.numeric_uid = true,
         Key::NoAbsoluteFilenames => {
             o.no_abs_paths = true;
@@ -3710,6 +3710,115 @@ fn usage_fail(io: &mut Io, ctx: &Ctx, msg: &str) -> CmdResult {
     Ok(PAXEXIT_FAILURE)
 }
 
+// A disk-full error on an ordinary file is not an invitation to
+// reopen it. Only named Windows tape devices have reel semantics here.
+fn tape_name(name: &str) -> bool {
+    let Some(prefix) = name.get(..8) else {
+        return false;
+    };
+    prefix.eq_ignore_ascii_case(r"\\.\TAPE")
+        && name.len() > 8
+        && name[8..].bytes().all(|b| b.is_ascii_digit())
+}
+
+fn tape_prompt(
+    message: &str,
+    reel: u64,
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
+) -> std::io::Result<()> {
+    output.write_all(message.replacen("%d", &reel.to_string(), 1).as_bytes())?;
+    output.flush()?;
+    let mut line = Vec::new();
+    if input.read_until(b'\n', &mut line)? == 0 {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
+// Close the old handle before waiting for a media change. Retry only
+// ERROR_END_OF_MEDIA, with the unconsumed portion of the current record.
+fn tape_io<T>(
+    mut open: impl FnMut() -> std::io::Result<T>,
+    mut change: impl FnMut(u64) -> std::io::Result<()>,
+    mut record: impl FnMut(&mut T) -> std::io::Result<bool>,
+) -> std::io::Result<()> {
+    let mut device = open()?;
+    let mut reel = 1;
+    loop {
+        match record(&mut device) {
+            Ok(false) => return Ok(()),
+            Ok(true) => {}
+            Err(e) if e.raw_os_error() == Some(1100) => {
+                drop(device);
+                reel += 1;
+                change(reel)?;
+                device = open()?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn transfer_tape(
+    name: &str,
+    message: &str,
+    block: u64,
+    contents: &mut Vec<u8>,
+    writing: bool,
+) -> std::io::Result<()> {
+    #[cfg(windows)]
+    use std::os::windows::fs::OpenOptionsExt;
+    let block = usize::try_from(block)
+        .ok()
+        .filter(|b| (1..=u32::MAX as usize).contains(b))
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut scratch = Vec::new();
+    if !writing {
+        scratch
+            .try_reserve_exact(block)
+            .map_err(|_| std::io::ErrorKind::OutOfMemory)?;
+        scratch.resize(block, 0u8);
+    }
+    let mut pos = 0usize;
+    tape_io(
+        || {
+            let mut opts = fs::OpenOptions::new();
+            opts.read(true).write(writing);
+            #[cfg(windows)]
+            opts.share_mode(0);
+            opts.open(name)
+        },
+        |reel| {
+            let (input, mut output) = open_tty()?;
+            tape_prompt(message, reel, &mut BufReader::new(input), &mut output)
+        },
+        |dev| {
+            if writing {
+                if pos == contents.len() {
+                    return Ok(false);
+                }
+                let end = contents.len().min(pos.saturating_add(block - pos % block));
+                let n = dev.write(&contents[pos..end])?;
+                if n == 0 {
+                    return Err(std::io::ErrorKind::WriteZero.into());
+                }
+                pos += n;
+            } else {
+                match dev.read(&mut scratch) {
+                    Ok(0) => return Ok(false),
+                    Ok(n) => contents.extend_from_slice(&scratch[..n]),
+                    // ERROR_FILEMARK_DETECTED or ERROR_NO_DATA_DETECTED
+                    Err(e) if matches!(e.raw_os_error(), Some(1101 | 1104)) => return Ok(false),
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(true)
+        },
+    )
+}
+
 pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let argv: Vec<String> = args
         .iter()
@@ -3777,18 +3886,30 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Ok(PAXEXIT_FAILURE)
     };
     let archive_name = o.archive_name.clone();
+    let tape = archive_name
+        .as_deref()
+        .filter(|n| cfg!(windows) && tape_name(n) && !o.append)
+        .zip(o.media_message.clone());
     let mut cp = Cpio::new(o);
     let result = match mode {
         Mode::In => {
-            let data = match &archive_name {
-                Some(name) => match fs::read(fsutil::resolve(ctx, name)) {
-                    Ok(d) => d,
-                    Err(e) => return cannot_open(io, name, &e),
-                },
-                None => {
-                    let mut buf = Vec::new();
-                    io.stdin.read_to_end(&mut buf)?;
-                    buf
+            let data = if let Some((name, message)) = &tape {
+                let mut bytes = Vec::new();
+                if let Err(e) = transfer_tape(name, message, cp.o.io_block, &mut bytes, false) {
+                    return cannot_open(io, name, &e);
+                }
+                bytes
+            } else {
+                match &archive_name {
+                    Some(name) => match fs::read(fsutil::resolve(ctx, name)) {
+                        Ok(d) => d,
+                        Err(e) => return cannot_open(io, name, &e),
+                    },
+                    None => {
+                        let mut buf = Vec::new();
+                        io.stdin.read_to_end(&mut buf)?;
+                        buf
+                    }
                 }
             };
             cp.copy_in(io, ctx, &operands, data)
@@ -3797,7 +3918,7 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             // open_archive(): truncate now, or read the archive to append to.
             let mut existing = None;
             let mut file = None;
-            if let Some(name) = &archive_name {
+            if let Some(name) = archive_name.as_ref().filter(|_| tape.is_none()) {
                 let path = fsutil::resolve(ctx, name);
                 if cp.o.append {
                     match fs::read(&path) {
@@ -3831,6 +3952,11 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             if let Err(e) = fs::write(fsutil::resolve(ctx, name), &out) {
                                 return cannot_open(io, name, &e);
                             }
+                        }
+                    } else if let Some((name, message)) = &tape {
+                        if let Err(e) = transfer_tape(name, message, cp.o.io_block, &mut out, true)
+                        {
+                            return cannot_open(io, name, &e);
                         }
                     } else if let Some(mut f) = file {
                         f.write_all(&out)?;
@@ -4272,6 +4398,40 @@ mod tests {
         let (rc, _, err) = run(&sb, &["-i", "-R", "+123:+456", "--quiet"], &archive);
         assert_eq!(rc, 2);
         assert!(err.contains("Cannot chown x"));
+    }
+
+    #[test]
+    fn next_reel_reopens_after_eom_only() {
+        assert!(tape_name(r"\\.\Tape0"));
+        assert!(!tape_name("tape0"));
+        assert!(!tape_name(r"\\.\Tape0\file"));
+        let mut opens = 0;
+        let mut prompt = Vec::new();
+        let mut seen = Vec::new();
+        tape_io(
+            || {
+                opens += 1;
+                Ok(opens)
+            },
+            |reel| tape_prompt("Reel %d %d", reel, &mut &b"\n"[..], &mut prompt),
+            |device| {
+                seen.push(*device);
+                if *device == 1 {
+                    Err(std::io::Error::from_raw_os_error(1100))
+                } else {
+                    Ok(false)
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(seen, [1, 2]);
+        assert_eq!(prompt, b"Reel 2 %d");
+        assert!(tape_io(
+            || Ok(()),
+            |_| panic!("disk full must not prompt"),
+            |_| Err(std::io::Error::from_raw_os_error(112))
+        )
+        .is_err());
     }
 
     #[test]
