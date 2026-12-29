@@ -1921,6 +1921,33 @@ mod tests {
     }
 
     #[test]
+    fn unbuffered_partial_record_is_visible_before_next_read() {
+        struct Probe(std::path::PathBuf, bool);
+        impl Read for Probe {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if buf.is_empty() {
+                    return Ok(0);
+                }
+                if self.1 {
+                    assert_eq!(fs::read(&self.0)?, b"x");
+                    return Ok(0);
+                }
+                self.1 = true;
+                buf[0] = b'x';
+                Ok(1)
+            }
+        }
+        let sc = ScratchCtx::new("split-before-eof");
+        let mut input = Probe(sc.path("xaa"), false);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut io = Io::new(&mut input, &mut out, &mut err);
+        let args = ["-u", "-n", "r/2"].map(OsString::from);
+        assert_eq!(split_cmd(&args, &mut io, &sc.ctx()).unwrap(), 0);
+        assert!(input.1);
+    }
+
+    #[test]
     fn unbuffered_files_keep_partial_records_and_empty_buckets() {
         let sc = ScratchCtx::new("split-unbuffered-files");
         let args = ["-u", "-t", ":", "-n", "r/3"].map(OsString::from);
