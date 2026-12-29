@@ -1315,6 +1315,7 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
   // must not preempt the verb.
   if (name == "top" || name == "mpicalc" || name == "tzset" ||
       name == "find" || name == "less" || name == "diff3" ||
+      name == "stty" ||
       name == "ps" || name == "vmstat" || name == "lsof") {
     behavior.standard_interception_enabled =
         command_owned_help_interception_disabled;
