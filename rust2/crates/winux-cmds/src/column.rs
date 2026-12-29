@@ -207,6 +207,8 @@ struct Config {
     json: bool,
     noheadings: bool,
     maxout: bool,
+    header_repeat: bool,
+    termheight: usize,
     input_separator: String,
     separator_given: bool,
     output_separator: String,
@@ -236,6 +238,8 @@ impl Default for Config {
             json: false,
             noheadings: false,
             maxout: false,
+            header_repeat: false,
+            termheight: 24,
             input_separator: String::new(),
             separator_given: false,
             output_separator: "  ".to_string(),
@@ -945,21 +949,39 @@ fn render_table(
         out_lines
     };
 
-    if show_headings {
+    let header_lines = if show_headings {
         let header: Vec<String> = cols.iter().map(|c| c.name.clone()).collect();
-        for l in render_row(&header, true) {
-            io.stdout.write_all(l.as_bytes())?;
-            io.stdout.write_all(b"\n")?;
+        render_row(&header, true)
+    } else {
+        Vec::new()
+    };
+    let write_header = |out: &mut dyn std::io::Write| -> std::io::Result<()> {
+        for line in &header_lines {
+            out.write_all(line.as_bytes())?;
+            out.write_all(b"\n")?;
         }
-    }
+        Ok(())
+    };
+    write_header(io.stdout)?;
+    // libsmartcols starts the interval after the heading and checks it
+    // between records. A wrapped record may cross the page boundary.
+    let mut body_lines = 0usize;
     for row in rows {
+        if cfg.header_repeat && show_headings && cfg.termheight > 0 && body_lines >= cfg.termheight
+        {
+            write_header(io.stdout)?;
+            body_lines = 0;
+        }
         // Kept blank rows also need the separators and padding of a fitted table.
         if row.is_empty() && !pad_last {
             io.stdout.write_all(b"\n")?;
+            body_lines += 1;
             continue;
         }
-        for l in render_row(row, false) {
-            io.stdout.write_all(l.as_bytes())?;
+        let rendered = render_row(row, false);
+        body_lines += rendered.len();
+        for line in rendered {
+            io.stdout.write_all(line.as_bytes())?;
             io.stdout.write_all(b"\n")?;
         }
     }
@@ -1099,6 +1121,8 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             "keep-empty-lines" | "table-empty-lines" => cfg.keep_empty_lines = true,
             "table-noheadings" => cfg.noheadings = true,
             "table-maxout" => cfg.maxout = true,
+            // util-linux accepts -e outside table mode, where it has no effect.
+            "table-header-repeat" => cfg.header_repeat = true,
             "separator" => {
                 let v = ev.value.as_deref().unwrap_or("");
                 cfg.input_separator = v.to_string();
@@ -1149,6 +1173,15 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
     cfg.any_table_option = saw_table_opt;
 
+    let console = ctx.host.console_size();
+    cfg.termheight = if console.height > 0 {
+        console.height
+    } else {
+        winux_core::win32_env_get(ctx.env, "LINES")
+            .and_then(|v| v.to_string_lossy().trim().parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(24)
+    };
     if !cfg.termwidth_given {
         if let Some(val) = winux_core::win32_env_get(ctx.env, "COLUMNS") {
             let val = val.to_string_lossy();
@@ -1160,6 +1193,10 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
+    // Positive widths force terminal formatting even on a pipe.
+    if cfg.termwidth == 0 && !ctx.host.stdio().is_tty(1) {
+        cfg.header_repeat = false;
+    }
     if !cfg.tree.is_empty() && (cfg.tree_id.is_empty() || cfg.tree_parent.is_empty()) {
         writeln!(
             io.stderr,
@@ -1703,5 +1740,63 @@ mod tests {
         assert_eq!(rc5, 0);
         assert_eq!(err5, "");
         assert_eq!(out5, "a  abcdefgh\nb  x\n");
+    }
+
+    #[test]
+    fn header_repeat_alone_preserves_default_columnation() {
+        let sc = ScratchCtx::new("column-header-repeat-alone");
+        for flag in ["-e", "--table-header-repeat"] {
+            let (rc, out, err) = run_in(&sc, "a b\nc d\ne f\n", &[flag]);
+            assert_eq!(rc, 0, "{flag}: {err}");
+            assert_eq!(out, "a b\tc d\te f\n");
+            assert_eq!(err, "");
+        }
+        let (rc, _, err) = run_in(&sc, "", &["-e", "-N", "A,B"]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("option --table required for all --table-*"));
+    }
+
+    #[test]
+    fn table_header_repeat_repeats_per_page() {
+        let mut sc = ScratchCtx::new("column-header-repeat");
+        sc.env.set("LINES", "3");
+        let (rc, out, err) = run_in(&sc, "1 a\n2 b\n3 c\n4 d\n", &["-t", "-e", "-N", "ID,VAL"]);
+        assert_eq!(rc, 0);
+        assert_eq!(err, "");
+        assert_eq!(out, "ID  VAL\n1   a\n2   b\n3   c\nID  VAL\n4   d\n");
+
+        // util-linux 2.39.3 libsmartcols/src/print.c advances termlines_used
+        // on record and wrap boundaries, not within a literal separator.
+        // Confirm both sides of the boundary (also verified on 2.41.5).
+        let mut sc = ScratchCtx::new("column-repeat-separator");
+        sc.env.set("LINES", "4");
+        let (rc_nl, out_nl, err_nl) = run_in(
+            &sc,
+            "1 2\n3 4\n5 6\n7 8\n9 0\n",
+            &["-t", "-e", "-N", "A,B", "-o", "\n"],
+        );
+        assert_eq!(rc_nl, 0);
+        assert_eq!(err_nl, "");
+        assert_eq!(out_nl, "A\nB\n1\n2\n3\n4\n5\n6\n7\n8\nA\nB\n9\n0\n");
+
+        let mut sc = ScratchCtx::new("column-repeat-pipe");
+        sc.env.set("LINES", "2");
+        let (rc_pipe, out_pipe, err_pipe) =
+            run_in(&sc, "1\n2\n3\n", &["-t", "-e", "-N", "N", "-c", "0"]);
+        assert_eq!(rc_pipe, 0);
+        assert_eq!(err_pipe, "");
+        assert_eq!(out_pipe, "N\n1\n2\n3\n");
+
+        // A wrapped row fills the page before the next record.
+        let mut sc = ScratchCtx::new("column-repeat-wrap");
+        sc.env.set("LINES", "3");
+        let (rc_tall, out_tall, err_tall) = run_in(
+            &sc,
+            "abc\nd\n",
+            &["-t", "-e", "-N", "A", "-W", "1", "-c", "1"],
+        );
+        assert_eq!(rc_tall, 0);
+        assert_eq!(err_tall, "");
+        assert_eq!(out_tall, "A\na\nb\nc\nA\nd\n");
     }
 }
