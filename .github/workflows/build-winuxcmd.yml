@@ -649,7 +649,7 @@ jobs:
             # shard. Their tables are no-match and argument-error rows only
             # (see gen-cases.py TABLE_NOTES). Alphabetical insertion; no
             # existing token moved.
-            commands: "kill killall nice nohup pgrep pidof pkill pldd renice shred sleep stdbuf tee time timeout top watch xargs"
+            commands: "kill killall lsof nice nohup pgrep pidof pkill pldd ps renice shred sleep stdbuf tee time timeout top watch xargs"
           - runner: windows-latest
             shard: system-id
             # more rides here: it is the util-linux applet alongside the
@@ -836,6 +836,14 @@ jobs:
           # plocate step below, which fs-dirs never executes.
           wsl -d Ubuntu-24.04 -u root -- sh -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libgcrypt20-dev ncal ncurses-bin cpio tree"
           if ($LASTEXITCODE -ne 0) { Write-Host 'gate oracle package install failed (non-fatal); preflight will report any missing program'; }
+          $LASTEXITCODE = 0
+
+      - name: Ensure the process shard has lsof and procps
+        if: matrix.shard == 'process'
+        shell: pwsh
+        run: |
+          wsl -d Ubuntu-24.04 -u root -- sh -c 'set -e; if ! command -v lsof || ! command -v ps; then apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq lsof procps; fi; command -v lsof; command -v ps'
+          if ($LASTEXITCODE -ne 0) { throw 'Missing process gate programs' }
 
       # The text-fields shard scores dos2unix/unix2dos tables, so the oracle
       # must be the release the port implements. Ubuntu 24.04's package is
