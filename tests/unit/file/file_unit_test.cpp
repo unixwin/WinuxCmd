@@ -156,6 +156,7 @@ TEST(file, file_no_operands_usage) {
   // [GNU] Issue #1383: no operands -> usage on stderr, exit 1.
   EXPECT_EQ(r.exit_code, 1);
   EXPECT_TRUE(r.stderr_text.find("Usage: file") != std::string::npos);
+  EXPECT_TRUE(r.stderr_text.find("       file [--help]") != std::string::npos);
 }
 
 // [refs #1127] --mime-encoding prints only the charset part.
@@ -361,4 +362,12 @@ TEST(file, keep_raw_and_byte_limit) {
   limited.add(L"file.exe", {L"-b", L"-P", L"bytes=3", L"pdf"});
   EXPECT_EQ_TEXT(limited.run().stdout_text,
                  "ASCII text, with no line terminators\n");
+}
+
+TEST(file, short_version_names_the_magic_source) {
+  Pipeline p;
+  p.add(L"file.exe", {L"-v"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stdout_text.find("file-5.45\nmagic file from ") == 0);
 }

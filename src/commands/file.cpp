@@ -779,7 +779,8 @@ auto print_usage() -> void {
 auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
     -> cp::Result<bool> {
   if (ctx.has("--version") || ctx.has("-v")) {
-    safePrintLn("file-5.45");
+    constexpr std::string_view version = "file-5.45";
+    safePrintLn(version);
     safePrintLn(winux::i18n::translate("command.file.magic_source",
                                        "magic file from built-in signatures"));
     return true;
@@ -850,7 +851,7 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
   } else if (ctx.positionals.empty()) {
     // [GNU] No operands: usage to stderr, exit 1 (issue #1383).
     if (ctx.has("--checking-printout") || ctx.has("-c")) return true;
-    safeErrorPrintLn("Usage: file [OPTION...] [FILE]...");
+    print_usage();
     return false;
   } else {
     for (const auto& arg : ctx.positionals) {
