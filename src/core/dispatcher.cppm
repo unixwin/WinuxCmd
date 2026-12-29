@@ -1291,6 +1291,12 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
         command_owned_help_interception_disabled;
   }
 
+  // column supplies its own util-linux 2.39.3 banners.
+  if (name == "column") {
+    behavior.standard_interception_enabled =
+        command_owned_help_interception_disabled;
+  }
+
   // These commands own structured help output and translate it themselves.
   // Let their handlers receive --help instead of the generic metadata path.
   // find joins them in the #1488 wiring: GNU findutils owns --help,
