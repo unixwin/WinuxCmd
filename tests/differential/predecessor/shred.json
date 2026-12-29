@@ -1,0 +1,9 @@
+[
+  {"argv": ["shred", "--help"], "files": {"six": "YWJjZGVm"}, "check": ["six"]},
+  {"argv": ["shred", "--version"], "files": {"six": "YWJjZGVm"}, "check": ["six"]},
+  {"argv": ["shred", "-n0", "-z", "-v", "six"], "files": {"six": "YWJjZGVm"}, "check": ["six"]},
+  {"argv": ["shred", "-n0", "-z", "-x", "six"], "files": {"six": "YWJjZGVm"}, "check": ["six"]},
+  {"argv": ["shred", "-n0", "-z", "-s", "11", "six"], "files": {"six": "YWJjZGVm"}, "check": ["six"]},
+  {"argv": ["shred", "-n0", "-z", "-"], "check": ["redirect"], "redirect": true},
+  {"argv": ["shred", "-n0", "-z", "-x", "-"], "check": ["redirect"], "redirect": true}
+]
