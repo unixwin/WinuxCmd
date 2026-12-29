@@ -1179,15 +1179,11 @@ fn process_file(ctx: &Ctx, operand: &str, stdin: &mut dyn Read, probe: &Probe) -
         )
     };
     let mut data = Vec::new();
-    // DOS device names cannot be stat'ed like disk files. Under -s
-    // bypass the metadata probe and read the device directly.
-    if let Some(device) =
-        winux_core::path::resolve_pseudo_device(operand).filter(|_| cfg!(windows) && probe.special)
+    // Resolve standard input before DOS devices. CONIN$ would bypass
+    // redirected input and the host's pipeline reader.
+    if operand == "-"
+        || (probe.special && winux_core::path::pseudo_device_std_fd(operand) == Some(0))
     {
-        if let Err(e) = read_prefix(std::path::Path::new(device), false, probe.limit, &mut data) {
-            return cannot_open(&e);
-        }
-    } else if operand == "-" {
         if stdin
             .take(probe.limit as u64)
             .read_to_end(&mut data)
@@ -1197,6 +1193,13 @@ fn process_file(ctx: &Ctx, operand: &str, stdin: &mut dyn Read, probe: &Probe) -
                 &Classification::plain("data", "application/octet-stream; charset=binary"),
                 mode,
             );
+        }
+    } else if let Some(device) =
+        winux_core::path::resolve_pseudo_device(operand).filter(|_| cfg!(windows) && probe.special)
+    {
+        // DOS devices such as NUL cannot be stat'ed like disk files.
+        if let Err(e) = read_prefix(std::path::Path::new(device), false, probe.limit, &mut data) {
+            return cannot_open(&e);
         }
     } else {
         let path = fsutil::resolve(ctx, operand);
@@ -1718,6 +1721,18 @@ mod tests {
         let mut io = MemIo::new("");
         let rc = file_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
         (rc, io.out(), io.err())
+    }
+
+    #[test]
+    fn special_stdin_aliases_read_the_command_stream() {
+        let sc = ScratchCtx::new("file-special-stdin");
+        for name in ["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"] {
+            let args = ["-bsL", "--mime-type", name].map(OsString::from);
+            let mut io = MemIo::new("%PDF-1.4\n");
+            assert_eq!(file_cmd(&args, &mut io.split(), &sc.ctx()).unwrap(), 0);
+            assert_eq!(io.out(), "application/pdf\n", "{name}");
+            assert_eq!(io.err(), "");
+        }
     }
 
     #[cfg(windows)]
