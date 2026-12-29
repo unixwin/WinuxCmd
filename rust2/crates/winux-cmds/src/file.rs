@@ -1179,7 +1179,15 @@ fn process_file(ctx: &Ctx, operand: &str, stdin: &mut dyn Read, probe: &Probe) -
         )
     };
     let mut data = Vec::new();
-    if operand == "-" {
+    // DOS device names cannot be stat'ed like disk files. Under -s
+    // bypass the metadata probe and read the device directly.
+    if let Some(device) =
+        winux_core::path::resolve_pseudo_device(operand).filter(|_| cfg!(windows) && probe.special)
+    {
+        if let Err(e) = read_prefix(std::path::Path::new(device), false, probe.limit, &mut data) {
+            return cannot_open(&e);
+        }
+    } else if operand == "-" {
         if stdin
             .take(probe.limit as u64)
             .read_to_end(&mut data)
@@ -1710,6 +1718,13 @@ mod tests {
         let mut io = MemIo::new("");
         let rc = file_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
         (rc, io.out(), io.err())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn special_null_device_is_read_as_an_empty_stream() {
+        let sc = ScratchCtx::new("file-null");
+        assert_eq!(run(&sc, &["-bs", "NUL"]).1, "empty\n");
     }
 
     #[test]
