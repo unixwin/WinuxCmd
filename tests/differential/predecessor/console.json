@@ -1,0 +1,21 @@
+[
+  {"argv": ["ps", "--help"]},
+  {"argv": ["ps", "--help", "simple"]},
+  {"argv": ["ps", "--help", "list"]},
+  {"argv": ["ps", "--help", "output"]},
+  {"argv": ["ps", "--help", "threads"]},
+  {"argv": ["ps", "--help", "misc"]},
+  {"argv": ["ps", "--help", "all"]},
+  {"argv": ["less", "--max-back-scroll"], "files": {"src": "b25lCnR3bwp0aHJlZQo="}},
+  {"argv": ["less", "-h2", "src"], "files": {"src": "b25lCnR3bwp0aHJlZQo="}},
+  {"argv": ["less", "-h", "2", "src"], "files": {"src": "b25lCnR3bwp0aHJlZQo="}},
+  {"argv": ["less", "--max-back-scroll=2", "src"], "files": {"src": "b25lCnR3bwp0aHJlZQo="}},
+  {"argv": ["less", "--modelines=2", "src"], "files": {"src": "b25lCnR3bwp0aHJlZQo="}},
+  {"argv": ["less", "--modelines=1", "src"], "files": {"src": "b25lCnR3bwp0aHJlZQo="}},
+  {"argv": ["less", "--modelines=0", "src"], "files": {"src": "b25lCnR3bwp0aHJlZQo="}},
+  {"argv": ["less", "--help"], "files": {"src": "b25lCnR3bwp0aHJlZQo="}},
+  {"argv": ["stty", "-F", "."], "files": {"abc": "YWJj", "a b": "YWJj"}},
+  {"argv": ["stty", "-F", "abc"], "files": {"abc": "YWJj", "a b": "YWJj"}},
+  {"argv": ["stty", "-F", "a b"], "files": {"abc": "YWJj", "a b": "YWJj"}},
+  {"argv": ["stty", "-g"], "files": {"abc": "YWJj", "a b": "YWJj"}}
+]
