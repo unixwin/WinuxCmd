@@ -1,0 +1,58 @@
+diff --git a/VERSION b/VERSION
+index fd4300d..60d3ab5 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-0.6.87
+\ No newline at end of file
++0.6.88
+\ No newline at end of file
+diff --git a/catalogs/zh-CN/catalog.json b/catalogs/zh-CN/catalog.json
+index ac8af37..aadb11c 100644
+--- a/catalogs/zh-CN/catalog.json
++++ b/catalogs/zh-CN/catalog.json
+@@ -1173,5 +1173,7 @@
+     "command.infocmp.option.V": "打印 curses 版本",
+     "command.infocmp.synopsis": "infocmp [TERMNAME]",
++    "command.install.debug.copy_mechanism": "复制卸载：{offload}，reflink：{reflink}，稀疏检测：{sparse}",
+     "command.install.description": "复制文件并设置属性。\n\n注意：此 Windows 实现支持复制、比较并跳过相同文件、\n保留时间戳以及选定的目标处理。所有权、组、strip 和 SELinux\n上下文处理在 Windows 上仍然受限。",
++    "command.install.error.cannot_create_regular_file": "无法创建常规文件 '{dest}'",
+     "command.install.option.D": "创建 DEST 的所有前导组件，但不包括最后一个",
+     "command.install.option.Z": "将目标文件的 SELinux 安全上下文设置为默认值",
+@@ -1194,4 +1196,6 @@
+     "command.install.option.target-directory": "指定目标目录",
+     "command.install.option.verbose": "创建每个目录时打印其名称",
++    "command.install.warning.ignoring_context": "警告：忽略 --context；它需要启用了 SELinux 的内核",
++    "command.install.warning.ignoring_preserve_context": "警告：忽略 --preserve-context；此内核未启用 SELinux",
+     "command.install.synopsis": "install [OPTION]... [-T] SOURCE DEST\n  install [OPTION]... SOURCE... DIRECTORY\n  install [OPTION]... -t DIRECTORY SOURCE...",
+     "command.join.description": "对于每一对连接字段相同的输入行，将一行写入\n标准输出。默认连接字段是第一个以空白分隔的字段。\n\n支持 GNU 兼容的空白分隔字段、自定义输出列表、\n无法配对的行输出以及不区分大小写的连接。",
+@@ -2410,5 +2414,7 @@
+     "command.stty.option.all": "以人类可读的形式打印所有当前设置",
+     "command.stty.option.file": "打开并使用指定设备，而不是标准输入",
++    "command.stty.option.help": "显示此帮助并退出",
+     "command.stty.option.save": "以 stty 可读的形式打印所有当前设置",
++    "command.stty.option.version": "输出版本信息并退出",
+     "command.stty.synopsis": "stty [-a|--all] [-g|--save] [SETTING...]",
+     "command.sum.description": "计算文件的校验和并统计其块数。\n\n没有 FILE，或 FILE 为 - 时，读取标准输入。\n\n默认使用 BSD 算法（1024 字节块）。\n",
+@@ -3996,5 +4002,5 @@
+     "command.rev.synopsis": "rev [OPTION] [FILE]...",
+     "command.stty.error.invalid_argument": "stty: 无效的参数 '{setting}'",
+-    "command.stty.error.ioctl": "stty: '{target}': 对设备使用了不适当的 ioctl",
++    "command.stty.error.ioctl": "stty: {target}: 对设备使用了不适当的 ioctl",
+     "command.stty.error.ioctl_unquoted": "stty: {target}: 对设备使用了不适当的 ioctl",
+     "command.stty.error.missing_argument": "stty: '{name}' 缺少参数",
+@@ -4007,9 +4013,9 @@
+     "command.stty.mode.changed_header": "speed 38400 baud; line = 0;",
+     "command.stty.mode.changed_min_time": "min = {value}; time = 0;",
+-    "command.stty.mode.iflag": " {ignbrk} -brkint -ignpar -parmrk -inpck -istrip -inlcr -igncr {icrnl} {ixon} -ixoff -iuclc -ixany {imaxbel} {iutf8}",
+-    "command.stty.mode.lflag": " {isig} {icanon} {iexten} {echo} {echoe} {echok} -echonl -noflsh -xcase -tostop {echoctl} -echoprt {echoke} -flusho -extproc",
+-    "command.stty.mode.min_time": "min = {value}; time = 0; ",
+-    "command.stty.mode.oflag": " {opost} -olcuc -ocrnl {onlcr} -onocr -onlret -ofill -ofdel nl0 cr0 tab0 bs0 vt0 ff0",
+-    "command.stty.mode.special_chars": "intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; eol = <undef>; eol2 = <undef>; swtch = <undef>; start = ^Q; stop = ^S; susp = ^Z; rprnt = ^R; werase = ^W; lnext = ^V; discard = ^O; ",
++    "command.stty.mode.iflag": "-ignbrk {brkint} -ignpar -parmrk -inpck -istrip -inlcr -igncr {icrnl} {ixon} -ixoff -iuclc -ixany {imaxbel} {iutf8}",
++    "command.stty.mode.lflag": "{isig} {icanon} {iexten} {echo} {echoe} {echok} -echonl -noflsh -xcase -tostop -echoprt {echoctl} {echoke} -flusho -extproc",
++    "command.stty.mode.min_time": "min = {value}; time = 0;",
++    "command.stty.mode.oflag": "{opost} -olcuc -ocrnl {onlcr} -onocr -onlret -ofill -ofdel nl0 cr0 tab0 bs0 vt0 ff0",
++    "command.stty.mode.special_chars": "intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; eol = <undef>; eol2 = <undef>; swtch = <undef>; start = ^Q; stop = ^S; susp = ^Z; rprnt = ^R; werase = ^W; lnext = ^V; discard = ^O;",
+     "command.stty.mode.speed": "speed 38400 baud; rows {rows}; columns {cols}; line = 0;",
+     "command.stty.target.standard_input": "标准输入",

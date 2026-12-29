@@ -159,3 +159,41 @@ TEST(stty, stty_rows_noninteger_value_rejected) {
   EXPECT_NE(r.stderr_text.find("invalid argument"), std::string::npos);
   EXPECT_NE(r.stderr_text.find("abc"), std::string::npos);
 }
+
+// #1985 item 9 / #2202 review: GNU's getopt loop answers --help/--version
+// wherever they stand in argv (coreutils 9.4, probed: `stty --version
+// --bogus` and `stty --bogus --version` both print the version and exit 0).
+// The verb owns the two options, so no other token may be judged first; the
+// generic parser used to answer `stty --version --bogus` with "unrecognized
+// option" and exit 1.
+TEST(stty, stty_version_and_help_win_wherever_they_stand) {
+  const auto run = [](std::vector<std::wstring> args) {
+    Pipeline p;
+    p.add(L"stty.exe", args);
+    return p.run();
+  };
+  // rc 0 with the version block, for each of these argv shapes.
+  for (auto args : std::vector<std::vector<std::wstring>>{
+           {L"--version", L"--bogus"}, {L"--bogus", L"--version"},
+           {L"--version", L"--debug"}, {L"--version", L"--file"},
+           {L"--ver", L"--bogus"}, {L"-a", L"--version"}}) {
+    auto r = run(args);
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_NE(r.stdout_text.find("stty (GNU coreutils) 9.4"),
+              std::string::npos);
+    EXPECT_TRUE(r.stderr_text.empty());
+  }
+  // rc 0 with the usage block.
+  for (auto args : std::vector<std::vector<std::wstring>>{
+           {L"--help", L"--bogus"}, {L"--bogus", L"--help"}}) {
+    auto r = run(args);
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_NE(r.stdout_text.find("Usage: stty"), std::string::npos);
+  }
+  // A value option still takes the token after it, as getopt does: GNU
+  // `stty --file --version` names --version as the device.
+  auto r = run({L"--file", L"--version"});
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_NE(r.stderr_text.find("--version: No such file or directory"),
+            std::string::npos);
+}
