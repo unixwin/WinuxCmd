@@ -799,10 +799,10 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
     const auto detail = process_file(path, follow, mode, excl, compression);
     if (!brief) {
       const auto name = display_name(path);
-      safePrint(name);
+      safePrintRaw(name);
       if (print0) safePrint(char{'\0'});
       if (print0 < 2) {
-        safePrint(separator);
+        safePrintRaw(separator);
         safePrint(std::string(
             1 + (width > name.size() ? width - name.size() : 0), ' '));
       }

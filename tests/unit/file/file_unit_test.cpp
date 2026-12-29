@@ -276,3 +276,38 @@ TEST(file, gzip_contents_are_classified_without_unpacking_to_disk) {
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_EQ_TEXT(r.stdout_text, "ASCII text\n");
 }
+
+TEST(file, double_print0_separates_name_and_type_without_padding) {
+  Pipeline p;
+  p.set_stdin("hello\n");
+  p.add(L"file.exe", {L"-0", L"-0", L"--mime-type", L"-"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  constexpr char expected[] = "/dev/stdin\0text/plain\0";
+  EXPECT_EQ(r.stdout_text, std::string(expected, sizeof(expected) - 1));
+}
+
+TEST(file, last_dereference_option_wins) {
+  TempDir tmp;
+  tmp.write("target", "%PDF-1.4\n");
+  std::error_code ec;
+  std::filesystem::create_symlink("target", tmp.path / "alias", ec);
+  if (ec == std::errc::permission_denied || ec.value() == ERROR_PRIVILEGE_NOT_HELD) {
+    std::cout << "  SKIPPED (requires symbolic link privileges)\n";
+    return;
+  }
+  EXPECT_FALSE(ec);
+  Pipeline follow;
+  follow.set_cwd(tmp.wpath());
+  follow.add(L"file.exe", {L"--no-dereference", L"-L", L"-b", L"--mime-type", L"alias"});
+  const auto target = follow.run();
+  EXPECT_EQ(target.exit_code, 0);
+  EXPECT_EQ_TEXT(target.stdout_text, "application/pdf\n");
+
+  Pipeline link;
+  link.set_cwd(tmp.wpath());
+  link.add(L"file.exe", {L"-L", L"--no-dereference", L"-b", L"--mime-type", L"alias"});
+  const auto result = link.run();
+  EXPECT_EQ(result.exit_code, 0);
+  EXPECT_EQ_TEXT(result.stdout_text, "inode/symlink\n");
+}
