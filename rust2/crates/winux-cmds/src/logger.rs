@@ -1538,17 +1538,26 @@ impl Logger {
                     cur = rd.getc();
                 }
             }
+            // An invalid PRI is ordinary message text. Emit full frames
+            // already read by the prefix parser and keep the last chunk
+            // for the normal loop, which may fill it from the same line.
+            if max == 0 {
+                buf.clear();
+            } else if buf.len() as u64 > max {
+                let size = max as usize;
+                let end = (buf.len() - 1) / size * size;
+                for frame in buf[..end].chunks_exact(size) {
+                    let hdr = self.header(ctx)?;
+                    self.write_output(ctx, &hdr, frame, err)?;
+                }
+                buf.drain(..end);
+            }
             while let Some(x) = cur {
                 if x == b'\n' || buf.len() as u64 >= max {
                     break;
                 }
                 buf.push(x);
                 cur = rd.getc();
-            }
-            // A malformed PRI prefix can already exceed the message
-            // limit before the normal message loop reads a byte.
-            if buf.len() as u64 > max {
-                buf.truncate(max as usize);
             }
             if !buf.is_empty() || !self.skip_empty {
                 let hdr = self.header(ctx)?;
@@ -2272,6 +2281,60 @@ mod tests {
         );
         let (_, _, err) = run(&sb, &["--no-act", "-s", "-t", "tg", "-S", "0"], "abc\nd\n");
         assert_eq!(err, format!("<13>{TS} tg: \n<13>{TS} tg: \n"));
+    }
+
+    #[test]
+    fn flushes_each_frame_before_reading_the_next_line() {
+        use std::cell::Cell;
+
+        struct Lines<'a>(&'a Cell<usize>, usize);
+        impl std::io::Read for Lines<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                assert_eq!(self.0.get(), self.1, "previous frame still buffered");
+                if self.1 == 2 {
+                    return Ok(0);
+                }
+                self.1 += 1;
+                buf[..2].copy_from_slice(b"x\n");
+                Ok(2)
+            }
+        }
+        struct Frames<'a>(&'a Cell<usize>, Vec<u8>);
+        impl Write for Frames<'_> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.1.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                assert!(self.1.ends_with(b" tg: x\n"));
+                self.1.clear();
+                self.0.set(self.0.get() + 1);
+                Ok(())
+            }
+        }
+        let sb = fixture("logger-flush");
+        let count = Cell::new(0);
+        let mut input = Lines(&count, 0);
+        let mut frames = Frames(&count, Vec::new());
+        let mut out = std::io::sink();
+        let mut io = Io::new(&mut input, &mut out, &mut frames);
+        let args = os(&["--no-act", "-s", "-t", "tg"]);
+        assert_eq!(logger_cmd(&args, &mut io, &sb.ctx()).unwrap(), 0);
+        assert_eq!(count.get(), 2);
+    }
+
+    #[test]
+    fn invalid_prefix_is_split_without_losing_bytes() {
+        let sb = fixture("logger-short-prefix");
+        let (_, _, err) = run(
+            &sb,
+            &["--no-act", "-s", "-t", "tg", "--prio-prefix", "-S", "2"],
+            "<192>abc\n",
+        );
+        assert_eq!(
+            err,
+            format!("<13>{TS} tg: <1\n<13>{TS} tg: 92\n<13>{TS} tg: >a\n<13>{TS} tg: bc\n")
+        );
     }
 
     #[test]
