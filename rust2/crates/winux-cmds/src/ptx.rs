@@ -909,6 +909,13 @@ mod tests {
     }
 
     #[test]
+    fn oversized_keyword_keeps_the_marker_for_omitted_context() {
+        let r = run(&[], "supercalifragilistic alpha\n", &["-w", "8"]);
+        assert_eq!(r.rc, 0);
+        assert_eq!(r.out, "    /   alpha\n       supercalifragilistic/\n");
+    }
+
+    #[test]
     fn leading_spaces_and_wrapped_head_have_distinct_truncation_rules() {
         let r = run(&[], "  a b", &["-w", "1", "-R"]);
         assert_eq!(r.rc, 0);
