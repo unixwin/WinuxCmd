@@ -128,6 +128,9 @@ pub struct SlabRow {
 
 /// Where the counters come from (the live system, or a test double).
 pub trait Source {
+    fn validate_inputs(&self, _files: &[&str]) -> Result<(), String> {
+        Ok(())
+    }
     fn sample(&self) -> Sample;
     fn narrow_counters(&self) -> bool {
         true
@@ -387,9 +390,6 @@ fn parse_failure(ctx: &Ctx, io: &mut Io, arg: &str, range: bool) -> CmdResult {
 pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if let Some(root) = ctx.env.get("WINUX_VMSTAT_PROCFS").filter(|p| !p.is_empty()) {
         let source = procfs::Procfs(root.into());
-        if let Err(err) = std::fs::File::open(source.0.join("stat")) {
-            return die(io, &format!("{}: {err}", source.0.join("stat").display()));
-        }
         return vmstat_run(args, io, ctx, &source);
     }
     #[cfg(windows)]
@@ -440,6 +440,9 @@ pub fn vmstat_run(args: &[OsString], io: &mut Io, ctx: &Ctx, src: &dyn Source) -
                 'd' => o.stat_mode |= STAT_DISK,
                 'a' => o.a_option = true,
                 'f' => {
+                    if let Err(err) = src.validate_inputs(&["stat"]) {
+                        return die(io, &err);
+                    }
                     writeln!(io.stdout, "{:13} forks", src.forks())?;
                     return Ok(0);
                 }
@@ -524,6 +527,17 @@ pub fn vmstat_run(args: &[OsString], io: &mut Io, ctx: &Ctx, src: &dyn Source) -
     }
     let tz = effective_zone(false, ctx.env);
     let mut out = String::new();
+    // Parse options first: help and version never require a live data source.
+    // A missing counter file must not silently produce an all-zero report.
+    let inputs: &[&str] = match o.stat_mode {
+        STAT_VMSTAT => &["stat", "meminfo", "vmstat", "uptime"],
+        STAT_SUM => &["stat", "meminfo", "vmstat"],
+        STAT_DISK | STAT_DISKSUM | STAT_PARTITION => &["diskstats"],
+        _ => &[], // slab_format has its own unavailable-source diagnostic.
+    };
+    if let Err(err) = src.validate_inputs(inputs) {
+        return die(io, &err);
+    }
     let rc = match o.stat_mode {
         STAT_VMSTAT => {
             new_format(&o, src, &tz, &mut out, io.stdout)?;

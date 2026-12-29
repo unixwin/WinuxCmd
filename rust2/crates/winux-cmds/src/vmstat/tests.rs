@@ -537,3 +537,24 @@ fn procfs_distinguishes_swap_block_io_guest_and_merged_requests() {
     assert_eq!(&row[6..10], ["2", "4", "12", "34"]);
     assert_eq!(&row[12..], ["25", "20", "30", "10", "5", "10"]);
 }
+
+#[test]
+fn procfs_requires_only_the_files_used_by_the_report() {
+    let mut sc = ScratchCtx::new("vmstat-partial");
+    sc.env.set("WINUX_VMSTAT_PROCFS", &sc.dir.to_string_lossy());
+    let invoke = |args: &[&str]| {
+        let mut h = MemIo::new("");
+        let rc = vmstat_cmd(&os(args), &mut h.split(), &sc.ctx()).unwrap();
+        (rc, h.out(), h.err())
+    };
+    assert_eq!(invoke(&["--version"]).0, 0);
+    assert_eq!(invoke(&["--help"]).0, 0);
+    assert_eq!(invoke(&["-f"]).0, 1);
+    std::fs::write(sc.path("stat"), "processes 42\n").unwrap();
+    assert_eq!(invoke(&["-f"]).1.trim(), "42 forks");
+    for args in [&[][..], &["-s"], &["-d"], &["-D"]] {
+        let (rc, out, err) = invoke(args);
+        assert_eq!(rc, 1);
+        assert!(out.is_empty() && !err.is_empty());
+    }
+}

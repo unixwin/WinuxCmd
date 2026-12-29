@@ -54,6 +54,14 @@ impl Procfs {
     }
 }
 impl Source for Procfs {
+    fn validate_inputs(&self, files: &[&str]) -> Result<(), String> {
+        for file in files {
+            let path = self.0.join(file);
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        Ok(())
+    }
+
     fn sample(&self) -> Sample {
         let stat = self.read("stat");
         let mem = self.read("meminfo");
