@@ -284,3 +284,12 @@ TEST(cygpath, file_open_failure_and_extra_operand_issue1954) {
   EXPECT_EQ(rejected.exit_code, 1);
   EXPECT_CONTAINS(rejected.stderr_text, "Usage: cygpath");
 }
+
+TEST(cygpath, clustered_file_option_reads_stdin_issue1954) {
+  Pipeline p;
+  p.set_stdin("/c/A\n/d/B\n");
+  p.add(L"cygpath.exe", {L"-wf-"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "C:\\A\nD:\\B\n");
+}

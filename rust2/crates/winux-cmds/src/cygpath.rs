@@ -1223,6 +1223,7 @@ mod tests {
     #[test]
     fn file_input_rules() {
         let sb = ScratchCtx::new("cygpath-file");
+        assert_eq!(run_in(&sb, &["-wf-"], "/c/A\n/d/B\n").1, "C:\\A\nD:\\B\n");
         std::fs::write(sb.path("list"), "C:\\A\r\nD:\\B\r\n").unwrap();
         assert_eq!(run_in(&sb, &["-f", "list"], "").1, "/c/A\r\n/d/B\r\n");
         assert_eq!(run_in(&sb, &["-f", "-"], "C:\\A\n").1, "/c/A\n");

@@ -107,15 +107,8 @@ REGISTER_COMMAND(cygpath,
                  CYGPATH_OPTIONS) {
   // #1488 mechanical replacement: semantics live in rust2
   // (rust2/crates/winux-cmds/src/cygpath.rs, cygpath_cmd).
-  for (std::size_t i = 0; i < ctx.raw_args.size(); ++i) {
-    const auto a = ctx.raw_args[i];
-    if (a == "--file=-" || a == "-f-") {
-      return winux::rust2::run_command_with_stdin_streaming("cygpath", ctx.raw_args);
-    }
-    if ((a == "-f" || a == "--file") && i + 1 < ctx.raw_args.size() &&
-        ctx.raw_args[i + 1] == "-") {
-      return winux::rust2::run_command_with_stdin_streaming("cygpath", ctx.raw_args);
-    }
-  }
-  return winux::rust2::run_command("cygpath", ctx.raw_args);
+  // The Rust option parser also accepts clustered forms such as -wf-.
+  // Pass stdin through lazily and let it decide whether to read.
+  return winux::rust2::run_command_with_stdin_streaming("cygpath",
+                                                        ctx.raw_args);
 }
