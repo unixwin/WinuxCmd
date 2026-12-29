@@ -3095,6 +3095,7 @@
     "command.stty.description": "70b3699d1766db01",
     "command.stty.error.invalid_argument": "e210eb4e4da90e95",
     "command.stty.error.ioctl": "521c5395356e9229",
+    "command.stty.error.ioctl_unquoted": "521c5395356e9229",
     "command.stty.error.missing_argument": "98ce03f5bf16b4ae",
     "command.stty.error.mode_with_style": "151323746eb8809c",
     "command.stty.error.no_such_device": "2199f79c6fd1e8ec",

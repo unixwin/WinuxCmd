@@ -1683,7 +1683,7 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             "{}",
             tr!(
                 ctx,
-                "command.stty.error.ioctl",
+                "command.stty.error.ioctl_unquoted",
                 "stty: {target}: Inappropriate ioctl for device",
                 target = quoted_target
             )
