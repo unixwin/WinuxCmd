@@ -1445,6 +1445,16 @@ auto cpio_prefix_has_conflict(
       mode_seen = true;
     } else if (name == "--format") {
       if (format_seen) return true;
+      // An invalid first -H is also terminal before help/version.
+      if (const auto *value = std::get_if<std::string>(&occurrence.value)) {
+        auto fmt = *value;
+        for (char &c : fmt) {
+          if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        if (fmt != "newc" && fmt != "crc" && fmt != "odc" && fmt != "bin" &&
+            fmt != "ustar" && fmt != "tar" && fmt != "hpodc" && fmt != "hpbin")
+          return true;
+      }
       format_seen = true;
     }
   }

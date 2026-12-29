@@ -41,6 +41,22 @@ TEST(cpio, repeated_format_precedes_help_but_copy_pass_validation_follows_it) {
     EXPECT_NE(r.stderr_text.find("Archive format multiply defined"),
               std::string::npos);
 
+    Pipeline invalid;
+    invalid.set_stdin("");
+    invalid.add(L"cpio.exe", {L"-oHbad", flag});
+    auto bad = invalid.run();
+    EXPECT_EQ(bad.exit_code, 2);
+    EXPECT_TRUE(bad.stdout_text.empty());
+    EXPECT_NE(bad.stderr_text.find("invalid archive format"), std::string::npos);
+
+    Pipeline after_dest;
+    after_dest.set_stdin("");
+    after_dest.add(L"cpio.exe", {L"-pHnewc", L".", flag});
+    auto extra = after_dest.run();
+    EXPECT_EQ(extra.exit_code, 2);
+    EXPECT_TRUE(extra.stdout_text.empty());
+    EXPECT_NE(extra.stderr_text.find("Too many arguments"), std::string::npos);
+
     Pipeline pass;
     pass.set_stdin("");
     pass.add(L"cpio.exe", {L"-pHnewc", flag, L"."});

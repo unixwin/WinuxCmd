@@ -1065,13 +1065,17 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(2);
     }
     // Unlike a repeated -H, this is checked after help and destination arity.
+    if (create && !p.positionals.is_empty()) || (pass_through && p.positionals.len() > 1) {
+        return usage_failure(io, "Too many arguments");
+    }
+    if pass_through && p.positionals.is_empty() {
+        return usage_failure(io, "Not enough arguments");
+    }
     if pass_through && format_seen {
-        let message = match p.positionals.len() {
-            0 => "Not enough arguments",
-            1 => "Archive format is not specified in copy-pass mode (use --format option)",
-            _ => "Too many arguments",
-        };
-        return usage_failure(io, message);
+        return usage_failure(
+            io,
+            "Archive format is not specified in copy-pass mode (use --format option)",
+        );
     }
     if list && (create || pass_through) {
         writeln!(
@@ -1222,6 +1226,11 @@ mod tests {
             (&["--format=newc", "--pass-through", "."], pass),
             (&["-p", "-Hnewc"], "Not enough arguments"),
             (&["-p", "-Hcrc", ".", "."], "Too many arguments"),
+            (&["-pHcrc", ".", "--help"], "Too many arguments"),
+            (&["-pHcrc", ".", "--version"], "Too many arguments"),
+            (&["-p", ".", "-o"], "Too many arguments"),
+            (&["-o", "file", "--help"], "Too many arguments"),
+            (&["-p", "-F", "archive", "-o"], "Mode already defined"),
         ] {
             let mut h = MemIo::new("");
             let rc = cpio_cmd(&os(args), &mut h.split(), &ctx).unwrap();

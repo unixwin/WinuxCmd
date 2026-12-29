@@ -726,7 +726,11 @@ pub fn parse_with_family(
             i += if consumed_next { 1 } else { 1 };
             continue;
         }
-        // operand (GNU permutes: options may still follow)
+        // GNU cpio consumes all remaining arguments at the first operand,
+        // including apparent options after a copy-pass destination.
+        if prog == "cpio" {
+            no_more_options = true;
+        }
         out.positionals.push(args[i].clone());
         i += 1;
     }

@@ -50,6 +50,10 @@ export auto option_policy_for_command(std::string_view command)
     // this boundary (and it holds with or without POSIXLY_CORRECT).
     policy.stop_options_after_positionals = 1;
   }
+  if (command == "cpio") {
+    // GNU cpio consumes the rest of argv at the first operand.
+    policy.stop_options_after_positionals = 1;
+  }
   if (command == "timeout") {
     policy.stop_options_after_positionals = 2;
   }
