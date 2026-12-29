@@ -482,13 +482,13 @@ impl ChunkError {
     }
 }
 
-/// GNU `quoteaf` (matches `tail::follow::quoteaf`): wrap in double quotes
-/// when `name` contains an apostrophe, otherwise ASCII single quotes.
+/// Double quotes save an escape for an apostrophe only if the shell
+/// would not expand any other part of the name inside them.
 fn quoteaf_verbose(name: &str) -> String {
-    if name.contains('\'') {
+    if name.contains('\'') && !name.contains(['"', '$', '!', '`', '\\', '&', '|', ';', '<', '>', '*', '?', '(', ')', '[', ']']) {
         format!("\"{name}\"")
     } else {
-        format!("'{name}'")
+        format!("'{}'", name.replace('\'', "'\\''"))
     }
 }
 
@@ -1661,6 +1661,14 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn verbose_shell_quotes() {
+        assert_eq!(super::quoteaf_verbose("a'b"), "\"a'b\"");
+        for c in ['$', '&', '!'] {
+            assert_eq!(super::quoteaf_verbose(&format!("a'b{c}aa")), format!("'a'\\''b{c}aa'"));
+        }
+    }
+
     use super::*;
     use winux_core::test_support::{MemIo, ScratchCtx};
 

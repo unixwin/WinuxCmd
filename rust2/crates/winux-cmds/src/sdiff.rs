@@ -416,7 +416,9 @@ fn selected_edits(a: &[String], b: &[String], fast: bool) -> Vec<de::Edit> {
             } else {
                 let f = lengths(&l[..mid], r, false);
                 let g = lengths(&l[mid..], r, true);
+                // Prefer deletions on equally long common subsequences.
                 (0..=r.len())
+                    .rev()
                     .max_by_key(|&j| f[j] + g[r.len() - j])
                     .unwrap()
             };
@@ -466,7 +468,7 @@ fn external_diff(
     );
     args.push("--".into());
     args.extend_from_slice(files);
-    let missing = || format!("sdiff: subsidiary program '{program}' not found");
+    let missing = || format!("sdiff: {program}: No such file or directory");
     let ChildResolve::Found(launch) = childproc::resolve_child(program, ctx) else {
         let _ = writeln!(io.stderr, "{}", missing());
         return Err(2);
@@ -613,15 +615,8 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let digits = digits.strip_prefix('+').unwrap_or(digits);
         if !digits.bytes().all(|b| b.is_ascii_digit()) || digits.trim_start_matches('0').is_empty()
         {
-            let (l, r) = if winux_core::locale::effective_locale_ci(ctx.env).is_some()
-                && winux_core::locale::locale_is_utf8_ci(ctx.env)
-            {
-                ("‘", "’")
-            } else {
-                ("'", "'")
-            };
             width_error = Some(format!(
-                "diff: invalid width {l}{w}{r}\ndiff: Try {l}diff --help{r} for more information."
+                "diff: invalid width '{w}'\ndiff: Try 'diff --help' for more information."
             ));
             break;
         }
@@ -1139,7 +1134,19 @@ mod tests {
         let sc = ScratchCtx::new("sdiff-external");
         let (rc, _, err) = run(&sc, &["--diff-program=missing-tool-2001", "a", "b"], "");
         assert_eq!(rc, 2);
-        assert!(err.contains("missing-tool-2001"));
+        assert_eq!(err, "sdiff: missing-tool-2001: No such file or directory\n");
+    }
+
+    #[test]
+    fn deletion_wins_a_tie_in_selected_scripts() {
+        let sc = ScratchCtx::new("sdiff-tie");
+        fs::write(sc.path("l"), "a\nb\n").unwrap();
+        fs::write(sc.path("r"), "b\na\n").unwrap();
+        for flag in ["-d", "-H"] {
+            let (rc, out, err) = run(&sc, &[flag, "-w20", "l", "r"], "");
+            assert_eq!(rc, 1, "{err}");
+            assert_eq!(out, "a     <\nb\tb\n      >\ta\n");
+        }
     }
 
     #[cfg(windows)]
@@ -1215,14 +1222,14 @@ mod tests {
     }
 
     #[test]
-    fn width_is_checked_in_order_and_quotes_follow_locale() {
+    fn width_is_checked_in_order_with_diffutils_quotes() {
         let mut sc = ScratchCtx::new("sdiff-width-order");
         sc.env.set("LC_ALL", "en_US.UTF-8");
         let (rc, _, err) = run(&sc, &["-w0", "-w20", "-", "-"], "");
         assert_eq!(rc, 2);
         assert_eq!(
             err,
-            "diff: invalid width ‘0’\ndiff: Try ‘diff --help’ for more information.\n"
+            "diff: invalid width '0'\ndiff: Try 'diff --help' for more information.\n"
         );
         assert_eq!(run(&sc, &["-w", " +20", "-", "-"], "").0, 0);
     }
