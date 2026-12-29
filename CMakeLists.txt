@@ -782,6 +782,8 @@ if(WINUXCMD_ENABLE_RUST2)
             # default toolchain); harmless where std does not need it.
             INTERFACE_LINK_LIBRARIES "advapi32;kernel32;ntdll;userenv;ws2_32;dbghelp;wtsapi32;netapi32;synchronization")
     add_dependencies(winuxcmd-commands winuxcmd-rust2)
+    # cygpath uses the Windows Shell and COM special-folder APIs.
+    target_link_libraries(winuxcmd-rust2-lib INTERFACE shell32 ole32)
     target_link_libraries(winuxcmd-commands PRIVATE winuxcmd-rust2-lib)
     message(STATUS "rust2 command library: ON (${WINUXCMD_RUST2_COMMANDS}) via ${WINUXCMD_CARGO_EXECUTABLE}")
 endif()
