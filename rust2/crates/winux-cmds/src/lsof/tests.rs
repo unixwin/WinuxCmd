@@ -60,6 +60,7 @@ fn sock(
 fn procs() -> Vec<LProc> {
     let mut notes = disk(Fd::Num(4), "REG", r"C:\Users\cmx\notes.txt", 1234, 99, 1);
     notes.access = 'r';
+    notes.flags = Some((0x120089, 2));
     notes.offset = Some(10);
     let mut pipe = file(Fd::Num(8), "FIFO", r"\\.\pipe\demo");
     pipe.access = 'u';
@@ -792,6 +793,13 @@ fn search_failures_exit_1_unless_q() {
 }
 
 // ---- field and JSON output -----------------------------------------------------
+
+#[test]
+fn file_flags_use_native_masks_only_for_known_handles() {
+    let (rc, out, err) = run(&["-FfG", "-p", "1000", "-a", "-d", "4,8"]);
+    assert_eq!(rc, 0, "{err}");
+    assert_eq!(out, "p1000\nf4\nG0x120089;0x2\nf8\n");
+}
 
 #[test]
 fn field_output() {

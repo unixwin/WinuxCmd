@@ -812,6 +812,7 @@ struct HandleEntry {
     pid: u32,
     handle: usize,
     access: u32,
+    attributes: u32,
     type_index: u16,
 }
 
@@ -835,6 +836,7 @@ fn handle_table() -> Vec<HandleEntry> {
             pid: e.pid as u32,
             handle: e.handle,
             access: e.access,
+            attributes: e.attributes,
             type_index: e.type_index,
         });
     }
@@ -1331,6 +1333,7 @@ impl<'a> Live<'a> {
         let mut f = LFile {
             fd: Fd::Num(e.handle as u32),
             access: access_char(e.access),
+            flags: Some((e.access, e.attributes)),
             offset: res.pos_ok.then_some(res.pos),
             ..LFile::default()
         };

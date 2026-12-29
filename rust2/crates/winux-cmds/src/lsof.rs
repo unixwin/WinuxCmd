@@ -104,6 +104,9 @@ pub struct LFile {
     pub fd: Fd,
     /// 'r', 'w', 'u' or ' '.
     pub access: char,
+    /// Native file and descriptor flags (granted access, handle attributes).
+    /// Absent for synthetic descriptors and sockets without a known handle.
+    pub flags: Option<(u32, u32)>,
     pub ftype: String,
     /// Device number: the volume serial number of a file.
     pub dev: Option<u32>,
@@ -126,6 +129,7 @@ impl Default for LFile {
         LFile {
             fd: Fd::Unk,
             access: ' ',
+            flags: None,
             ftype: String::new(),
             dev: None,
             dev_ch: None,
@@ -266,9 +270,9 @@ const DEFAULT_NAME_TIMEOUT_MS: u32 = 80;
 const RULES: &str = "?abc:D:d:e:f:F:g:hHi:JjlL:nNo:Op:QPr:Rs:S:tT:u:UvVwx:";
 
 /// Field ids -F accepts (FieldSel[] without tasks and file structs).
-const FIELD_IDS: &str = "acdDfikLlmnopgPrRsStTuzZ0";
+const FIELD_IDS: &str = "acdDfGikLlmnopgPrRsStTuzZ0";
 /// select_default_fields(): all but raw device, zone and context.
-const DEFAULT_FIELDS: &str = "acdDfikLlmnopgPRsStTu";
+const DEFAULT_FIELDS: &str = "acdDfGikLlmnopgPRsStTu";
 
 // selection flags (lib/common.h SEL*)
 const SELCMD: u32 = 0x0001;
@@ -348,6 +352,7 @@ const FIELD_HELP: &str = concat!(
     "\t d    device character code\n",
     "\t D    major/minor device number as 0x<hex>\n",
     "\t f    file descriptor\n",
+    "\t G    file flaGs\n",
     "\t i    inode number\n",
     "\t k    link count\n",
     "\t l    lock: r/R = read; w/W = write; u = read/write\n",
@@ -2906,6 +2911,11 @@ fn print_fields(o: &Opts, n: &Namer, p: &LProc, files: &[&LFile], out: &mut Stri
                 field('D', &format!("0x{dev:x}"), out);
             }
         }
+        if o.has('G') {
+            if let Some((access, attrs)) = f.flags {
+                field('G', &format!("0x{access:x};0x{attrs:x}"), out);
+            }
+        }
         if o.has('s') {
             if let Some(sz) = f.size {
                 field('s', &sz, out);
@@ -3039,6 +3049,11 @@ fn json_file(o: &Opts, n: &Namer, f: &LFile, j: &mut Json) {
     if o.has('D') {
         if let Some(dev) = f.dev {
             j.string("device_number", &format!("0x{dev:x}"));
+        }
+    }
+    if o.has('G') {
+        if let Some((access, attrs)) = f.flags {
+            j.string("file_flags", &format!("0x{access:x};0x{attrs:x}"));
         }
     }
     if o.has('s') {
