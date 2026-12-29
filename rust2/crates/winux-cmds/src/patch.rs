@@ -1491,7 +1491,8 @@ fn quote_name(name: &str, quoting_style: &str) -> String {
     };
     match quoting_style {
         "c" | "clocale" => c_quote(name),
-        "c-maybe" | "locale" => {
+        "locale" => format!("'{}'", name.replace('\\', "\\\\").replace('\'', "\\'")),
+        "c-maybe" => {
             if name_is_safe(name) {
                 name.to_string()
             } else {
@@ -1555,7 +1556,9 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
     let args = &norm_args[..];
-    let mut parsed = match argopt::parse("patch", args, OPTS, io, ctx, 2) {
+    let mut parsed = match argopt::parse_family(
+        "patch", args, OPTS, io, ctx, 2, winux_core::TryHelpFamily::Prefixed,
+    ) {
         Ok(p) => p,
         Err(rc) => return Ok(rc),
     };
@@ -1766,7 +1769,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 io.stderr,
                 "patch: invalid argument '{quoting_style}' for 'quoting style'"
             );
-            let _ = writeln!(io.stderr, "Try 'patch --help' for more information.");
+            let _ = writeln!(io.stderr, "patch: {}", winux_core::try_help(ctx, "patch"));
             return Ok(2);
         }
     }
@@ -3005,30 +3008,37 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     let ifdef_line = |out: &mut Vec<TLine>, s: String| {
                         out.push(TLine { text: s, nl: true });
                     };
+                    // A replacement is one conditional with two branches.
+                    // Context terminates a change run, even inside one hunk.
+                    let mut branch = None;
                     for pl in &eff.lines {
-                        match pl.tag {
-                            ' ' => {
-                                if let Some(l) = st.input.get((where0 + k) as usize) {
-                                    st.out.push(l.clone());
+                        let tag = pl.tag;
+                        if branch != Some(tag) {
+                            if branch == Some('-') && tag == '+' {
+                                ifdef_line(&mut st.out, "#else".into());
+                            } else {
+                                if branch.is_some() {
+                                    ifdef_line(&mut st.out, "#endif".into());
                                 }
-                                k += 1;
-                            }
-                            '-' => {
-                                ifdef_line(&mut st.out, format!("#ifndef {ifdef_word}"));
-                                if let Some(l) = st.input.get((where0 + k) as usize) {
-                                    st.out.push(l.clone());
-                                } else {
-                                    ifdef_line(&mut st.out, pl.text.clone());
+                                if tag == '-' {
+                                    ifdef_line(&mut st.out, format!("#ifndef {ifdef_word}"));
+                                } else if tag == '+' {
+                                    ifdef_line(&mut st.out, format!("#ifdef {ifdef_word}"));
                                 }
-                                ifdef_line(&mut st.out, "#endif".to_string());
-                                k += 1;
                             }
-                            _ => {
-                                ifdef_line(&mut st.out, format!("#ifdef {ifdef_word}"));
-                                ifdef_line(&mut st.out, pl.text.clone());
-                                ifdef_line(&mut st.out, "#endif".to_string());
-                            }
+                            branch = (tag != ' ').then_some(tag);
                         }
+                        if tag == '+' {
+                            ifdef_line(&mut st.out, pl.text.clone());
+                        } else {
+                            if let Some(line) = st.input.get((where0 + k) as usize) {
+                                st.out.push(line.clone());
+                            }
+                            k += 1;
+                        }
+                    }
+                    if branch.is_some() {
+                        ifdef_line(&mut st.out, "#endif".into());
                     }
                     st.copy_ptr = where0 + eff.old_count;
                 } else {
@@ -3430,6 +3440,28 @@ mod tests {
         let argv: Vec<OsString> = args.iter().map(Into::into).collect();
         let r = patch_cmd(&argv, &mut io.split(), &ctx).unwrap();
         (r, io.out(), io.err())
+    }
+
+    #[test]
+    fn conditional_replacement_groups_adjacent_lines() {
+        let sc = ScratchCtx::new("patch-conditional");
+        fs::write(sc.path("src"), "a\nb\nc\n").unwrap();
+        let diff = "--- src\n+++ src\n@@ -1,3 +1,3 @@\n-a\n-b\n+x\n+y\n c\n";
+        let (rc, out, _) = run_in(&sc, &["--quoting-style=locale", "-D", "TEST", "src"], diff);
+        assert_eq!(rc, 0);
+        assert_eq!(out, "patching file 'src'\n");
+        assert_eq!(fs::read(sc.path("src")).unwrap(), b"#ifndef TEST\na\nb\n#else\nx\ny\n#endif\nc\n");
+    }
+
+    #[test]
+    fn invalid_options_and_quoting_styles_prefix_the_help_hint() {
+        let sc = ScratchCtx::new("patch-hint");
+        for arg in ["-q", "--bogus", "-Y", "--quoting-style=bogus"] {
+            let (rc, out, err) = run_in(&sc, &[arg], "");
+            assert_eq!(rc, 2, "{arg}");
+            assert!(out.is_empty());
+            assert!(err.ends_with("\npatch: Try 'patch --help' for more information.\n"), "{err}");
+        }
     }
 
     #[test]
