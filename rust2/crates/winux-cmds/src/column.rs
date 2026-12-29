@@ -1765,17 +1765,21 @@ mod tests {
         assert_eq!(err, "");
         assert_eq!(out, "ID  VAL\n1   a\n2   b\n3   c\nID  VAL\n4   d\n");
 
-        // A literal separator does not advance the record counter.
+        // util-linux 2.39.3 libsmartcols/src/print.c advances termlines_used
+        // on record and wrap boundaries, not within a literal separator.
+        // Confirm both sides of the boundary (also verified on 2.41.5).
+        let mut sc = ScratchCtx::new("column-repeat-separator");
         sc.env.set("LINES", "4");
         let (rc_nl, out_nl, err_nl) = run_in(
             &sc,
-            "1 2\n3 4\n5 6\n",
+            "1 2\n3 4\n5 6\n7 8\n9 0\n",
             &["-t", "-e", "-N", "A,B", "-o", "\n"],
         );
         assert_eq!(rc_nl, 0);
         assert_eq!(err_nl, "");
-        assert_eq!(out_nl, "A\nB\n1\n2\n3\n4\n5\n6\n");
+        assert_eq!(out_nl, "A\nB\n1\n2\n3\n4\n5\n6\n7\n8\nA\nB\n9\n0\n");
 
+        let mut sc = ScratchCtx::new("column-repeat-pipe");
         sc.env.set("LINES", "2");
         let (rc_pipe, out_pipe, err_pipe) =
             run_in(&sc, "1\n2\n3\n", &["-t", "-e", "-N", "N", "-c", "0"]);
@@ -1784,6 +1788,7 @@ mod tests {
         assert_eq!(out_pipe, "N\n1\n2\n3\n");
 
         // A wrapped row fills the page before the next record.
+        let mut sc = ScratchCtx::new("column-repeat-wrap");
         sc.env.set("LINES", "3");
         let (rc_tall, out_tall, err_tall) = run_in(
             &sc,
