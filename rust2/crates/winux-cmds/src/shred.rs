@@ -184,6 +184,59 @@ mod sys {
         4096
     }
 
+    // For a disk device GetFileSizeEx can fail even when its extent is
+    // known. Ask the storage driver before attempting a seek. Never round
+    // an actual device up to the allocation unit of its containing volume.
+    fn disk_length(handle: isize) -> std::io::Result<u64> {
+        const IOCTL_DISK_GET_LENGTH_INFO: u32 = 0x0007405c;
+        let mut length = 0i64;
+        let mut bytes = 0u32;
+        let ok = unsafe {
+            crate::winproc::sys::DeviceIoControl(
+                handle as _,
+                IOCTL_DISK_GET_LENGTH_INFO,
+                std::ptr::null(),
+                0,
+                (&mut length as *mut i64).cast(),
+                8,
+                &mut bytes,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok != 0 && bytes == 8 && length > 0 {
+            return Ok(length as u64);
+        }
+        let mut start = 0;
+        if unsafe { SetFilePointerEx(handle, 0, &mut start, 1) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if unsafe { SetFilePointerEx(handle, 0, &mut length, 2) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if unsafe { SetFilePointerEx(handle, start, std::ptr::null_mut(), 0) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if length <= 0 {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(length as u64)
+    }
+
+    pub fn named_size(file: &std::fs::File, path: &Path) -> std::io::Result<(u64, u64)> {
+        use std::os::windows::io::AsRawHandle;
+        let h = file.as_raw_handle() as isize;
+        match file.metadata() {
+            Ok(m) if m.is_file() && m.len() != 0 => Ok((m.len(), block_size_for(path))),
+            Ok(m) if m.is_file() && !super::raw_disk(path) => Ok((0, block_size_for(path))),
+            Ok(m) if unsafe { GetFileType(h) } != 1 => Ok((m.len(), 1)),
+            Ok(_) => disk_length(h).map(|len| (len, 1)),
+            Err(e) if unsafe { GetFileType(h) } == 1 => {
+                disk_length(h).map(|len| (len, 1)).map_err(|_| e)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// The shape of the `shred -` sink.
     ///
     /// `Disk` is a regular file: it has a size and a rewindable offset, so
@@ -245,7 +298,15 @@ mod sys {
             }
             let mut size = 0;
             if unsafe { GetFileSizeEx(h, &mut size) } == 0 {
-                return Some(StdoutSink::StatError(std::io::Error::last_os_error()));
+                let e = std::io::Error::last_os_error();
+                return Some(match disk_length(h) {
+                    Ok(size) => StdoutSink::Disk {
+                        handle: h,
+                        size,
+                        block: 1,
+                    },
+                    Err(_) => StdoutSink::StatError(e),
+                });
             }
             let mut path = vec![0; 32768];
             let n = unsafe { GetFinalPathNameByHandleW(h, path.as_mut_ptr(), path.len() as u32, 0) }
@@ -327,6 +388,10 @@ mod sys {
             *b = (i.wrapping_mul(31).wrapping_add(7)) as u8;
         }
         true
+    }
+
+    pub fn named_size(file: &File, path: &Path) -> std::io::Result<(u64, u64)> {
+        file.metadata().map(|m| (m.len(), block_size_for(path)))
     }
 
     pub fn block_size_for(_path: &Path) -> u64 {
@@ -688,6 +753,20 @@ fn remove_one(
     true
 }
 
+#[cfg(any(windows, test))]
+fn raw_disk(path: &Path) -> bool {
+    let name = path.to_string_lossy();
+    let Some(rest) = name.strip_prefix(r"\\.\") else {
+        return false;
+    };
+    (rest.len() == 2 && rest.as_bytes()[0].is_ascii_alphabetic() && rest.ends_with(':'))
+        || (rest
+            .get(..13)
+            .is_some_and(|s| s.eq_ignore_ascii_case("physicaldrive"))
+            && rest.len() > 13
+            && rest[13..].bytes().all(|c| c.is_ascii_digit()))
+}
+
 fn wipe_lengths(original: u64, block: u64, limit: Option<u64>, exact: bool) -> [u64; 2] {
     let end = limit.unwrap_or_else(|| {
         if exact {
@@ -968,11 +1047,8 @@ fn shred_with_truncate(
                     (None, _) => io.stdout.flush(),
                 };
                 if let Err(e) = sync {
-                    let message = winux_core::i18n::text(
-                        ctx,
-                        "command.shred.error.sync",
-                        "error syncing",
-                    );
+                    let message =
+                        winux_core::i18n::text(ctx, "command.shred.error.sync", "error syncing");
                     writeln!(io.stderr, "shred: {exp}: {message}: {}", fsutil::reason(&e))?;
                     return Ok(false);
                 }
@@ -1107,8 +1183,8 @@ fn shred_with_truncate(
                 }
             };
 
-            let size = match file.metadata() {
-                Ok(m) => m.len(),
+            let (size, block) = match sys::named_size(&file, &resolved) {
+                Ok(pair) => pair,
                 Err(e) => {
                     let _ = writeln!(
                         io.stderr,
@@ -1119,14 +1195,7 @@ fn shred_with_truncate(
                     continue;
                 }
             };
-            let mut wipe_ok = wipe(
-                Some(&mut file),
-                None,
-                size,
-                sys::block_size_for(&resolved),
-                &exp,
-                io,
-            )?;
+            let mut wipe_ok = wipe(Some(&mut file), None, size, block, &exp, io)?;
             if !wipe_ok {
                 exit_code = 1;
             }
@@ -1195,6 +1264,15 @@ mod tests {
         assert_eq!(shred_cmd(&args, &mut io.split(), &sc.ctx()).unwrap(), 0);
         assert_eq!(io.err(), "shred: f: pass 1/1 (000000)...\n");
         assert_eq!(std::fs::read(sc.path("f")).unwrap(), vec![0; 4096]);
+    }
+
+    #[test]
+    fn device_extents_have_no_slack() {
+        assert!(raw_disk(Path::new(r"\\.\PhysicalDrive10")));
+        assert!(raw_disk(Path::new(r"\\.\Z:")));
+        assert!(!raw_disk(Path::new(r"\\.\Z:\file")));
+        assert!(!raw_disk(Path::new(r"\\.\PhysicalDrive0\file")));
+        assert_eq!(wipe_lengths(4608, 1, None, false), [0, 4608]);
     }
 
     #[test]
