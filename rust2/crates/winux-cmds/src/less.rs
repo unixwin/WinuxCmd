@@ -3042,7 +3042,7 @@ fn less_with_console(
     for arg in args {
         scanner.scan(io, &arg.to_string_lossy(), true);
     }
-    let mut scan = scanner.finish();
+    let scan = scanner.finish();
     if let Some(desc) = scan.missing_value_desc {
         let _ = writeln!(
             io.stderr,
@@ -3080,11 +3080,12 @@ fn less_with_console(
         }
         files.push(pos.clone());
     }
+    let mut display = scan.display;
     // A tags entry names a file and either a 1-based line or an ex
     // search. Treat the search as data, never as an editor command.
     if stdio.is_tty(1) {
-        if let Some(tag) = &scan.display.tag {
-            let table = scan.display.tag_file.as_deref().unwrap_or("tags");
+        if let Some(tag) = &display.tag {
+            let table = display.tag_file.as_deref().unwrap_or("tags");
             let records = std::fs::read_to_string(fsutil::resolve(ctx, table)).unwrap_or_default();
             let found = records.lines().find_map(|line| {
                 let mut parts = line.split('\t');
@@ -3108,9 +3109,9 @@ fn less_with_console(
             };
             files = vec![path.to_owned()];
             if let Ok(line) = address.parse::<usize>() {
-                scan.display.initial_line = line.saturating_sub(1);
+                display.initial_line = line.saturating_sub(1);
             } else {
-                scan.display.pattern = Some(
+                display.pattern = Some(
                     address
                         .trim_matches(['/', '?'])
                         .trim_start_matches('^')
@@ -3134,7 +3135,7 @@ fn less_with_console(
             status_line: scan.flags.contains(&"status-line"),
             use_color: scan.flags.contains(&"use-color"),
             long_prompt: scan.flags.contains(&"long-prompt"),
-            ..scan.display
+            ..display
         },
         quit_at_eof: scan.quit_at_eof,
         quit_first_eof: scan.quit_first_eof,
