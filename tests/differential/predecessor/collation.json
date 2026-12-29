@@ -1,0 +1,20 @@
+[
+  {"argv": ["sort"], "stdin": "YXBwbGUKQmFuYW5hCmJhbmFuYQrDhHBmZWwKw6Fydm9yZQrkuK3mlofooYwK5pel5pys6KqeCnplYnJhCjEwCjIKX3VuZGVyCg=="},
+  {"argv": ["sort"], "stdin": "5YyX5LqsCumYvwrkuK0KMApfYWJjCuS4iua1twp6CkEK"},
+  {"argv": ["sort", "-f"], "stdin": "YXBwbGUKQmFuYW5hCmJhbmFuYQrDhHBmZWwKw6Fydm9yZQrkuK3mlofooYwK5pel5pys6KqeCnplYnJhCjEwCjIKX3VuZGVyCg=="},
+  {"argv": ["sort", "-f"], "stdin": "5YyX5LqsCumYvwrkuK0KMApfYWJjCuS4iua1twp6CkEK"},
+  {"argv": ["sort", "-r"], "stdin": "YXBwbGUKQmFuYW5hCmJhbmFuYQrDhHBmZWwKw6Fydm9yZQrkuK3mlofooYwK5pel5pys6KqeCnplYnJhCjEwCjIKX3VuZGVyCg=="},
+  {"argv": ["sort", "-r"], "stdin": "5YyX5LqsCumYvwrkuK0KMApfYWJjCuS4iua1twp6CkEK"},
+  {"argv": ["sort"], "stdin": "YXBwbGUKQmFuYW5hCmJhbmFuYQrDhHBmZWwKw6Fydm9yZQrkuK3mlofooYwK5pel5pys6KqeCnplYnJhCjEwCjIKX3VuZGVyCg==", "locale": "en_US.UTF-8"},
+  {"argv": ["sort"], "stdin": "5YyX5LqsCumYvwrkuK0KMApfYWJjCuS4iua1twp6CkEK", "locale": "en_US.UTF-8"},
+  {"argv": ["sort", "-f"], "stdin": "YXBwbGUKQmFuYW5hCmJhbmFuYQrDhHBmZWwKw6Fydm9yZQrkuK3mlofooYwK5pel5pys6KqeCnplYnJhCjEwCjIKX3VuZGVyCg==", "locale": "en_US.UTF-8"},
+  {"argv": ["sort", "-f"], "stdin": "5YyX5LqsCumYvwrkuK0KMApfYWJjCuS4iua1twp6CkEK", "locale": "en_US.UTF-8"},
+  {"argv": ["sort", "-r"], "stdin": "YXBwbGUKQmFuYW5hCmJhbmFuYQrDhHBmZWwKw6Fydm9yZQrkuK3mlofooYwK5pel5pys6KqeCnplYnJhCjEwCjIKX3VuZGVyCg==", "locale": "en_US.UTF-8"},
+  {"argv": ["sort", "-r"], "stdin": "5YyX5LqsCumYvwrkuK0KMApfYWJjCuS4iua1twp6CkEK", "locale": "en_US.UTF-8"},
+  {"argv": ["sort"], "stdin": "YXBwbGUKQmFuYW5hCmJhbmFuYQrDhHBmZWwKw6Fydm9yZQrkuK3mlofooYwK5pel5pys6KqeCnplYnJhCjEwCjIKX3VuZGVyCg==", "locale": "zh_CN.UTF-8"},
+  {"argv": ["sort"], "stdin": "5YyX5LqsCumYvwrkuK0KMApfYWJjCuS4iua1twp6CkEK", "locale": "zh_CN.UTF-8"},
+  {"argv": ["sort", "-f"], "stdin": "YXBwbGUKQmFuYW5hCmJhbmFuYQrDhHBmZWwKw6Fydm9yZQrkuK3mlofooYwK5pel5pys6KqeCnplYnJhCjEwCjIKX3VuZGVyCg==", "locale": "zh_CN.UTF-8"},
+  {"argv": ["sort", "-f"], "stdin": "5YyX5LqsCumYvwrkuK0KMApfYWJjCuS4iua1twp6CkEK", "locale": "zh_CN.UTF-8"},
+  {"argv": ["sort", "-r"], "stdin": "YXBwbGUKQmFuYW5hCmJhbmFuYQrDhHBmZWwKw6Fydm9yZQrkuK3mlofooYwK5pel5pys6KqeCnplYnJhCjEwCjIKX3VuZGVyCg==", "locale": "zh_CN.UTF-8"},
+  {"argv": ["sort", "-r"], "stdin": "5YyX5LqsCumYvwrkuK0KMApfYWJjCuS4iua1twp6CkEK", "locale": "zh_CN.UTF-8"}
+]
