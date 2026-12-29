@@ -86,10 +86,6 @@ MANUAL_MESSAGES = {
     "command.comm.error.file_not_sorted":
         "comm: file {} is not in sorted order",
     "command.comm.error.not_sorted": "comm: input is not in sorted order",
-    "command.xxd.error.cannot_create": "xxd: cannot create {}",
-    "command.xxd.error.cannot_open": "xxd: cannot open {}",
-    "command.xxd.error.invalid_columns": "xxd: invalid column count",
-    "command.xxd.error.invalid_hex_dump": "xxd: invalid hex dump",
     "command.hexdump.error.cannot_open_format_file":
         "can't open format file '{}'",
     "command.hexdump.error.format_consumes_no_input":
