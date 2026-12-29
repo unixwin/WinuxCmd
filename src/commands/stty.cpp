@@ -33,7 +33,15 @@ auto constexpr STTY_OPTIONS = std::array{
     // line (stty.c {"-debug"}). Accepted and ignored: its only effect in
     // GNU is dumping termios bytes when tcsetattr cannot apply a mode,
     // which has no Windows console equivalent.
-    OPTION("", "---debug", "", BOOL_TYPE)};
+    OPTION("", "---debug", "", BOOL_TYPE),
+    // [GNU] stty owns --help/--version (stty.c's getopt_long table), and
+    // the rust2 body answers both from its probed 9.4 blocks (#1985 item
+    // 9): the dispatcher's own-help policy (same group as find/less/diff3)
+    // hands the tokens to the verb. The declared entries keep the core
+    // argv parser from rejecting them before the verb runs and drive the
+    // abbreviation classification (--hel/--ver, st58-st63 gate rows).
+    OPTION("", "--help", "display this help and exit"),
+    OPTION("", "--version", "output version information and exit")};
 
 REGISTER_COMMAND(
     stty, "stty", "stty [-a|--all] [-g|--save] [SETTING...]",

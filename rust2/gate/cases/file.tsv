@@ -1,0 +1,53 @@
+# id<TAB>mode<TAB>setup<TAB>env<TAB>stdin<TAB>args... (@EMPTY@ = empty arg)
+fl01-ascii-text	strict	printf 'hello world\n' > hello.txt			-b	hello.txt
+fl02-empty	strict	: > empty.dat			-b	empty.dat
+fl03-pdf-magic	win	printf '%%PDF-1.7\n' > doc.bin			-b	doc.bin
+fl04-mime-pdf	win	printf '%%PDF-1.7\n' > doc.bin			-b	-i	doc.bin
+fl05-json	strict	printf '{"a":1}\n' > data.json			-b	data.json
+fl06-shebang-sh	strict	printf '#!/bin/sh\necho hi\n' > script.sh			-b	script.sh
+fl07-exclude-encoding	strict	printf '#!/bin/sh\necho hi\n' > script.sh			-b	-e	encoding	script.sh
+fl08-bad-exclude	exit	printf 'hi\n' > a.txt			-e	bogus_test	a.txt
+fl09-no-args	exit				
+fl10-missing	win				missing_file_xyz
+# PR #2102 captain rework (2026-12-10): real JSON syntax before the JSON verdict
+fl11-bracket-word	strict	printf '[section]\n' > section.txt			-b	section.txt
+fl12-unterminated-array	strict	printf '[1\n' > array.txt			-b	array.txt
+fl13-array-control	strict	printf '[1, 2]\n' > arr.json			-b	arr.json
+fl14-bracket-word-mime	strict	printf '[section]\n' > section.txt			-b	-i	section.txt
+fl15-bracket-word-encoding	strict	printf '[section]\n' > section.txt			-b	--mime-encoding	section.txt
+fl16-json-missing-colon	strict	printf '{"a" 1}\n' > bad.txt			-b	bad.txt
+fl17-json-bare-minus	strict	printf '[-]\n' > bad.txt			-b	bad.txt
+fl18-json-single-quoted	strict	printf "['a']\n" > bad.txt			-b	bad.txt
+fl19-json-trailing-text	strict	printf '{"a":1} x\n' > bad.txt			-b	bad.txt
+fl20-json-nul-byte	strict	printf '["a\000b"]\n' > bad.bin			-b	bad.bin
+fl21-json-utf8-mime	strict	printf '{"a": "\303\251"}\n' > u8.json			-b	-i	u8.json
+fl22-json-utf8-encoding	strict	printf '{"a": "\303\251"}\n' > u8.json			-b	--mime-encoding	u8.json
+fl23-ndjson	strict	printf '[1]\n[2]\n' > two.jsonl			-b	two.jsonl
+fl24-ndjson-mime	strict	printf '[1]\n[2]\n' > two.jsonl			-b	-i	two.jsonl
+fl25-ndjson-second-document-bad	strict	printf '[1]\n[3\n' > two.jsonl			-b	two.jsonl
+fl26-nesting-250-mime	strict	{ printf '[%.0s' $(seq 250); printf 1; printf ']%.0s' $(seq 250); printf '\n'; } > deep.txt			-b	-i	deep.txt
+fl27-nesting-251-mime	strict	{ printf '[%.0s' $(seq 251); printf 1; printf ']%.0s' $(seq 251); printf '\n'; } > deep.txt			-b	-i	deep.txt
+# line terminators and one-byte files, as file 5.45 reports them
+fl28-no-terminators	strict	printf 'hello world' > nonl.txt			-b	nonl.txt
+fl29-trailing-cr	strict	printf 'hello world\r' > nonl.txt			-b	nonl.txt
+fl30-crlf	strict	printf 'hello world\r\n' > crlf.txt			-b	crlf.txt
+fl31-cr-only	strict	printf 'hello\rworld\r' > cr.txt			-b	cr.txt
+fl32-three-terminator-kinds	strict	printf 'a\r\nb\nc\rd\n' > mix.txt			-b	mix.txt
+fl33-lf-without-final-newline	strict	printf 'line one\nline two' > lf.txt			-b	lf.txt
+fl34-crlf-and-lf	strict	printf 'a\r\nb\n' > mix.txt			-b	mix.txt
+fl35-utf8-no-terminators	strict	printf 'caf\303\251' > u8.txt			-b	u8.txt
+fl36-no-terminators-mime	strict	printf 'hello world' > nonl.txt			-b	-i	nonl.txt
+fl37-one-byte	strict	printf 'a' > one.b			-b	one.b
+fl38-one-byte-mime	strict	printf 'a' > one.b			-b	-i	one.b
+fl39-script-crlf	strict	printf '#!/bin/sh\r\necho hi\r\n' > s.sh			-b	s.sh
+fl40-script-crlf-and-lf	strict	printf '#!/bin/sh\r\necho hi\n' > s.sh			-b	s.sh
+# Perl's label under -e encoding (file 5.45)
+fl41-perl-exclude-encoding	strict	printf '#!/usr/bin/perl\nuse strict;\nprint 1;\n' > s.pl			-b	-e	encoding	s.pl
+fl42-perl-exclude-encoding-full	strict	printf '#!/usr/bin/perl\nuse strict;\nprint 1;\n' > s.pl			-e	encoding	s.pl
+fl43-perl-exclude-encoding-mime	strict	printf '#!/usr/bin/perl\nuse strict;\nprint 1;\n' > s.pl			-b	-i	-e	encoding	s.pl
+fl44-perl-crlf-exclude-encoding	strict	printf '#!/usr/bin/perl\r\nprint 1;\r\n' > s.pl			-b	-e	encoding	s.pl
+# the nesting boundary with an empty innermost container (file 5.45)
+fl45-nesting-251-empty-mime	strict	{ printf '[%.0s' $(seq 251); printf ']%.0s' $(seq 251); printf '\n'; } > deep.txt			-b	-i	deep.txt
+fl46-nesting-252-empty-mime	strict	{ printf '[%.0s' $(seq 252); printf ']%.0s' $(seq 252); printf '\n'; } > deep.txt			-b	-i	deep.txt
+fl47-nesting-251-empty	strict	{ printf '[%.0s' $(seq 251); printf ']%.0s' $(seq 251); printf '\n'; } > deep.txt			-b	deep.txt
+fl48-nesting-251-space-mime	strict	{ printf '[%.0s' $(seq 251); printf ' '; printf ']%.0s' $(seq 251); printf '\n'; } > deep.txt			-b	-i	deep.txt
