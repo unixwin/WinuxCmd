@@ -596,3 +596,26 @@ fn free_buf_is_null_and_double_free_safe() {
         winuxcmd_free_buf(&mut err);
     }
 }
+
+#[test]
+fn pager_document_phase_uses_command_options() {
+    for (cmd, args, expected) in [
+        ("less", &["-z", "8"][..], 1),
+        ("less", &["--window", "8"], 1),
+        ("less", &["-z", "8", "file"], 0),
+        ("less", &["--", "-p"], 0),
+        ("more", &["-n", "8", "+3"], 1),
+        ("more", &["-n", "8", "file"], 0),
+        ("more", &["file", "-"], 1),
+    ] {
+        let argv = CStrs::strs(args, false);
+        let name = CString::new(cmd).unwrap();
+        let cwd = CString::new(temp_cwd()).unwrap();
+        let actual = unsafe {
+            crate::winuxcmd_pager_stdin_document(
+                name.as_ptr(), argv.len(), argv.ptrs.as_ptr(), std::ptr::null(), cwd.as_ptr(),
+            )
+        };
+        assert_eq!(actual, expected, "{cmd} {args:?}");
+    }
+}

@@ -503,6 +503,7 @@ auto live_stream_write(void* user_data, const unsigned char* buf,
 // One v4 run shape: where stdin comes from, whether output is live,
 // and the optional man page-source callbacks.
 struct RunShape {
+  bool* pager_document = nullptr;
   const unsigned char* stdin_buf = nullptr;
   size_t stdin_len = 0;
   winuxcmd_stream_read_fn* stdin_read = nullptr;
@@ -542,6 +543,11 @@ auto run_v4(const char* name, std::span<std::string_view> args,
   if (!abi_version_ok(name)) return kAbiFailureStatus;
 
   HostCall call(args);
+  if (shape.pager_document) {
+    *shape.pager_document = winuxcmd_pager_stdin_document(
+        name, static_cast<int>(call.argv.size()), call.argv.data(),
+        call.envp.data(), call.cwd.c_str()) != 0;
+  }
   HostFactsState facts_state = compute_host_facts();
   const bool live_out = shape.live || shape.live_stdout ||
                         shape.childproc_live ||
@@ -716,6 +722,7 @@ struct PagerFeedState {
   bool prepared = false;
   bool console_stdin = false;
   bool document = false;  // the document itself arrives on stdin
+  unsigned high = 0;  // pending UTF-16 lead surrogate
   bool keys = false;      // key phase entered
   bool raw = false;       // raw mode applied to `handle`
   bool key_raw = false;   // raw mode applied to `key_handle`
@@ -727,7 +734,7 @@ struct PagerFeedState {
     if (!GetConsoleMode(h, &mode)) return;
     const DWORD raw_mode =
         mode & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT |
-                 ENABLE_PROCESSED_INPUT);
+                 ENABLE_PROCESSED_INPUT | ENABLE_VIRTUAL_TERMINAL_INPUT);
     if (SetConsoleMode(h, raw_mode)) {
       saved = mode;
       flag = true;
@@ -736,21 +743,10 @@ struct PagerFeedState {
 
   void enter_keys() noexcept {
     keys = true;
+    // A stderr-only console cannot display a page. Never wait for keys.
+    if (!handle_is_console(GetStdHandle(STD_OUTPUT_HANDLE))) return;
     if (console_stdin) {
       apply_raw(handle, saved_mode, raw);
-      return;
-    }
-    // No console on either output stream means there is no terminal
-    // session at all (a harness or service driving the pager through
-    // pipes): the process can still own an attached console, so
-    // CONIN$ would open successfully and its ReadFile would block
-    // forever on a keyboard nobody types into — even `more
-    // missing.txt` hung before it could report the error. Leave
-    // key_handle null instead: key_source() then reports EOF, and
-    // the pager streams the document and exits, as it did before
-    // the two-phase feed.
-    if (!handle_is_console(GetStdHandle(STD_OUTPUT_HANDLE)) &&
-        !handle_is_console(GetStdHandle(STD_ERROR_HANDLE))) {
       return;
     }
     key_handle = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE,
@@ -764,7 +760,8 @@ struct PagerFeedState {
   }
 
   auto key_source() const noexcept -> HANDLE {
-    return console_stdin ? handle : key_handle;
+    return console_stdin ? (raw ? handle : nullptr)
+                         : (key_raw ? key_handle : nullptr);
   }
 
   void restore() noexcept {
@@ -853,16 +850,24 @@ auto pager_feed_read_impl(void* user_data, unsigned char* buf, size_t cap)
       default: break;
     }
     if (nav != '\0') {
+      state->high = 0;
       const char seq[2] = {'\0', nav};
       for (unsigned i = 0; i < reps; ++i) state->key_bytes.append(seq, 2);
       continue;
     }
     const wchar_t wc = key.uChar.UnicodeChar;
     if (wc == L'\0') continue;  // bare modifier / unmapped function key
-    const unsigned cp = static_cast<unsigned>(wc);
-    if (cp >= 0xD800 && cp <= 0xDFFF) continue;  // surrogate half; the
-    // pager speaks bytes and a lone half cannot be encoded on its own.
-    char tmp[3];
+    unsigned cp = static_cast<unsigned>(wc);
+    if (cp >= 0xD800 && cp <= 0xDBFF) {
+      state->high = cp;
+      continue;
+    }
+    if (cp >= 0xDC00 && cp <= 0xDFFF) {
+      if (!state->high) continue;
+      cp = 0x10000 + ((state->high - 0xD800) << 10) + (cp - 0xDC00);
+    }
+    state->high = 0;
+    char tmp[4];
     size_t tn = 0;
     if (cp < 0x80) {
       tmp[0] = static_cast<char>(cp);
@@ -871,11 +876,17 @@ auto pager_feed_read_impl(void* user_data, unsigned char* buf, size_t cap)
       tmp[0] = static_cast<char>(0xC0u | (cp >> 6));
       tmp[1] = static_cast<char>(0x80u | (cp & 0x3Fu));
       tn = 2;
-    } else {
+    } else if (cp < 0x10000) {
       tmp[0] = static_cast<char>(0xE0u | (cp >> 12));
       tmp[1] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
       tmp[2] = static_cast<char>(0x80u | (cp & 0x3Fu));
       tn = 3;
+    } else {
+      tmp[0] = static_cast<char>(0xF0u | (cp >> 18));
+      tmp[1] = static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
+      tmp[2] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+      tmp[3] = static_cast<char>(0x80u | (cp & 0x3Fu));
+      tn = 4;
     }
     for (unsigned i = 0; i < reps; ++i) state->key_bytes.append(tmp, tn);
   }
@@ -1161,25 +1172,8 @@ int run_command_streaming(const char* name,
 int run_command_pager(const char* name,
                       std::span<std::string_view> args) noexcept {
   PagerFeedState feed;
-  // The document arrives on stdin when an operand is "-" or there is
-  // no file operand at all; otherwise stdin carries keys only. (An
-  // option value passed as its own argument can disguise itself as
-  // an operand; the worst case is a first key read that waits for
-  // Enter — never a lost document, which always keeps the cooked
-  // phase until EOF.)
-  bool operands = false;
-  bool options_done = false;
-  for (const auto a : args) {
-    if (!options_done && a == "--") {
-      options_done = true;
-      continue;
-    }
-    if (!options_done && a.size() > 1 && a.front() == '-') continue;
-    operands = true;
-    if (a == "-") feed.document = true;
-  }
-  if (!operands) feed.document = true;
   RunShape shape;
+  shape.pager_document = &feed.document;
   shape.stdin_read = &pager_feed_read;
   shape.stdin_user_data = &feed;
   shape.live = true;
