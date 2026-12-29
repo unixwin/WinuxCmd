@@ -481,11 +481,7 @@ fn render_dump(
         if p == 0 {
             let addr = n.wrapping_add(seek_pos).wrapping_add(displayoff);
             let addr_s = if decimal {
-                // xxd.c prints the unsigned long through "%08ld": past
-                // LONG_MAX the address is a negative decimal (9.2.1417
-                // switched to "%08lu" — an oracle-divergent face; the gate
-                // oracle's signed rendering is the one kept here).
-                format!("{:08}:", addr as i64)
+                format!("{addr:08}:")
             } else {
                 format!("{addr:08x}:")
             };
@@ -1338,14 +1334,11 @@ pub fn xxd_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
     cfg.output_file = positionals.get(1).cloned();
 
-    // A negative dump seek needs SEEK_END. Reject it before reading a
-    // pipe, which need not have an EOF. Reverse seeks target output.
-    if !cfg.reverse
-        && cfg.negseek
-        && cfg.seekoff != 0
-        && cfg.input_file == "-"
-        && ctx.host.stdin_meta().kind != winux_core::StdinKind::Disk
-    {
+    // On a pipe, Vim rejects even a negative zero seek. A forward
+    // seek consumes bytes and fails if EOF arrives before the offset.
+    let stream_input = cfg.input_file == "-"
+        && ctx.host.stdin_meta().kind != winux_core::StdinKind::Disk;
+    if !cfg.reverse && cfg.negseek && stream_input {
         cannot_seek(ctx, io);
         return Ok(4);
     }
@@ -1425,6 +1418,10 @@ pub fn xxd_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             seek_pos = (data.len() as u64) - n;
         } else {
             let n = cfg.seekoff.max(0) as u64;
+            if stream_input && n > data.len() as u64 {
+                cannot_seek(ctx, io);
+                return Ok(4);
+            }
             if n >= data.len() as u64 {
                 data.clear();
             }
@@ -1895,11 +1892,13 @@ mod tests {
             "00000006: 776f 726c 64                             world\n"
         );
 
-        // A seek past the end is an empty dump, status 0 (FILE semantics).
-        assert_eq!(
-            run(&["-s", "999"], "hello"),
-            (0, String::new(), String::new())
-        );
+        let mut h = MemIo::new("");
+        let argv = ["-s".into(), "999".into(), "file".into()];
+        assert_eq!(xxd_cmd(&argv, &mut h.split(), &sc.ctx()).unwrap(), 0);
+        assert!(h.out().is_empty());
+        assert_eq!(run(&["-s", "999"], "hello").0, 4);
+        assert_eq!(run(&["-s", "5"], "hello"), (0, String::new(), String::new()));
+        assert_eq!(run(&["-s", "-0"], "hello").0, 4);
 
         // -s -N past the start cannot seek: rc 4.
         let (r, out, err) = run(&["-s", "-999"], "hello");
@@ -2108,13 +2107,12 @@ mod tests {
             "00000170: 6869                                     hi\n"
         );
 
-        // Past LONG_MAX the decimal address is the signed long the gate
-        // oracle's "%08ld" prints (9.2.1417 prints it unsigned).
-        for offset in ["18446744073709551615", "18446744073709551616"] {
+        // Vim 9.2.1417 prints decimal offsets as unsigned longs.
+        for offset in ["-1", "18446744073709551615", "18446744073709551616"] {
             let (r, out, _) = run(&["-d", "-o", offset], "hi");
             assert_eq!(
                 (r, out.as_str()),
-                (0, "-0000001: 6869                                     hi\n"),
+                (0, "18446744073709551615: 6869                                     hi\n"),
                 "{offset}"
             );
         }
@@ -2123,7 +2121,7 @@ mod tests {
             (r, out.as_str()),
             (
                 0,
-                "-9223372036854775808: 6869                                     hi\n"
+                "9223372036854775808: 6869                                     hi\n"
             )
         );
     }
@@ -2368,21 +2366,14 @@ mod tests {
         // -s +-N is fseek(fp, -N, SEEK_CUR) on an input still at position
         // 0: N > 0 is never reached and the read fallback meets EOF at
         // once — "Sorry, cannot seek.", rc 4. The sign spellings around it
-        // are the oracle's own: +-0 and +-x stay, ++5 is +5 from the start
-        // and -+5 is five bytes before the end.
+        // are checked below with non-seekable stdin.
         assert_eq!(
             run(&["-s", "+-5"], "hello world"),
             (4, String::new(), "xxd: Sorry, cannot seek.\n".to_string())
         );
         assert_eq!(run(&["-s+-5"], "hello world").0, 4);
-        assert_eq!(
-            run(&["-s", "+-0"], "hello").1,
-            "00000000: 6865 6c6c 6f                             hello\n"
-        );
-        assert_eq!(
-            run(&["-s", "+-x"], "hello").1,
-            "00000000: 6865 6c6c 6f                             hello\n"
-        );
+        assert_eq!(run(&["-s", "+-0"], "hello").0, 4);
+        assert_eq!(run(&["-s", "+-x"], "hello").0, 4);
         assert_eq!(
             run(&["-s", "++5"], "hello world").1,
             "00000005: 2077 6f72 6c64                            world\n"
