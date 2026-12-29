@@ -104,6 +104,9 @@ pub struct LFile {
     pub fd: Fd,
     /// 'r', 'w', 'u' or ' '.
     pub access: char,
+    /// Native file and descriptor flags (granted access, handle attributes).
+    /// Absent for synthetic descriptors and sockets without a known handle.
+    pub flags: Option<(u32, u32)>,
     pub ftype: String,
     /// Device number: the volume serial number of a file.
     pub dev: Option<u32>,
@@ -126,6 +129,7 @@ impl Default for LFile {
         LFile {
             fd: Fd::Unk,
             access: ' ',
+            flags: None,
             ftype: String::new(),
             dev: None,
             dev_ch: None,
@@ -155,6 +159,7 @@ pub struct LProc {
     pub login: Option<String>,
     /// Command name: the image name without ".exe".
     pub cmd: String,
+    pub tasks: Vec<u32>,
     pub files: Vec<LFile>,
 }
 
@@ -263,12 +268,12 @@ const OFFDECDIG: usize = 8;
 const DEFAULT_NAME_TIMEOUT_MS: u32 = 80;
 
 /// main.c's option mask for this dialect.
-const RULES: &str = "?abc:D:d:e:f:F:g:hHi:JjlL:nNo:Op:QPr:Rs:S:tT:u:UvVwx:";
+const RULES: &str = "?abc:D:d:e:f:F:g:hHi:JjK:lL:EXnNo:Op:QPr:Rs:S:tT:u:UvVwx:";
 
-/// Field ids -F accepts (FieldSel[] without tasks and file structs).
-const FIELD_IDS: &str = "acdDfikLlmnopgPrRsStTuzZ0";
+/// Field ids -F accepts (FieldSel[] without file structs).
+const FIELD_IDS: &str = "acdDfGikKMLlmnopgPrRsStTuzZ0";
 /// select_default_fields(): all but raw device, zone and context.
-const DEFAULT_FIELDS: &str = "acdDfikLlmnopgPRsStTu";
+const DEFAULT_FIELDS: &str = "acdDfGikKMLlmnopgPRsStTu";
 
 // selection flags (lib/common.h SEL*)
 const SELCMD: u32 = 0x0001;
@@ -329,6 +334,8 @@ const HELP: &str = concat!(
     "                                        -o o   o 0t offset digits (8)\n",
     "  -p s   exclude(^)|select PIDs         -S [t] t second stat timeout (15)\n",
     "  -T  s TCP/TPI St (s) info\n",
+    "  -K [i] list|(i)gn tasKs    -X skip TCP&UDP* files\n",
+    "  -E display endpoint info\n",
     "  -g [s] exclude(^)|select and print process group IDs\n",
     "  -i i   select by IPv[46] address: [46][proto][@host|addr][:svc_list|port_list]\n",
     "  +|-r [t[m<fmt>]] repeat every t seconds (15);  + until no files, - forever.\n",
@@ -348,8 +355,11 @@ const FIELD_HELP: &str = concat!(
     "\t d    device character code\n",
     "\t D    major/minor device number as 0x<hex>\n",
     "\t f    file descriptor\n",
+    "\t G    file flaGs\n",
     "\t i    inode number\n",
     "\t k    link count\n",
+    "\t K    task ID (TID)\n",
+    "\t M    task comMand name\n",
     "\t l    lock: r/R = read; w/W = write; u = read/write\n",
     "\t L    login name\n",
     "\t m    marker between repeated output\n",
@@ -445,6 +455,9 @@ struct Opts {
     pids: Vec<IdSel>,
     pgids: Vec<IdSel>,
     uids: Vec<UidSel>,
+    tasks: bool,
+    endpoints: bool,
+    skip_net: bool,
     fnet: bool,
     fnet_ty: u8,
     nwads: Vec<Nwad>,
@@ -507,6 +520,9 @@ impl Default for Opts {
             pids: Vec::new(),
             pgids: Vec::new(),
             uids: Vec::new(),
+            tasks: false,
+            endpoints: false,
+            skip_net: false,
             fnet: false,
             fnet_ty: 0,
             nwads: Vec::new(),
@@ -834,6 +850,14 @@ fn parse(args: &[String], d: &mut Diag, c: &dyn Collector) -> Parsed {
         let val = v.as_deref();
         let dashed = starts_opt(val);
         match ch {
+            'K' => {
+                o.tasks = val != Some("i");
+                if o.tasks && val.is_some() {
+                    g.push_back(0);
+                }
+            }
+            'X' => o.skip_net = true,
+            'E' => o.endpoints = true,
             'a' => o.and = true,
             'b' => o.avoid_stat = true,
             'c' if plus => match val {
@@ -2638,7 +2662,9 @@ fn offset_text(o: &Opts, off: u64) -> String {
 }
 
 /// Host and port names for socket addresses.
+type Endpoint = (bool, IpAddr, u16, IpAddr, u16);
 struct Namer<'a> {
+    peers: HashMap<Endpoint, Vec<String>>,
     c: &'a dyn Collector,
     fhost: bool,
     fport: bool,
@@ -2678,6 +2704,12 @@ impl Namer<'_> {
         if let Some((a, p)) = &i.remote {
             if i.state != Some("LISTEN") && !(a.is_unspecified() && *p == 0) {
                 s.push_str(&format!("->{}:{}", self.host(a), self.port(*p, i.tcp)));
+                if let Some(peers) = self.peers.get(&(i.tcp, *a, *p, i.laddr, i.lport)) {
+                    for peer in peers {
+                        s.push(' ');
+                        s.push_str(peer);
+                    }
+                }
             }
         }
         safe_str(&s)
@@ -2704,6 +2736,8 @@ fn plain_name(n: &Namer, f: &LFile) -> String {
 }
 
 struct Row {
+    tid: String,
+    task_cmd: String,
     cmd: Vec<String>,
     pid: String,
     ppid: String,
@@ -2753,6 +2787,8 @@ fn row_of(o: &Opts, n: &Namer, p: &LProc, f: &LFile) -> Row {
         (None, None) => String::new(),
     };
     Row {
+        tid: String::new(),
+        task_cmd: String::new(),
         cmd: cmd_units(&p.cmd),
         pid: p.pid.to_string(),
         ppid: p.ppid.to_string(),
@@ -2800,9 +2836,19 @@ fn print_rows(o: &Opts, rows: &[Row], out: &mut String) {
         nlw = nlw.max(r.nlink.len());
         nw = nw.max(cells(&r.node));
     }
+    let tidw = rows.iter().map(|r| r.tid.len()).max().unwrap_or(0).max(3);
+    let taskw = rows
+        .iter()
+        .map(|r| cells(&r.task_cmd))
+        .max()
+        .unwrap_or(0)
+        .max(7);
     let fdw = fw - 2;
     if !o.no_headers {
         out.push_str(&format!("{:<cw$.cw$} {:>pw$}", "COMMAND", "PID"));
+        if o.tasks {
+            out.push_str(&format!(" {:>tidw$} {:<taskw$}", "TID", "TASKCMD"));
+        }
         if o.fppid {
             out.push_str(&format!(" {:>ppw$}", "PPID"));
         }
@@ -2830,6 +2876,9 @@ fn print_rows(o: &Opts, rows: &[Row], out: &mut String) {
         }
         out.push_str(&" ".repeat(cw - used));
         out.push_str(&format!(" {:>pw$}", r.pid));
+        if o.tasks {
+            out.push_str(&format!(" {:>tidw$} {:<taskw$}", r.tid, r.task_cmd));
+        }
         if o.fppid {
             out.push_str(&format!(" {:>ppw$}", r.ppid));
         }
@@ -2850,9 +2899,24 @@ fn print_rows(o: &Opts, rows: &[Row], out: &mut String) {
 }
 
 /// print_proc() in -F mode.
-fn print_fields(o: &Opts, n: &Namer, p: &LProc, files: &[&LFile], out: &mut String) {
+fn print_fields(
+    task: Option<u32>,
+    o: &Opts,
+    n: &Namer,
+    p: &LProc,
+    files: &[&LFile],
+    out: &mut String,
+) {
     let t = o.terminator;
     out.push_str(&format!("p{}{t}", p.pid));
+    if let Some(tid) = task {
+        if o.has('K') {
+            out.push_str(&format!("K{tid}{t}"));
+        }
+        if o.has('M') {
+            out.push_str(&format!("M{}{t}", safe_str(&p.cmd)));
+        }
+    }
     if o.has('g') && o.fpgid {
         out.push_str(&format!("g{}{t}", p.pgid));
     }
@@ -2904,6 +2968,11 @@ fn print_fields(o: &Opts, n: &Namer, p: &LProc, files: &[&LFile], out: &mut Stri
         if o.has('D') {
             if let Some(dev) = f.dev {
                 field('D', &format!("0x{dev:x}"), out);
+            }
+        }
+        if o.has('G') {
+            if let Some((access, attrs)) = f.flags {
+                field('G', &format!("0x{access:x};0x{attrs:x}"), out);
             }
         }
         if o.has('s') {
@@ -3041,6 +3110,11 @@ fn json_file(o: &Opts, n: &Namer, f: &LFile, j: &mut Json) {
             j.string("device_number", &format!("0x{dev:x}"));
         }
     }
+    if o.has('G') {
+        if let Some((access, attrs)) = f.flags {
+            j.string("file_flags", &format!("0x{access:x};0x{attrs:x}"));
+        }
+    }
     if o.has('s') {
         if let Some(sz) = f.size {
             j.string("size", &sz.to_string());
@@ -3151,14 +3225,30 @@ fn print_listing(o: &Opts, n: &Namer, listed: &[(&LProc, Vec<&LFile>)], out: &mu
     }
     if o.ffield {
         for (p, files) in listed {
-            print_fields(o, n, p, files, out);
+            print_fields(None, o, n, p, files, out);
+            if o.tasks {
+                for &tid in &p.tasks {
+                    print_fields(Some(tid), o, n, p, files, out);
+                }
+            }
         }
         return;
     }
-    let rows: Vec<Row> = listed
-        .iter()
-        .flat_map(|(p, files)| files.iter().map(|f| row_of(o, n, p, f)))
-        .collect();
+    let mut rows = Vec::new();
+    for (p, files) in listed {
+        rows.extend(files.iter().map(|f| row_of(o, n, p, f)));
+        // Windows threads share the process handle table.
+        if o.tasks {
+            for tid in &p.tasks {
+                for f in files {
+                    let mut row = row_of(o, n, p, f);
+                    row.tid = tid.to_string();
+                    row.task_cmd = safe_str(&p.cmd);
+                    rows.push(row);
+                }
+            }
+        }
+    }
     if !rows.is_empty() {
         print_rows(o, &rows, out);
     }
@@ -3491,7 +3581,8 @@ pub fn lsof_run(args: &[OsString], io: &mut Io, ctx: &Ctx, c: &dyn Collector) ->
         avoid_stat: o.avoid_stat,
         exempt: o.exempt.clone(),
     };
-    let namer = Namer {
+    let mut namer = Namer {
+        peers: HashMap::new(),
         c,
         fhost: o.fhost,
         fport: o.fport,
@@ -3503,9 +3594,25 @@ pub fn lsof_run(args: &[OsString], io: &mut Io, ctx: &Ctx, c: &dyn Collector) ->
     let mut out = String::new();
     loop {
         let mut procs = c.gather(&gather, &|p| {
-            select_proc(p, &o, &mut Found::new(&o)).is_some()
+            o.endpoints || select_proc(p, &o, &mut Found::new(&o)).is_some()
         });
         procs.sort_by_key(|p| p.pid);
+        if o.endpoints && !o.skip_net {
+            namer.peers.clear();
+            for p in &procs {
+                for f in &p.files {
+                    let Some(i) = &f.inet else { continue };
+                    let Some((addr, port)) = i.remote else {
+                        continue;
+                    };
+                    namer
+                        .peers
+                        .entry((i.tcp, i.laddr, i.lport, addr, port))
+                        .or_default()
+                        .push(format!("{},{},{}{}", p.pid, p.cmd, f.fd.text(), f.access));
+                }
+            }
+        }
         let mut listed: Vec<(&LProc, Vec<&LFile>)> = Vec::new();
         for p in &procs {
             let Some((pri, psf)) = select_proc(p, &o, &mut found) else {
@@ -3515,6 +3622,9 @@ pub fn lsof_run(args: &[OsString], io: &mut Io, ctx: &Ctx, c: &dyn Collector) ->
             ordered.sort_by_key(|f| f.fd.rank());
             let mut files = Vec::new();
             for f in ordered {
+                if o.skip_net && f.inet.is_some() {
+                    continue;
+                }
                 let Some(sf) = file_flags(&o, &idx, pri, psf, f, &mut found) else {
                     continue;
                 };
