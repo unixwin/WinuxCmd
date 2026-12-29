@@ -55,6 +55,7 @@ fn s1() -> Sample {
 }
 
 struct Fake {
+    queue: Option<u64>,
     samples: RefCell<Vec<Sample>>,
     sleeps: RefCell<Vec<u64>>,
     slabs: Option<Vec<SlabRow>>,
@@ -63,6 +64,7 @@ struct Fake {
 impl Fake {
     fn new() -> Fake {
         Fake {
+            queue: None,
             samples: RefCell::new(vec![s0(), s1()]),
             sleeps: RefCell::new(Vec::new()),
             slabs: Some(vec![
@@ -101,6 +103,9 @@ fn disk(name: &str) -> DiskRow {
 }
 
 impl Source for Fake {
+    fn queue_time(&self) -> Option<u64> {
+        self.queue
+    }
     fn sample(&self) -> Sample {
         let mut v = self.samples.borrow_mut();
         if v.len() > 1 {
@@ -362,6 +367,14 @@ fn disk_summary_uses_busy_and_weighted_times() {
     assert_eq!(l[1], "            5 partitions");
     assert_eq!(l[11], "          240 milli spent IO");
     assert_eq!(l[12], "         2800 milli weighted IO");
+    let mut fake = Fake::new();
+    fake.queue = Some(429_999_999);
+    let mut summary = String::new();
+    disksum_format(&fake, &mut summary);
+    assert!(
+        summary.ends_with("           42 milli weighted IO\n"),
+        "{summary}"
+    );
 }
 
 #[test]

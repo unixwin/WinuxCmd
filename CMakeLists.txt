@@ -781,7 +781,7 @@ if(WINUXCMD_ENABLE_RUST2)
             # WaitOnAddress/WakeByAddress* through it (LNK2001
             # __imp_WakeByAddressSingle with the windows-2025 image's
             # default toolchain); harmless where std does not need it.
-            INTERFACE_LINK_LIBRARIES "advapi32;kernel32;ntdll;userenv;ws2_32;dbghelp;wtsapi32;netapi32;iphlpapi;synchronization")
+            INTERFACE_LINK_LIBRARIES "advapi32;kernel32;ntdll;userenv;ws2_32;dbghelp;wtsapi32;netapi32;iphlpapi;pdh;synchronization")
     add_dependencies(winuxcmd-commands winuxcmd-rust2)
     # cygpath uses the Windows Shell and COM special-folder APIs.
     target_link_libraries(winuxcmd-rust2-lib INTERFACE shell32 ole32)

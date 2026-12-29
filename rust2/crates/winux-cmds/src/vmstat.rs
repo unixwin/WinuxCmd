@@ -122,6 +122,10 @@ pub struct SlabRow {
 pub trait Source {
     fn sample(&self) -> Sample;
     fn disks(&self) -> Vec<DiskRow>;
+    /// Integral of queue length (100 ns), when available for all disks.
+    fn queue_time(&self) -> Option<u64> {
+        None
+    }
     fn partition_count(&self) -> u64;
     /// Partition/disk counters by name (`sda1`, `sda`, `C:`).
     fn partition(&self, name: &str) -> Option<DiskRow>;
@@ -1026,7 +1030,11 @@ fn disksum_format(src: &dyn Source, out: &mut String) {
     out.push_str(&format!("{:13} milli spent IO\n", sum(&|d| d.io_ms / 1000)));
     out.push_str(&format!(
         "{:13} milli weighted IO\n",
-        sum(&|d| d.weighted_ms / 1000)
+        (!disks.is_empty())
+            .then(|| src.queue_time())
+            .flatten()
+            .map(|ticks| ticks / 10_000_000)
+            .unwrap_or_else(|| sum(&|d| d.weighted_ms / 1000))
     ));
 }
 
@@ -1072,6 +1080,61 @@ mod win {
 
     use super::{DiskRow, Sample, SlabRow, Source};
     use crate::winproc::{self, sys, DiskPerf};
+
+    // Raw PERF_COUNTER_100NS_QUEUELEN_TYPE is cumulative queue time.
+    // Formatting the same PDH counter would yield an interval average.
+    #[repr(C)]
+    #[derive(Default)]
+    struct RawCounter {
+        status: u32,
+        timestamp: [u32; 2],
+        first: i64,
+        second: i64,
+        count: u32,
+    }
+
+    #[link(name = "pdh")]
+    unsafe extern "system" {
+        fn PdhOpenQueryW(source: *const u16, user: usize, out: *mut sys::Handle) -> u32;
+        fn PdhAddEnglishCounterW(
+            query: sys::Handle,
+            path: *const u16,
+            user: usize,
+            out: *mut sys::Handle,
+        ) -> u32;
+        fn PdhCollectQueryData(query: sys::Handle) -> u32;
+        fn PdhGetRawCounterValue(
+            counter: sys::Handle,
+            kind: *mut u32,
+            value: *mut RawCounter,
+        ) -> u32;
+        fn PdhCloseQuery(query: sys::Handle) -> u32;
+    }
+
+    fn physical_queue_time() -> Option<u64> {
+        let path: Vec<_> = r"\PhysicalDisk(_Total)\Avg. Disk Queue Length"
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let mut query = std::ptr::null_mut();
+        let mut counter = std::ptr::null_mut();
+        let mut raw = RawCounter::default();
+        // SAFETY: the path is nul-terminated, both output handles live for
+        // the whole query, and closing it also releases the counter.
+        unsafe {
+            if PdhOpenQueryW(std::ptr::null(), 0, &mut query) != 0 {
+                return None;
+            }
+            let ok = PdhAddEnglishCounterW(query, path.as_ptr(), 0, &mut counter) == 0
+                && PdhCollectQueryData(query) == 0
+                && PdhGetRawCounterValue(counter, std::ptr::null_mut(), &mut raw) == 0;
+            PdhCloseQuery(query);
+            if !ok || raw.status > 1 {
+                return None;
+            }
+        }
+        raw.first.try_into().ok()
+    }
 
     pub struct WinSource {
         page_size: u64,
@@ -1185,6 +1248,10 @@ mod win {
                 .into_iter()
                 .map(|(n, p)| Self::row(winproc::disk_name(n), &p, up))
                 .collect()
+        }
+
+        fn queue_time(&self) -> Option<u64> {
+            physical_queue_time()
         }
 
         fn partition_count(&self) -> u64 {
