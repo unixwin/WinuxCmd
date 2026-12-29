@@ -189,7 +189,6 @@ mod sys {
     pub const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
     pub const ENABLE_LINE_INPUT: u32 = 0x0002;
     pub const ENABLE_ECHO_INPUT: u32 = 0x0004;
-    pub const ENABLE_ECHO_NEWLINE: u32 = 0x0004;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -373,7 +372,6 @@ mod sys {
     pub const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
     pub const ENABLE_LINE_INPUT: u32 = 0x0002;
     pub const ENABLE_ECHO_INPUT: u32 = 0x0004;
-    pub const ENABLE_ECHO_NEWLINE: u32 = 0x0004;
 
     pub struct HandleGuard {
         pub handle: Handle,
@@ -1108,10 +1106,7 @@ fn apply_setting(h: sys::Handle, setting: &str) -> bool {
         "sane" => {
             return sys::set_console_mode(
                 h,
-                sys::ENABLE_PROCESSED_INPUT
-                    | sys::ENABLE_LINE_INPUT
-                    | sys::ENABLE_ECHO_INPUT
-                    | sys::ENABLE_ECHO_NEWLINE,
+                sys::ENABLE_PROCESSED_INPUT | sys::ENABLE_LINE_INPUT | sys::ENABLE_ECHO_INPUT,
             );
         }
         "raw" => return sys::set_console_mode(h, 0),
