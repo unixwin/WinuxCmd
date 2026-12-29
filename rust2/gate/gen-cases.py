@@ -10527,13 +10527,8 @@ TABLE_NOTES.update({
     ],
     "dircolors": [
         "# dircolors gate cases (rust2 coverage backfill, #2020) - TAB-separated",
-        "# strict rows parse a database the row writes itself (dc01-dc27): that",
-        "# is the port's own code path and its output is version-stable, so WSL",
-        "# coreutils 9.4 is a real oracle. dc28/dc29 emit the COMPILED-IN default",
-        "# database, which is the 2026 coreutils text and prints extensions 9.4",
-        "# does not (.apk .crate .drpm .mpc ...), so their bytes are not 9.4's and",
-        "# they are win (status only). dc30/dc31 are win for the same reason every",
-        "# port's help/version rows are (branded text, dispatcher interception).",
+        "# The built-in database and the command banners target coreutils 9.4.",
+        "# dc28 checks status only because TERM varies across the WSL boundary.",
         "# No row pins TERM through the env column: the TERM filter is driven by",
         "# database patterns instead ('TERM *' matches any TERM including the",
         "# 'none' fallback, 'TERM __never__' matches none), so the rows behave the",
@@ -10596,12 +10591,6 @@ shred_rows = [
     ("sh10-bad-passes", "exit", "printf A > f", "", "", ["-n", "abc", "f"]),
 ]
 
-# dircolors rows: the parser runs against WSL coreutils 9.4 with a database the
-# row writes itself, which is the only way its output is byte-stable across
-# versions. The compiled-in default database is the 2026 coreutils text (it
-# carries extensions 9.4 does not print), so the rows that emit THAT database
-# (no operand, -p) are `win`: only the status is comparable.
-#
 # No row pins TERM through the env column. A gate run can be hosted by the
 # distro's bash, and a Windows binary launched from there does not inherit the
 # row's `K=V` prefix unless the name is listed in WSLENV - which silently turned
@@ -10655,8 +10644,8 @@ dircolors_rows = [
     ("dc14-term-no-match", "strict", DC_DB_TERM_NEVER, "", "", ["-b", "db"]),
     ("dc15-missing-second-token", "strict", "printf 'DIR\\n' > db", "", "", ["-b", "db"]),
     # Operand failures: stdout stays empty, the status is the whole verdict.
-    ("dc16-file-missing", "strict", "", "", "", ["__NOPE__"]),
-    ("dc17-directory-operand", "strict", "mkdir adir", "", "", ["adir"]),
+    ("dc16-file-missing", "strict", "", "", "", ["-b", "__NOPE__"]),
+    ("dc17-directory-operand", "strict", "mkdir adir", "", "", ["-b", "adir"]),
     # `-` reads stdin, in both the short and the long spelling.
     ("dc18-stdin-dash", "strict", "", "", "@ESC@DIR 01;33\\n.gz 01;31\\n", ["-b", "-"]),
     ("dc19-stdin-long-option", "strict", "", "", "@ESC@.rs 00;32\\n", ["--sh", "-"]),
@@ -10678,11 +10667,11 @@ dircolors_rows = [
     # has to escape it inside LS_COLORS and not escape it for --print-ls-colors.
     ("dc26-quote-colon", "strict", DC_DB_COLON, "", "", ["-b", "db"]),
     ("dc27-quote-colon-ls-colors", "strict", DC_DB_COLON, "", "", ["--print-ls-colors", "db"]),
-    # The compiled-in database: not 9.4's text, so status-only (see the note).
-    ("dc28-default-database", "win", "", "", "", []),
-    ("dc29-print-database", "win", "", "", "", ["-p"]),
-    ("dc30-help", "win", "", "", "", ["--help"]),
-    ("dc31-version", "win", "", "", "", ["--version"]),
+    # Default shell output depends on TERM. The database itself is stable.
+    ("dc28-default-database", "win", "", "", "", ["-b"]),
+    ("dc29-print-database", "strict", "", "", "", ["-p"]),
+    ("dc30-help", "strict", "", "", "", ["--help"]),
+    ("dc31-version", "strict", "", "", "", ["--version"]),
 ]
 
 # mpicalc rows: there is NO GNU counterpart (it is the libgcrypt demo program,

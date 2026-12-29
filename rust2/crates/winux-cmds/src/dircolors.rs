@@ -44,43 +44,37 @@ const OPTS: &[OptSpec] = &[
     },
 ];
 
-const HELP: &str = "\
-Usage: dircolors [OPTION]... [FILE]
+const HELP: &str = r#"Usage: dircolors [OPTION]... [FILE]
 Output commands to set the LS_COLORS environment variable.
 
 Determine format of output:
-  -b, --sh           output Bourne shell code to set LS_COLORS (default)
-  -c, --csh          output C shell code to set LS_COLORS
-  -p, --print-database  output defaults
-      --print-ls-colors  output fully escaped colors for display
-      --help         display this help and exit
-      --version      output version information and exit
+  -b, --sh, --bourne-shell    output Bourne shell code to set LS_COLORS
+  -c, --csh, --c-shell        output C shell code to set LS_COLORS
+  -p, --print-database        output defaults
+      --print-ls-colors       output fully escaped colors for display
+      --help        display this help and exit
+      --version     output version information and exit
 
 If FILE is specified, read it to determine which colors to use for which
 file types and extensions.  Otherwise, a precompiled database is used.
+For details on the format of these files, run 'dircolors --print-database'.
 
-Note: On Windows, dircolors outputs color codes compatible with ls --color.
+GNU coreutils online help: <https://www.gnu.org/software/coreutils/>
+Report any translation bugs to <https://translationproject.org/team/>
+Full documentation <https://www.gnu.org/software/coreutils/dircolors>
+or available locally via: info '(coreutils) dircolors invocation'
+"#;
 
-Examples:
-  dircolors         output Bourne shell code (default)
-  dircolors -c      output C shell code
-  dircolors -p      print default color database
-  eval \"$(dircolors)\"  set LS_COLORS in current shell
-";
-
+// GNU coreutils 9.4, dircolors -p (src/dircolors.hin after dcgen).
 const DEFAULT_DATABASE: &str = r#"# Configuration file for dircolors, a utility to help you set the
 # LS_COLORS environment variable used by GNU ls with the --color option.
-
-# Copyright (C) 1996-2026 Free Software Foundation, Inc.
+# Copyright (C) 1996-2023 Free Software Foundation, Inc.
 # Copying and distribution of this file, with or without modification,
 # are permitted provided the copyright notice and this notice are preserved.
-
 #
 # The keywords COLOR, OPTIONS, and EIGHTBIT (honored by the
 # slackware version of dircolors) are recognized but ignored.
-
 # Global config options can be specified before TERM or COLORTERM entries
-
 # ===================================================================
 # Terminal filters
 # ===================================================================
@@ -111,9 +105,7 @@ TERM st
 TERM terminator
 TERM tmux*
 TERM vt100
-TERM vt220
 TERM xterm*
-
 # ===================================================================
 # Basic file attributes
 # ===================================================================
@@ -127,30 +119,28 @@ TERM xterm*
 # 30=black 31=red 32=green 33=yellow 34=blue 35=magenta 36=cyan 37=white
 # Background color codes:
 # 40=black 41=red 42=green 43=yellow 44=blue 45=magenta 46=cyan 47=white
-#NORMAL 00	# no color code at all
-#FILE 00	# regular file: use no color at all
-RESET 0		# reset to "normal" color
-DIR 01;34	# directory
-LINK 01;36	# symbolic link.  (If you set this to 'target' instead of a
-                # numerical value, the color is as for the file pointed to.)
-MULTIHARDLINK 00	# regular file with more than one link
-FIFO 40;33	# pipe
-SOCK 01;35	# socket
-DOOR 01;35	# door
-BLK 40;33;01	# block device driver
-CHR 40;33;01	# character device driver
+#NORMAL 00 # no color code at all
+#FILE 00 # regular file: use no color at all
+RESET 0 # reset to "normal" color
+DIR 01;34 # directory
+LINK 01;36 # symbolic link. (If you set this to 'target' instead of a
+ # numerical value, the color is as for the file pointed to.)
+MULTIHARDLINK 00 # regular file with more than one link
+FIFO 40;33 # pipe
+SOCK 01;35 # socket
+DOOR 01;35 # door
+BLK 40;33;01 # block device driver
+CHR 40;33;01 # character device driver
 ORPHAN 40;31;01 # symlink to nonexistent file, or non-stat'able file ...
-MISSING 00      # ... and the files they point to
-SETUID 37;41	# regular file that is setuid (u+s)
-SETGID 30;43	# regular file that is setgid (g+s)
-CAPABILITY 00	# regular file with capability (very expensive to lookup)
+MISSING 00 # ... and the files they point to
+SETUID 37;41 # file that is setuid (u+s)
+SETGID 30;43 # file that is setgid (g+s)
+CAPABILITY 00 # file with capability (very expensive to lookup)
 STICKY_OTHER_WRITABLE 30;42 # dir that is sticky and other-writable (+t,o+w)
 OTHER_WRITABLE 34;42 # dir that is other-writable (o+w) and not sticky
-STICKY 37;44	# dir with the sticky bit set (+t) and not other-writable
-
-# This is for regular files with execute permission:
+STICKY 37;44 # dir with the sticky bit set (+t) and not other-writable
+# This is for files with execute permission:
 EXEC 01;32
-
 # ===================================================================
 # File extension attributes
 # ===================================================================
@@ -160,7 +150,6 @@ EXEC 01;32
 # Suffixes are matched case insensitively, but if you define different
 # init strings for separate cases, those will be honored.
 #
-
 # If you use DOS-style suffixes, you may want to uncomment the following:
 #.cmd 01;32 # executables (bright green)
 #.exe 01;32
@@ -169,69 +158,59 @@ EXEC 01;32
 #.bat 01;32
 # Or if you want to color scripts even if they do not have the
 # executable bit actually set.
-#.sh  01;32
+#.sh 01;32
 #.csh 01;32
-
 # archives or compressed (bright red)
-.7z  01;31
-.ace 01;31
-.alz 01;31
-.apk 01;31
+.tar 01;31
+.tgz 01;31
 .arc 01;31
 .arj 01;31
-.bz  01;31
-.bz2 01;31
-.cab 01;31
-.cpio 01;31
-.crate 01;31
-.deb 01;31
-.drpm 01;31
-.dwm 01;31
-.dz  01;31
-.ear 01;31
-.egg 01;31
-.esd 01;31
-.gz  01;31
-.jar 01;31
+.taz 01;31
 .lha 01;31
-.lrz 01;31
-.lz  01;31
 .lz4 01;31
 .lzh 01;31
 .lzma 01;31
-.lzo 01;31
-.pyz 01;31
-.rar 01;31
-.rpm 01;31
-.rz  01;31
-.sar 01;31
-.swm 01;31
-.t7z 01;31
-.tar 01;31
-.taz 01;31
-.tbz 01;31
-.tbz2 01;31
-.tgz 01;31
 .tlz 01;31
 .txz 01;31
-.tz  01;31
 .tzo 01;31
-.tzst 01;31
-.udeb 01;31
-.war 01;31
-.whl 01;31
-.wim 01;31
-.xz  01;31
-.z   01;31
+.t7z 01;31
 .zip 01;31
-.zoo 01;31
+.z 01;31
+.dz 01;31
+.gz 01;31
+.lrz 01;31
+.lz 01;31
+.lzo 01;31
+.xz 01;31
 .zst 01;31
-
+.tzst 01;31
+.bz2 01;31
+.bz 01;31
+.tbz 01;31
+.tbz2 01;31
+.tz 01;31
+.deb 01;31
+.rpm 01;31
+.jar 01;31
+.war 01;31
+.ear 01;31
+.sar 01;31
+.rar 01;31
+.alz 01;31
+.ace 01;31
+.zoo 01;31
+.cpio 01;31
+.7z 01;31
+.rz 01;31
+.cab 01;31
+.wim 01;31
+.swm 01;31
+.dwm 01;31
+.esd 01;31
 # image formats
 .avif 01;35
 .jpg 01;35
 .jpeg 01;35
-.jxl 01;35
 .mjpg 01;35
 .mjpeg 01;35
 .gif 01;35
@@ -261,11 +240,11 @@ EXEC 01;32
 .m4v 01;35
 .mp4v 01;35
 .vob 01;35
-.qt  01;35
+.qt 01;35
 .nuv 01;35
 .wmv 01;35
 .asf 01;35
-.rm  01;35
+.rm 01;35
 .rmvb 01;35
 .flc 01;35
 .avi 01;35
@@ -278,11 +257,9 @@ EXEC 01;32
 .yuv 01;35
 .cgm 01;35
 .emf 01;35
-
 # https://wiki.xiph.org/MIME_Types_and_File_Extensions
 .ogv 01;35
 .ogx 01;35
-
 # audio formats
 .aac 00;36
 .au 00;36
@@ -296,13 +273,11 @@ EXEC 01;32
 .ogg 00;36
 .ra 00;36
 .wav 00;36
-
 # https://wiki.xiph.org/MIME_Types_and_File_Extensions
 .oga 00;36
 .opus 00;36
 .spx 00;36
 .xspf 00;36
-
 # backup files
 *~ 00;90
 *# 00;90
@@ -324,7 +299,6 @@ EXEC 01;32
 .ucf-dist 00;90
 .ucf-new 00;90
 .ucf-old 00;90
-
 #
 # Subsequent TERM or COLORTERM entries, can be used to add / override
 # config specific to those matching environment variables.
@@ -693,15 +667,35 @@ fn parse_file(
             return Err(1);
         }
     };
-    Ok(
-        match parse_db_stream(&mut file, filename, false, entries, &mut *io.stderr, ctx) {
-            DbEnd::Eof(ok) => ok,
-            DbEnd::ReadError(e) => {
-                report_read_error(ctx, &mut *io.stderr, filename, read_reason(&e));
-                false
-            }
-        },
-    )
+    let ok = match parse_db_stream(&mut file, filename, false, entries, &mut *io.stderr, ctx) {
+        DbEnd::Eof(ok) => ok,
+        DbEnd::ReadError(e) => {
+            report_read_error(ctx, &mut *io.stderr, filename, read_reason(&e));
+            false
+        }
+    };
+    // Only named inputs belong to us. The host owns the borrowed stdin.
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::IntoRawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        }
+        // SAFETY: into_raw_handle transfers sole ownership for this close.
+        if unsafe { CloseHandle(file.into_raw_handle()) } == 0 {
+            let err = std::io::Error::last_os_error();
+            writeln!(
+                io.stderr,
+                "dircolors: {}: {}",
+                fsutil::quotef(filename),
+                read_reason(&err)
+            )
+            .ok();
+            return Err(1);
+        }
+    }
+    Ok(ok)
 }
 
 fn append_quoted(out: &mut String, s: &str, print_ls_colors: bool) {
@@ -746,16 +740,14 @@ fn append_entry(out: &mut String, item: &str, arg: &str, print_ls_colors: bool) 
     out.push(if print_ls_colors { '\n' } else { ':' });
 }
 
-fn guess_shell_is_csh(ctx: &Ctx) -> bool {
-    let Some(shell_os) = ctx.env.get("SHELL") else {
-        return false;
-    };
+fn guess_shell_is_csh(ctx: &Ctx) -> Option<bool> {
+    let shell_os = ctx.env.get("SHELL").filter(|s| !s.is_empty())?;
     let shell = shell_os.to_string_lossy();
     let base = match shell.rfind(['/', '\\']) {
         Some(pos) => &shell[pos + 1..],
         None => &shell,
     };
-    matches!(base, "csh" | "tcsh")
+    Some(matches!(base, "csh" | "tcsh"))
 }
 
 pub fn dircolors_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
@@ -764,14 +756,15 @@ pub fn dircolors_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Err(rc) => return Ok(rc),
     };
     if parsed.has("help") {
-        let _ = write!(io.stdout, "{HELP}");
+        let help = winux_core::i18n::text(ctx, "command.dircolors.help", HELP);
+        let _ = write!(io.stdout, "{help}");
         return Ok(0);
     }
     if parsed.has("version") {
         let _ = write!(
             io.stdout,
             "{}",
-            gnuhelp::coreutils_version("dircolors", "WinuxCmd")
+            gnuhelp::coreutils_version("dircolors", "H. Peter Anvin")
         );
         return Ok(0);
     }
@@ -835,9 +828,16 @@ pub fn dircolors_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     if !bourne && !csh && !print_colors {
-        if guess_shell_is_csh(ctx) {
-            csh = true;
-        }
+        let Some(is_csh) = guess_shell_is_csh(ctx) else {
+            let message = tr!(
+                ctx,
+                "command.dircolors.error.no_shell",
+                "no SHELL environment variable, and no shell type option given"
+            );
+            writeln!(io.stderr, "dircolors: {message}")?;
+            return Ok(1);
+        };
+        csh = is_csh;
         bourne = !csh;
     }
 
@@ -893,6 +893,26 @@ mod tests {
     use winux_core::test_support::{MemIo, ScratchCtx};
 
     #[test]
+    fn gnu_banners() {
+        let sc = ScratchCtx::new("dircolors-banners");
+        for (flag, expected) in [
+            ("--help", HELP.to_owned()),
+            (
+                "--version",
+                gnuhelp::coreutils_version("dircolors", "H. Peter Anvin"),
+            ),
+        ] {
+            let mut io = MemIo::new("");
+            assert_eq!(
+                dircolors_cmd(&[flag.into()], &mut io.split(), &sc.ctx()).unwrap(),
+                0
+            );
+            assert_eq!(io.out(), expected);
+            assert_eq!(io.err(), "");
+        }
+    }
+
+    #[test]
     fn escaped_term_patterns_match_literal_bytes() {
         for (pattern, value, expected) in [
             (r"xterm\*", "xterm*", true),
@@ -915,8 +935,58 @@ mod tests {
     }
 
     #[test]
+    fn requires_shell_only_for_implicit_syntax() {
+        let mut sc = ScratchCtx::new("dircolors-no-shell");
+        for shell in [None, Some("")] {
+            if let Some(value) = shell {
+                sc.env.set("SHELL", value);
+            }
+            let mut io = MemIo::new("");
+            assert_eq!(dircolors_cmd(&[], &mut io.split(), &sc.ctx()).unwrap(), 1);
+            assert_eq!(io.out(), "");
+            assert_eq!(
+                io.err(),
+                "dircolors: no SHELL environment variable, and no shell type option given\n"
+            );
+            for flag in ["-b", "-c", "-p", "--print-ls-colors"] {
+                let mut io = MemIo::new("");
+                assert_eq!(
+                    dircolors_cmd(&[flag.into()], &mut io.split(), &sc.ctx()).unwrap(),
+                    0
+                );
+                if flag == "-p" {
+                    assert!(io.out().contains("1996-2023"));
+                    assert!(!io.out().contains("TERM vt220"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shell_basename_and_explicit_override_with_stdin() {
+        let mut sc = ScratchCtx::new("dircolors-shell-basename");
+        let csh = "setenv LS_COLORS 'di=01;33:'\n";
+        let sh = "LS_COLORS='di=01;33:';\nexport LS_COLORS\n";
+        for (shell, flag, expected) in [
+            ("/bin/tcsh", None, csh),
+            (r"C:\bin\csh", None, csh),
+            ("/bin/notcsh", None, sh),
+            ("/bin/tcsh", Some("--bourne-shell"), sh),
+            ("/bin/sh", Some("--c-shell"), csh),
+        ] {
+            sc.env.set("SHELL", shell);
+            let args: Vec<_> = flag.into_iter().chain(["-"]).map(OsString::from).collect();
+            let mut io = MemIo::new("DIR 01;33\n");
+            assert_eq!(dircolors_cmd(&args, &mut io.split(), &sc.ctx()).unwrap(), 0);
+            assert_eq!(io.out(), expected, "SHELL={shell}, flag={flag:?}");
+            assert_eq!(io.err(), "");
+        }
+    }
+
+    #[test]
     fn default_bourne_and_last_wins_csh() {
         let mut sc = ScratchCtx::new("dircolors-basic");
+        sc.env.set("SHELL", "/bin/sh");
         sc.env.set("TERM", "xterm-256color");
         let ctx = sc.ctx();
 
@@ -935,6 +1005,7 @@ mod tests {
     #[test]
     fn custom_db_and_errors() {
         let mut sc = ScratchCtx::new("dircolors-db");
+        sc.env.set("SHELL", "/bin/sh");
         sc.env.set("TERM", "xterm");
         let ctx = sc.ctx();
 
