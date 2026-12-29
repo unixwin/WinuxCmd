@@ -361,6 +361,184 @@ fn try_help(io: &mut Io, msg: &str) -> u32 {
     2
 }
 
+// Hirschberg LCS: -d retains an exact shortest script without the default
+// quadratic matrix. -H can anchor an unchanged middle run to skip the
+// quadratic split search on large files with scattered substitutions.
+fn selected_edits(a: &[String], b: &[String], fast: bool) -> Vec<de::Edit> {
+    use de::EditType::*;
+    fn lengths(a: &[String], b: &[String], reverse: bool) -> Vec<usize> {
+        let mut row = vec![0; b.len() + 1];
+        for i in 0..a.len() {
+            let mut diag = 0;
+            for j in 0..b.len() {
+                let prev = row[j + 1];
+                let same = if reverse {
+                    a[a.len() - 1 - i] == b[b.len() - 1 - j]
+                } else {
+                    a[i] == b[j]
+                };
+                row[j + 1] = if same { diag + 1 } else { prev.max(row[j]) };
+                diag = prev;
+            }
+        }
+        row
+    }
+    fn visit(a: &[String], b: &[String], x: usize, y: usize, fast: bool, out: &mut Vec<de::Edit>) {
+        let emit = |kind, i, j| de::Edit {
+            kind,
+            line1_index: x + i,
+            line2_index: y + j,
+        };
+        let start = a.iter().zip(b).take_while(|(l, r)| l == r).count();
+        let end = a[start..]
+            .iter()
+            .rev()
+            .zip(b[start..].iter().rev())
+            .take_while(|(l, r)| l == r)
+            .count();
+        out.extend((0..start).map(|i| emit(Keep, i, i)));
+        let l = &a[start..a.len() - end];
+        let r = &b[start..b.len() - end];
+        if l.len() <= 1 || r.len() <= 1 {
+            out.extend(
+                de::compute_diff(l, r)
+                    .into_iter()
+                    .map(|e| emit(e.kind, start + e.line1_index, start + e.line2_index)),
+            );
+        } else {
+            let mid = l.len() / 2;
+            let split = if fast
+                && l.len() == r.len()
+                && mid >= 4
+                && l[mid - 4..mid + 4] == r[mid - 4..mid + 4]
+            {
+                mid
+            } else {
+                let f = lengths(&l[..mid], r, false);
+                let g = lengths(&l[mid..], r, true);
+                (0..=r.len())
+                    .max_by_key(|&j| f[j] + g[r.len() - j])
+                    .unwrap()
+            };
+            visit(&l[..mid], &r[..split], x + start, y + start, fast, out);
+            visit(
+                &l[mid..],
+                &r[split..],
+                x + start + mid,
+                y + start + split,
+                fast,
+                out,
+            );
+        }
+        out.extend((0..end).map(|i| emit(Keep, a.len() - end + i, b.len() - end + i)));
+    }
+    let mut edits = Vec::new();
+    visit(a, b, 0, 0, fast, &mut edits);
+    edits
+}
+
+fn external_diff(
+    program: &str,
+    parsed: &argopt::Parsed,
+    files: &[String],
+    merge: bool,
+    ctx: &Ctx,
+    io: &mut Io,
+) -> Result<std::process::Output, u32> {
+    let mut args = Vec::new();
+    for event in &parsed.events {
+        match event.key.as_str() {
+            "diff-program" | "output" => continue,
+            "suppress-common-lines" if merge => continue,
+            key => args.push(match &event.value {
+                Some(v) => format!("--{key}={v}"),
+                None => format!("--{key}"),
+            }),
+        }
+    }
+    args.push(
+        if merge {
+            "--sdiff-merge-assist"
+        } else {
+            "--side-by-side"
+        }
+        .into(),
+    );
+    args.push("--".into());
+    args.extend_from_slice(files);
+    let missing = || format!("sdiff: subsidiary program '{program}' not found");
+    let ChildResolve::Found(launch) = childproc::resolve_child(program, ctx) else {
+        let _ = writeln!(io.stderr, "{}", missing());
+        return Err(2);
+    };
+    let mut cmd = childproc::build_child_command(&launch, &args, ctx);
+    use std::process::Stdio;
+    cmd.stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::null());
+    let mut input = Vec::new();
+    if files.iter().any(|s| s == "-") {
+        io.stdin.read_to_end(&mut input).map_err(|_| 2u32)?;
+        cmd.stdin(Stdio::piped());
+    }
+    let mut child = cmd.spawn().map_err(|_| {
+        let _ = writeln!(io.stderr, "{}", missing());
+        2u32
+    })?;
+    let writer = child
+        .stdin
+        .take()
+        .map(|mut pipe| std::thread::spawn(move || pipe.write_all(&input)));
+    let result = child.wait_with_output();
+    if let Some(w) = writer {
+        match w.join() {
+            Ok(Ok(())) => {}
+            // The comparator may exit without consuming all input.
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            _ => return Err(2),
+        }
+    }
+    let output = result.map_err(|_| 2u32)?;
+    io.stderr.write_all(&output.stderr).map_err(|_| 2u32)?;
+    Ok(output)
+}
+
+// GNU merge-assist records contain an i/c header and max(left,right)
+// display rows. Validate every span before it reaches the merge editor.
+fn assist(data: &[u8], m: usize, n: usize) -> Option<de::SdiffScript> {
+    let mut lines = data.split_inclusive(|&c| c == b'\n');
+    let mut script = de::SdiffScript::default();
+    let (mut x, mut y) = (0usize, 0usize);
+    while let Some(header) = lines.next() {
+        let (&kind, counts) = header.split_first()?;
+        if !matches!(kind, b'i' | b'c') {
+            return None;
+        }
+        let (a, b) = std::str::from_utf8(counts)
+            .ok()?
+            .trim_end()
+            .split_once(',')?;
+        let (l, r) = (a.parse::<usize>().ok()?, b.parse::<usize>().ok()?);
+        if l > m - x || r > n - y || l.max(r) == 0 {
+            return None;
+        }
+        for _ in 0..l.max(r) {
+            lines.next()?;
+        }
+        script.sections.push(de::SdiffSection {
+            is_hunk: kind == b'c',
+            left_begin: x,
+            left_end: x + l,
+            right_begin: y,
+            right_end: y + r,
+        });
+        script.differ |= kind == b'c';
+        x += l;
+        y += r;
+    }
+    ((x, y) == (m, n)).then_some(script)
+}
+
 pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let parsed = match argopt::parse("sdiff", args, OPTS, io, ctx, 2) {
         Ok(p) => p,
@@ -393,6 +571,7 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let strip_trailing_cr = parsed.has("strip-trailing-cr");
     let treat_as_text = parsed.has("text");
 
+    let program = parsed.value_of("diff-program");
     let tabsize: i32 = match parsed.value_of("tabsize") {
         Some(t) => match t.parse() {
             Ok(v) if v > 0 => v,
@@ -434,8 +613,15 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let digits = digits.strip_prefix('+').unwrap_or(digits);
         if !digits.bytes().all(|b| b.is_ascii_digit()) || digits.trim_start_matches('0').is_empty()
         {
+            let (l, r) = if winux_core::locale::effective_locale_ci(ctx.env).is_some()
+                && winux_core::locale::locale_is_utf8_ci(ctx.env)
+            {
+                ("‘", "’")
+            } else {
+                ("'", "'")
+            };
             width_error = Some(format!(
-                "diff: invalid width '{w}'\ndiff: Try 'diff --help' for more information."
+                "diff: invalid width {l}{w}{r}\ndiff: Try {l}diff --help{r} for more information."
             ));
             break;
         }
@@ -453,6 +639,18 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             let _ = writeln!(io.stderr, "{message}");
             return Ok(2);
         }
+    }
+    if let Some(program) = program.filter(|_| output_file.is_empty()) {
+        let result = match external_diff(program, &parsed, &files, false, ctx, io) {
+            Ok(v) => v,
+            Err(rc) => return Ok(rc),
+        };
+        io.stdout.write_all(&result.stdout)?;
+        return Ok(match result.status.code() {
+            Some(0) => 0,
+            Some(1) => 1,
+            _ => 2,
+        });
     }
     let (file1_owned, file2_owned) = resolve_directory_operands(ctx, &files[0], &files[1]);
     let file1 = file1_owned.as_str();
@@ -564,14 +762,38 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     de::mark_incomplete_last_line(&mut cmp1, in1.ends_with_newline, nl_insens);
     de::mark_incomplete_last_line(&mut cmp2, in2.ends_with_newline, nl_insens);
 
-    let edits = de::compute_diff(&cmp1, &cmp2);
-    let script = de::build_sdiff_script(
-        &edits,
-        &in1.lines,
-        &in2.lines,
-        ignore_blank_lines,
-        &ignore_matching,
-    );
+    let script = if let Some(program) = program {
+        let result = match external_diff(program, &parsed, &files, true, ctx, io) {
+            Ok(v) => v,
+            Err(rc) => return Ok(rc),
+        };
+        if !matches!(result.status.code(), Some(0 | 1)) {
+            return Ok(2);
+        }
+        let Some(script) = assist(&result.stdout, in1.lines.len(), in2.lines.len()) else {
+            writeln!(
+                io.stderr,
+                "sdiff: subsidiary program '{program}' failed (exit status {})",
+                result.status.code().unwrap_or(2)
+            )?;
+            return Ok(2);
+        };
+        script
+    } else {
+        let edits = if parsed.has("minimal") || parsed.has("speed-large-files") {
+            selected_edits(&cmp1, &cmp2, !parsed.has("minimal"))
+        } else {
+            de::compute_diff(&cmp1, &cmp2)
+        };
+        let script = de::build_sdiff_script(
+            &edits,
+            &in1.lines,
+            &in2.lines,
+            ignore_blank_lines,
+            &ignore_matching,
+        );
+        script
+    };
 
     let shown1 = if strip_trailing_cr {
         de::strip_trailing_cr_lines(&in1.lines)
@@ -794,7 +1016,7 @@ fn resolve_directory_operands(ctx: &Ctx, left: &str, right: &str) -> (String, St
 
 #[cfg(test)]
 mod tests {
-    use super::sdiff_cmd;
+    use super::{assist, de, sdiff_cmd, selected_edits};
     use std::ffi::OsString;
     use std::fs;
     use winux_core::test_support::{MemIo, ScratchCtx};
@@ -879,6 +1101,74 @@ mod tests {
     }
 
     #[test]
+    fn exact_and_fast_scripts() {
+        for i in 0..32 {
+            for j in 0..32 {
+                let lines = |bits: i32| {
+                    (0..5)
+                        .map(|k| ((bits >> k) & 1).to_string())
+                        .collect::<Vec<_>>()
+                };
+                let (a, b) = (lines(i), lines(j));
+                let count = |edits: Vec<de::Edit>| {
+                    edits
+                        .iter()
+                        .filter(|e| e.kind != de::EditType::Keep)
+                        .count()
+                };
+                assert_eq!(
+                    count(selected_edits(&a, &b, false)),
+                    count(de::compute_diff(&a, &b))
+                );
+            }
+        }
+        let a = vec![String::from("same"); 10000];
+        let mut b = a.clone();
+        b[0] = "first".into();
+        b[9999] = "last".into();
+        assert_eq!(selected_edits(&a, &b, true).len(), 10002);
+    }
+
+    #[test]
+    fn merge_protocol_and_missing_program() {
+        let script = assist(b"i1,1\ncommon\nc0,1\n> added\n", 1, 2).unwrap();
+        assert!(script.differ);
+        assert_eq!(script.sections[1].right_begin, 1);
+        assert!(assist(b"c0,2\nrow\n", 0, 1).is_none());
+        assert!(assist(b"c0,1\n", 0, 1).is_none());
+        let sc = ScratchCtx::new("sdiff-external");
+        let (rc, _, err) = run(&sc, &["--diff-program=missing-tool-2001", "a", "b"], "");
+        assert_eq!(rc, 2);
+        assert!(err.contains("missing-tool-2001"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn external_program_receives_options_and_controls_merge() {
+        let sc = ScratchCtx::new("sdiff-child");
+        fs::write(sc.path("a"), "left\n").unwrap();
+        fs::write(sc.path("b"), "right\n").unwrap();
+        fs::write(
+            sc.path("compare.cmd"),
+            concat!(
+                "@echo off\r\n",
+                "if not \"%1\"==\"--minimal\" exit /b 2\r\n",
+                "if \"%2\"==\"--side-by-side\" (echo custom& exit /b 1)\r\n",
+                "if not \"%2\"==\"--sdiff-merge-assist\" exit /b 2\r\n",
+                "echo c1,1\r\necho changed\r\nexit /b 1\r\n"
+            ),
+        )
+        .unwrap();
+        let program = format!("--diff-program={}", sc.path("compare.cmd").display());
+        let (rc, out, err) = run(&sc, &[&program, "-d", "a", "b"], "");
+        assert_eq!(rc, 1, "{err}");
+        assert_eq!(out.trim(), "custom");
+        let (rc, _, err) = run(&sc, &[&program, "-d", "-o", "merged", "a", "b"], "r\n");
+        assert_eq!(rc, 1, "{err}");
+        assert_eq!(fs::read(sc.path("merged")).unwrap(), b"right\n");
+    }
+
+    #[test]
     fn width_rejects_zero_and_negative() {
         let sc = ScratchCtx::new("sdiff_bad_w");
         std::fs::write(sc.path("a.txt"), "one\n").unwrap();
@@ -922,6 +1212,19 @@ mod tests {
             err,
             format!("{expected}sdiff: subsidiary program 'diff' failed (exit status 2)\n")
         );
+    }
+
+    #[test]
+    fn width_is_checked_in_order_and_quotes_follow_locale() {
+        let mut sc = ScratchCtx::new("sdiff-width-order");
+        sc.env.set("LC_ALL", "en_US.UTF-8");
+        let (rc, _, err) = run(&sc, &["-w0", "-w20", "-", "-"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(
+            err,
+            "diff: invalid width ‘0’\ndiff: Try ‘diff --help’ for more information.\n"
+        );
+        assert_eq!(run(&sc, &["-w", " +20", "-", "-"], "").0, 0);
     }
 
     #[test]
