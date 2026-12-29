@@ -5,6 +5,8 @@
   "locales": {
     "zh-CN": {
       "missing": [
+        "command.cygpath.option.close",
+        "command.cygpath.option.root-local",
         "command.chgrp.error.cannot_dereference",
         "command.chmod.error.cannot_operate_dangling_symlink",
         "command.chroot.error.cannot_change_root",
@@ -13,8 +15,6 @@
         "command.chroot.error.unsupported",
         "command.chroot.help",
         "command.comm.error.multiple_output_delimiters",
-        "command.cygpath.option.close",
-        "command.cygpath.option.root-local",
         "command.diff3.option.version",
         "command.dircolors.error.read_error",
         "command.hostname.option.help",
