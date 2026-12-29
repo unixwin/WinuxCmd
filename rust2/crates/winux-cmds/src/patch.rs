@@ -62,71 +62,89 @@ const OPTS: &[OptSpec] = &[
     opt(Some('B'), "prefix", true),
     opt(Some('Y'), "basename-prefix", true),
     opt(None, "quoting-style", true),
-    opt(None, "get", true),
+    opt(Some('g'), "get", true),
     opt(None, "read-only", true),
     // -v is --version, not --verbose, in GNU patch 2.7.6.
     opt(Some('v'), "version", false),
     opt(None, "verbose", false),
     opt(None, "binary", false),
     opt(None, "posix", false),
-    opt(None, "merge", false),
+    opt(Some('m'), "merge", false),
+    opt(None, "follow-symlinks", false),
     // Undocumented -x NUM: raise the debugging level (GNU patch prints the
     // offset change it settled on when the level is positive).
     opt(Some('x'), "debug", true),
     opt(None, "strip-trailing-slashes", false),
 ];
 
-const HELP: &str = "\
-Usage: patch [OPTION]... [ORIGFILE [PATCHFILE]]
-Apply a diff file to an original.
-Apply a patch (unified diff) to one or more original files, following GNU patch semantics: multi-file patches, offset and fuzz search, reject files, and backup-if-mismatch behavior.
+const HELP: &str = r#"Usage: patch [OPTION]... [ORIGFILE [PATCHFILE]]
 
-  -p, --strip=NUM               strip NUM leading components from file names
-  -i, --input=FILE              read patch from FILE
-  -z, --suffix=SUF              set backup suffix
-  -R, --reverse                 assume patch was created with old and new files swapped
-  -N, --forward                 skip patches that seem reversed or already applied
-  -b, --backup                  back up the original file
-      --dry-run                 do not actually change any files
-  -d, --directory=DIR           change to DIR first
-  -D, --ifdef=WORD              use WORD to patch files
-  -E, --remove-empty-files      remove empty output files
-  -f, --force                   force this patch, even if it seems reversed
-  -F, --fuzz=NUM                set maximum fuzz factor
-  -o, --output=FILE             output to FILE instead of the patched file
-      --backup-if-mismatch      backup if patch does not match exactly
-      --no-backup-if-mismatch   don't backup if patch matches
-  -r, --reject-file=FILE        output rejects to FILE
-      --reject-format=FORMAT    produce output in FORMAT
-  -s, --silent                  work silently unless an error occurs
-  -q, --quiet                   work silently unless an error occurs
-  -t, --batch                   same as --force, with diagnostics
-  -T, --set-time                set the patch's modification time
-      --set-utc                 set the patch's modification time to UTC
-  -u, --unified                 interpret the patch as unified diff
-  -l, --ignore-whitespace       ignore whitespace runs when matching
-  -c, --context                 interpret the patch as a context diff
-  -n, --normal                  interpret the patch as a normal diff
-  -e, --ed                      interpret the patch as an ed script
-  -V, --version-control=STYLE   use STYLE for backup file names
-      --prefix=PREFIX           prefix backup file names with PREFIX
-      --basename-prefix=PREFIX  prefix backup file basenames with PREFIX
-      --quoting-style=STYLE     quote file names in diagnostics
-      --get=NUM                 get files from RCS or SCCS if NUM is positive
-      --read-only=MODE          how to handle read-only files: ignore, warn, or fail
-  -v, --verbose                 print verbose output
-      --binary                  read and write in binary mode
-      --posix                   conform to POSIX standard
-      --strip-trailing-slashes  strip trailing slashes from file names
-      --help                    display this help and exit
-      --version                 output version information and exit
+Input options:
 
-Examples:
-  patch < changes.diff
-  patch -p1 < changes.diff
-  patch -i patch.txt original.c
-  patch -b -z .bak < changes.diff
-";
+  -p NUM  --strip=NUM  Strip NUM leading components from file names.
+  -F LINES  --fuzz LINES  Set the fuzz factor to LINES for inexact matching.
+  -l  --ignore-whitespace  Ignore white space changes between patch and input.
+
+  -c  --context  Interpret the patch as a context difference.
+  -e  --ed  Interpret the patch as an ed script.
+  -n  --normal  Interpret the patch as a normal difference.
+  -u  --unified  Interpret the patch as a unified difference.
+
+  -N  --forward  Ignore patches that appear to be reversed or already applied.
+  -R  --reverse  Assume patches were created with old and new files swapped.
+
+  -i PATCHFILE  --input=PATCHFILE  Read patch from PATCHFILE instead of stdin.
+
+Output options:
+
+  -o FILE  --output=FILE  Output patched files to FILE.
+  -r FILE  --reject-file=FILE  Output rejects to FILE.
+
+  -D NAME  --ifdef=NAME  Make merged if-then-else output using NAME.
+  --merge  Merge using conflict markers instead of creating reject files.
+  -E  --remove-empty-files  Remove output files that are empty after patching.
+
+  -Z  --set-utc  Set times of patched files, assuming diff uses UTC (GMT).
+  -T  --set-time  Likewise, assuming local time.
+
+  --quoting-style=WORD   output file names using quoting style WORD.
+    Valid WORDs are: literal, shell, shell-always, c, escape.
+    Default is taken from QUOTING_STYLE env variable, or 'shell' if unset.
+
+Backup and version control options:
+
+  -b  --backup  Back up the original contents of each file.
+  --backup-if-mismatch  Back up if the patch does not match exactly.
+  --no-backup-if-mismatch  Back up mismatches only if otherwise requested.
+
+  -V STYLE  --version-control=STYLE  Use STYLE version control.
+	STYLE is either 'simple', 'numbered', or 'existing'.
+  -B PREFIX  --prefix=PREFIX  Prepend PREFIX to backup file names.
+  -Y PREFIX  --basename-prefix=PREFIX  Prepend PREFIX to backup file basenames.
+  -z SUFFIX  --suffix=SUFFIX  Append SUFFIX to backup file names.
+
+  -g NUM  --get=NUM  Get files from RCS etc. if positive; ask if negative.
+
+Miscellaneous options:
+
+  -t  --batch  Ask no questions; skip bad-Prereq patches; assume reversed.
+  -f  --force  Like -t, but ignore bad-Prereq patches, and assume unreversed.
+  -s  --quiet  --silent  Work silently unless an error occurs.
+  --verbose  Output extra information about the work being done.
+  --dry-run  Do not actually change any files; just print what would happen.
+  --posix  Conform to the POSIX standard.
+
+  -d DIR  --directory=DIR  Change the working directory to DIR first.
+  --reject-format=FORMAT  Create 'context' or 'unified' rejects.
+  --binary  Read and write data in binary mode.
+  --read-only=BEHAVIOR  How to handle read-only input files: 'ignore' that they
+                        are read-only, 'warn' (default), or 'fail'.
+
+  -v  --version  Output version info.
+  --help  Output this help.
+
+Report bugs to <bug-patch@gnu.org>.
+"#;
 
 /// GNU patch 2.7.6 --version text. GNU patch is neither coreutils nor
 /// diffutils, so the shared version helpers cannot produce this banner.
@@ -1501,6 +1519,27 @@ fn quote_name(name: &str, quoting_style: &str) -> String {
     }
 }
 
+// Keep the command and operand separate. A file name in a diff must
+// never be interpreted as a shell command or a checkout option.
+fn checkout(ctx: &Ctx, target: &str, lock: bool) -> Option<(&'static str, &'static str, Vec<String>)> {
+    let target = target.replace('\\', "/");
+    let (dir, name) = target.rsplit_once('/').unwrap_or((".", &target));
+    let mut args = Vec::new();
+    if file_exists(ctx, &format!("{dir}/RCS/{name},v")) || file_exists(ctx, &format!("{target},v")) {
+        if lock { args.push("-l".into()); }
+        args.push(if target.starts_with('-') { format!("./{target}") } else { target });
+        return Some(("RCS", "co", args));
+    }
+    for master in [format!("{dir}/SCCS/s.{name}"), format!("{dir}/s.{name}")] {
+        if file_exists(ctx, &master) {
+            if lock { args.push("-e".into()); }
+            args.push(if master.starts_with('-') { format!("./{master}") } else { master });
+            return Some(("SCCS", "get", args));
+        }
+    }
+    None
+}
+
 pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // GNU accepts --merge[=diff3], i.e. an *optional* argument, which argopt
     // cannot express. Normalize the token and keep the style here.
@@ -1521,7 +1560,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Err(rc) => return Ok(rc),
     };
     if parsed.has("help") {
-        let _ = write!(io.stdout, "{HELP}");
+        io.stdout.write_all(winux_core::i18n::text(ctx, "command.patch.help", HELP).as_bytes())?;
         return Ok(0);
     }
     if parsed.has("version") {
@@ -1574,15 +1613,23 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let dry_run = parsed.has("dry-run");
     let make_backups = parsed.has("backup");
     let backup_if_mismatch = !posix_mode;
-    let debug_level = if parsed.has("debug") {
-        parsed
-            .value_of("debug")
-            .unwrap_or("")
-            .parse::<i64>()
-            .unwrap_or(0)
-    } else {
-        0
-    };
+    let mut debug_level = 0;
+    let mut get = 0;
+    for event in &parsed.events {
+        let (slot, label) = match event.key.as_str() {
+            "debug" => (&mut debug_level, "debugging"),
+            "get" => (&mut get, "get"),
+            _ => continue,
+        };
+        let value = event.value.as_deref().unwrap_or("");
+        let Ok(n) = value.parse::<i64>() else {
+            let msg = winux_core::tr!(ctx, "command.patch.error.invalid_numeric_option",
+                "{option} option {value} is not a number", option = label, value = value);
+            writeln!(io.stderr, "patch: **** {msg}")?;
+            return Ok(2);
+        };
+        *slot = n;
+    }
     let binary = parsed.has("binary");
     let set_time = parsed.has("set-time") || parsed.has("set-utc");
     let ifdef_word = parsed.value_of("ifdef").unwrap_or("").to_string();
@@ -1718,18 +1765,6 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             let _ = writeln!(
                 io.stderr,
                 "patch: invalid argument '{quoting_style}' for 'quoting style'"
-            );
-            let _ = writeln!(io.stderr, "Try 'patch --help' for more information.");
-            return Ok(2);
-        }
-    }
-
-    if parsed.has("get") {
-        let get_value = parsed.value_of("get").unwrap_or("");
-        if get_value.parse::<i64>().is_err() {
-            let _ = writeln!(
-                io.stderr,
-                "patch: **** get option value {get_value} is not a number"
             );
             let _ = writeln!(io.stderr, "Try 'patch --help' for more information.");
             return Ok(2);
@@ -2368,6 +2403,13 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     chosen = best_safe_of(existing, &mut refused_names, &mut io.stdout);
                 }
             }
+            if chosen.is_empty() && get != 0 && !creation {
+                let controlled = candidates.iter().filter(|c|
+                    !refuse_candidate(c, &mut refused_names, &mut io.stdout)
+                    && checkout(ctx, &with_dir(&c.name), output_file.is_empty()).is_some()
+                ).cloned().collect();
+                chosen = best_safe_of(controlled, &mut refused_names, &mut io.stdout);
+            }
             if chosen.is_empty() && creation && !candidates.is_empty() {
                 let new_dirs = |n: &str| -> usize {
                     let Some(slash) = n.rfind(['/', '\\']) else {
@@ -2500,6 +2542,51 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
         }
 
+        if get != 0 && !creation && !file_exists(ctx, &target) {
+            if let Some((system, program, args)) = checkout(ctx, &target, output_file.is_empty()) {
+                let mut proceed = get > 0;
+                if get < 0 && !patch_file.is_empty() {
+                    let prompt = winux_core::tr!(ctx, "command.patch.prompt.checkout",
+                        "Get file {file} from {system}? [y] ", file = target, system = system);
+                    write!(io.stdout, "{prompt}")?;
+                    io.stdout.flush()?;
+                    let mut answer = String::new();
+                    BufReader::new(&mut io.stdin).read_line(&mut answer)?;
+                    proceed = !answer.starts_with(['n','N']);
+                }
+                if proceed && dry_run {
+                    let command = format!("{program} {}", args.join(" "));
+                    let msg = winux_core::tr!(ctx, "command.patch.error.checkout_dry_run",
+                        "can't do dry run on nonexistent version-controlled file {file}; invoke '{command}' and try again",
+                        file = target, command = command);
+                    writeln!(io.stderr, "patch: **** {msg}")?;
+                    return Ok(2);
+                }
+                if proceed {
+                    use crate::childproc::{resolve_child, build_child_command, ChildResolve, ChildLaunch};
+                    let success = match resolve_child(program, ctx) {
+                        ChildResolve::Found(launch @ ChildLaunch::Image(_)) => {
+                            build_child_command(&launch, &args, ctx).output().is_ok_and(|o| o.status.success())
+                        }
+                        _ => false,
+                    };
+                    if !success || !file_exists(ctx, &target) {
+                        let msg = winux_core::tr!(ctx, "command.patch.error.checkout_failed",
+                            "Can't get file {file} from {system}", file = target, system = system);
+                        writeln!(io.stderr, "patch: **** {msg}")?;
+                        return Ok(2);
+                    }
+                }
+            }
+        }
+        if !parsed.has("follow-symlinks") && fs::symlink_metadata(fsutil::resolve(ctx, &target)).is_ok_and(|m| m.is_symlink()) {
+            let msg = winux_core::tr!(ctx, "command.patch.error.not_regular",
+                "File {file} is not a regular file -- refusing to patch", file = target);
+            writeln!(io.stdout, "{msg}")?;
+            writeln!(io.stdout, "{}", summary_text(group.hunks.len() as i64, group.hunks.len(), true))?;
+            failed_total += group.hunks.len() as i64;
+            continue;
+        }
         if target_from_argv && !creation && !file_exists(ctx, &target) {
             argv_missing = !dry_run;
         }
@@ -2644,6 +2731,18 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             } else {
                 stored_hunk.clone()
             };
+            if debug_level & 2 != 0 {
+                let mut index = 0;
+                for (marker, start, count, skip) in [('*', eff.old_start, eff.old_count, '+'), ('=', eff.new_start, eff.new_count, '-')] {
+                    writeln!(io.stderr, "{index} {marker} {start},{count}")?;
+                    index += 1;
+                    for line in eff.lines.iter().filter(|line| line.tag != skip) {
+                        writeln!(io.stderr, "{index} {} |{}", line.tag, line.text)?;
+                        index += 1;
+                    }
+                }
+                writeln!(io.stderr, "{index} ^")?;
+            }
             let mut att = attempt_locate(&st, &eff);
 
             if !att.ok && hunk_no == 1 && !dwim_decided && !force && !merge {
@@ -2996,7 +3095,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
             let out_before = st.out_offset;
             st.in_offset += att.offset;
-            if debug_level > 0 && att.offset != 0 && !silent {
+            if debug_level & 1 != 0 {
                 let _ = writeln!(
                     io.stdout,
                     "Offset changing from {} to {}",
@@ -3331,6 +3430,37 @@ mod tests {
         let argv: Vec<OsString> = args.iter().map(Into::into).collect();
         let r = patch_cmd(&argv, &mut io.split(), &ctx).unwrap();
         (r, io.out(), io.err())
+    }
+
+    #[test]
+    fn vcs_dry_run_and_debug_options() {
+        let sc = ScratchCtx::new("patch-vcs");
+        fs::create_dir(sc.path("RCS")).unwrap();
+        fs::write(sc.path("RCS/v.c,v"), "").unwrap();
+        let diff = "--- v.c\n+++ v.c\n@@ -1 +1 @@\n-a\n+b\n";
+        let (rc, _, err) = run_in(&sc, &["--dry-run", "-g1", "v.c"], diff);
+        assert_eq!(rc, 2);
+        assert!(err.contains("invoke 'co -l v.c'"), "{err}");
+        assert!(!sc.path("v.c").exists());
+        fs::write(sc.path("v.c"), "a\n").unwrap();
+        let (rc, out, err) = run_in(&sc, &["-m", "-x3", "--dry-run", "v.c"], diff);
+        assert_eq!(rc, 0);
+        assert!(out.contains("Offset changing from 0 to 0"));
+        assert_eq!(err, "0 * 1,1\n1 - |a\n2 = 1,1\n3 + |b\n4 ^\n");
+        assert_eq!(run_in(&sc, &["--debug=bad"], diff).0, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn following_a_link_requires_opt_in() {
+        let sc = ScratchCtx::new("patch-follow");
+        fs::write(sc.path("orig"), "a\n").unwrap();
+        std::os::unix::fs::symlink("orig", sc.path("sym")).unwrap();
+        let diff = "--- sym\n+++ sym\n@@ -1 +1 @@\n-a\n+b\n";
+        assert_eq!(run_in(&sc, &["sym"], diff).0, 1);
+        assert_eq!(fs::read(sc.path("orig")).unwrap(), b"a\n");
+        assert_eq!(run_in(&sc, &["--follow-symlinks", "sym"], diff).0, 0);
+        assert_eq!(fs::read(sc.path("orig")).unwrap(), b"b\n");
     }
 
     #[test]

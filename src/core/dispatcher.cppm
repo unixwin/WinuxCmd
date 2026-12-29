@@ -990,7 +990,7 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
   }
 
   // [util-linux/util-linux coreutils/procps/findutils/GNU time] #2125
-  // product-face wiring follow-up: patch, sort, xargs, time, pgrep, pkill,
+  // product-face wiring follow-up: sort, xargs, time, pgrep, pkill,
   // chmod and the ls family (ls/dir/vdir) own their whole argv in the wired
   // rust2 bodies (command_context.cppm), so the argv-order --help/--version
   // scan must not judge tokens the bodies never see. The exact sole
@@ -1000,14 +1000,14 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
   // help — while every other spelling (--help extra, the --hel/--vers
   // abbreviations, time's -V) reaches the body, which answers like the
   // upstream tool (tm02/tm03/tm06-tm09, xa98 gate rows).
-  if (name == "patch" || name == "sort" || name == "xargs" || name == "time" ||
+  if (name == "sort" || name == "xargs" || name == "time" ||
       name == "pgrep" || name == "pkill" || name == "chmod" || name == "ls" ||
       name == "dir" || name == "vdir" || name == "tree") {
     behavior.help_version_only_when_sole_argument = true;
   }
 
-  // dircolors supplies its own coreutils 9.4 help and version.
-  if (name == "dircolors") {
+  // dircolors and patch supply their own GNU help and version banners.
+  if (name == "dircolors" || name == "patch") {
     behavior.standard_interception_enabled =
         command_owned_help_interception_disabled;
   }
