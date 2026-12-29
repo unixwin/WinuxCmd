@@ -68,10 +68,10 @@ thread_local bool g_stdout_is_console = false;
 thread_local bool g_stderr_is_console = false;
 thread_local bool g_console_checked = false;
 
-// Capture handles (set by daemon when capturing)
-HANDLE g_capture_stdout_write = nullptr;
-HANDLE g_capture_stderr_write = nullptr;
-bool g_capture_active = false;
+// Capture follows the same per-thread scope as the handle and mode caches.
+thread_local HANDLE g_capture_stdout_write = nullptr;
+thread_local HANDLE g_capture_stderr_write = nullptr;
+thread_local bool g_capture_active = false;
 
 HANDLE getStdOut() {
   if (g_capture_active && g_capture_stdout_write) {
@@ -158,6 +158,7 @@ export void set_output_capture_handles(HANDLE stdout_handle,
   g_capture_active = active;
   // Invalidate cache to force re-evaluation
   g_handles_valid = false;
+  g_console_checked = false;
 }
 
 // Exported function to invalidate cached handles (call after SetStdHandle)
@@ -262,24 +263,6 @@ bool isStderrConsole() {
     g_console_checked = true;
   }
   return g_stderr_is_console;
-}
-
-export bool writeConsole(const std::wstring_view& wstr) {
-  HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
-  if (hOut == INVALID_HANDLE_VALUE) return false;
-
-  DWORD written;
-  return WriteConsoleW(hOut, wstr.data(), static_cast<DWORD>(wstr.size()),
-                       &written, nullptr) != 0;
-}
-
-export bool writeErrorConsole(const std::wstring_view& wstr) {
-  HANDLE hErr = GetStdHandle(STD_ERROR_HANDLE);
-  if (hErr == INVALID_HANDLE_VALUE) return false;
-
-  DWORD written;
-  return WriteConsoleW(hErr, wstr.data(), static_cast<DWORD>(wstr.size()),
-                       &written, nullptr) != 0;
 }
 
 export bool isOutputConsole() { return isConsoleHandle(getStdOut()); }
@@ -416,34 +399,16 @@ export int getTerminalWidth() { return getConsoleViewportSize().first; }
  * @return true if successful, false on error
  */
 export bool setupConsoleForUnicode() {
-  // Only set wide char mode for console (not pipe/file)
-  if (!isOutputConsole()) {
-    // Pipe/file: set UTF-8 code page
-    SetConsoleOutputCP(CP_UTF8);
-    SetConsoleCP(CP_UTF8);
-    return true;
-  }
-
-  // Console: enable wide char mode for Chinese
+  // Pipe writers already emit UTF-8 bytes. Changing a console code page
+  // here also changes the parent shell, even with stdout redirected.
   bool success = true;
-  if (_setmode(_fileno(stdout), _O_U16TEXT) == -1) {
+  if (isOutputConsole()) {
+    if (_setmode(_fileno(stdout), _O_U16TEXT) == -1) success = false;
+    enableAnsiColorStdout();
+  }
+  if (isErrorConsole() && _setmode(_fileno(stderr), _O_U16TEXT) == -1) {
     success = false;
   }
-
-  if (_setmode(_fileno(stderr), _O_U16TEXT) == -1) {
-    success = false;
-  }
-
-  // Enable ANSI color support for Windows Terminal/CMD
-  HANDLE hConsole = GetStdHandle(STD_OUTPUT_HANDLE);
-  if (hConsole != INVALID_HANDLE_VALUE) {
-    DWORD consoleMode;
-    if (GetConsoleMode(hConsole, &consoleMode)) {
-      SetConsoleMode(hConsole,
-                     consoleMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
-    }
-  }
-
   return success;
 }
 
@@ -519,6 +484,22 @@ class wchar_buffer {
 // ----------------------------------------------------------------------------
 // Wide string overloads (zero conversion)
 // ----------------------------------------------------------------------------
+export bool writeConsole(const std::wstring_view& text) {
+  HANDLE h = getStdOut();
+  if (isStdoutConsole())
+    return detail::writeConsoleW(h, text.data(), text.size());
+  auto bytes = wstring_to_utf8(text);
+  return detail::writeFile(h, bytes.data(), bytes.size());
+}
+
+export bool writeErrorConsole(const std::wstring_view& text) {
+  HANDLE h = getStdErr();
+  if (isStderrConsole())
+    return detail::writeConsoleW(h, text.data(), text.size());
+  auto bytes = wstring_to_utf8(text);
+  return detail::writeFile(h, bytes.data(), bytes.size());
+}
+
 export void safePrint(std::wstring_view wsv) {
   std::string utf8 = wstring_to_utf8(wsv);
   // L"..." literals are cataloged by the same legacy-key scheme; narrow the
@@ -678,7 +659,7 @@ export void safeErrorPrintRaw(std::string_view sv) {
 }
 
 export void safePrintLn(std::string_view sv) {
-  safePrint(winux::i18n::translate_legacy(sv));
+  safePrint(sv);
   safePrint("\n");
 }
 
@@ -699,18 +680,12 @@ export void safeErrorPrint(const char* str) {
 }
 
 export void safePrintLn(const char* str) {
-  if (str)
-    safePrint(std::string_view(str));
-  else
-    safePrint("\n");
+  safePrint(str);
   safePrint("\n");
 }
 
 export void safeErrorPrintLn(const char* str) {
-  if (str)
-    safeErrorPrint(std::string_view(str));
-  else
-    safeErrorPrint("\n");
+  safeErrorPrint(str);
   safeErrorPrint("\n");
 }
 
@@ -737,9 +712,10 @@ export void safeErrorPrintLn(const wchar_t* wstr) {
 // Character overloads (single char)
 // ----------------------------------------------------------------------------
 export void safePrint(char c) {
+  if (g_count_stdout_bytes) ++g_stdout_bytes_written;
   HANDLE h = getStdOut();
   if (isStdoutConsole()) {
-    wchar_t wc = static_cast<wchar_t>(c);
+    wchar_t wc = static_cast<unsigned char>(c);
     if (!detail::writeConsoleW(h, &wc, 1)) {
       note_stdout_write_failure();
     }
@@ -753,7 +729,7 @@ export void safePrint(char c) {
 export void safeErrorPrint(char c) {
   HANDLE h = getStdErr();
   if (isStderrConsole()) {
-    wchar_t wc = static_cast<wchar_t>(c);
+    wchar_t wc = static_cast<unsigned char>(c);
     detail::writeConsoleW(h, &wc, 1);
   } else {
     detail::writeFile(h, &c, 1);

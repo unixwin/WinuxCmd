@@ -12,6 +12,23 @@ import utils;
 import version;
 
 namespace {
+// VT processing belongs to the shared screen buffer. Undo only the bit
+// enabled by this invocation, preserving unrelated mode changes.
+struct RestoreConsoleVT {
+  HANDLE handle;
+  DWORD original = 0;
+  bool console = GetConsoleMode(handle, &original) != 0;
+
+  ~RestoreConsoleVT() {
+    DWORD current = 0;
+    if (console && !(original & ENABLE_VIRTUAL_TERMINAL_PROCESSING) &&
+        GetConsoleMode(handle, &current) &&
+        (current & ENABLE_VIRTUAL_TERMINAL_PROCESSING)) {
+      SetConsoleMode(handle, current & ~ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    }
+  }
+};
+
 static void applyInheritedStdbuf(const char* name, FILE* stream) {
   const char* mode = std::getenv(name);
   if (mode == nullptr || *mode == '\0') return;
@@ -501,6 +518,8 @@ int wmain(int argc, wchar_t* wargv[]) noexcept {
     return printHelp();
   }
   // Automatically set console or pipe output.
+  RestoreConsoleVT out_mode{GetStdHandle(STD_OUTPUT_HANDLE)};
+  RestoreConsoleVT err_mode{GetStdHandle(STD_ERROR_HANDLE)};
   setupConsoleForUnicode();
   applyInheritedStdbuf("WINUX_STDBUF_I", stdin);
   applyInheritedStdbuf("WINUX_STDBUF_O", stdout);
