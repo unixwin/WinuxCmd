@@ -1,0 +1,29 @@
+diff --git a/VERSION b/VERSION
+index fd4300d..60d3ab5 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-0.6.87
+\ No newline at end of file
++0.6.88
+\ No newline at end of file
+diff --git a/catalogs/zh-CN/catalog.json b/catalogs/zh-CN/catalog.json
+index ac8af37..7390c9e 100644
+--- a/catalogs/zh-CN/catalog.json
++++ b/catalogs/zh-CN/catalog.json
+@@ -1815,4 +1815,9 @@
+     "command.paste.synopsis": "paste [OPTION]... [FILE]...",
+     "command.patch.description": "将差异文件应用到原始文件。\n将差异文件（补丁）应用到原始文件，创建修补后的版本。\n支持统一差异格式。也可以从标准输入读取补丁。",
++    "command.patch.error.ambiguous_quoting_style": "参数 '{value}' 有歧义（用于 'quoting style'）",
++    "command.patch.error.debug_option_not_number": "patch: **** 调试选项 {value} 不是数字",
++    "command.patch.error.get_dry_run_version_controlled": "patch: **** 无法对不存在的受版本控制文件 {file} 进行试运行；请先调用 '{invoke}' 再重试",
++    "command.patch.error.get_option_not_number": "patch: **** get 选项的值 {value} 不是数字",
++    "command.patch.error.invalid_quoting_style": "参数 '{value}' 对 'quoting style' 无效",
+     "command.patch.option.backup": "创建现有目标文件的备份副本",
+     "command.patch.option.backup-if-mismatch": "补丁未精确匹配时进行备份",
+@@ -1853,4 +1858,5 @@
+     "command.patch.option.version-control": "对备份文件名称使用 STYLE",
+     "command.patch.synopsis": "patch [OPTION]... [ORIGFILE [PATCHFILE]]",
++    "command.patch.usage": "用法: patch [OPTION]... [ORIGFILE [PATCHFILE]]\n\n输入选项：\n\n  -p NUM  --strip=NUM  从文件名中去掉前 NUM 个路径分量。\n  -F LINES  --fuzz=LINES  为非精确匹配设置模糊因子 LINES。\n  -l  --ignore-whitespace  忽略补丁与输入之间的空白变化。\n\n  -c  --context  将补丁解释为上下文差异（context diff）。\n  -e  --ed  将补丁解释为 ed 脚本。\n  -n  --normal  将补丁解释为普通差异（normal diff）。\n  -u  --unified  将补丁解释为统一差异（unified diff）。\n\n  -N  --forward  忽略看起来已反转或已应用的补丁。\n  -R  --reverse  假定补丁创建时新旧文件是互换的。\n\n  -i PATCHFILE  --input=PATCHFILE  从 PATCHFILE 而不是标准输入读取补丁。\n\n输出选项：\n\n  -o FILE  --output=FILE  将修补后的文件输出到 FILE。\n  -r FILE  --reject-file=FILE  将被拒绝的部分输出到 FILE。\n\n  -D NAME  --ifdef=NAME  使用 NAME 生成合并后的 if-then-else 输出。\n  --merge  使用冲突标记合并，而不是创建拒绝文件。\n  -E  --remove-empty-files  删除修补后为空的输出文件。\n\n  -Z  --set-utc  设置修补后文件的时间，假定 diff 使用 UTC (GMT)。\n  -T  --set-time  同上，但假定使用本地时间。\n\n  --quoting-style=WORD   使用引号风格 WORD 输出文件名。\n    有效的 WORD 为：literal、shell、shell-always、c、escape。\n    默认值取自环境变量 QUOTING_STYLE，未设置时为 'shell'。\n\n备份和版本控制选项：\n\n  -b  --backup  备份每个文件的原内容。\n  --backup-if-mismatch  补丁不完全匹配时备份。\n  --no-backup-if-mismatch  仅在其他方式要求时才备份不匹配的文件。\n\n  -V STYLE  --version-control=STYLE  使用 STYLE 版本控制。\n\tSTYLE 为 'simple'、'numbered' 或 'existing'。\n  -B PREFIX  --prefix=PREFIX  在备份文件名前加上 PREFIX。\n  -Y PREFIX  --basename-prefix=PREFIX  在备份文件基本名前加上 PREFIX。\n  -z SUFFIX  --suffix=SUFFIX  在备份文件名后追加 SUFFIX。\n\n  -g NUM  --get=NUM  若 NUM 为正则从 RCS 等获取文件；为负则询问。\n\n杂项选项：\n\n  -t  --batch  不提问；跳过前置条件不满足的补丁；假定为已反转。\n  -f  --force  类似 -t，但忽略前置条件不满足的补丁，并假定为未反转。\n  -s  --quiet  --silent  除出错外保持静默。\n  --verbose  输出关于所做工作的额外信息。\n  --dry-run  不真正修改任何文件；只打印将要执行的操作。\n  --posix  遵循 POSIX 标准。\n\n  -d DIR  --directory=DIR  先将工作目录切换到 DIR。\n  --reject-format=FORMAT  创建 'context' 或 'unified' 格式的拒绝文件。\n  --binary  以二进制模式读写数据。\n  --read-only=BEHAVIOR  如何处理只读的输入文件：'ignore' 忽略其只读属性，\n                        'warn'（默认），或 'fail'。\n\n  -v  --version  输出版本信息。\n  --help  输出此帮助。\n\n请将错误报告发送到 <bug-patch@gnu.org>。",
+     "command.patch.warning.ignoring_dangerous_name": "忽略可能存在危险的文件名 {}",
+     "command.pathchk.description": "检查文件名是否有效或可移植。\n检查每个文件名对于当前文件系统是否有效，\n并可选择检查 POSIX 可移植性。",
