@@ -1,0 +1,6 @@
+[
+  {"setup": ["install", "-m444", "src", "dst"], "argv": ["install", "-Cv", "-m444", "src", "dst"], "files": {"src": "aGVsbG8="}, "check": ["dst"]},
+  {"argv": ["install", "-Cv", "-m644", "src", "dst"], "files": {"src": "aGVsbG8="}, "check": ["dst"]},
+  {"argv": ["install", "-Cv", "-m755", "src", "dst"], "files": {"src": "aGVsbG8="}, "check": ["dst"]},
+  {"argv": ["install", "-Cv", "-mu=", "src", "dst"], "files": {"src": "aGVsbG8="}}
+]
