@@ -2732,6 +2732,7 @@
     "command.sort.option.zero-terminated": "42c10ec5c0708d65",
     "command.sort.synopsis": "3a74f786e25203ff",
     "command.split.description": "512507e47f77dd0f",
+    "command.split.help": "359f82f75a2149bb",
     "command.split.option.additional-suffix": "cb842b762e3b7b4c",
     "command.split.option.bytes": "5ea1e6f644409198",
     "command.split.option.elide-empty-files": "2445e6ca59459731",
