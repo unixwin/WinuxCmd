@@ -1,0 +1,13 @@
+[
+  {"argv": ["patch", "--quoting-style=locale", "-D", "TEST", "src"], "stdin": "LS0tIHNyYworKysgc3JjCkBAIC0xLDMgKzEsMyBAQAotYQotYgoreAoreQogYwo=", "files": {"src": "YQpiCmMK"}, "check": ["src"]},
+  {"argv": ["sdiff", "-d", "l", "r"], "files": {"l": "YQpiCg==", "r": "YgphCg=="}, "locale": "en_US.UTF-8"},
+  {"argv": ["sdiff", "-H", "l", "r"], "files": {"l": "YQpiCg==", "r": "YgphCg=="}, "locale": "en_US.UTF-8"},
+  {"argv": ["sdiff", "-w0", "l", "r"], "files": {"l": "YQpiCg==", "r": "YgphCg=="}, "locale": "en_US.UTF-8"},
+  {"argv": ["sdiff", "-w-5", "l", "r"], "files": {"l": "YQpiCg==", "r": "YgphCg=="}, "locale": "en_US.UTF-8"},
+  {"argv": ["sdiff", "--diff-program=nosuchtool", "l", "r"], "files": {"l": "YQpiCg==", "r": "YgphCg=="}, "locale": "en_US.UTF-8"},
+  {"argv": ["split", "--verbose", "-l1", "-", "a'b$"], "stdin": "YQo=", "check": ["a'b$aa"]},
+  {"argv": ["split", "--verbose", "-l1", "-", "a'b&"], "stdin": "YQo=", "check": ["a'b&aa"]},
+  {"argv": ["split", "--verbose", "-l1", "-", "a'b!"], "stdin": "YQo=", "check": ["a'b!aa"]},
+  {"argv": ["split", "--verbose", "-l1", "-", "a'b"], "stdin": "YQo=", "check": ["a'baa"]},
+  {"argv": ["split", "--verbose", "-l1", "-", "a b"], "stdin": "YQo=", "check": ["a baa"]}
+]

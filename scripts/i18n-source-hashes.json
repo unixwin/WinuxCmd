@@ -2694,6 +2694,8 @@
     "command.runcon.option.user": "1884b908d3d7ff0b",
     "command.runcon.synopsis": "cc31b1dad1629283",
     "command.sdiff.description": "d31ebe2a9daffef3",
+    "command.sdiff.error.diff_program_missing": "a529f5195e697c64",
+    "command.sdiff.error.invalid_width": "3075f25ce47dff26",
     "command.sdiff.option.diff-program": "0f26bf23acf7cb09",
     "command.sdiff.option.expand-tabs": "eb149358c5529bd8",
     "command.sdiff.option.ignore-all-space": "f7c979f9c621daa0",
