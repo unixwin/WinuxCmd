@@ -729,6 +729,9 @@ fn new_format(
         }
         let divo2 = div / 2;
         let pct = |v: i64| ((100 * v + divo2) / div).max(0) as u64;
+        // SystemPerformanceInformation returns ULONG paging and switch
+        // counters. Subtract at the source width before scaling to KiB.
+        let delta32 = |now: u64, then: u64| u64::from((now as u32).wrapping_sub(then as u32));
         let rate = |d: u64| (d + sleep_half) / o.sleep_time.max(1);
         let row = report_row(
             o,
@@ -741,19 +744,16 @@ fn new_format(
                 unit_convert(o, mem5(&cur)),
                 rate(unit_convert(
                     o,
-                    cur.pswpin.wrapping_sub(prev.pswpin) * kb_per_page,
+                    delta32(cur.pswpin, prev.pswpin) * kb_per_page,
                 )),
                 rate(unit_convert(
                     o,
-                    cur.pswpout.wrapping_sub(prev.pswpout) * kb_per_page,
+                    delta32(cur.pswpout, prev.pswpout) * kb_per_page,
                 )),
                 rate(cur.pgpgin.saturating_sub(prev.pgpgin)),
                 rate(cur.pgpgout.saturating_sub(prev.pgpgout)),
                 rate(cur.interrupts.saturating_sub(prev.interrupts)),
-                // the kernel counter is 32-bit: deltas wrap
-                rate(u64::from(
-                    (cur.ctx_switches as u32).wrapping_sub(prev.ctx_switches as u32),
-                )),
+                rate(delta32(cur.ctx_switches, prev.ctx_switches)),
                 pct(cpu_use),
                 pct(cpu_sys),
                 pct(cpu_idl),

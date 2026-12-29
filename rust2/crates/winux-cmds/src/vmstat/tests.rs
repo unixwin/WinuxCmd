@@ -443,3 +443,19 @@ fn failed_sample_flush_stops_before_sleep() {
     assert!(!output.0.is_empty());
     assert!(fake.sleeps.borrow().is_empty());
 }
+
+#[test]
+fn paging_counters_wrap_before_conversion_to_kib() {
+    let f = Fake::new();
+    {
+        let mut samples = f.samples.borrow_mut();
+        samples[0].pswpin = u64::from(u32::MAX - 1);
+        samples[1].pswpin = 1;
+        samples[0].pswpout = u64::from(u32::MAX);
+        samples[1].pswpout = 1;
+    }
+    let (rc, out, err) = run_with(&f, &["1", "2"]);
+    assert_eq!(rc, 0, "{err}");
+    let fields: Vec<_> = out.lines().last().unwrap().split_whitespace().collect();
+    assert_eq!(&fields[6..8], &["12", "8"]);
+}
