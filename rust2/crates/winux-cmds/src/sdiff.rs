@@ -416,7 +416,11 @@ fn selected_edits(a: &[String], b: &[String], fast: bool) -> Vec<de::Edit> {
             } else {
                 let f = lengths(&l[..mid], r, false);
                 let g = lengths(&l[mid..], r, true);
+                // max_by_key keeps the last maximum. Prefer the earlier
+                // right boundary on ties so deletions precede insertions
+                // when repeated lines allow either alignment (GNU 3.10).
                 (0..=r.len())
+                    .rev()
                     .max_by_key(|&j| f[j] + g[r.len() - j])
                     .unwrap()
             };
@@ -1097,6 +1101,18 @@ mod tests {
             let (rc, _out, err) = run(&sc, &["-I", pat, "a.txt", "b.txt"], "");
             assert_eq!(rc, 2, "{pat}: err={err}");
             assert_eq!(err, want, "{pat}");
+        }
+    }
+
+    #[test]
+    fn repeated_lines_prefer_deletion_on_equal_length_splits() {
+        let sc = ScratchCtx::new("sdiff_ties");
+        fs::write(sc.path("a"), b"a\nb\na\n").unwrap();
+        fs::write(sc.path("b"), b"b\na\nb\n").unwrap();
+        for mode in ["-d", "-H"] {
+            let (rc, out, err) = run(&sc, &[mode, "-t", "-w", "15", "a", "b"], "");
+            assert_eq!(rc, 1, "{err}");
+            assert_eq!(out, "a      <\nb        b\na        a\n       > b\n");
         }
     }
 
