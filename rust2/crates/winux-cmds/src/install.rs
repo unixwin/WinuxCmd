@@ -210,7 +210,14 @@ fn apply_mode_state(ctx: &Ctx, path: &str, mode: u32) -> bool {
         if crate::modemap::apply_mode_dir(&resolved, mode).is_err() {
             return false;
         }
-        let _ = fs_win::apply_acl_mode_path(&resolved, mode, resolved.is_dir());
+        let is_dir=resolved.is_dir();
+        if fs_win::apply_acl_mode_path(&resolved, mode, is_dir).is_ok() && !is_dir {
+            // A DACL change may recompute the volume's read-only attribute.
+            // Reconcile only if the ACL marker did not survive the write.
+            if fs_win::acl_mode_path(&resolved).is_none() {
+                return crate::modemap::apply_mode_dir(&resolved,mode).is_ok();
+            }
+        }
         true
     }
 }
@@ -1066,6 +1073,17 @@ mod tests {
         let (rc2, _out2, err2) = run_in(&sc, &["-D", "file.bin", "deep/sub/out.bin"], "");
         assert_eq!(rc2, 0, "err={err2}");
         assert_eq!(fs::read(sc.path("deep/sub/out.bin")).unwrap(), b"123");
+    }
+
+    #[test]
+    fn readonly_survives_acl_fallback() {
+        let sc=ScratchCtx::new("install-readonly-acl");
+        let path=sc.path("a");
+        std::fs::write(&path,b"a").unwrap();
+        assert!(super::apply_mode_state(&sc.ctx(),"a",0o444));
+        assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
+        assert!(super::apply_mode_state(&sc.ctx(),"a",0o644));
+        assert!(!std::fs::metadata(&path).unwrap().permissions().readonly());
     }
 
     #[test]
