@@ -1364,6 +1364,8 @@ TEST(wpm, wpm_missing_late_mapping_preserves_installed_files_until_retry) {
   tmp.write(".wpm/indexes/official.json", broken);
   const auto failed = install(true);
   EXPECT_EQ(failed.exit_code, 1);
+  EXPECT_TRUE(failed.stderr_text.find("wpm: extracted path not found: missing") !=
+              std::string::npos);
   EXPECT_TRUE(failed.stdout_text.find(R"("status": "error")") !=
               std::string::npos);
   EXPECT_EQ(tmp.read("usr/bin/jq.exe"), "old payload\n");
