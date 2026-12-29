@@ -1556,7 +1556,9 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
     let args = &norm_args[..];
-    let mut parsed = match argopt::parse("patch", args, OPTS, io, ctx, 2) {
+    let mut parsed = match argopt::parse_family(
+        "patch", args, OPTS, io, ctx, 2, winux_core::TryHelpFamily::Prefixed,
+    ) {
         Ok(p) => p,
         Err(rc) => return Ok(rc),
     };
@@ -1767,7 +1769,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 io.stderr,
                 "patch: invalid argument '{quoting_style}' for 'quoting style'"
             );
-            let _ = writeln!(io.stderr, "Try 'patch --help' for more information.");
+            let _ = writeln!(io.stderr, "patch: {}", winux_core::try_help(ctx, "patch"));
             return Ok(2);
         }
     }
@@ -3449,6 +3451,17 @@ mod tests {
         assert_eq!(rc, 0);
         assert_eq!(out, "patching file 'src'\n");
         assert_eq!(fs::read(sc.path("src")).unwrap(), b"#ifndef TEST\na\nb\n#else\nx\ny\n#endif\nc\n");
+    }
+
+    #[test]
+    fn invalid_options_and_quoting_styles_prefix_the_help_hint() {
+        let sc = ScratchCtx::new("patch-hint");
+        for arg in ["-q", "--bogus", "-Y", "--quoting-style=bogus"] {
+            let (rc, out, err) = run_in(&sc, &[arg], "");
+            assert_eq!(rc, 2, "{arg}");
+            assert!(out.is_empty());
+            assert!(err.ends_with("\npatch: Try 'patch --help' for more information.\n"), "{err}");
+        }
     }
 
     #[test]
