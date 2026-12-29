@@ -590,9 +590,6 @@ fn apply_operand(
             base
         };
         let _ = writeln!(io.stderr, "dd: {msg}");
-        if !overflow {
-            let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "dd"));
-        }
     };
     // Resolve a parsed number to a value, warning once for a zero multiplier
     // (which yields 0), or diagnosing and returning Err on a bad number.
@@ -773,30 +770,27 @@ fn scan_args(args: &[OsString], io: &mut Io, ctx: &Ctx) -> Result<ScanOutcome, u
     };
     let mut blocksize_set = false;
 
+    // GNU processes options before decoding operands, even when mixed.
+    let mut operands = Vec::new();
+    let mut options = true;
     for raw in args {
         let text = raw.to_string_lossy().into_owned();
-        if text == "--help" {
-            return Ok(ScanOutcome::Help);
+        if options && text.starts_with("--") {
+            match text.as_str() {
+                "--" => options = false,
+                "--help" => return Ok(ScanOutcome::Help),
+                "--version" => return Ok(ScanOutcome::Version),
+                _ => {
+                    let body = crate::argopt::unrecognized_option(ctx, &text);
+                    let _ = winux_core::usage_error(ctx, io, "dd", &body);
+                    return Err(1);
+                }
+            }
+        } else {
+            operands.push(text);
         }
-        if text == "--version" {
-            return Ok(ScanOutcome::Version);
-        }
-        if text.starts_with("--") {
-            // GNU dd has no long options besides help/version; `--foo` is an
-            // unrecognized operand (no '=').
-            let _ = writeln!(
-                io.stderr,
-                "dd: {}",
-                tr!(
-                    ctx,
-                    "command.dd.error.unrecognized_operand",
-                    "unrecognized operand '{operand}'",
-                    operand = text
-                )
-            );
-            let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "dd"));
-            return Err(1);
-        }
+    }
+    for text in operands {
         let Some(eq) = text.find('=') else {
             let _ = writeln!(
                 io.stderr,
@@ -1841,6 +1835,22 @@ mod tests {
     }
 
     // Probed against `dd (coreutils) 9.4`, LC_ALL=C.UTF-8.
+    #[test]
+    fn numeric_and_option_diagnostics() {
+        let sc = ScratchCtx::new("dd-diagnostics");
+        assert_eq!(
+            run(&sc, &["bs=0"], ""),
+            (1, String::new(), "dd: invalid number: '0'\n".into())
+        );
+        for args in [&["--bad-option"][..], &["bs=0", "--bad-option"]] {
+            assert_eq!(run(&sc, args, ""), (1, String::new(),
+                "dd: unrecognized option '--bad-option'\nTry 'dd --help' for more information.\n".into()));
+        }
+        assert!(run(&sc, &["--", "--bad-option"], "")
+            .2
+            .contains("unrecognized operand"));
+    }
+
     #[test]
     fn human_base_matches_probed_shapes() {
         assert_eq!(human_base(999, 1000), "999");
