@@ -3081,8 +3081,14 @@ fn scan_options(args: &[OsString], io: &mut Io, ctx: &Ctx) -> LessScan {
     if let Some(less) = ctx.env.get("LESS") {
         scanner.scan(io, &less.to_string_lossy(), false);
     }
-    for arg in args {
-        scanner.scan(io, &arg.to_string_lossy(), true);
+    // #1999 item 15 reserves the standalone help shortcut. With an
+    // operand, -h remains a numeric option just like --max-back-scroll.
+    if args.len() == 1 && args[0] == "-h" {
+        scanner.scan(io, "--help", true);
+    } else {
+        for arg in args {
+            scanner.scan(io, &arg.to_string_lossy(), true);
+        }
     }
     scanner.finish()
 }
@@ -3109,7 +3115,7 @@ fn less_with_console(
     // failures; the only fatal parse outcome is a value option still
     // dangling after the last string. The shared getopt-shaped
     // `argopt` cannot express any of that, so it is no longer used
-    // here. Help is a long option only.
+    // here. scan_options handles the standalone help shortcut.
     let scan = scan_options(args, io, ctx);
     if let Some(desc) = scan.missing_value_desc {
         let _ = writeln!(
@@ -4648,6 +4654,12 @@ mod tests {
 
         let mut io = MemIo::new("");
         let rc = less_cmd(&osv(&["-h"]), &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(io.out(), HELP);
+        assert!(io.err().is_empty());
+
+        let mut io = MemIo::new("");
+        let rc = less_cmd(&osv(&["--max-back-scroll"]), &mut io.split(), &sc.ctx()).unwrap();
         assert_eq!(rc, 1);
         assert_eq!(io.err(), "Value is required after -h (--max-back-scroll)\n");
         for args in [vec!["-h", "2"], vec!["--max-back-scroll=2"]] {

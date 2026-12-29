@@ -6,7 +6,7 @@
   {"argv": ["ps", "--help", "threads"]},
   {"argv": ["ps", "--help", "misc"]},
   {"argv": ["ps", "--help", "all"]},
-  {"argv": ["less", "-h"], "files": {"src": "b25lCnR3bwp0aHJlZQo="}},
+  {"argv": ["less", "--max-back-scroll"], "files": {"src": "b25lCnR3bwp0aHJlZQo="}},
   {"argv": ["less", "-h2", "src"], "files": {"src": "b25lCnR3bwp0aHJlZQo="}},
   {"argv": ["less", "-h", "2", "src"], "files": {"src": "b25lCnR3bwp0aHJlZQo="}},
   {"argv": ["less", "--max-back-scroll=2", "src"], "files": {"src": "b25lCnR3bwp0aHJlZQo="}},
