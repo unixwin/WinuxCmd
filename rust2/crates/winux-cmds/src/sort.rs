@@ -5,7 +5,7 @@
 //! (rust2/target/sort-probe/p1..p5.sh) and is covered by the unit tests and
 //! the gate cases (gate/cases/sort.tsv).
 //!
-//! Pipeline (C locale unless explicit en_US UTF-8 whole-line collation applies):
+//! Pipeline (C locale fast path, Windows NLS for named locales):
 //! * Inputs are concatenated in argument order ("-"/no operand = stdin) and
 //!   split in memory (the v1 whole-buffer ABI; the in-memory sort replaces
 //!   GNU's temp-file spill without observable output difference). A file
@@ -944,7 +944,9 @@ pub fn sort_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // before any input is read; the per-line annotation happens in
     // write_line (debug_write_line below).
     if cfg.debug {
-        let _ = writeln!(io.stderr, "{DEBUG_HEADER}");
+        if collation(ctx).is_none() {
+            let _ = writeln!(io.stderr, "{DEBUG_HEADER}");
+        }
         debug_warnings(io, &cfg);
     }
 
@@ -2299,12 +2301,99 @@ fn append_sort_key(key: &mut Vec<u8>, wide: &[u16], flags: u32) -> Option<()> {
     (map(&mut key[start..]) == size).then_some(())
 }
 
+fn collation_name(ctx: &Ctx) -> Option<String> {
+    let locale = ["LC_ALL", "LC_COLLATE", "LANG"]
+        .iter()
+        .find_map(|k| winux_core::win32_env_get(ctx.env, k).filter(|v| !v.is_empty()))?;
+    let name = locale.to_str()?.split(['.', '@']).next()?.replace('_', "-");
+    if name.is_empty() || name.eq_ignore_ascii_case("C") || name.eq_ignore_ascii_case("POSIX") {
+        return None;
+    }
+    Some(name)
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn IsValidLocaleName(name: *const u16) -> i32;
+    fn CompareStringEx(
+        name: *const u16,
+        flags: u32,
+        a: *const u16,
+        na: i32,
+        b: *const u16,
+        nb: i32,
+        version: *const std::ffi::c_void,
+        reserved: *mut std::ffi::c_void,
+        param: isize,
+    ) -> i32;
+}
+
+fn collation(ctx: &Ctx) -> Option<Vec<u16>> {
+    let name = collation_name(ctx)?;
+    let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
+    #[cfg(windows)]
+    // SAFETY: wide is a NUL-terminated locale name.
+    if unsafe { IsValidLocaleName(wide.as_ptr()) } != 0 {
+        return Some(wide);
+    }
+    let _ = wide;
+    None
+}
+
+#[cfg(windows)]
+fn linguistic_compare(locale: &[u16], a: &[u8], b: &[u8], fold: bool) -> i32 {
+    // Keep malformed keys in a separate byte-ordered group so comparisons
+    // stay transitive even if the input mixes valid and invalid UTF-8.
+    let (a, b) = match (std::str::from_utf8(a), std::str::from_utf8(b)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(_), Err(_)) => return a.cmp(b) as i32,
+        (Err(_), _) => return 1,
+        (_, Err(_)) => return -1,
+    };
+    if a.is_empty() || b.is_empty() {
+        return a.cmp(b) as i32;
+    }
+    // Negative Win32 lengths select NUL-terminated input. Never narrow
+    // an oversized slice to a negative length on this explicit-length API.
+    let oversized = |s: &str| s.len() > i32::MAX as usize;
+    match (oversized(a), oversized(b)) {
+        (true, true) => return a.cmp(b) as i32,
+        (true, false) => return 1,
+        (false, true) => return -1,
+        _ => {}
+    }
+    let x = a.encode_utf16().collect::<Vec<_>>();
+    let y = b.encode_utf16().collect::<Vec<_>>();
+    // SAFETY: buffers live through the call, lengths count UTF-16 units.
+    // NORM_IGNORECASE = 1. CSTR_LESS_THAN/EQUAL/GREATER_THAN = 1/2/3.
+    let result = unsafe {
+        CompareStringEx(
+            locale.as_ptr(),
+            u32::from(fold),
+            x.as_ptr(),
+            x.len() as i32,
+            y.as_ptr(),
+            y.len() as i32,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result == 0 {
+        a.cmp(b) as i32
+    } else {
+        result - 2
+    }
+}
+
 /// Compare driver (sort.c compare): keys, then the last-resort whole-line
 /// comparison unless -s/-u; the last resort is reversed by global -r only.
 struct Cmp<'a> {
     lines: &'a [Ln],
     #[cfg(windows)]
     locale_keys: Option<EnglishKeys<'a>>,
+    locale: Option<Vec<u16>>,
     buf: &'a [u8],
     keys: &'a [KeyField],
     tab: Option<u8>,
@@ -2343,11 +2432,13 @@ impl<'a> Cmp<'a> {
         }
         let ca = self.content(a);
         let cb = self.content(b);
-        let diff = match ca.cmp(cb) {
-            std::cmp::Ordering::Less => -1,
-            std::cmp::Ordering::Equal => 0,
-            std::cmp::Ordering::Greater => 1,
+        #[cfg(windows)]
+        let diff = match &self.locale {
+            Some(locale) => linguistic_compare(locale, ca, cb, false),
+            None => ca.cmp(cb) as i32,
         };
+        #[cfg(not(windows))]
+        let diff = ca.cmp(cb) as i32;
         if self.reverse {
             -diff
         } else {
@@ -2355,7 +2446,7 @@ impl<'a> Cmp<'a> {
         }
     }
 
-    /// sort.c keycompare with the C-locale dispatch.
+    /// sort.c keycompare with per-key option dispatch.
     fn keycompare(&self, a: &Ln, b: &Ln) -> i32 {
         let la = self.content(a);
         let lb = self.content(b);
@@ -2466,6 +2557,20 @@ impl<'a> Cmp<'a> {
                 return compare_random(xa, xb, self.random_seed);
             }
             return filenvercmp(xa, xb);
+        }
+        #[cfg(windows)]
+        if let Some(locale) = &self.locale {
+            if key.ignore == Ignore::None {
+                return linguistic_compare(locale, ka, kb, key.translate);
+            }
+            let filter = |bytes: &[u8]| {
+                bytes
+                    .iter()
+                    .copied()
+                    .filter(|&c| !ignored(key.ignore, c))
+                    .collect::<Vec<_>>()
+            };
+            return linguistic_compare(locale, &filter(ka), &filter(kb), key.translate);
         }
         if key.ignore != Ignore::None {
             // CMP_WITH_IGNORE, with optional inline translate
@@ -3579,6 +3684,11 @@ fn run_sort(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
     let locale_keys = english_keys(cfg, ctx, &buf, &lines);
     let cmp = Cmp {
         lines: &lines,
+        // Preserve GNU separator and undefined-byte weights on whole-line en_US ties.
+        #[cfg(windows)]
+        locale: if locale_keys.is_some() { None } else { collation(ctx) },
+        #[cfg(not(windows))]
+        locale: None,
         #[cfg(windows)]
         locale_keys,
         buf: &buf,
@@ -3642,7 +3752,7 @@ fn run_sort(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
         // Avoid decorating short inputs or keys with a common prefix. Sample
         // across the file, since adjacent lines may already be grouped.
         let plain_key = match cfg.keys.as_slice() {
-            [key] if key.default_compare() && lines.len() >= 64 => {
+            [key] if cmp.locale.is_none() && key.default_compare() && lines.len() >= 64 => {
                 let stride = lines.len() / 64;
                 let mut sample: [u64; 64] = std::array::from_fn(|i| prefix(&lines[i * stride]));
                 sample.sort_unstable();
@@ -3807,6 +3917,11 @@ fn run_check(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
     let locale_keys = english_keys(cfg, ctx, &buf, &lines);
     let cmp = Cmp {
         lines: &lines,
+        // Preserve GNU separator and undefined-byte weights on whole-line en_US ties.
+        #[cfg(windows)]
+        locale: if locale_keys.is_some() { None } else { collation(ctx) },
+        #[cfg(not(windows))]
+        locale: None,
         #[cfg(windows)]
         locale_keys,
         buf: &buf,
@@ -4013,6 +4128,65 @@ mod tests {
         let owned: Vec<OsString> = args.iter().map(Into::into).collect();
         let r = super::sort_cmd(&owned, &mut io.split(), &ctx).unwrap();
         (r, io.out(), io.err())
+    }
+
+    #[test]
+    fn collate_precedence() {
+        let mut sc = ScratchCtx::new("sort-locale");
+        sc.env.set("LANG", "zh_CN.UTF-8");
+        assert_eq!(super::collation_name(&sc.ctx()).as_deref(), Some("zh-CN"));
+        sc.env.set("LC_COLLATE", "en_US.UTF-8");
+        assert_eq!(super::collation_name(&sc.ctx()).as_deref(), Some("en-US"));
+        sc.env.set("LC_ALL", "C.UTF-8");
+        assert_eq!(super::collation_name(&sc.ctx()), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn linguistic_sort_and_check() {
+        let mut sc = ScratchCtx::new("sort-nls");
+        sc.env.set("LC_COLLATE", "en_US.UTF-8");
+        for args in [vec![], vec!["-f"], vec!["-k1,1"], vec!["-c"]] {
+            let check = args.contains(&"-c");
+            let mut io = MemIo::new("zebra\nÄpfel\n");
+            let argv: Vec<OsString> = args.iter().map(Into::into).collect();
+            let rc = super::sort_cmd(&argv, &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rc, u32::from(check));
+            if !check {
+                assert_eq!(io.out(), "Äpfel\nzebra\n");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn named_locale_bypasses_byte_prefix_ranking() {
+        let mut sc = ScratchCtx::new("sort-nls-ranked");
+        sc.env.set("LC_ALL", "en_US.UTF-8");
+        // Enough distinct prefixes to activate the byte-ranking optimization in C.
+        let mut input = String::from("zebra\n");
+        for i in (0..64).rev() {
+            input.push_str(&format!("Äpfel{i:02}\n"));
+        }
+        let mut io = MemIo::new(&input);
+        let args = ["-k1,1"].map(OsString::from);
+        assert_eq!(super::sort_cmd(&args, &mut io.split(), &sc.ctx()).unwrap(), 0);
+        assert!(io.out().starts_with("Äpfel00\n"));
+        assert!(io.out().ends_with("Äpfel63\nzebra\n"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn chinese_pinyin_collation_and_c_override() {
+        let mut sc = ScratchCtx::new("sort-pinyin");
+        sc.env.set("LC_COLLATE", "zh_CN.UTF-8");
+        // U+4E2D precedes U+963F by code point. Pinyin orders a before zhong.
+        for expected in ["阿\n中\n", "中\n阿\n"] {
+            let mut io = MemIo::new("中\n阿\n");
+            assert_eq!(super::sort_cmd(&[], &mut io.split(), &sc.ctx()).unwrap(), 0);
+            assert_eq!(io.out(), expected);
+            sc.env.set("LC_ALL", "C");
+        }
     }
 
     fn run_files(args: &[&str], files: &[(&str, &str)], stdin: &str) -> (u32, String, String) {
