@@ -646,7 +646,9 @@ pub fn who_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if p.positionals.len() == 2 {
         my_line_only = true;
     }
-    let mut no_records = false;
+    // GNU -m selects the terminal on stdin. A pipe has no matching
+    // terminal, even when the process belongs to an interactive session.
+    let mut no_records = my_line_only && !short_list && !ctx.host.stdio().is_tty(0);
     if p.positionals.len() == 1 {
         // A FILE operand that cannot be opened simply yields zero records
         // (GNU probed rc 0); an existing one is accepted but its records
@@ -786,14 +788,8 @@ mod tests {
 
     #[test]
     fn am_i_and_m() {
-        // "who am i" implies -m; filters to this session (simulation face
-        // keeps one row on this host)
-        let (r, out, _) = run(&["am", "i"]);
-        assert_eq!(r, 0);
-        let (r2, out2, _) = run(&["-m"]);
-        assert_eq!(r2, 0);
-        if !out.is_empty() && !out2.is_empty() {
-            assert_eq!(out, out2, "am i vs -m");
+        for args in [&["a", "b"][..], &["am", "i"], &["-m"]] {
+            assert_eq!(run(args), (0, String::new(), String::new()));
         }
     }
 
