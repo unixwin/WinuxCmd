@@ -11,7 +11,7 @@
 //!
 //! Operand behavior follows GNU users.c: at most one operand (the utmp
 //! FILE). GNU 9.4 opens the file for reading and, when it cannot, simply
-//! prints no entries (probed: `users nosuch123` prints an empty line, rc 0
+//! prints no entries (probed: `users nosuch123` prints zero bytes, rc 0
 //! under WSL coreutils 9.4) — so the FILE operand never fails here either.
 //! A second operand is `users: extra operand 'b'` plus try-help, rc 1.
 
@@ -56,6 +56,13 @@ pub fn users_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
     // The FILE operand replaces utmp on this platform: its records are not
     // parsed, and an unreadable file yields zero entries (GNU 9.4 probed).
+
+    if let Some(file) = args.first() {
+        let path = crate::fsutil::resolve(ctx, file);
+        if !path.is_file() || std::fs::File::open(path).is_err() {
+            return Ok(0);
+        }
+    }
 
     let mut names: Vec<String> = Vec::new();
     if let Some(user) = ctx.env.get("USERNAME") {
@@ -110,14 +117,13 @@ mod tests {
     }
 
     #[test]
-    fn file_operand_accepted() {
+    fn missing_file_does_not_report_current_session() {
         let mut env = MapEnv::new();
         env.set("USERNAME", "alice");
-        let (r, out, _) = run_with(&env, &["some-utmp-file"]);
-        assert_eq!((r, out.as_str()), (0, "alice\n"));
-        // a missing file is still not an error (GNU 9.4 probed)
-        let (r, out, _) = run_with(&env, &["users-nosuch-file"]);
-        assert_eq!((r, out.as_str()), (0, "alice\n"));
+        assert_eq!(
+            run_with(&env, &["missing"]),
+            (0, String::new(), String::new())
+        );
     }
 
     #[test]
