@@ -44,11 +44,6 @@ const OPTS: &[OptSpec] = &[
         takes_value: false,
     },
     OptSpec {
-        short: None,
-        long: "table-empty-lines",
-        takes_value: false,
-    },
-    OptSpec {
         short: Some('s'),
         long: "separator",
         takes_value: true,
@@ -56,71 +51,6 @@ const OPTS: &[OptSpec] = &[
     OptSpec {
         short: Some('o'),
         long: "output-separator",
-        takes_value: true,
-    },
-    OptSpec {
-        short: Some('N'),
-        long: "table-columns",
-        takes_value: true,
-    },
-    OptSpec {
-        short: Some('C'),
-        long: "table-column",
-        takes_value: true,
-    },
-    OptSpec {
-        short: Some('l'),
-        long: "table-columns-limit",
-        takes_value: true,
-    },
-    OptSpec {
-        short: Some('n'),
-        long: "table-name",
-        takes_value: true,
-    },
-    OptSpec {
-        short: Some('O'),
-        long: "table-order",
-        takes_value: true,
-    },
-    OptSpec {
-        short: Some('E'),
-        long: "table-noextreme",
-        takes_value: true,
-    },
-    OptSpec {
-        short: Some('d'),
-        long: "table-noheadings",
-        takes_value: false,
-    },
-    OptSpec {
-        short: Some('e'),
-        long: "table-header-repeat",
-        takes_value: false,
-    },
-    OptSpec {
-        short: Some('m'),
-        long: "table-maxout",
-        takes_value: false,
-    },
-    OptSpec {
-        short: Some('H'),
-        long: "table-hide",
-        takes_value: true,
-    },
-    OptSpec {
-        short: Some('R'),
-        long: "table-right",
-        takes_value: true,
-    },
-    OptSpec {
-        short: Some('T'),
-        long: "table-truncate",
-        takes_value: true,
-    },
-    OptSpec {
-        short: Some('W'),
-        long: "table-wrap",
         takes_value: true,
     },
     OptSpec {
@@ -143,14 +73,85 @@ const OPTS: &[OptSpec] = &[
         long: "version",
         takes_value: false,
     },
+    OptSpec {
+        short: Some('N'),
+        long: "table-columns",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('C'),
+        long: "table-column",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('l'),
+        long: "table-columns-limit",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('H'),
+        long: "table-hide",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('n'),
+        long: "table-name",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('m'),
+        long: "table-maxout",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('E'),
+        long: "table-noextreme",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('d'),
+        long: "table-noheadings",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('O'),
+        long: "table-order",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('R'),
+        long: "table-right",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('T'),
+        long: "table-truncate",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('W'),
+        long: "table-wrap",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "table-empty-lines",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('e'),
+        long: "table-header-repeat",
+        takes_value: false,
+    },
 ];
 
 const USAGE: &str = concat!(
-    "Usage:\n",
+    "\nUsage:\n",
     " column [options] [<file>...]\n",
     "\n",
     "Columnate lists.\n",
     "\n",
+    "Options:\n",
     " -t, --table                      create a table\n",
     " -n, --table-name <name>          table name for JSON output\n",
     " -O, --table-order <columns>      specify order of output columns\n",
@@ -179,6 +180,7 @@ const USAGE: &str = concat!(
     "\n",
     " -h, --help                       display this help\n",
     " -V, --version                    display version\n",
+    "\nFor more details see column(1).\n",
 );
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -758,6 +760,24 @@ fn render_table(
             .map(|&vi| widths[vi])
             .sum::<usize>()
             .saturating_add(sep_total);
+        // libsmartcols ranks columns by mean + three sample deviations.
+        // Stable ties are visited from the right. Reuse that order for maxout.
+        let mut ranked = visible.clone();
+        let mut stats = vec![(0.0, 0.0); cols.len()];
+        if (cfg.maxout && total < cfg.termwidth)
+            || (total > cfg.termwidth && visible.iter().any(|&i| cols[i].trunc))
+        {
+            for &i in &visible {
+                let widths = || rows.iter().map(|r| r.get(i).map_or(0, |s| text_width(s)));
+                let avg = (widths().sum::<usize>() / rows.len().max(1)) as f64;
+                let sum = widths().map(|w| (w as f64 - avg).powi(2)).sum::<f64>();
+                stats[i] = (avg, (sum / rows.len().saturating_sub(1).max(1) as f64).sqrt());
+            }
+            ranked.sort_by(|&a, &b| {
+                let score = |i: usize| stats[i].0 + 3.0 * stats[i].1;
+                score(a).total_cmp(&score(b))
+            });
+        }
         if total > cfg.termwidth {
             let mut excess = total - cfg.termwidth;
             let floor_of = |vi: usize| if cols[vi].wrap { min_widths[vi] } else { 1 };
@@ -789,6 +809,60 @@ fn render_table(
                 for &vi in &visible {
                     if can_shrink(vi, widths[vi]) && !(names_overflow && cols[vi].wrap) {
                         widths[vi] = floor_of(vi);
+                    }
+                }
+            } else if visible.iter().filter(|&&i| cols[i].trunc).count() > 1
+                && !visible.iter().any(|&i| cols[i].wrap)
+            {
+                // Narrow the largest outlier, then columns marked noextreme
+                // (the last by default), before reducing high-variance columns.
+                let last = visible.last().copied();
+                let mut overflow = false;
+                for (n, &i) in ranked.iter().rev().enumerate() {
+                    let (avg, dev) = stats[i];
+                    let extreme = cols[i].noextreme || (cfg.colnoextrem.is_empty() && Some(i) == last);
+                    if dev < 1.0 || !(extreme || (n == 0 && cols[i].trunc)) {
+                        continue;
+                    }
+                    let target = ((avg + dev) as usize).max(min_widths[i]);
+                    if target > widths[i] && excess >= widths[i] {
+                        // No representable reduction. Preserve the natural widths.
+                        overflow = true;
+                        break;
+                    }
+                    let take = widths[i].saturating_sub(target).min(excess);
+                    widths[i] -= take;
+                    excess -= take;
+                }
+                if !overflow {
+                    for high_variance in [true, false] {
+                        while excess > 0 {
+                            let before = excess;
+                            for (n, &i) in ranked.iter().rev().enumerate() {
+                                let (avg, dev) = stats[i];
+                                if high_variance && dev < avg / 2.2 {
+                                    continue;
+                                }
+                                if cols[i].trunc || cols[i].noextreme {
+                                    let take = widths[i].saturating_sub(min_widths[i])
+                                        .min(if n == 0 { 3 } else { 1 });
+                                    widths[i] -= take;
+                                    // Smartcols can overshoot by two cells. Give
+                                    // those cells back to the trailing column.
+                                    if take >= excess {
+                                        if let Some(&tail) = visible.last() {
+                                            widths[tail] += take - excess;
+                                        }
+                                        excess = 0;
+                                        break;
+                                    }
+                                    excess -= take;
+                                }
+                            }
+                            if before == excess {
+                                break;
+                            }
+                        }
                     }
                 }
             } else if visible.len() >= 2
@@ -871,7 +945,7 @@ fn render_table(
             let extra = cfg.termwidth - total;
             let add = extra / visible.len();
             let rem = extra % visible.len();
-            for (idx, &vi) in visible.iter().rev().enumerate() {
+            for (idx, &vi) in ranked.iter().rev().enumerate() {
                 widths[vi] += add + usize::from(idx < rem);
             }
         }
@@ -988,17 +1062,30 @@ fn render_table(
     Ok(0)
 }
 
+// Decode before measuring cells so invalid bytes occupy four display columns.
+fn decode_cells(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        for byte in chunk.invalid() {
+            let _ = write!(text, "\\x{byte:02x}");
+        }
+    }
+    text
+}
+
 pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let parsed = match argopt::parse("column", args, OPTS, io, ctx, 1) {
         Ok(p) => p,
         Err(rc) => return Ok(rc),
     };
     if parsed.has("help") {
-        io.stdout.write_all(USAGE.as_bytes())?;
+        io.stdout.write_all(winux_core::i18n::text(ctx, "command.column.usage", USAGE).as_bytes())?;
         return Ok(0);
     }
     if parsed.has("version") {
-        writeln!(io.stdout, "column (WinuxCmd) 1.0")?;
+        writeln!(io.stdout, "column from util-linux 2.39.3")?;
         return Ok(0);
     }
 
@@ -1235,7 +1322,7 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if cfg.files.is_empty() {
         let mut buf = Vec::new();
         io.stdin.read_to_end(&mut buf)?;
-        let content = String::from_utf8_lossy(&buf);
+        let content = decode_cells(&buf);
         lines.extend(split_lines(&content));
     } else {
         for file in &cfg.files {
@@ -1249,7 +1336,7 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
             match fs::read(&resolved) {
                 Ok(bytes) => {
-                    let content = String::from_utf8_lossy(&bytes);
+                    let content = decode_cells(&bytes);
                     lines.extend(split_lines(&content));
                 }
                 Err(_) => {
@@ -1334,6 +1421,18 @@ mod tests {
         let mut io = MemIo::new(stdin);
         let rc = column_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
         (rc, io.out(), io.err())
+    }
+
+    #[test]
+    fn upstream_width_order_and_escapes() {
+        let sc = ScratchCtx::new("column-widths");
+        assert_eq!(decode_cells(b"abc\xff"), "abc\\xff");
+        let input = "a abcdefghijklmn 1\nbbb xy 123\n";
+        assert_eq!(run_in(&sc, input, &["-t", "-m", "-c", "25"]).1,
+                   "a    abcdefghijklmn   1  \nbbb  xy               123\n");
+        let input = format!("abc 中文行日本語\nlonglongword a\n{}", "a bb\n".repeat(10));
+        let output = run_in(&sc, &input, &["-t", "-T", "1,2", "-c", "10"]).1;
+        assert!(output.starts_with("ab  中文行\nlo  a\n"), "{output}");
     }
 
     #[test]
