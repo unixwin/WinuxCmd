@@ -224,6 +224,11 @@ const OPTS: &[OptSpec] = &[
         takes_value: true,
     },
     OptSpec {
+        short: Some('h'),
+        long: "max-back-scroll",
+        takes_value: true,
+    },
+    OptSpec {
         short: Some('y'),
         long: "max-forw-scroll",
         takes_value: true,
@@ -915,6 +920,9 @@ impl<'a, 'e> Scanner<'a, 'e> {
                     "pattern" => (OptKind::Str, "-p (--pattern)"),
                     "prompt" => (OptKind::Str, "-P (--prompt)"),
                     "jump-target" => (OptKind::Str, "-j (--jump-target)"),
+                    "max-back-scroll" => {
+                        (OptKind::Number { neg_ok: false }, "-h (--max-back-scroll)")
+                    }
                     "max-forw-scroll" => {
                         (OptKind::Number { neg_ok: false }, "-y (--max-forw-scroll)")
                     }
@@ -1528,7 +1536,7 @@ impl<'a, 'e> Scanner<'a, 'e> {
             let c = chars[*i];
             let was_first = first;
             first = false;
-            if c == 'h' && was_first {
+            if c == 'h' && was_first && *i + 1 == chars.len() {
                 let idx = self.defs.iter().position(|d| d.long == "help").unwrap();
                 let def = self.defs[idx];
                 self.apply_flag(def);
@@ -1553,9 +1561,8 @@ impl<'a, 'e> Scanner<'a, 'e> {
                     }
                 }
             }
-            // The virtual help entry answers only the first-letter
-            // rule above; a non-first `h` must fall through to
-            // gnu_letter's numeric --max-back-scroll.
+            // The framework reserves bare -h. Attached numbers and
+            // clustered h use the same scanner as --max-back-scroll.
             if let Some(idx) = self
                 .defs
                 .iter()
@@ -4636,6 +4643,20 @@ mod tests {
         assert_eq!(rc, 0);
         assert_eq!(io.out(), "alpha\nbeta\n");
         assert_eq!(io.err(), "Number is required after -z\n");
+    }
+
+    #[test]
+    fn back_scroll_limit_does_not_trigger_help_or_consume_the_file() {
+        let sc = ScratchCtx::new("less_back_scroll");
+        fs::write(sc.path("input"), b"one\ntwo\n").unwrap();
+        for arg in ["-h2", "--max-back-scroll=2", "-Nh2"] {
+            let mut io = MemIo::new("");
+            let rc = less_cmd(&osv(&[arg, "input"]), &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(
+                (rc, io.out(), io.err()),
+                (0, "one\ntwo\n".into(), "".into())
+            );
+        }
     }
 
     /// REWORK (Minor 4): the virtual help entry may only answer a
