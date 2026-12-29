@@ -129,8 +129,19 @@ const JOB_PROTOCOL: u32 = 8;
 
 #[derive(Clone, Copy)]
 struct PathStat {
-    info: ByHandleFileInformation,
+    info: Option<ByHandleFileInformation>,
     protocol: u32,
+}
+
+impl JobResult {
+    fn path_stat(&self) -> Option<PathStat> {
+        // Providers can answer the protocol query even when ordinary
+        // file attributes are unavailable. Never invent zero attributes.
+        (self.stat_ok || self.protocol != 0).then_some(PathStat {
+            info: self.stat_ok.then_some(self.stat),
+            protocol: self.protocol,
+        })
+    }
 }
 
 // SAFETY: h must stay open for the query. The SDK structure is 116
@@ -816,10 +827,7 @@ impl Worker {
             ..Job::default()
         };
         let (res, _) = self.run(job, timeout_ms)?;
-        Some(res.stat_ok.then_some(PathStat {
-            info: res.stat,
-            protocol: res.protocol,
-        }))
+        Some(res.path_stat())
     }
 }
 
@@ -1243,7 +1251,7 @@ fn path_file(fd: Fd, name: String, dir: bool, network: bool, info: Option<PathSt
     };
     if let Some(stat) = info {
         f.remote_protocol = stat.protocol;
-        let i = stat.info;
+        let Some(i) = stat.info else { return f };
         if i.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
             f.ftype = "DIR".to_string();
         }
@@ -1407,10 +1415,7 @@ impl<'a> Live<'a> {
             unsafe {
                 let mut res: JobResult = std::mem::zeroed();
                 stat_job(&wide, g.query_protocol, &mut res);
-                Some(res.stat_ok.then_some(PathStat {
-                    info: res.stat,
-                    protocol: res.protocol,
-                }))
+                Some(res.path_stat())
             }
         } else {
             w.stat(&path, g.stat_timeout_ms, g.query_protocol)
@@ -2254,4 +2259,24 @@ impl Collector for Live<'_> {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0)
     }
+}
+
+#[test]
+fn mapped_path_keeps_protocol_without_file_attributes() {
+    // SAFETY: JobResult uses all-zero for an unanswered query.
+    let mut result: JobResult = unsafe { std::mem::zeroed() };
+    assert!(result.path_stat().is_none());
+    result.protocol = 0x0042_0000;
+    let file = path_file(
+        Fd::Mem,
+        "Z:\\mapped".into(),
+        false,
+        false,
+        result.path_stat(),
+    );
+    assert_eq!(file.remote_protocol, result.protocol);
+    assert_eq!(
+        (file.dev, file.size, file.inode, file.nlink),
+        (None, None, None, None)
+    );
 }

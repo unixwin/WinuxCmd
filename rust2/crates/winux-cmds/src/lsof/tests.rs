@@ -169,6 +169,7 @@ struct Fake {
     rounds: Option<u32>,
     gathers: Cell<u32>,
     direct_stat: Cell<bool>,
+    query_protocol: Cell<bool>,
     sleeps: RefCell<Vec<u64>>,
 }
 
@@ -179,6 +180,7 @@ impl Fake {
             rounds: None,
             gathers: Cell::new(0),
             direct_stat: Cell::new(false),
+            query_protocol: Cell::new(false),
             sleeps: RefCell::new(Vec::new()),
         }
     }
@@ -198,6 +200,7 @@ fn info(key: &str, dir: bool, mount: bool, inode: u64) -> PathInfo {
 impl Collector for Fake {
     fn gather(&self, g: &Gather, want: &dyn Fn(&LProc) -> bool) -> Vec<LProc> {
         self.direct_stat.set(g.direct_stat);
+        self.query_protocol.set(g.query_protocol);
         let n = self.gathers.get();
         self.gathers.set(n + 1);
         if self.rounds.is_some_and(|r| n >= r) {
@@ -1012,7 +1015,24 @@ fn nfs_requires_protocol_evidence_even_for_unc_paths() {
     let mut fake = Fake::new();
     for (protocol, expected) in [(0, ""), (0x0002_0000, ""), (0x0042_0000, "3000\n")] {
         fake.procs.last_mut().unwrap().files[0].remote_protocol = protocol;
-        let (_, out, _) = run_with(&fake, &["-t", "-N"]);
+        let (rc, out, _) = run_with(&fake, &["-t", "-N"]);
+        assert_eq!(rc, u32::from(expected.is_empty()));
         assert_eq!(out, expected);
+    }
+}
+
+#[test]
+fn protocol_query_requires_nfs_and_permitted_metadata() {
+    for (arg, query) in [
+        ("-O", false),
+        ("-N", true),
+        ("-ON", true),
+        ("-Nb", false),
+        ("-bN", false),
+    ] {
+        let fake = Fake::new();
+        let _ = run_with(&fake, &[arg]);
+        assert_eq!(fake.gathers.get(), 1);
+        assert_eq!(fake.query_protocol.get(), query, "{arg}");
     }
 }
