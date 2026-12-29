@@ -468,7 +468,12 @@ fn external_diff(
     );
     args.push("--".into());
     args.extend_from_slice(files);
-    let missing = || format!("sdiff: {program}: No such file or directory");
+    let missing = || winux_core::tr!(
+        ctx,
+        "command.sdiff.error.diff_program_missing",
+        "sdiff: {program}: No such file or directory",
+        program = program
+    );
     let ChildResolve::Found(launch) = childproc::resolve_child(program, ctx) else {
         let _ = writeln!(io.stderr, "{}", missing());
         return Err(2);
@@ -615,8 +620,11 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let digits = digits.strip_prefix('+').unwrap_or(digits);
         if !digits.bytes().all(|b| b.is_ascii_digit()) || digits.trim_start_matches('0').is_empty()
         {
-            width_error = Some(format!(
-                "diff: invalid width '{w}'\ndiff: Try 'diff --help' for more information."
+            width_error = Some(winux_core::tr!(
+                ctx,
+                "command.sdiff.error.invalid_width",
+                "diff: invalid width '{w}'\ndiff: Try 'diff --help' for more information.",
+                w = w
             ));
             break;
         }
