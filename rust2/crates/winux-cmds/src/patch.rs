@@ -8,13 +8,14 @@
 //! `--posix`, header safety enclave filtering, DWIM reversed-patch
 //! detection, and reject file generation.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use winux_core::{CmdResult, Ctx, Io};
+use winux_core::{i18n, tr, try_help, usage_error_in, CmdResult, Ctx, Io, TryHelpFamily};
 
 use crate::argopt::{self, OptSpec};
 use crate::fsutil;
@@ -1062,15 +1063,21 @@ fn quotearg_simple(s: &str) -> String {
     if s.is_empty() {
         return "''".to_string();
     }
-    let safe = s.bytes().all(|c| {
-        c.is_ascii_alphanumeric()
-            || matches!(
-                c,
-                b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-'
-            )
-    });
-    if safe {
+    // GNU patch uses shell quoting here. '#' and '~' only need quoting
+    // initially, and braces only when they stand alone.
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"_@%+:,./-]".contains(&b);
+    if s.bytes().enumerate().all(|(i, b)| {
+        plain(b)
+            || !b.is_ascii()
+            || (i != 0 && matches!(b, b'#' | b'~'))
+            || (s.len() > 1 && matches!(b, b'{' | b'}'))
+    }) {
         return s.to_string();
+    }
+    // Prefer double quotes for an apostrophe when no other shell
+    // metacharacters would need escaping inside them.
+    if s.contains('\'') && s.bytes().all(|b| plain(b) || matches!(b, b' ' | b'\'')) {
+        return format!("\"{s}\"");
     }
     let mut out = String::from("'");
     for c in s.chars() {
@@ -1084,55 +1091,54 @@ fn quotearg_simple(s: &str) -> String {
     out
 }
 
-fn numeric_string(io: &mut Io, s: &str, argtype: &str) -> Option<i64> {
-    let bytes = s.as_bytes();
-    let mut i = 0usize;
-    let mut sign = 1i64;
-    if i < bytes.len() && (bytes[i] == b'-' || bytes[i] == b'+') {
-        sign = if bytes[i] == b'-' { -1 } else { 1 };
-        i += 1;
-    }
-    let mut value = 0i64;
-    let mut any_digits = false;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if !c.is_ascii_digit() {
+// GNU patch reads these option arguments as a signed C int. Strip and fuzz
+// additionally reject negative values, but -g and -x accept both signs.
+fn numeric_string(io: &mut Io, ctx: &Ctx, s: &str, key: &str) -> Option<i64> {
+    use std::num::IntErrorKind::{NegOverflow, PosOverflow};
+    let argtype = match key {
+        "get" => "get option value",
+        "debug" => "debugging option",
+        "strip" => "strip count",
+        "fuzz" => "fuzz factor",
+        _ => unreachable!(),
+    };
+    match s.parse::<i32>() {
+        Ok(n) if n < 0 && matches!(key, "strip" | "fuzz") => {
             let _ = writeln!(
                 io.stderr,
-                "patch: **** {argtype} {} is not a number",
+                "patch: **** {argtype} {} is negative",
                 quotearg_simple(s)
             );
-            return None;
         }
-        any_digits = true;
-        value = value * 10 + sign * ((c - b'0') as i64);
-        if value > i32::MAX as i64 || value < i32::MIN as i64 {
+        Ok(n) => return Some(i64::from(n)),
+        Err(e) if matches!(e.kind(), PosOverflow | NegOverflow) => {
             let _ = writeln!(
                 io.stderr,
                 "patch: **** {argtype} {} is too large",
                 quotearg_simple(s)
             );
-            return None;
         }
-        i += 1;
+        Err(_) => {
+            let value = quotearg_simple(s);
+            let message = match key {
+                "debug" => tr!(
+                    ctx,
+                    "command.patch.error.debug_option_not_number",
+                    "patch: **** debugging option {value} is not a number",
+                    value = value
+                ),
+                "get" => tr!(
+                    ctx,
+                    "command.patch.error.get_option_not_number",
+                    "patch: **** get option value {value} is not a number",
+                    value = value
+                ),
+                _ => format!("patch: **** {argtype} {value} is not a number"),
+            };
+            let _ = writeln!(io.stderr, "{message}");
+        }
     }
-    if !any_digits {
-        let _ = writeln!(
-            io.stderr,
-            "patch: **** {argtype} {} is not a number",
-            quotearg_simple(s)
-        );
-        return None;
-    }
-    if value < 0 {
-        let _ = writeln!(
-            io.stderr,
-            "patch: **** {argtype} {} is negative",
-            quotearg_simple(s)
-        );
-        return None;
-    }
-    Some(value)
+    None
 }
 
 /// Does this patch input look like an ed script? GNU patch autodetects one
@@ -1455,6 +1461,101 @@ enum VcMode {
     Existing,
 }
 
+/// GNU version_controlled(): the master of a missing `name` is looked up as
+/// RCS/<base>,v, RCS/<base>, or <base>,v next to it (fetched with `co -l`) or
+/// as SCCS/s.<base> / s.<base> (fetched with `get -e`). The oracle's message
+/// names the fetch command, so the command is what is returned.
+fn version_controlled_command(name: &str, lock: bool, master_exists: impl Fn(&str) -> bool) -> Option<String> {
+    let path = Path::new(name);
+    let base = path.file_name()?.to_string_lossy().into_owned();
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let in_dir = |relative: &str| -> String {
+        let joined = dir.join(relative);
+        let path = joined.to_string_lossy();
+        if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path.into_owned()
+        }
+    };
+    for master in [
+        format!("RCS/{base},v"),
+        format!("RCS/{base}"),
+        format!("{base},v"),
+    ] {
+        if master_exists(&in_dir(&master)) {
+            return Some(format!("co{} {}", if lock { " -l" } else { "" }, quote_name(name, "shell")));
+        }
+    }
+    for master in [format!("SCCS/s.{base}"), format!("s.{base}")] {
+        let resolved = in_dir(&master);
+        if master_exists(&resolved) {
+            let display = if dir.as_os_str().is_empty() {
+                format!("./{master}")
+            } else {
+                resolved
+            };
+            return Some(format!("get{} {}", if lock { " -e" } else { "" }, quote_name(&display, "shell")));
+        }
+    }
+    None
+}
+
+/// The words GNU patch 2.7.6 accepts for --quoting-style (all ten were
+/// accepted by the oracle; `custom` is not).
+const QUOTING_STYLES: &[&str] = &[
+    "literal",
+    "shell",
+    "shell-always",
+    "shell-escape",
+    "shell-escape-always",
+    "c",
+    "c-maybe",
+    "escape",
+    "locale",
+    "clocale",
+];
+
+enum ArgMatch {
+    Exact(&'static str),
+    NoMatch,
+    Ambiguous,
+}
+
+/// gnulib argmatch: an exact spelling wins, otherwise exactly one word may
+/// start with the argument.
+fn argmatch(words: &[&'static str], value: &str) -> ArgMatch {
+    if let Some(word) = words.iter().find(|w| **w == value) {
+        return ArgMatch::Exact(word);
+    }
+    let mut prefixed = words.iter().filter(|w| w.starts_with(value));
+    match (prefixed.next(), prefixed.next()) {
+        (Some(word), None) => ArgMatch::Exact(word),
+        (Some(_), Some(_)) => ArgMatch::Ambiguous,
+        _ => ArgMatch::NoMatch,
+    }
+}
+
+fn parse_quoting_style(io: &mut Io, ctx: &Ctx, opt: &str) -> Option<&'static str> {
+    let message = match argmatch(QUOTING_STYLES, opt) {
+        ArgMatch::Exact(word) => return Some(word),
+        ArgMatch::NoMatch => tr!(
+            ctx,
+            "command.patch.error.invalid_quoting_style",
+            "invalid argument '{value}' for 'quoting style'",
+            value = opt
+        ),
+        ArgMatch::Ambiguous => tr!(
+            ctx,
+            "command.patch.error.ambiguous_quoting_style",
+            "ambiguous argument '{value}' for 'quoting style'",
+            value = opt
+        ),
+    };
+    let _ = usage_error_in(ctx, io, "patch", &message, TryHelpFamily::Prefixed);
+    None
+}
+
 fn quote_name(name: &str, quoting_style: &str) -> String {
     if quoting_style.is_empty() || quoting_style == "literal" {
         return name.to_string();
@@ -1556,14 +1657,70 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
     let args = &norm_args[..];
-    let mut parsed = match argopt::parse_family(
-        "patch", args, OPTS, io, ctx, 2, winux_core::TryHelpFamily::Prefixed,
+    // Validate as getopt consumes each value. An invalid argument must win
+    // over a later replacement, unknown option, --help or --version.
+    let strip = Cell::new(0);
+    let fuzz = Cell::new(DEFAULT_FUZZ);
+    let debug = Cell::new(0);
+    let get = Cell::new(0);
+    let style = Cell::new(None);
+    let on_value = |key: &str, value: &str, io: &mut Io, ctx: &Ctx, _: &str| {
+        match key {
+            "strip" | "fuzz" | "debug" | "get" => {
+                let Some(n) = numeric_string(io, ctx, value, key) else {
+                    return Some(2);
+                };
+                match key {
+                    "strip" => strip.set(n),
+                    "fuzz" => fuzz.set(n),
+                    "debug" => debug.set(n),
+                    _ => get.set(n),
+                }
+            }
+            "reject-format" if !matches!(value, "context" | "unified") => {
+                // GNU emits only the program-prefixed hint for this option.
+                let _ = writeln!(io.stderr, "patch: {}", try_help(ctx, "patch"));
+                return Some(2);
+            }
+            "prefix" if value.is_empty() => {
+                let _ = writeln!(io.stderr, "patch: **** backup prefix is empty");
+                return Some(2);
+            }
+            "basename-prefix" if value.is_empty() => {
+                let _ = writeln!(io.stderr, "patch: **** backup basename prefix is empty");
+                return Some(2);
+            }
+            "quoting-style" => {
+                let Some(word) = parse_quoting_style(io, ctx, value) else {
+                    return Some(2);
+                };
+                style.set(Some(word));
+            }
+            _ => {}
+        }
+        None
+    };
+    let mut parsed = match argopt::parse_with_family(
+        "patch",
+        args,
+        OPTS,
+        io,
+        ctx,
+        2,
+        None,
+        None,
+        Some(&on_value),
+        TryHelpFamily::Prefixed,
     ) {
         Ok(p) => p,
         Err(rc) => return Ok(rc),
     };
     if parsed.has("help") {
-        io.stdout.write_all(winux_core::i18n::text(ctx, "command.patch.help", HELP).as_bytes())?;
+        let _ = write!(
+            io.stdout,
+            "{}",
+            i18n::text(ctx, "command.patch.usage", HELP)
+        );
         return Ok(0);
     }
     if parsed.has("version") {
@@ -1589,23 +1746,8 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let posix_mode = posixly_env || parsed.has("posix");
 
     let strip_specified = parsed.has("strip");
-    let mut strip_components = 0i64;
-    if strip_specified {
-        let value = parsed.value_of("strip").unwrap_or("");
-        let Some(v) = numeric_string(io, value, "strip count") else {
-            return Ok(2);
-        };
-        strip_components = v;
-    }
-
-    let mut maxfuzz = DEFAULT_FUZZ;
-    if parsed.has("fuzz") {
-        let value = parsed.value_of("fuzz").unwrap_or("");
-        let Some(v) = numeric_string(io, value, "fuzz factor") else {
-            return Ok(2);
-        };
-        maxfuzz = v;
-    }
+    let strip_components = strip.get();
+    let maxfuzz = fuzz.get();
 
     let reverse = parsed.has("reverse");
     let force = parsed.has("force");
@@ -1616,36 +1758,13 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let dry_run = parsed.has("dry-run");
     let make_backups = parsed.has("backup");
     let backup_if_mismatch = !posix_mode;
-    let mut debug_level = 0;
-    let mut get = 0;
-    for event in &parsed.events {
-        let (slot, label) = match event.key.as_str() {
-            "debug" => (&mut debug_level, "debugging"),
-            "get" => (&mut get, "get"),
-            _ => continue,
-        };
-        let value = event.value.as_deref().unwrap_or("");
-        let Ok(n) = value.parse::<i64>() else {
-            let msg = winux_core::tr!(ctx, "command.patch.error.invalid_numeric_option",
-                "{option} option {value} is not a number", option = label, value = value);
-            writeln!(io.stderr, "patch: **** {msg}")?;
-            return Ok(2);
-        };
-        *slot = n;
-    }
+    let debug_level = debug.get();
+    let get = get.get();
     let binary = parsed.has("binary");
     let set_time = parsed.has("set-time") || parsed.has("set-utc");
     let ifdef_word = parsed.value_of("ifdef").unwrap_or("").to_string();
     let merge = parsed.has("merge");
     let reject_format = parsed.value_of("reject-format").unwrap_or("").to_string();
-    if !reject_format.is_empty() && !matches!(reject_format.as_str(), "context" | "unified") {
-        let _ = writeln!(
-            io.stderr,
-            "patch: **** unknown reject file format '{reject_format}'"
-        );
-        return Ok(2);
-    }
-
     let output_file = parsed.value_of("output").unwrap_or("").to_string();
     let reject_file_opt = parsed.value_of("reject-file").unwrap_or("").to_string();
     let mut backup_suffix = match &obsolete_suffix {
@@ -1694,14 +1813,6 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     let backup_prefix = parsed.value_of("prefix").unwrap_or("").to_string();
     let backup_basename_prefix = parsed.value_of("basename-prefix").unwrap_or("").to_string();
-    if parsed.has("prefix") && backup_prefix.is_empty() {
-        let _ = writeln!(io.stderr, "patch: **** backup prefix is empty");
-        return Ok(2);
-    }
-    if parsed.has("basename-prefix") && backup_basename_prefix.is_empty() {
-        let _ = writeln!(io.stderr, "patch: **** backup basename prefix is empty");
-        return Ok(2);
-    }
 
     let compute_backup_name = |target: &str| -> String {
         // GNU applies -B to the whole name and -Y to the basename, so the two
@@ -1738,41 +1849,16 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     };
 
-    let quoting_style = {
-        let opt = parsed.value_of("quoting-style").unwrap_or("").to_string();
-        if !opt.is_empty() {
-            opt
-        } else {
-            // GNU's default is shell quoting (QUOTING_STYLE overrides it).
-            ctx.env
-                .get("QUOTING_STYLE")
-                .map(|v| v.to_string_lossy().into_owned())
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "shell".to_string())
-        }
-    };
-    {
-        const STYLES: &[&str] = &[
-            "literal",
-            "shell",
-            "shell-always",
-            "shell-escape",
-            "shell-escape-always",
-            "c",
-            "c-maybe",
-            "escape",
-            "locale",
-            "clocale",
-        ];
-        if !STYLES.contains(&quoting_style.as_str()) {
-            let _ = writeln!(
-                io.stderr,
-                "patch: invalid argument '{quoting_style}' for 'quoting style'"
-            );
-            let _ = writeln!(io.stderr, "patch: {}", winux_core::try_help(ctx, "patch"));
+    let quoting_style = if let Some(word) = style.get() {
+        word
+    } else if let Some(raw) = ctx.env.get("QUOTING_STYLE").filter(|v| !v.is_empty()) {
+        let Some(word) = parse_quoting_style(io, ctx, &raw.to_string_lossy()) else {
             return Ok(2);
-        }
-    }
+        };
+        word
+    } else {
+        "shell"
+    };
 
     let read_only_mode = parsed.value_of("read-only").unwrap_or("").to_string();
     if !read_only_mode.is_empty() && !matches!(read_only_mode.as_str(), "ignore" | "warn" | "fail")
@@ -2286,11 +2372,22 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let creation = is_dev_null(&group.old_name);
         let deletion = is_dev_null(&group.new_name);
 
+        // -d affects the lookup only. Keep the original spelling in both
+        // parts of the dry-run diagnostic and never invoke the displayed tool.
+        let check_master = dry_run && get > 0 && !creation;
+        let master_hint = |name: &str| {
+            version_controlled_command(name, output_file.is_empty(), |master| file_exists(ctx, &with_dir(master)))
+                .map(|command| (quote_name(name, quoting_style), command))
+        };
+        let mut hint = None;
         let mut target = String::new();
         let mut target_from_argv = false;
         if !orig_file_arg.is_empty() {
             target = with_dir(&orig_file_arg);
             target_from_argv = true;
+            if check_master && !file_exists(ctx, &target) {
+                hint = master_hint(&orig_file_arg);
+            }
         } else {
             #[derive(Clone)]
             struct Candidate {
@@ -2361,7 +2458,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         return false;
                     }
                     if refused.insert(c.name.clone()) && !silent {
-                        let qname = quote_name(&c.name, &quoting_style);
+                        let qname = quote_name(&c.name, quoting_style);
                         let msg = winux_core::i18n::format_with_fallback(
                             ctx.host
                                 .message("command.patch.warning.ignoring_dangerous_name"),
@@ -2406,7 +2503,20 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     chosen = best_safe_of(existing, &mut refused_names, &mut io.stdout);
                 }
             }
-            if chosen.is_empty() && get != 0 && !creation {
+            // An existing file wins. Otherwise check eligible header names
+            // in order before the batch-mode missing-target skip.
+            if chosen.is_empty() && check_master {
+                for c in &candidates {
+                    if refuse_candidate(c, &mut refused_names, &mut io.stdout) {
+                        continue;
+                    }
+                    hint = master_hint(&c.name);
+                    if hint.is_some() {
+                        break;
+                    }
+                }
+            }
+            if hint.is_none() && chosen.is_empty() && get != 0 && !creation {
                 let controlled = candidates.iter().filter(|c|
                     !refuse_candidate(c, &mut refused_names, &mut io.stdout)
                     && checkout(ctx, &with_dir(&c.name), output_file.is_empty()).is_some()
@@ -2455,6 +2565,21 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             if !chosen.is_empty() {
                 target = with_dir(&chosen);
             }
+        }
+
+        if let Some((file, command)) = hint {
+            let _ = writeln!(
+                io.stderr,
+                "{}",
+                tr!(
+                    ctx,
+                    "command.patch.error.get_dry_run_version_controlled",
+                    "patch: **** can't do dry run on nonexistent version-controlled file {file}; invoke '{invoke}' and try again",
+                    file = file,
+                    invoke = command
+                )
+            );
+            return Ok(2);
         }
 
         let mut argv_missing = false;
@@ -2612,12 +2737,12 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             };
             let display_target = display_target.as_str();
             let msg = if output_file.is_empty() {
-                format!("{verb}{}", quote_name(display_target, &quoting_style))
+                format!("{verb}{}", quote_name(display_target, quoting_style))
             } else {
                 format!(
                     "{verb}{} (read from {})",
-                    quote_name(&output_file, &quoting_style),
-                    quote_name(display_target, &quoting_style)
+                    quote_name(&output_file, quoting_style),
+                    quote_name(display_target, quoting_style)
                 )
             };
             // -o - writes the result to stdout, so the diagnostic goes to
@@ -3331,7 +3456,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     if write_rej {
                         format!(
                             " -- saving rejects to file {}",
-                            quote_name(&rej_path, &quoting_style)
+                            quote_name(&rej_path, quoting_style)
                         )
                     } else {
                         String::new()
@@ -3365,7 +3490,7 @@ pub fn patch_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 let _ = writeln!(
                     io.stdout,
                     "Not setting time of file {} (time mismatch)",
-                    quote_name(&target, &quoting_style)
+                    quote_name(&target, quoting_style)
                 );
             }
         }
@@ -3671,5 +3796,485 @@ mod tests {
         assert_eq!(std::fs::read_to_string(sc.path("f.txt")).unwrap(), want);
         let rej = std::fs::read_to_string(sc.path("f.txt.rej")).unwrap();
         assert!(rej.contains("@@ -3,0 +6 @@"), "reject header: {rej}");
+    }
+
+    // ---- #1968 residuals --------------------------------------------------
+    // Expected values are GNU patch 2.7.6's bytes on the WSL oracle
+    // (`patch --version`: "GNU patch 2.7.6"), captured 2026-12-16.
+
+    const FX_DIFF: &str = "--- f\n+++ f\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n";
+
+    fn fx(sc: &ScratchCtx) {
+        std::fs::write(sc.path("f"), "a\nb\nc\n").unwrap();
+        std::fs::write(sc.path("p.diff"), FX_DIFF).unwrap();
+    }
+
+    #[test]
+    fn short_g_and_m_are_the_long_forms() {
+        // Oracle: `patch -g 1 -i p.diff` and `patch -m -i p.diff` both
+        // answer "patching file f" with status 0, like --get=1 and --merge.
+        let sc = ScratchCtx::new("patch-1968-short");
+        fx(&sc);
+        let (rc, out, err) = run_in(&sc, &["-g", "1", "-i", "p.diff"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "patching file f\n");
+        assert_eq!(std::fs::read_to_string(sc.path("f")).unwrap(), "a\nB\nc\n");
+
+        fx(&sc);
+        let (rc, out, err) = run_in(&sc, &["-m", "-i", "p.diff"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "patching file f\n");
+        assert_eq!(std::fs::read_to_string(sc.path("f")).unwrap(), "a\nB\nc\n");
+    }
+
+    #[test]
+    fn help_is_the_gnu_text() {
+        // Oracle: `patch --help` is 2956 bytes and never lists a -q or a
+        // -v/--verbose (the port's old text listed both).
+        let sc = ScratchCtx::new("patch-1968-help");
+        let (rc, out, err) = run_in(&sc, &["--help"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out.len(), 2956);
+        assert!(
+            out.starts_with(
+                "Usage: patch [OPTION]... [ORIGFILE [PATCHFILE]]\n\nInput options:\n\n"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.ends_with("Report bugs to <bug-patch@gnu.org>.\n"),
+            "{out}"
+        );
+        for line in [
+            "  -s  --quiet  --silent  Work silently unless an error occurs.\n",
+            "  -g NUM  --get=NUM  Get files from RCS etc. if positive; ask if negative.\n",
+            "  --merge  Merge using conflict markers instead of creating reject files.\n",
+            "  -B PREFIX  --prefix=PREFIX  Prepend PREFIX to backup file names.\n",
+            "  -Y PREFIX  --basename-prefix=PREFIX  Prepend PREFIX to backup file basenames.\n",
+            "  -Z  --set-utc  Set times of patched files, assuming diff uses UTC (GMT).\n",
+            "  -v  --version  Output version info.\n",
+        ] {
+            assert!(out.contains(line), "missing {line:?} in {out}");
+        }
+        assert!(!out.contains("  -q, --quiet"), "{out}");
+        assert!(!out.contains("-v, --verbose"), "{out}");
+    }
+
+    #[test]
+    fn debug_and_get_values_must_be_numbers() {
+        // Oracle: `-x -i p.diff` -> "patch: **** debugging option -i is not
+        // a number", status 2, and nothing else; `--get -i p.diff` the same
+        // shape with "get option value". No `Try` line follows either.
+        let sc = ScratchCtx::new("patch-1968-num");
+        fx(&sc);
+        let (rc, out, err) = run_in(&sc, &["-x", "-i", "p.diff"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(out, "");
+        assert_eq!(err, "patch: **** debugging option -i is not a number\n");
+
+        let (rc, out, err) = run_in(&sc, &["--get", "-i", "p.diff"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(out, "");
+        assert_eq!(err, "patch: **** get option value -i is not a number\n");
+        assert_eq!(std::fs::read_to_string(sc.path("f")).unwrap(), "a\nb\nc\n");
+    }
+
+    #[test]
+    fn option_errors_precede_later_help_version_and_replacements() {
+        let sc = ScratchCtx::new("patch-1968-order");
+        fx(&sc);
+        for (bad, good, error) in [
+            (
+                "-gbad",
+                "-g0",
+                "patch: **** get option value bad is not a number\n",
+            ),
+            (
+                "-xbad",
+                "-x0",
+                "patch: **** debugging option bad is not a number\n",
+            ),
+            (
+                "--quoting-style=bad",
+                "--quoting-style=shell",
+                concat!(
+                    "patch: invalid argument 'bad' for 'quoting style'\n",
+                    "patch: Try 'patch --help' for more information.\n"
+                ),
+            ),
+        ] {
+            for next in ["--help", "--version", "--unknown", good] {
+                let args = [bad, next, "-i", "p.diff"];
+                assert_eq!(
+                    run_in(&sc, &args, ""),
+                    (2, String::new(), error.to_string()),
+                    "{args:?}"
+                );
+                assert_eq!(std::fs::read(sc.path("f")).unwrap(), b"a\nb\nc\n");
+            }
+            for first in ["--help", "--version"] {
+                assert_eq!(run_in(&sc, &[first, bad], ""), run_in(&sc, &[first], ""));
+            }
+        }
+    }
+
+    #[test]
+    fn first_bad_value_wins_across_option_kinds() {
+        let sc = ScratchCtx::new("patch-1968-mixed");
+        let cases = [
+            (
+                "-pbad",
+                "-p0",
+                "patch: **** strip count bad is not a number\n",
+            ),
+            ("-F-1", "-F0", "patch: **** fuzz factor -1 is negative\n"),
+            (
+                "--get=bogus",
+                "-g0",
+                "patch: **** get option value bogus is not a number\n",
+            ),
+            (
+                "-xbad",
+                "-x0",
+                "patch: **** debugging option bad is not a number\n",
+            ),
+            (
+                "--reject-format=bad",
+                "--reject-format=context",
+                "patch: Try 'patch --help' for more information.\n",
+            ),
+            ("--prefix=", "-Bbak", "patch: **** backup prefix is empty\n"),
+            (
+                "--basename-prefix=",
+                "-Ybak",
+                "patch: **** backup basename prefix is empty\n",
+            ),
+        ];
+        for (first, replacement, message) in cases {
+            let later = cases.iter().map(|case| case.0).chain([
+                replacement,
+                "--help",
+                "--quoting-style=bad",
+            ]);
+            for second in later {
+                let args = ["--dry-run", first, second];
+                assert_eq!(
+                    run_in(&sc, &args, ""),
+                    (2, String::new(), message.to_owned()),
+                    "{args:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn signed_option_values_use_gnu_int_bounds_and_quoting() {
+        let sc = ScratchCtx::new("patch-1968-int");
+        for (opt, label) in [
+            ("--get", "get option value"),
+            ("--debug", "debugging option"),
+        ] {
+            for (value, diagnostic) in [
+                ("bad word", "'bad word' is not a number"),
+                ("a'b", "\"a'b\" is not a number"),
+                ("a=b", "'a=b' is not a number"),
+                ("b#", "b# is not a number"),
+                ("中", "中 is not a number"),
+                ("", "'' is not a number"),
+                ("2147483648", "2147483648 is too large"),
+                ("-2147483649", "-2147483649 is too large"),
+                ("2147483648x", "2147483648x is too large"),
+            ] {
+                let args = [opt, value, "--dry-run"];
+                assert_eq!(
+                    run_in(&sc, &args, ""),
+                    (
+                        2,
+                        String::new(),
+                        format!("patch: **** {label} {diagnostic}\n")
+                    ),
+                    "{args:?}"
+                );
+            }
+            for valid in ["-2147483648", "-1", "+1", "2147483647"] {
+                let args = [opt, valid, "--help"];
+                assert_eq!(
+                    run_in(&sc, &args, ""),
+                    run_in(&sc, &["--help"], ""),
+                    "{args:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn quoting_style_is_an_argmatch_word() {
+        // Oracle (gnulib argmatch): an empty word is ambiguous, an unknown
+        // one invalid, an unambiguous abbreviation is the word.
+        let sc = ScratchCtx::new("patch-1968-quote");
+        fx(&sc);
+        let (rc, out, err) = run_in(&sc, &["--quoting-style=", "-i", "p.diff"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(out, "");
+        assert_eq!(
+            err,
+            "patch: ambiguous argument '' for 'quoting style'\npatch: Try 'patch --help' for more information.\n"
+        );
+
+        let (rc, out, err) = run_in(&sc, &["--quoting-style=she", "-i", "p.diff"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(out, "");
+        assert!(
+            err.starts_with("patch: ambiguous argument 'she' for 'quoting style'\n"),
+            "{err}"
+        );
+
+        let (rc, _out, err) = run_in(&sc, &["--quoting-style=bogus", "-i", "p.diff"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(
+            err,
+            "patch: invalid argument 'bogus' for 'quoting style'\npatch: Try 'patch --help' for more information.\n"
+        );
+
+        let (rc, out, err) = run_in(&sc, &["--quoting-style=shell-a", "-i", "p.diff"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "patching file 'f'\n");
+
+        fx(&sc);
+        let (rc, out, err) = run_in(&sc, &["--quoting-style=clo", "-i", "p.diff"], "");
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out, "patching file \"f\"\n");
+    }
+
+    #[test]
+    fn repeated_quoting_style_checks_every_word_before_writing() {
+        let sc = ScratchCtx::new("patch-1968-repeat");
+        fx(&sc);
+        for (first, message) in [
+            ("--quoting-style=bogus", "invalid argument 'bogus'"),
+            ("--quoting-style=she", "ambiguous argument 'she'"),
+        ] {
+            let args = [first, "--quoting-style=shell", "-i", "p.diff"];
+            let (rc, out, err) = run_in(&sc, &args, "");
+            assert_eq!(rc, 2);
+            assert!(out.is_empty());
+            assert!(err.starts_with(&format!("patch: {message} for 'quoting style'")));
+            assert_eq!(std::fs::read(sc.path("f")).unwrap(), b"a\nb\nc\n");
+        }
+        let args = [
+            "--quoting-style=literal",
+            "--quoting-style=shell-a",
+            "-i",
+            "p.diff",
+        ];
+        let (rc, out, err) = run_in(&sc, &args, "");
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(out, "patching file 'f'\n");
+    }
+
+    #[test]
+    fn master_lookup_in_a_subdirectory_uses_forward_slashes() {
+        for (master, expected) in [
+            ("sub/RCS/v.c,v", "co -l sub/v.c"),
+            ("sub/SCCS/s.v.c", "get -e sub/SCCS/s.v.c"),
+        ] {
+            let hint = version_controlled_command("sub/v.c", true, |path| path == master);
+            assert_eq!(hint.as_deref(), Some(expected));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn master_lookup_preserves_literal_backslashes() {
+        let name = r"weird\name";
+        for master in [r"RCS/weird\name", r"RCS/weird\name,v", r"SCCS/s.weird\name"] {
+            assert!(
+                version_controlled_command(name, true, |path| path == master).is_some(),
+                "missed {master}"
+            );
+        }
+        assert!(version_controlled_command(name, true, |path| path == "RCS/weird/name").is_none());
+    }
+
+    #[test]
+    fn get_dry_run_checks_header_masters_before_batch_skip() {
+        let diff = "--- old\n+++ new\n@@ -1 +1 @@\n-a\n+b\n";
+        let sc = ScratchCtx::new("patch-1968-header");
+        std::fs::write(sc.path("new,v"), "").unwrap();
+        let args = ["--dry-run", "--get=1", "--batch"];
+        let (rc, out, err) = run_in(&sc, &args, diff);
+        assert_eq!(rc, 2);
+        assert!(out.is_empty());
+        assert_eq!(err, "patch: **** can't do dry run on nonexistent version-controlled file new; invoke 'co -l new' and try again\n");
+        assert!(!sc.path("new").exists());
+
+        let (rc, _, err) = run_in(&sc, &["--dry-run", "--get=0", "--batch"], diff);
+        assert_eq!(rc, 1);
+        assert!(err.is_empty());
+        std::fs::write(sc.path("old"), "a\n").unwrap();
+        let (rc, out, err) = run_in(&sc, &args, diff);
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(out, "checking file old\n");
+        assert_eq!(std::fs::read(sc.path("old")).unwrap(), b"a\n");
+    }
+
+    #[test]
+    fn get_dry_run_quotes_the_hint_independently_of_the_file_style() {
+        let diff = "--- v c\t2020-01-01\n+++ v c\t2020-01-02\n@@ -1 +1 @@\n-a\n+b\n";
+        for (master, hint) in [
+            ("RCS/v c,v", "co -l 'v c'"),
+            ("SCCS/s.v c", "get -e './SCCS/s.v c'"),
+        ] {
+            let sc = ScratchCtx::new("patch-1968-spaces");
+            let path = sc.path(master);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+            for (style, file) in [("shell", "'v c'"), ("literal", "v c"), ("c", "\"v c\"")] {
+                let opt = format!("--quoting-style={style}");
+                let mut args = vec!["--dry-run", "--get=1", "--batch", opt.as_str()];
+                for explicit in [false, true] {
+                    if explicit {
+                        args.push("v c");
+                    }
+                    let (rc, out, err) = run_in(&sc, &args, diff);
+                    assert_eq!(rc, 2);
+                    assert!(out.is_empty());
+                    assert_eq!(err, format!("patch: **** can't do dry run on nonexistent version-controlled file {file}; invoke '{hint}' and try again\n"));
+                    assert!(!sc.path("v c").exists());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn get_dry_run_stops_on_a_version_controlled_file() {
+        // Oracle (`patch --get=1 --dry-run v.c v.diff` on a missing v.c):
+        //   RCS/v.c,v or v.c,v -> "patch: **** can't do dry run on
+        //     nonexistent version-controlled file v.c; invoke 'co -l v.c'
+        //     and try again", status 2, nothing on stdout
+        //   SCCS/s.v.c -> the same with "invoke 'get -e ./SCCS/s.v.c'"
+        // (Without a master the oracle dry-runs the hunk, status 1; the
+        // port's answer there is a separate, older divergence.)
+        let diff = "--- v.c\n+++ v.c\n@@ -1 +1 @@\n-a\n+b\n";
+        for (masters, invoke) in [
+            (vec!["RCS/v.c,v"], "co -l v.c"),
+            (vec!["v.c,v"], "co -l v.c"),
+            (vec!["SCCS/s.v.c"], "get -e ./SCCS/s.v.c"),
+        ] {
+            let sc = ScratchCtx::new("patch-1968-get");
+            std::fs::write(sc.path("v.diff"), diff).unwrap();
+            for master in &masters {
+                let path = sc.path(master);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "").unwrap();
+            }
+            let (rc, out, err) = run_in(&sc, &["--get=1", "--dry-run", "v.c", "v.diff"], "");
+            assert_eq!(rc, 2, "masters {masters:?}: err={err}");
+            assert_eq!(out, "", "masters {masters:?}");
+            assert_eq!(
+                err,
+                format!(
+                    "patch: **** can't do dry run on nonexistent version-controlled file v.c; invoke '{invoke}' and try again\n"
+                ),
+                "masters {masters:?}"
+            );
+            assert!(!sc.path("v.c").exists(), "masters {masters:?}");
+        }
+    }
+
+    #[test]
+    fn usage_errors_carry_the_program_name() {
+        // Oracle: GNU patch prefixes its hint, unlike coreutils:
+        // `patch -q -i p.diff` and `patch --reject-format=bogus -i p.diff`.
+        let sc = ScratchCtx::new("patch-1968-usage");
+        fx(&sc);
+        let (rc, out, err) = run_in(&sc, &["-q", "-i", "p.diff"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(out, "");
+        assert_eq!(
+            err,
+            "patch: invalid option -- 'q'\npatch: Try 'patch --help' for more information.\n"
+        );
+
+        let (rc, out, err) = run_in(&sc, &["--reject-format=bogus", "-i", "p.diff"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(out, "");
+        assert_eq!(err, "patch: Try 'patch --help' for more information.\n");
+        assert_eq!(std::fs::read_to_string(sc.path("f")).unwrap(), "a\nb\nc\n");
+    }
+
+    /// The strings #1968 added or changed are reached through their catalog
+    /// keys: an injected entry replaces the English text, while the bindings
+    /// still carry the values. Without a catalog every line is GNU's byte
+    /// for byte (the pins above).
+    #[test]
+    fn catalog_entries_reach_the_keyed_strings() {
+        use winux_core::host::MapHost;
+        use winux_core::{Ctx, MapEnv};
+
+        let sc = ScratchCtx::new("patch-1968-i18n");
+        fx(&sc);
+        std::fs::create_dir_all(sc.path("RCS")).unwrap();
+        std::fs::write(sc.path("RCS/v.c,v"), "").unwrap();
+        std::fs::write(sc.path("v.diff"), "--- v.c\n+++ v.c\n@@ -1 +1 @@\n-a\n+b\n").unwrap();
+        let mut host = MapHost::default();
+        for (key, text) in [
+            ("command.patch.usage", "USAGE-ZH"),
+            (
+                "command.patch.error.debug_option_not_number",
+                "[dbg {value}]",
+            ),
+            ("command.patch.error.get_option_not_number", "[get {value}]"),
+            (
+                "command.patch.error.invalid_quoting_style",
+                "[invalid {value}]",
+            ),
+            (
+                "command.patch.error.ambiguous_quoting_style",
+                "[ambiguous {value}]",
+            ),
+            (
+                "command.patch.error.get_dry_run_version_controlled",
+                "[dry {file} -> {invoke}]",
+            ),
+            ("common.try_help", "[try {prog}]"),
+        ] {
+            host.messages.insert(key.to_string(), text.to_string());
+        }
+        let env = MapEnv::new();
+        let ctx = Ctx::with_host(sc.dir.clone(), &env, &host);
+        let run = |args: &[&str]| {
+            let mut io = MemIo::new("");
+            let argv: Vec<OsString> = args.iter().map(Into::into).collect();
+            let rc = patch_cmd(&argv, &mut io.split(), &ctx).unwrap();
+            (rc, io.out(), io.err())
+        };
+        let hint = "patch: [try patch]\n";
+
+        assert_eq!(run(&["--help"]), (0, "USAGE-ZH".to_string(), String::new()));
+        assert_eq!(
+            run(&["-x", "-i", "p.diff"]),
+            (2, String::new(), "[dbg -i]\n".to_string())
+        );
+        assert_eq!(
+            run(&["--get", "-i", "p.diff"]),
+            (2, String::new(), "[get -i]\n".to_string())
+        );
+        assert_eq!(
+            run(&["--quoting-style=bogus", "-i", "p.diff"]),
+            (2, String::new(), format!("patch: [invalid bogus]\n{hint}"))
+        );
+        assert_eq!(
+            run(&["--quoting-style=she", "-i", "p.diff"]),
+            (2, String::new(), format!("patch: [ambiguous she]\n{hint}"))
+        );
+        assert_eq!(
+            run(&["--reject-format=bogus", "-i", "p.diff"]),
+            (2, String::new(), hint.to_string())
+        );
+        assert_eq!(
+            run(&["--get=1", "--dry-run", "v.c", "v.diff"]),
+            (2, String::new(), "[dry v.c -> co -l v.c]\n".to_string())
+        );
     }
 }
