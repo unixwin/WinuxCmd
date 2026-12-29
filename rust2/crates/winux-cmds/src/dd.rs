@@ -775,20 +775,31 @@ fn scan_args(args: &[OsString], io: &mut Io, ctx: &Ctx) -> Result<ScanOutcome, u
     let mut options = true;
     for raw in args {
         let text = raw.to_string_lossy().into_owned();
-        if options && text.starts_with("--") {
-            match text.as_str() {
-                "--" => options = false,
-                "--help" => return Ok(ScanOutcome::Help),
-                "--version" => return Ok(ScanOutcome::Version),
-                _ => {
-                    let body = crate::argopt::unrecognized_option(ctx, &text);
-                    let _ = winux_core::usage_error(ctx, io, "dd", &body);
-                    return Err(1);
-                }
+        if !options || !text.starts_with('-') || text == "-" {
+            operands.push(text);
+            continue;
+        }
+        if text == "--" {
+            options = false;
+            continue;
+        }
+        let body = if let Some(long) = text.strip_prefix("--") {
+            let name = long.split('=').next().unwrap_or_default();
+            let canonical = ["--help", "--version"]
+                .into_iter()
+                .find(|opt| !name.is_empty() && opt[2..].starts_with(name));
+            match canonical {
+                Some(opt) if long.contains('=') => crate::argopt::option_no_argument(ctx, opt),
+                Some("--help") => return Ok(ScanOutcome::Help),
+                Some(_) => return Ok(ScanOutcome::Version),
+                None => crate::argopt::unrecognized_option(ctx, &text),
             }
         } else {
-            operands.push(text);
-        }
+            let letter = text[1..].chars().next().unwrap();
+            crate::argopt::invalid_option(ctx, &letter.to_string())
+        };
+        let _ = winux_core::usage_error(ctx, io, "dd", &body);
+        return Err(1);
     }
     for text in operands {
         let Some(eq) = text.find('=') else {
@@ -1835,6 +1846,21 @@ mod tests {
     }
 
     // Probed against `dd (coreutils) 9.4`, LC_ALL=C.UTF-8.
+    #[test]
+    fn option_prefixes_and_arguments_precede_operands() {
+        let sc = ScratchCtx::new("dd-options");
+        assert_eq!(run(&sc, &["--h"], ""), run(&sc, &["--help"], ""));
+        assert_eq!(run(&sc, &["--v"], ""), run(&sc, &["--version"], ""));
+        for (arg, message) in [
+            ("-Q", "invalid option -- 'Q'"),
+            ("--h=x", "option '--help' doesn't allow an argument"),
+            ("--v=x", "option '--version' doesn't allow an argument"),
+        ] {
+            let expected = format!("dd: {message}\nTry 'dd --help' for more information.\n");
+            assert_eq!(run(&sc, &["bs=0", arg], ""), (1, String::new(), expected));
+        }
+    }
+
     #[test]
     fn numeric_and_option_diagnostics() {
         let sc = ScratchCtx::new("dd-diagnostics");
