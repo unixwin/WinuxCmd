@@ -83,6 +83,20 @@ export auto option_policy_for_command(std::string_view command)
     // mask the body's version face.
     policy.all_args_are_positionals = true;
   }
+  if (command == "stty") {
+    // [GNU] stty owns its whole argument language: the wired rust2 body
+    // (rust2/crates/winux-cmds/src/stty.rs) runs stty.c's getopt_long loop
+    // itself - the option abbreviations, -F taking the token after it, the
+    // settings after the options, and --help/--version answered wherever
+    // they stand in argv (coreutils 9.4, probed: `stty --version --bogus`
+    // and `stty --bogus --version` both print the version with rc 0, and
+    // `stty --file --version` names --version as the device). The verb
+    // owns the two options since #1985 item 9, and the generic parser used
+    // to judge a later token first: `stty --version --bogus` answered
+    // "unrecognized option" with rc 1 (#2202 review). Every token must
+    // reach the body; this subsumes the short-option allowance above.
+    policy.all_args_are_positionals = true;
+  }
   if (command == "patch" || command == "sort") {
     // [GNU] patch 2.7.6 and sort 9.4 own their whole argument languages:
     // the wired rust2 bodies (rust2/crates/winux-cmds/src/patch.rs and

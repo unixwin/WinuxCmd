@@ -85,8 +85,6 @@
         "command.file.option.print0",
         "command.file.option.separator",
         "command.file.option.uncompress-noreport",
-        "command.file.pdf_version",
-        "command.file.symlink_target",
         "command.hostname.option.help",
         "command.install.debug.copy_result",
         "command.install.warning.context_kernel",
@@ -159,15 +157,6 @@
         "command.watch.option.version",
         "command.wpm.error.scope_requires_elevation",
         "command.wpm.option.scope",
-        "command.xxd.error.cannot_seek",
-        "command.xxd.error.cannot_seek_backwards",
-        "command.xxd.error.group_power_of_two",
-        "command.xxd.error.reason",
-        "command.xxd.option.autoskip",
-        "command.xxd.option.bits",
-        "command.xxd.option.capitalize",
-        "command.xxd.option.decimal",
-        "command.xxd.option.little-endian",
         "main.error.update_positional",
         "main.update.help"
       ],
@@ -540,10 +529,7 @@
       "placeholder_mismatch": [
         "command.look.synopsis",
         "command.lsof.synopsis",
-        "command.stdbuf.synopsis",
-        "command.xxd.error.cannot_create",
-        "command.xxd.error.cannot_open",
-        "command.xxd.error.invalid_columns"
+        "command.stdbuf.synopsis"
       ]
     }
   }
