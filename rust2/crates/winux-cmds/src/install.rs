@@ -1284,6 +1284,38 @@ mod tests {
     }
 
     #[test]
+    fn backup_suffix_is_a_literal_even_if_it_looks_like_an_option() {
+        for option in ["--suffix", "--suf", "-S", "-bS"] {
+            let sc = ScratchCtx::new("install_literal_suffix");
+            fs::write(sc.path("src"), b"new").unwrap();
+            fs::write(sc.path("dst"), b"old").unwrap();
+            let (rc, _, err) = run_in(&sc, &["-b", option, "--context", "src", "dst"], "");
+            assert_eq!(rc, 0, "{option}: {err}");
+            assert_eq!(fs::read(sc.path("dst--context")).unwrap(), b"old");
+            assert!(!sc.path("dst-Z").exists());
+        }
+    }
+
+    #[test]
+    fn exact_strip_does_not_consume_the_next_option() {
+        let args = ["--strip", "--backup", "--strip-program", "--context"];
+        let args = args.map(OsString::from);
+        let expected = ["--strip", "-b", "--strip-program", "--context"];
+        assert_eq!(super::normalize_optional_long_args(&args), expected.map(OsString::from));
+    }
+
+    #[test]
+    fn directory_source_fails_without_creating_a_destination() {
+        let sc = ScratchCtx::new("install_directory_source");
+        fs::create_dir(sc.path("dir1")).unwrap();
+        let (rc, out, err) = run_in(&sc, &["dir1", "dst"], "");
+        assert_eq!(rc, 1);
+        assert!(out.is_empty());
+        assert_eq!(err, "install: omitting directory 'dir1'\n");
+        assert!(!sc.path("dst").exists());
+    }
+
+    #[test]
     fn compare_and_backup() {
         let sc = ScratchCtx::new("install_cmp_bak");
         fs::write(sc.path("a.txt"), b"same").unwrap();
