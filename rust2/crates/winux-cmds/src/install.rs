@@ -157,23 +157,6 @@ fn parse_backup_control_from(
     }
 }
 
-#[derive(Clone, Copy)]
-struct ModeState {
-    owner_write: bool,
-    group_write: bool,
-    other_write: bool,
-}
-
-impl Default for ModeState {
-    fn default() -> Self {
-        Self {
-            owner_write: true,
-            group_write: false,
-            other_write: false,
-        }
-    }
-}
-
 fn quote_mode_text(text: &str) -> String {
     let mut out = String::from("'");
     for b in text.bytes() {
@@ -187,122 +170,49 @@ fn quote_mode_text(text: &str) -> String {
     out
 }
 
-fn parse_install_mode(mode_text: &str) -> Result<ModeState, String> {
-    if mode_text.is_empty() {
-        return Ok(ModeState::default());
+fn parse_install_mode(text: &str) -> Result<u32, String> {
+    if text.is_empty() {
+        return Ok(0o755);
     }
-
-    if !mode_text.is_empty() && mode_text.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
-        // GNU mode_compile accepts octal with leading zeros but rejects a
-        // value above 07777 (install -m 00644 is fine, -m 17777 is not).
-        let mut mode = 0u64;
-        for b in mode_text.bytes() {
-            mode = mode.saturating_mul(8).saturating_add(u64::from(b - b'0'));
-            if mode > 0o7777 {
-                return Err(format!("invalid mode {}", quote_mode_text(mode_text)));
-            }
-        }
-        return Ok(ModeState {
-            owner_write: (mode & 0o200) != 0,
-            group_write: (mode & 0o020) != 0,
-            other_write: (mode & 0o002) != 0,
-        });
-    }
-
-    let mut state = ModeState {
-        owner_write: false,
-        group_write: false,
-        other_write: false,
-    };
-
-    for clause in mode_text.split(',') {
-        if clause.is_empty() {
-            return Err(format!("invalid mode {}", quote_mode_text(mode_text)));
-        }
-        let bytes = clause.as_bytes();
-        let mut i = 0usize;
-        let mut target_user = false;
-        let mut target_group = false;
-        let mut target_other = false;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'u' => target_user = true,
-                b'g' => target_group = true,
-                b'o' => target_other = true,
-                b'a' => {
-                    target_user = true;
-                    target_group = true;
-                    target_other = true;
-                }
-                _ => break,
-            }
-            i += 1;
-        }
-        if !target_user && !target_group && !target_other {
-            target_user = true;
-            target_group = true;
-            target_other = true;
-        }
-        if i >= bytes.len() || !matches!(bytes[i], b'+' | b'-' | b'=') {
-            return Err(format!("invalid mode {}", quote_mode_text(mode_text)));
-        }
-        let op = bytes[i];
-        i += 1;
-
-        let mut perm_write = false;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'r' | b'x' | b'X' | b's' | b't' => {}
-                b'w' => perm_write = true,
-                b'u' => perm_write = perm_write || state.owner_write,
-                b'g' => perm_write = perm_write || state.group_write,
-                b'o' => perm_write = perm_write || state.other_write,
-                _ => return Err(format!("invalid mode {}", quote_mode_text(mode_text))),
-            }
-            i += 1;
-        }
-        // An empty permission list is legal (`u=`, `a=`, `=`): GNU mode_compile
-        // clears the named bits, and `u+` with no permissions is a no-op.
-
-        let apply_write = |cur: bool| -> bool {
-            match op {
-                b'+' => cur || perm_write,
-                b'-' => cur && !perm_write,
-                _ => perm_write,
-            }
-        };
-        if target_user {
-            state.owner_write = apply_write(state.owner_write);
-        }
-        if target_group {
-            state.group_write = apply_write(state.group_write);
-        }
-        if target_other {
-            state.other_write = apply_write(state.other_write);
-        }
-    }
-
-    Ok(state)
+    // install evaluates symbolic permissions against an empty mode.
+    let spec = crate::modemap::parse_mode_spec(text)
+        .map_err(|_| format!("invalid mode {}", quote_mode_text(text)))?;
+    Ok(crate::modemap::eval_spec(0, false, &spec, 0))
 }
 
-fn file_owner_writable(ctx: &Ctx, path: &str) -> Option<bool> {
-    let resolved = fsutil::resolve(ctx, path);
-    let meta = fs::metadata(resolved).ok()?;
-    Some(!meta.permissions().readonly())
+fn installed_mode(path: &Path) -> Option<u32> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Some(meta.permissions().mode() & 0o7777)
+    }
+    #[cfg(not(unix))]
+    {
+        Some(crate::modemap::current_mode(path))
+    }
 }
 
-fn apply_mode_state(ctx: &Ctx, path: &str, mode_state: ModeState) -> bool {
+fn apply_mode_state(ctx: &Ctx, path: &str, mode: u32) -> bool {
     let resolved = fsutil::resolve(ctx, path);
-    let Ok(meta) = fs::metadata(&resolved) else {
-        return false;
-    };
-    let mut perms = meta.permissions();
-    let want_readonly = !mode_state.owner_write;
-    if perms.readonly() == want_readonly {
-        return true;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(resolved, fs::Permissions::from_mode(mode)).is_ok()
     }
-    perms.set_readonly(want_readonly);
-    fs::set_permissions(&resolved, perms).is_ok()
+    #[cfg(not(unix))]
+    {
+        // Preserve the existing attribute fallback on volumes without ACLs.
+        // Record even 0644: an executable suffix would synthesize 0755.
+        if crate::modemap::apply_mode_dir(&resolved, mode).is_err() {
+            return false;
+        }
+        let _ = fs_win::apply_acl_mode_path(&resolved, mode, resolved.is_dir());
+        true
+    }
 }
 
 fn create_directories_gnu(
@@ -582,7 +492,7 @@ fn normalize_optional_long_args(args: &[OsString]) -> Vec<OsString> {
                     continue;
                 }
                 if rest.len() >= 3 && "context".starts_with(rest) {
-                    out.push(OsString::from("--context="));
+                    out.push(OsString::from("-Z"));
                     continue;
                 }
             }
@@ -647,10 +557,6 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let verbose = parsed.has("verbose") || parsed.has("debug");
     let create_leading_dirs = parsed.has("D");
     let no_target_directory = parsed.has("no-target-directory");
-    let preserve_context = parsed.has("preserve-context");
-    let default_context = parsed.has("Z");
-    let selinux_context = parsed.value_of("context").unwrap_or("").to_string();
-
     let group = parsed.value_of("group").unwrap_or("").to_string();
     let mode_str = parsed.value_of("mode").unwrap_or("").to_string();
     let owner = parsed.value_of("owner").unwrap_or("").to_string();
@@ -787,11 +693,15 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     if !owner.is_empty() {
         let _ = writeln!(io.stderr, "install: warning: --owner is not supported on Windows");
     }
-    if preserve_context || default_context || !selinux_context.is_empty() {
-        let _ = writeln!(
-            io.stderr,
-            "install: warning: SELinux context options are not supported on Windows"
-        );
+    for event in &parsed.events {
+        let warning = match event.key.as_str() {
+            "context" => winux_core::i18n::text(ctx, "command.install.warning.context_kernel",
+                "warning: ignoring --context; it requires an SELinux-enabled kernel"),
+            "preserve-context" => winux_core::i18n::text(ctx, "command.install.warning.preserve_kernel",
+                "WARNING: ignoring --preserve-context; this kernel is not SELinux-enabled"),
+            _ => continue,
+        };
+        writeln!(io.stderr, "install: {warning}")?;
     }
 
     if directory_mode {
@@ -932,18 +842,11 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             dest.push_str(filename);
         }
 
-        let dest_owner_writable = file_owner_writable(ctx, &dest);
-        let dest_mode_matches = dest_owner_writable == Some(desired_mode.owner_write);
         let resolved_dest = fsutil::resolve(ctx, &dest);
-
         if compare_effective
-            && resolved_dest.exists()
+            && installed_mode(&resolved_dest) == Some(desired_mode)
             && files_match(ctx, source, &dest)
-            && dest_mode_matches
         {
-            if verbose {
-                let _ = writeln!(io.stderr, "install: skipping identical destination '{dest}'");
-            }
             continue;
         }
 
@@ -1046,7 +949,16 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
         } else {
             let resolved_src = fsutil::resolve(ctx, source);
-            if let Err(e) = fs::copy(&resolved_src, &resolved_dest) {
+            let copy = fs::copy(&resolved_src, &resolved_dest);
+            if parsed.has("debug") {
+                let detail = winux_core::tr!(
+                    ctx, "command.install.debug.copy_result",
+                    "copy offload: {offload}, reflink: unsupported, sparse detection: no",
+                    offload = if copy.is_ok() { "yes" } else { "unknown" }
+                );
+                writeln!(io.stdout, "{detail}")?;
+            }
+            if let Err(e) = copy {
                 let _ = writeln!(
                     io.stderr,
                     "install: cannot create regular file '{dest}': {}",
@@ -1116,6 +1028,7 @@ pub fn install_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
 #[cfg(test)]
 mod tests {
+    use super::{installed_mode, parse_install_mode};
     use super::install_cmd;
     use std::ffi::OsString;
     use std::fs;
@@ -1154,13 +1067,39 @@ mod tests {
     }
 
     #[test]
+    fn compare_uses_all_mode_bits_and_debug_only_reports_copies() {
+        let sc = ScratchCtx::new("install-mode-bits");
+        assert_eq!(parse_install_mode("u=").unwrap(), 0);
+        assert_eq!(parse_install_mode("u=rwx,g=rx,o=rx").unwrap(), 0o755);
+        fs::write(sc.path("src"), b"same").unwrap();
+        let (rc, out, err) = run_in(&sc, &["--context", "--context=x", "--debug", "src", "dst"], "");
+        assert_eq!(rc, 0);
+        assert!(out.contains("copy offload: yes"));
+        assert_eq!(err.matches("ignoring --context").count(), 1);
+        #[cfg(windows)]
+        if !crate::modemap::creation_dacl_round_trip(&sc.dir) {
+            return;
+        }
+        for mode in ["644", "444", "400"] {
+            let args = ["--debug", "-C", "-m", mode, "src", "dst"];
+            let (rc, out, err) = run_in(&sc, &args, "");
+            assert_eq!(rc, 0, "{err}");
+            assert!(out.contains("removed 'dst'"), "{out}");
+            assert_eq!(installed_mode(&sc.path("dst")), Some(parse_install_mode(mode).unwrap()));
+            let (rc, out, err) = run_in(&sc, &args, "");
+            assert_eq!((rc, out, err), (0, String::new(), String::new()));
+        }
+    }
+
+    #[test]
     fn compare_and_backup() {
         let sc = ScratchCtx::new("install_cmp_bak");
         fs::write(sc.path("a.txt"), b"same").unwrap();
         fs::write(sc.path("b.txt"), b"same").unwrap();
-        let (rc, _out, err) = run_in(&sc, &["-C", "-v", "a.txt", "b.txt"], "");
+        assert!(super::apply_mode_state(&sc.ctx(), "b.txt", 0o644));
+        let (rc, out, err) = run_in(&sc, &["-C", "-v", "-m644", "a.txt", "b.txt"], "");
         assert_eq!(rc, 0, "err={err}");
-        assert!(err.contains("skipping identical destination"), "err={err}");
+        assert_eq!((out, err), (String::new(), String::new()));
 
         fs::write(sc.path("a.txt"), b"updated").unwrap();
         let (rc2, _out2, err2) = run_in(&sc, &["--backup=numbered", "a.txt", "b.txt"], "");
