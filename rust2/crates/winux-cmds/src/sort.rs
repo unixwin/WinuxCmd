@@ -2354,6 +2354,15 @@ fn linguistic_compare(locale: &[u16], a: &[u8], b: &[u8], fold: bool) -> i32 {
     if a.is_empty() || b.is_empty() {
         return a.cmp(b) as i32;
     }
+    // Negative Win32 lengths select NUL-terminated input. Never narrow
+    // an oversized slice to a negative length on this explicit-length API.
+    let oversized = |s: &str| s.len() > i32::MAX as usize;
+    match (oversized(a), oversized(b)) {
+        (true, true) => return a.cmp(b) as i32,
+        (true, false) => return 1,
+        (false, true) => return -1,
+        _ => {}
+    }
     let x = a.encode_utf16().collect::<Vec<_>>();
     let y = b.encode_utf16().collect::<Vec<_>>();
     // SAFETY: buffers live through the call, lengths count UTF-16 units.
@@ -4146,6 +4155,20 @@ mod tests {
             if !check {
                 assert_eq!(io.out(), "Äpfel\nzebra\n");
             }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn chinese_pinyin_collation_and_c_override() {
+        let mut sc = ScratchCtx::new("sort-pinyin");
+        sc.env.set("LC_COLLATE", "zh_CN.UTF-8");
+        // U+4E2D precedes U+963F by code point. Pinyin orders a before zhong.
+        for expected in ["阿\n中\n", "中\n阿\n"] {
+            let mut io = MemIo::new("中\n阿\n");
+            assert_eq!(super::sort_cmd(&[], &mut io.split(), &sc.ctx()).unwrap(), 0);
+            assert_eq!(io.out(), expected);
+            sc.env.set("LC_ALL", "C");
         }
     }
 
