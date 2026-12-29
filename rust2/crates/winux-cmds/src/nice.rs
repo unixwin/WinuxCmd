@@ -62,7 +62,7 @@ const REALTIME_PRIORITY_CLASS: u32 = 0x100;
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
 const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x8000;
 
-fn niceness_from_priority_class(class: u32) -> i32 {
+pub(crate) fn niceness_from_priority_class(class: u32) -> i32 {
     match class {
         HIGH_PRIORITY_CLASS => -10,
         ABOVE_NORMAL_PRIORITY_CLASS => -5,

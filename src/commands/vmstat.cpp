@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 caomengxuan666 <caomengxuan666@users.noreply.github.com>
-/// @Description: Implementation for vmstat.
+/// @Description: Implementation for vmstat (report virtual memory statistics).
 /// @Version: 0.2.0
 /// @License: MIT
 /// @Copyright: Copyright © 2026 WinuxCmd
 
-#include "pch/pch.h"
-// include other header after pch.h
 #include "core/command_macros.h"
+#include "pch/pch.h"
 
 import std;
 import core;
@@ -31,7 +30,6 @@ auto constexpr VMSTAT_OPTIONS = std::array{
     OPTION("-t", "--timestamp", "show timestamp"),
     OPTION("-w", "--wide", "use wide output"),
     OPTION("-y", "--no-first", "skips first line of output"),
-    // [GNU] -V: version shorthand (probed: `vmstat -V`).
     OPTION("-V", "--version", "output version information and exit")};
 
 REGISTER_COMMAND(vmstat, "vmstat", "vmstat [OPTION]... [delay [count]]",
