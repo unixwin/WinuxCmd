@@ -21,9 +21,6 @@ Repeatedly output a line with all specified STRING(s), or 'y'.
       --help        display this help and exit
       --version     output version information and exit
 
-Examples:
-  yes
-  yes please
 ";
 
 const SIGPIPE_DEATH_STATUS: u32 = 128 + 13;
@@ -66,7 +63,11 @@ pub fn yes_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     };
 
     if parsed.has("help") {
-        let _ = write!(io.stdout, "{HELP}");
+        let _ = write!(
+            io.stdout,
+            "{HELP}{}",
+            gnuhelp::footer("yes", "yes invocation")
+        );
         return Ok(0);
     }
     if parsed.has("version") {
@@ -142,6 +143,9 @@ mod tests {
         let mut io = MemIo::new("");
         let rc = yes_cmd(&[OsString::from("--help")], &mut io.split(), &sc.ctx()).unwrap();
         assert_eq!(rc, 0);
-        assert!(io.out().contains("Usage: yes"));
+        assert!(io.out().starts_with("Usage: yes"));
+        assert!(io.out().ends_with("info '(coreutils) yes invocation'\n"));
+        assert!(!io.out().contains("Examples:"));
+        assert!(io.err().is_empty());
     }
 }
