@@ -144,6 +144,7 @@ mod sys {
             lpOverlapped: *mut std::ffi::c_void,
         ) -> i32;
         fn SetEndOfFile(hFile: isize) -> i32;
+        fn FlushFileBuffers(hFile: isize) -> i32;
     }
 
     pub fn fill_csprng(buf: &mut [u8]) -> bool {
@@ -293,6 +294,15 @@ mod sys {
             done += written as usize;
         }
         true
+    }
+
+    pub fn sync_disk(handle: isize) -> std::io::Result<()> {
+        // The caller owns fd 1. Flush the same handle used by WriteFile
+        // without closing it or taking ownership of it.
+        if unsafe { FlushFileBuffers(handle) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     /// GNU's `ftruncate (fd, 0)` for `-u` on `-` (shred.c:938-947).
@@ -951,16 +961,20 @@ fn shred_with_truncate(
                         timer = std::time::Instant::now();
                     }
                 }
-                if let Some(f) = file.as_mut() {
-                    if let Err(e) = f.sync_data() {
-                        let message = winux_core::i18n::text(
-                            ctx,
-                            "command.shred.error.sync",
-                            "error syncing",
-                        );
-                        writeln!(io.stderr, "shred: {exp}: {message}: {}", fsutil::reason(&e))?;
-                        return Ok(false);
-                    }
+                let sync = match (file.as_mut(), handle) {
+                    (Some(f), _) => f.sync_data(),
+                    #[cfg(windows)]
+                    (None, Some(h)) => sys::sync_disk(h),
+                    (None, _) => io.stdout.flush(),
+                };
+                if let Err(e) = sync {
+                    let message = winux_core::i18n::text(
+                        ctx,
+                        "command.shred.error.sync",
+                        "error syncing",
+                    );
+                    writeln!(io.stderr, "shred: {exp}: {message}: {}", fsutil::reason(&e))?;
+                    return Ok(false);
                 }
             }
         }
@@ -1159,6 +1173,18 @@ fn shred_with_truncate(
 mod tests {
     use super::*;
     use winux_core::test_support::{MemIo, ScratchCtx};
+
+    #[cfg(windows)]
+    #[test]
+    fn disk_sync_reports_errors_and_leaves_the_handle_open() {
+        use std::os::windows::io::AsRawHandle;
+        let sc = ScratchCtx::new("shred-disk-sync");
+        let mut file = File::create(sc.path("disk")).unwrap();
+        file.write_all(b"first").unwrap();
+        sys::sync_disk(file.as_raw_handle() as isize).unwrap();
+        file.write_all(b"second").unwrap();
+        assert!(sys::sync_disk(0).is_err());
+    }
 
     #[test]
     fn verbose_zero_pass_reports_the_actual_pattern() {
