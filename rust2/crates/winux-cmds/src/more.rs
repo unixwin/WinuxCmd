@@ -64,7 +64,7 @@ pub fn stdin_document(args: &[OsString], io: &mut Io, ctx: &Ctx) -> bool {
             v.starts_with('/') || (!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
         })
     }).peekable();
-    files.peek().is_none() || files.any(|file| file == "-")
+    files.peek().is_none() || files.any(|file| file.is_empty() || file == "-")
 }
 
 fn normalize_num_args(args: &[OsString]) -> Vec<OsString> {

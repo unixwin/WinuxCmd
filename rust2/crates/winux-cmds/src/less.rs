@@ -1523,6 +1523,12 @@ fn read_file_content(
         return Ok(buf);
     }
     let resolved = fsutil::resolve(ctx, filename);
+    #[cfg(unix)]
+    let resolved = if filename == "/dev/null" {
+        std::path::PathBuf::from(filename)
+    } else {
+        resolved
+    };
     let not_regular = || {
         tr!(
             ctx,
@@ -2624,7 +2630,7 @@ fn scan_options(args: &[OsString], io: &mut Io, ctx: &Ctx) -> LessScan {
 
 pub fn stdin_document(args: &[OsString], io: &mut Io, ctx: &Ctx) -> bool {
     let scan = scan_options(args, io, ctx);
-    scan.files.is_empty() || scan.files.iter().any(|file| file == "-")
+    scan.files.is_empty() || scan.files.iter().any(|file| file.is_empty() || file == "-")
 }
 
 pub fn less_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
