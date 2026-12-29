@@ -203,15 +203,13 @@ fn process_reader(
     Ok(())
 }
 
-// rubash #2027 (637e671d, MIT, unixwin team) escapes an apostrophe
-// inside a quoted operand by closing and reopening the single quotes.
-// Keep that policy local to cat; other applets share the plain wrapper.
+// GNU quotef also protects the diagnostic delimiter. An apostrophe
+// permits double quotes only if the rest of the name is shell-safe.
 fn diagnostic_operand(file: &str) -> String {
-    if file.contains('\'') {
-        winux_core::quoteaf(&file.replace('\'', "'\\''"))
-    } else {
-        crate::fsutil::quotef(file)
+    if file.contains('\'') && file.contains(['?', '#', '~', '{', '}']) {
+        return winux_core::quoteaf(&file.replace('\'', "'\\''"));
     }
+    crate::ls::shell_escape_quote_display_name(file, file.contains([':', '?']))
 }
 
 pub fn cat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
@@ -469,11 +467,14 @@ mod tests {
     fn dispatch_escapes_apostrophe_in_failed_operand() {
         let sc = ScratchCtx::new("cat-quote");
         let mut io = MemIo::new("");
-        let args = [OsString::from("x'y")];
+        let args = ["x'y", "a'b c", "a'b$", "a'b#"].map(OsString::from);
         let result = crate::run("cat", &args, &mut io.split(), &sc.ctx());
         assert!(matches!(result, Some(winux_core::Outcome::Status(1))));
         assert!(io.output.is_empty());
-        assert_eq!(io.err(), "cat: 'x'\\''y': No such file or directory\n");
+        let expected = ["\"x'y\"", "\"a'b c\"", "'a'\\''b$'", "'a'\\''b#'"]
+            .map(|name| format!("cat: {name}: No such file or directory\n"))
+            .concat();
+        assert_eq!(io.err(), expected);
     }
 
     #[test]
