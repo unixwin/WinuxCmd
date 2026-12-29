@@ -30,6 +30,7 @@ from string import Formatter
 # the same message (same literal shape, same field count/order), and any
 # other C++/Rust fallback disagreement stays a hard extraction failure.
 POSITIONAL_TO_NAMED: dict[str, tuple[str, ...]] = {
+    "command.pr.error.invalid_line_offset": ("value",),
     "command.nl.error.invalid_increment": ("value",),
     "command.nl.error.invalid_join": ("value",),
     "command.nl.error.invalid_start": ("value",),

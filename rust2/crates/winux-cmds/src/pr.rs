@@ -432,14 +432,30 @@ fn dec_to_int(
     match failure {
         None => Ok(v),
         Some(tail) => {
-            let mut msg = tr!(
-                ctx,
-                "command.pr.error.invalid_number",
-                "{label} invalid number of {what}: '{value}'",
-                label = label.to_string(),
-                what = what.to_string(),
-                value = s.to_string()
-            );
+            let mut msg = match label {
+                "'-o MARGIN'" => tr!(
+                    ctx,
+                    "command.pr.error.invalid_line_offset",
+                    "'-o MARGIN' invalid line offset: '{value}'",
+                    value = s
+                ),
+                "'-N NUMBER'" => tr!(
+                    ctx,
+                    "command.pr.error.invalid_starting_line",
+                    "'-N NUMBER' invalid starting line number: '{value}'",
+                    value = s
+                ),
+                _ => tr!(
+                    ctx,
+                    "command.pr.error.invalid_number",
+                    "{label} invalid number of {what}: '{value}'",
+                    label = label,
+                    what = what,
+                    value = s
+                )
+                .trim_start()
+                .to_owned(),
+            };
             if let Some(overflow) = tail {
                 msg.push_str(": ");
                 msg.push_str(errno_text(overflow));
@@ -1121,7 +1137,7 @@ fn parse(args: &[OsString], io: &mut Io<'_>, ctx: &Ctx) -> Result<Parsed, u32> {
         let digits = state.column_digits.clone();
         cfg.columns = match getoptnum(ctx, &digits, 1, "", "columns") {
             Ok(v) => v,
-            Err(body) => fail!(body),
+            Err(body) => return Err(option_error(io, Opt::Columns, &body)),
         };
         cfg.explicit_columns = true;
     }
@@ -2886,6 +2902,18 @@ mod tests {
         let (rc, _, err) = run(&["-l", "abc", "f3"], "");
         assert_eq!(rc, 1);
         assert_eq!(err, "pr: '-l PAGE_LENGTH' invalid number of lines: 'abc'\n");
+    }
+
+    #[test]
+    fn conversion_labels_match_the_option() {
+        for (arg, message) in [
+            ("-oX", "'-o MARGIN' invalid line offset: 'X'"),
+            ("-Nfoo", "'-N NUMBER' invalid starting line number: 'foo'"),
+            ("--columns=x", "invalid number of columns: 'x'"),
+            ("-0", "invalid number of columns: '0': Numerical result out of range"),
+        ] {
+            assert_eq!(run(&[arg], ""), (1, String::new(), format!("pr: {message}\n")));
+        }
     }
 
     /// A page width that leaves no room for a column is fatal up front.
