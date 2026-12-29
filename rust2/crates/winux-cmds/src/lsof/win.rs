@@ -124,6 +124,7 @@ const JOB_QUIT: u32 = 3;
 const JOB_SOCKETS_ONLY: u32 = 1;
 /// JOB_HANDLE: file metadata (size, links, index, volume, position).
 const JOB_META: u32 = 2;
+const JOB_PEER: u32 = 4;
 
 /// OBJECT_NAME_INFORMATION output: a UNICODE_STRING and up to 64 KiB.
 const NAME_WORDS: usize = (0x10000 + 64) / 8;
@@ -135,6 +136,15 @@ fn invalid(h: Handle) -> bool {
 
 #[link(name = "kernel32")]
 extern "system" {
+    fn GetNamedPipeInfo(
+        h: Handle,
+        flags: *mut u32,
+        out: *mut u32,
+        input: *mut u32,
+        instances: *mut u32,
+    ) -> i32;
+    fn GetNamedPipeClientProcessId(h: Handle, pid: *mut u32) -> i32;
+    fn GetNamedPipeServerProcessId(h: Handle, pid: *mut u32) -> i32;
     fn CreateThread(
         attrs: *mut c_void,
         stack: usize,
@@ -216,6 +226,17 @@ extern "system" {
     fn WSAStartup(version: u16, data: *mut c_void) -> i32;
     fn WSACleanup() -> i32;
     fn getsockname(s: usize, name: *mut c_void, len: *mut i32) -> i32;
+    fn WSAIoctl(
+        socket: usize,
+        code: u32,
+        input: *mut c_void,
+        n_in: u32,
+        output: *mut c_void,
+        n_out: u32,
+        returned: *mut u32,
+        overlapped: *mut c_void,
+        completion: *mut c_void,
+    ) -> i32;
     fn getpeername(s: usize, name: *mut c_void, len: *mut i32) -> i32;
     fn getsockopt(s: usize, level: i32, name: i32, value: *mut c_void, len: *mut i32) -> i32;
     fn GetNameInfoW(
@@ -349,6 +370,7 @@ struct JobResult {
     pos_ok: bool,
     sock_ok: bool,
     peer_ok: bool,
+    peer_pid: u32,
     stat_ok: bool,
     nlink: u32,
     serial: u32,
@@ -457,6 +479,43 @@ unsafe fn handle_job(s: &Shared, job: Job, res: &mut JobResult) {
     }
     if res.afd {
         socket_queries(job.handle, res);
+    }
+    // Keep these queries on the existing timeout-bounded worker. A
+    // named pipe can have several instances, so a path match is insufficient.
+    if job.flags & JOB_PEER != 0 && res.ftype == FILE_TYPE_PIPE {
+        let mut pid = 0u32;
+        let null = std::ptr::null_mut();
+        if res.afd && res.sock_ok && u16::from_ne_bytes([res.local[0], res.local[1]]) == AF_UNIX {
+            const SIO_AF_UNIX_GETPEERPID: u32 = 0x58000100;
+            let mut bytes = 0;
+            if WSAIoctl(
+                job.handle,
+                SIO_AF_UNIX_GETPEERPID,
+                null,
+                0,
+                (&mut pid as *mut u32).cast(),
+                4,
+                &mut bytes,
+                null,
+                null,
+            ) == 0
+                && bytes == 4
+            {
+                res.peer_pid = pid;
+            }
+        } else if !res.afd {
+            let mut flags = 0;
+            if GetNamedPipeInfo(h, &mut flags, null.cast(), null.cast(), null.cast()) != 0 {
+                let ok = if flags & 1 != 0 {
+                    GetNamedPipeClientProcessId(h, &mut pid)
+                } else {
+                    GetNamedPipeServerProcessId(h, &mut pid)
+                };
+                if ok != 0 {
+                    res.peer_pid = pid;
+                }
+            }
+        }
     }
     if job.flags & JOB_META == 0 {
         return;
@@ -1335,6 +1394,7 @@ impl<'a> Live<'a> {
             access: access_char(e.access),
             flags: Some((e.access, e.attributes)),
             offset: res.pos_ok.then_some(res.pos),
+            peer_pid: (res.peer_pid != 0).then_some(res.peer_pid),
             ..LFile::default()
         };
         let kaddr = (e.object != 0).then(|| format!("0x{:08x}", e.object));
@@ -1576,7 +1636,11 @@ impl Collector for Live<'_> {
         let dos = DosMap::new();
         let mut worker = Worker::new();
         let mut stats = StatCache::default();
-        let mut flags = 0;
+        let mut flags = if g.endpoints && !g.avoid_stat {
+            JOB_PEER
+        } else {
+            0
+        };
         if g.sockets_only {
             flags |= JOB_SOCKETS_ONLY;
         }
