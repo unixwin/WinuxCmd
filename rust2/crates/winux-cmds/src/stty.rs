@@ -815,8 +815,8 @@ fn console_settings_text(t: Termios, rows: i32, cols: i32, ctx: &Ctx) -> String 
             ctx,
             "command.stty.mode.oflag",
             " {opost} -olcuc -ocrnl {onlcr} -onocr -onlret -ofill -ofdel nl0 cr0 tab0 bs0 vt0 ff0",
-            opost = state(true, "opost"),
-            onlcr = state(true, "onlcr")
+            opost = state(t.oflag & OPOST != 0, "opost"),
+            onlcr = state(t.oflag & ONLCR != 0, "onlcr")
         ),
         // `isig`, `icanon`, `iexten` and `-xcase` were missing, and `-echoe`
         // was pinned; all now follow the console bits and agree with `-g`.
@@ -845,7 +845,12 @@ fn console_settings_text(t: Termios, rows: i32, cols: i32, ctx: &Ctx) -> String 
 /// sane, so it prints just the header — that is the probed GNU shape
 /// (`stty sane; stty` -> `speed 38400 baud; line = 0;`), and it is what makes
 /// bare `stty` different from `stty -a`.
+#[cfg(test)]
 fn console_changed_text(mode: u32, ctx: &Ctx) -> String {
+    changed_with_output(mode, mode & sys::ENABLE_PROCESSED_INPUT != 0, ctx)
+}
+
+fn changed_with_output(mode: u32, opost: bool, ctx: &Ctx) -> String {
     let processed = (mode & sys::ENABLE_PROCESSED_INPUT) != 0;
     let line_input = (mode & sys::ENABLE_LINE_INPUT) != 0;
     let echo = (mode & sys::ENABLE_ECHO_INPUT) != 0;
@@ -872,8 +877,11 @@ fn console_changed_text(mode: u32, ctx: &Ctx) -> String {
     let mut groups: [Vec<&str>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     if !processed {
         groups[0].extend(["-brkint", "-icrnl", "-ixon"]);
-        groups[1].push("-opost");
+
         groups[2].push("-isig");
+    }
+    if !opost {
+        groups[1].push("-opost");
     }
     if !line_input {
         groups[2].push("-icanon");
@@ -903,7 +911,7 @@ fn console_changed_text(mode: u32, ctx: &Ctx) -> String {
 /// The mapping follows what the console bits *mean*: processed input is
 /// cooked input (BRKINT, ICRNL, IXON, IMAXBEL, ISIG, IEXTEN), line
 /// input is canonical mode (ICANON, ECHOK, IEXTEN), echo is ECHO and the echo
-/// helpers (ECHOE, ECHOCTL, ECHOKE). OPOST|ONLCR and CREAD|CS8|B38400 are the
+/// helpers (ECHOE, ECHOCTL, ECHOKE). ONLCR and CREAD|CS8|B38400 are the
 /// console's fixed output/control shape. `IUTF8` is what a modern console is,
 /// so `sane`'s `iutf8` appears here as well.
 #[derive(Clone, Copy)]
@@ -979,6 +987,35 @@ impl Termios {
     }
 }
 
+const ENABLE_PROCESSED_OUTPUT: u32 = 1;
+
+fn output_handle() -> sys::HandleGuard {
+    sys::open_device_console(std::path::Path::new("CONOUT$"))
+        .unwrap_or_else(|_| sys::open_stdout_console())
+}
+
+fn live_termios(mode: u32) -> Termios {
+    let out = output_handle();
+    let mut t = Termios::from_console(mode);
+    if sys::get_console_mode(out.handle).is_some_and(|v| v & ENABLE_PROCESSED_OUTPUT == 0) {
+        t.oflag &= !OPOST;
+    }
+    t
+}
+
+fn set_processed_output(enabled: bool) -> bool {
+    let out = output_handle();
+    let Some(mode) = sys::get_console_mode(out.handle) else {
+        return false;
+    };
+    let next = if enabled {
+        mode | ENABLE_PROCESSED_OUTPUT
+    } else {
+        mode & !ENABLE_PROCESSED_OUTPUT
+    };
+    mode == next || sys::set_console_mode(out.handle, next)
+}
+
 fn print_console_settings(h: sys::Handle, io: &mut Io, ctx: &Ctx) {
     let Some(mode) = sys::get_console_mode(h) else {
         let _ = writeln!(
@@ -999,7 +1036,7 @@ fn print_console_settings(h: sys::Handle, io: &mut Io, ctx: &Ctx) {
     let _ = write!(
         io.stdout,
         "{}",
-        console_settings_text(Termios::from_console(mode), rows, cols, ctx)
+        console_settings_text(live_termios(mode), rows, cols, ctx)
     );
 }
 
@@ -1018,11 +1055,7 @@ fn print_machine_readable(h: sys::Handle, io: &mut Io) {
     let Some(mode) = sys::get_console_mode(h) else {
         return;
     };
-    let _ = writeln!(
-        io.stdout,
-        "{}",
-        recoverable_word(Termios::from_console(mode))
-    );
+    let _ = writeln!(io.stdout, "{}", recoverable_word(live_termios(mode)));
 }
 
 /// The `-g` text for one console state. Split out of
@@ -1097,10 +1130,20 @@ fn apply_setting(h: sys::Handle, setting: &str) -> bool {
     // the string. Anything else is a silent no-op, which is the family R3(l)
     // was held for (rows/cols accepted and ignored). Only the representable
     // mode bits are written; see `console_mode_from_recoverable` for why the
-    // cc values and oflag/cflag are not, and the merge below for why the
+    // cc values and cflag are not, and the merge below for why the
     // bits the string says nothing about survive.
-    if let Some([iflag, _oflag, _cflag, lflag]) = recover_flag_words(setting) {
+    if let Some([iflag, oflag, _cflag, lflag]) = recover_flag_words(setting) {
+        if !set_processed_output(oflag & OPOST != 0) {
+            return false;
+        }
         return sys::set_console_mode(h, recovered_console_mode(mode, iflag, lflag));
+    }
+    match setting {
+        "opost" | "-opost" => return set_processed_output(setting == "opost"),
+        "sane" | "cooked" | "-raw" | "raw" if !set_processed_output(setting != "raw") => {
+            return false
+        }
+        _ => {}
     }
     match setting {
         "sane" => {
@@ -1536,7 +1579,11 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         print_console_settings(guard.handle, io, ctx);
     } else {
         if let Some(mode) = sys::get_console_mode(guard.handle) {
-            let _ = write!(io.stdout, "{}", console_changed_text(mode, ctx));
+            let _ = write!(
+                io.stdout,
+                "{}",
+                changed_with_output(mode, live_termios(mode).oflag & OPOST != 0, ctx)
+            );
         }
     }
     Ok(0)
@@ -1546,6 +1593,16 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 mod tests {
     use super::*;
     use winux_core::test_support::{MemIo, ScratchCtx};
+
+    #[test]
+    fn output_word_independent_of_processed_input() {
+        let sc = ScratchCtx::new("stty-output");
+        let mut t = Termios::from_console(sys::ENABLE_PROCESSED_INPUT);
+        t.oflag &= !OPOST;
+        let text = console_settings_text(t, 24, 80, &sc.ctx());
+        assert!(text.contains(" -opost ") && text.contains(" ixon "));
+        assert_eq!(recover_flag_words(&recoverable_word(t)).unwrap()[1], ONLCR);
+    }
 
     #[test]
     fn validation_and_mutual_exclusion() {
