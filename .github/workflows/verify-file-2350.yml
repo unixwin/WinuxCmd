@@ -38,9 +38,9 @@ jobs:
         run: |
           $tests = Get-ChildItem build-file -Recurse -Filter winuxcmd-tests.exe | Select-Object -First 1
           if (!$tests) { throw "No pipeline binary" }
-          & $tests.FullName '--gtest_filter=file.*' '--gtest_output=xml:file-tests.xml'
+          & $tests.FullName '--gtest_filter=file.*' | Tee-Object -FilePath file-tests.log
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if (([xml](Get-Content file-tests.xml -Raw)).testsuites.tests -as [int] -lt 21) { throw 'Missing pipeline tests' }
+          if (!(Select-String -Quiet -Path file-tests.log -SimpleMatch '21 passed, 0 failed')) { throw 'Missing pipeline tests' }
       - name: Install release payload and probe both dispatcher paths
         if: always()
         shell: pwsh
