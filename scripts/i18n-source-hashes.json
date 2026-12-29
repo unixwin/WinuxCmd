@@ -2596,6 +2596,7 @@
     "command.ps.option.y": "cda38be94d6396f9",
     "command.ps.synopsis": "b6cb5e438d7fddc6",
     "command.ptx.description": "725cac437848168d",
+    "command.ptx.error.invalid_line_width": "f530e41aec6a21d0",
     "command.ptx.option.O": "9111cf8d42d1444e",
     "command.ptx.option.T": "e09fb4a8df3c2f2d",
     "command.ptx.option.auto-reference": "22f6be11a8e93d1b",
