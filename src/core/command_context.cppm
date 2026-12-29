@@ -197,6 +197,18 @@ export auto option_policy_for_command(std::string_view command)
   if (command == "hexdump") {
     policy.all_args_are_positionals = true;
   }
+  // [vim] xxd.c's hand-rolled option scan ("-a -b -e -u -p -i -C -d -r -v"
+  // flags plus the -c/-g/-o/-s/-l/-n valued options with strtol base-0
+  // values, applied in argv order, first operand ends the scan) lives in
+  // the wired rust2 body (xxd.rs, #1950), which prints vim xxd's own
+  // diagnostics and -v version line and owns the exit faces (infile 2,
+  // outfile 3, seek 4, backwards 5, cannot-revert 255). The 1.x option
+  // table rejected -b/-e/-a/-d/-v ahead of the body, so the generic
+  // parser passes every token through; the sole --help/--version keep the
+  // branded interception (dispatcher.cppm).
+  if (command == "xxd") {
+    policy.all_args_are_positionals = true;
+  }
   // [tree 2.1.1] tree.c never calls getopt: its hand-rolled loop takes the
   // value of -L/-P/-I/-o from the NEXT argument (even inside a cluster),
   // matches long options exactly or, for the valued ones, as a prefix
