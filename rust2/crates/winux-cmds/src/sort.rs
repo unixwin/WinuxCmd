@@ -4160,6 +4160,23 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn named_locale_bypasses_byte_prefix_ranking() {
+        let mut sc = ScratchCtx::new("sort-nls-ranked");
+        sc.env.set("LC_ALL", "en_US.UTF-8");
+        // Enough distinct prefixes to activate the byte-ranking optimization in C.
+        let mut input = String::from("zebra\n");
+        for i in (0..64).rev() {
+            input.push_str(&format!("Äpfel{i:02}\n"));
+        }
+        let mut io = MemIo::new(&input);
+        let args = ["-k1,1"].map(OsString::from);
+        assert_eq!(super::sort_cmd(&args, &mut io.split(), &sc.ctx()).unwrap(), 0);
+        assert!(io.out().starts_with("Äpfel00\n"));
+        assert!(io.out().ends_with("Äpfel63\nzebra\n"));
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn chinese_pinyin_collation_and_c_override() {
         let mut sc = ScratchCtx::new("sort-pinyin");
         sc.env.set("LC_COLLATE", "zh_CN.UTF-8");
