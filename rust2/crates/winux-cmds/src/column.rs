@@ -637,11 +637,74 @@ fn first_wrap_tie(
     Some((last_wrap, if fixed_tail { 3 } else { excess }))
 }
 
+// Preserve sibling order even if a child precedes its parent. Walk
+// iteratively so cycles and deep inputs cannot recurse indefinitely.
+fn tree_rows(
+    rows: &mut [Vec<String>],
+    label: usize,
+    id: usize,
+    parent: usize,
+    json: bool,
+) -> Vec<usize> {
+    let mut ids = std::collections::HashMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        if let Some(key) = row.get(id).filter(|s| !s.is_empty()) {
+            ids.entry(key.as_str()).or_insert(index);
+        }
+    }
+    let mut children = vec![Vec::new(); rows.len()];
+    let mut roots = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        match row.get(parent).and_then(|s| ids.get(s.as_str())).copied() {
+            Some(p) if p != index => children[p].push(index),
+            _ => roots.push(index),
+        }
+    }
+    let mut ordered = Vec::with_capacity(rows.len());
+    let mut depths = Vec::with_capacity(rows.len());
+    let mut seen = vec![false; rows.len()];
+    let mut branches = Vec::new();
+    // Any remaining component without a root is a cycle.
+    for root in roots.into_iter().chain(0..rows.len()) {
+        if seen[root] {
+            continue;
+        }
+        let mut stack = vec![(root, 0, true)];
+        while let Some((index, depth, last)) = stack.pop() {
+            if std::mem::replace(&mut seen[index], true) {
+                continue;
+            }
+            let mut row = std::mem::take(&mut rows[index]);
+            branches.truncate(depth);
+            if !json && depth > 0 {
+                let mut prefix = String::new();
+                for &end in branches.iter().skip(1) {
+                    prefix.push_str(if end { "  " } else { "│ " });
+                }
+                prefix.push_str(if last { "└─" } else { "├─" });
+                if row.len() <= label {
+                    row.resize(label + 1, String::new());
+                }
+                row[label].insert_str(0, &prefix);
+            }
+            branches.push(last);
+            ordered.push(row);
+            depths.push(depth);
+            let kids = &children[index];
+            for (n, &child) in kids.iter().enumerate().rev() {
+                stack.push((child, depth + 1, n + 1 == kids.len()));
+            }
+        }
+    }
+    rows.swap_with_slice(&mut ordered);
+    depths
+}
+
 fn render_table(
     io: &mut Io,
     cfg: &Config,
     mut cols: Vec<ColDef>,
-    rows: &[Vec<String>],
+    rows: &mut [Vec<String>],
 ) -> std::io::Result<u32> {
     macro_rules! resolve_or_err {
         ($spec:expr, $allow_dash:expr) => {
@@ -696,27 +759,63 @@ fn render_table(
 
     let visible: Vec<usize> = order.into_iter().filter(|&i| !cols[i].hidden).collect();
 
+    let depths = if cfg.tree.is_empty() {
+        Vec::new()
+    } else {
+        let mut keys = [0; 3];
+        for (key, spec) in keys
+            .iter_mut()
+            .zip([&cfg.tree, &cfg.tree_id, &cfg.tree_parent])
+        {
+            let indexes = resolve_or_err!(spec);
+            let [index] = indexes.as_slice() else {
+                writeln!(io.stderr, "column: undefined column name '{spec}'")?;
+                return Ok(1);
+            };
+            *key = *index;
+        }
+        tree_rows(rows, keys[0], keys[1], keys[2], cfg.json)
+    };
+    let rows = &*rows;
+
     if cfg.json {
         let name = if cfg.table_name.is_empty() {
-            "table".to_string()
+            "table".to_owned()
         } else {
             cfg.table_name.to_ascii_lowercase()
         };
         let mut out = format!("{{\n   \"{}\": [\n", json_escape(&name));
-        let mut first_row = true;
-        for row in rows {
-            if first_row {
+        let mut level = 0;
+        for (i, row) in rows.iter().enumerate() {
+            let depth = depths.get(i).copied().unwrap_or(0);
+            if i == 0 {
                 out.push_str("      {\n");
-                first_row = false;
+            } else if depth > level {
+                out.push_str(&format!(
+                    ",\n{}\"children\": [\n{}{{\n",
+                    " ".repeat(9 + 6 * level),
+                    " ".repeat(12 + 6 * level)
+                ));
             } else {
+                out.push_str(&format!("\n{}}}", " ".repeat(6 + 6 * level)));
+                while level > depth {
+                    level -= 1;
+                    out.push_str(&format!(
+                        "\n{}]\n{}}}",
+                        " ".repeat(9 + 6 * level),
+                        " ".repeat(6 + 6 * level)
+                    ));
+                }
                 out.push_str(",{\n");
             }
+            level = depth;
             for (idx, &vi) in visible.iter().enumerate() {
                 if idx > 0 {
                     out.push_str(",\n");
                 }
                 out.push_str(&format!(
-                    "         \"{}\": ",
+                    "{}\"{}\": ",
+                    " ".repeat(9 + 6 * level),
                     json_escape(&cols[vi].name.to_ascii_lowercase())
                 ));
                 match row.get(vi).filter(|s| !s.is_empty()) {
@@ -724,7 +823,15 @@ fn render_table(
                     None => out.push_str("null"),
                 }
             }
-            out.push_str("\n      }");
+        }
+        out.push_str(&format!("\n{}}}", " ".repeat(6 + 6 * level)));
+        while level > 0 {
+            level -= 1;
+            out.push_str(&format!(
+                "\n{}]\n{}}}",
+                " ".repeat(9 + 6 * level),
+                " ".repeat(6 + 6 * level)
+            ));
         }
         out.push_str("\n   ]\n}\n");
         io.stdout.write_all(out.as_bytes())?;
@@ -1379,7 +1486,7 @@ pub fn column_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if rows.is_empty() {
             return Ok(if eval > 0 { 1 } else { 0 });
         }
-        let rc = render_table(io, &cfg, cols, &rows)?;
+        let rc = render_table(io, &cfg, cols, &mut rows)?;
         return Ok(if rc != 0 {
             rc
         } else if eval > 0 {
@@ -1421,6 +1528,43 @@ mod tests {
         let mut io = MemIo::new(stdin);
         let rc = column_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
         (rc, io.out(), io.err())
+    }
+
+    #[test]
+    fn tree_reorders_children_and_preserves_orphans() {
+        let sc = ScratchCtx::new("column-tree");
+        let input = "2 1 a\n1 0 r\n3 1 b\n4 2 c\n5 6 orphan\n";
+        let (rc, out, _) = run_in(&sc, input, &["-t", "-r", "3", "-i", "1", "-p", "2"]);
+        assert_eq!(rc, 0);
+        assert_eq!(
+            out,
+            "1  0  r\n2  1  ├─a\n4  2  │ └─c\n3  1  └─b\n5  6  orphan\n"
+        );
+        let (_, json, _) = run_in(
+            &sc,
+            input,
+            &["-J", "-N", "ID,P,Name", "-r", "Name", "-i", "ID", "-p", "P"],
+        );
+        assert_eq!(json.matches("\"children\": [").count(), 2);
+        assert!(!json.contains('└'));
+        let (_, cycle, _) = run_in(&sc, "1 2 a\n2 1 b\n", &["-r3", "-i1", "-p2"]);
+        assert_eq!(cycle, "1  2  a\n2  1  └─b\n");
+        assert_eq!(decode_cells(b"x\xff\xfe\xef\xbf\xbd"), "x\\xff\\xfe�");
+    }
+
+    #[test]
+    fn json_tree_closes_children_before_next_root() {
+        let sc = ScratchCtx::new("column-json-depth");
+        let (rc, out, err) = run_in(
+            &sc,
+            "1 0\n2 1\n3 2\n4 0\n",
+            &["-J", "-N", "ID,P", "-r1", "-i1", "-p2"],
+        );
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(
+            out.split_whitespace().collect::<String>(),
+            r#"{"table":[{"id":"1","p":"0","children":[{"id":"2","p":"1","children":[{"id":"3","p":"2"}]}]},{"id":"4","p":"0"}]}"#
+        );
     }
 
     #[test]
