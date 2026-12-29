@@ -626,7 +626,7 @@ pub fn ptx_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 key: lookup,
             });
         }
-        if use_sentences && cfg.auto_reference && !cfg.right_side_refs {
+        if cfg.auto_reference && !cfg.right_side_refs {
             // GNU sizes the shared left field from the last indexed line
             // in each input, reserving one extra ordinal for an incomplete line.
             let last = occurrences[first..].last().map_or(1, |occ| occ.line_number);
@@ -657,7 +657,7 @@ pub fn ptx_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             ),
             OutputFormat::Roff => emit_roff_line(source, occ, &cfg, &mut io.stdout),
             OutputFormat::Tex => emit_tex_line(source, occ, &cfg, &mut io.stdout),
-        }
+        }?;
     }
     Ok(0)
 }
@@ -678,7 +678,7 @@ fn emit_dumb_line(
     longest_word: usize,
     left_reference_width: usize,
     out: &mut dyn std::io::Write,
-) {
+) -> std::io::Result<()> {
     let gap = cfg.gap_size;
     let mark = cfg.truncation.as_bytes();
     let mut line = Vec::new();
@@ -792,7 +792,7 @@ fn emit_dumb_line(
         line.extend_from_slice(reference_text(source, occ).as_bytes());
     }
     line.push(b'\n');
-    let _ = out.write_all(&line);
+    out.write_all(&line)
 }
 
 fn emit_roff_line(
@@ -800,7 +800,7 @@ fn emit_roff_line(
     occ: &Occurrence,
     cfg: &Config,
     out: &mut dyn std::io::Write,
-) {
+) -> std::io::Result<()> {
     let before = printable(trim_left(trim_right(
         &source.text[occ.context_start..occ.start.min(source.text.len())],
     )));
@@ -815,7 +815,7 @@ fn emit_roff_line(
     line.extend_from_slice(b"\" \"");
     line.extend_from_slice(&keyafter);
     line.extend_from_slice(b"\" \"\"\n");
-    let _ = out.write_all(&line);
+    out.write_all(&line)
 }
 
 fn emit_tex_line(
@@ -823,7 +823,7 @@ fn emit_tex_line(
     occ: &Occurrence,
     cfg: &Config,
     out: &mut dyn std::io::Write,
-) {
+) -> std::io::Result<()> {
     let before = printable(trim_left(trim_right(
         &source.text[occ.context_start..occ.start.min(source.text.len())],
     )));
@@ -842,7 +842,7 @@ fn emit_tex_line(
     line.extend_from_slice(b"}{");
     line.extend_from_slice(&after);
     line.extend_from_slice(b"}{}\n");
-    let _ = out.write_all(&line);
+    out.write_all(&line)
 }
 
 #[cfg(test)]
@@ -886,6 +886,16 @@ mod tests {
     const AB: &str = "aaa bbb ccc ddd\n";
 
     #[test]
+    fn indexed_layout_propagates_a_full_output_stream() {
+        let sc = ScratchCtx::new("ptx-write");
+        let mut h = MemIo::new("longkeyword one two three four");
+        let mut io = h.split();
+        let mut full = &mut [][..];
+        io.stdout = &mut full;
+        assert!(super::ptx_cmd(&["-w8".into()], &mut io, &sc.ctx()).is_err());
+    }
+
+    #[test]
     fn dumb_default_matches_gnu_bytes() {
         // GNU: 39 spaces + "hello world"; 31 spaces + hello + 3 + world
         let r = run(&[("hw.txt", HW)], "", &["hw.txt"]);
@@ -906,6 +916,13 @@ mod tests {
         }
         let r = run(&[], "keyword\n", &["-g", "1", "-w", "8", "-F", ""]);
         assert_eq!(r.out, "     keyword\n");
+    }
+
+    #[test]
+    fn oversized_keyword_keeps_the_marker_for_omitted_context() {
+        let r = run(&[], "supercalifragilistic alpha\n", &["-w", "8"]);
+        assert_eq!(r.rc, 0);
+        assert_eq!(r.out, "    /   alpha\n       supercalifragilistic/\n");
     }
 
     #[test]
@@ -993,6 +1010,16 @@ mod tests {
         assert_eq!(r.rc, 0);
         assert!(r.err.is_empty());
         assert_eq!(r.out, "m:1:              a.\nlong.txt:1:       z.\n");
+    }
+
+    #[test]
+    fn break_file_keeps_reference_width_across_the_digit_boundary() {
+        let r = run(
+            &[("brk", " \n")],
+            "alpha.\n\n\n\n\n\n\n\nzebra.\n",
+            &["-A", "-w24", "-b", "brk"],
+        );
+        assert_eq!(r.out, ":1:            alpha.\n:9:            zebra.\n");
     }
 
     #[test]
