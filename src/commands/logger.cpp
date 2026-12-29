@@ -52,11 +52,14 @@ REGISTER_COMMAND(logger, "logger", "logger [OPTION]... [MESSAGE]",
                  "eventcreate(1), regtool(1)", "WinuxCmd",
                  "Copyright © 2026 WinuxCmd", LOGGER_OPTIONS) {
   // #1488 mechanical replacement: semantics live in rust2
-  // (rust2/crates/winux-cmds/src/logger.rs, logger_cmd).
-  if (ctx.positionals.empty() && !ctx.has("-f") && !ctx.has("--file") &&
-      !ctx.has("-V") && !ctx.has("--version") && !ctx.has("--help") &&
-      !ctx.has("-u") && !ctx.has("--socket") && !ctx.has("--journald")) {
-    return winux::rust2::run_command_with_stdin_streaming("logger", ctx.raw_args);
-  }
-  return winux::rust2::run_command("logger", ctx.raw_args);
+  // (rust2/crates/winux-cmds/src/logger.rs, logger_cmd). The library owns
+  // util-linux logger's whole getopt_long grammar (#1960: --id[=<id>],
+  // --rfc5424[=<snip>], -h/-V inside clusters, option side effects in argv
+  // order, util-linux usage/version text), so ctx.raw_args reaches it
+  // verbatim (option_policy_for_command "logger":
+  // all_args_are_positionals). stdin is pulled through the streaming
+  // entry: lines are logged as they arrive (logger_stdin), and a message
+  // given on the command line never touches fd 0.
+  return winux::rust2::run_command_with_stdin_streaming("logger",
+                                                        ctx.raw_args);
 }
