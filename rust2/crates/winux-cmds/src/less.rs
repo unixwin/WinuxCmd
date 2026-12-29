@@ -113,6 +113,71 @@ const OPTS: &[OptSpec] = &[
         takes_value: false,
     },
     OptSpec {
+        short: Some('o'),
+        long: "log-file",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('O'),
+        long: "LOG-FILE",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('t'),
+        long: "tag",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('T'),
+        long: "tag-file",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('#'),
+        long: "shift",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('u'),
+        long: "underline-special",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('w'),
+        long: "hilite-unread",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('~'),
+        long: "tilde",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "header",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "modelines",
+        takes_value: true,
+    },
+    OptSpec {
+        short: None,
+        long: "wordwrap",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "status-line",
+        takes_value: false,
+    },
+    OptSpec {
+        short: None,
+        long: "use-color",
+        takes_value: false,
+    },
+    OptSpec {
         short: Some('s'),
         long: "squeeze-blank-lines",
         takes_value: false,
@@ -592,6 +657,17 @@ struct DisplayOptions {
     squeeze: bool,
     status_column: bool,
     long_prompt: bool,
+    log: Option<(String, bool)>,
+    tag: Option<String>,
+    tag_file: Option<String>,
+    initial_line: usize,
+    shift: usize,
+    header: usize,
+    modelines: usize,
+    wordwrap: bool,
+    status_line: bool,
+    hilite_unread: bool,
+    use_color: bool,
 }
 
 struct Config {
@@ -827,6 +903,13 @@ impl<'a, 'e> Scanner<'a, 'e> {
                 let (kind, desc) = match spec.long {
                     "window" => (OptKind::Number { neg_ok: true }, "-z (--window)"),
                     "line-num-width" => (OptKind::Number { neg_ok: false }, "--line-num-width"),
+                    "log-file" => (OptKind::Str, "-o (--log-file)"),
+                    "LOG-FILE" => (OptKind::Str, "-O (--LOG-FILE)"),
+                    "tag" => (OptKind::Str, "-t (--tag)"),
+                    "tag-file" => (OptKind::Str, "-T (--tag-file)"),
+                    "shift" => (OptKind::Str, "-# (--shift)"),
+                    "header" => (OptKind::Str, "--header"),
+                    "modelines" => (OptKind::Number { neg_ok: false }, "--modelines"),
                     "tabs" => (OptKind::Str, "-x (--tabs)"),
                     "pattern" => (OptKind::Str, "-p (--pattern)"),
                     "prompt" => (OptKind::Str, "-P (--prompt)"),
@@ -1032,6 +1115,7 @@ impl<'a, 'e> Scanner<'a, 'e> {
 
     fn apply_number(&mut self, io: &mut Io, def: OptDef, value: i64) {
         match def.long {
+            "modelines" => self.display.modelines = value.max(0) as usize,
             "window" => self.window = Some(value),
             "line-num-width" => {
                 // GNU's opt_linenum_width handler (optfunc.c): a
@@ -1059,6 +1143,19 @@ impl<'a, 'e> Scanner<'a, 'e> {
 
     fn apply_string(&mut self, def: OptDef, value: &str) {
         match def.long {
+            "tag" => self.display.tag = Some(value.to_owned()),
+            "tag-file" => self.display.tag_file = Some(value.to_owned()),
+            "log-file" | "LOG-FILE" => {
+                self.display.log = Some((value.to_owned(), def.long == "LOG-FILE"))
+            }
+            "shift" => self.display.shift = value.parse().unwrap_or_default(),
+            "header" => {
+                self.display.header = value
+                    .split(',')
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_default()
+            }
             "rscroll" => self.rscroll = Some(value.to_owned()),
             "prompt" => self.display.prompt = Some(value.to_owned()),
             "pattern" => self.display.pattern = Some(value.to_owned()),
@@ -1247,7 +1344,24 @@ impl<'a, 'e> Scanner<'a, 'e> {
         let rest = || -> String { chars[name_start..].iter().collect() };
         let has_eq = j < chars.len() && chars[j] == '=';
         let Some(idx) = self.match_long(&name) else {
-            self.warn_no_such(io, &format!("--{}", rest()));
+            if !name.is_empty()
+                && self
+                    .defs
+                    .iter()
+                    .filter(|opt| opt.long.starts_with(&name))
+                    .count()
+                    > 1
+            {
+                let message = tr!(
+                    self.ctx,
+                    "command.less.error.ambiguous_prefix",
+                    "{name} is an ambiguous abbreviation (\"less --help\" for help)",
+                    name = name
+                );
+                let _ = writeln!(io.stderr, "{message}");
+            } else {
+                self.warn_no_such(io, &format!("--{}", rest()));
+            }
             return Flow::Abandon;
         };
         let def = self.defs[idx];
@@ -1774,6 +1888,20 @@ fn render_line(cfg: &Config, line_index: usize, line: &[u8], width: usize) -> Ve
         }
     } else {
         rendered.extend_from_slice(line);
+    }
+    if cfg.display.wordwrap && !cfg.chop_long_lines && width > 0 && rendered.is_ascii() {
+        // Fill to a terminal wrap boundary before a word that fits on its
+        // own row. Layout and drawing both use the same rendered bytes.
+        let mut wrapped = Vec::new();
+        for part in rendered.split_inclusive(|b| *b == b' ') {
+            let col = wrapped.len() % width;
+            let word = part.strip_suffix(b" ").unwrap_or(part).len();
+            if col > 0 && word <= width && col + word > width {
+                wrapped.resize(wrapped.len() + width - col, b' ');
+            }
+            wrapped.extend_from_slice(part);
+        }
+        rendered = wrapped;
     }
     if cfg.chop_long_lines && width > 0 && rendered.len() > width {
         rendered.truncate(width);
@@ -2319,6 +2447,39 @@ fn run_pager(
 ) -> PagerExit {
     let mut snapshot = std::borrow::Cow::Borrowed(content);
     let mut lines = split_lines(&snapshot, cfg.display.squeeze);
+    // Only recognize the tabstop setting. Modelines cannot run commands.
+    if cfg.display.modelines > 0 && cfg.display.tabs.is_empty() {
+        let mut tab = None;
+        for line in lines.iter().take(cfg.display.modelines) {
+            let text = String::from_utf8_lossy(line);
+            if let Some((_, options)) = text.split_once("vim:") {
+                tab = options
+                    .split([' ', '\t', ':'])
+                    .filter_map(|opt| {
+                        opt.strip_prefix("ts=")
+                            .or_else(|| opt.strip_prefix("tabstop="))
+                    })
+                    .filter_map(|n| n.parse::<usize>().ok())
+                    .find(|n| (1..=256).contains(n));
+                if tab.is_some() {
+                    break;
+                }
+            }
+        }
+        if let Some(interval) = tab {
+            for line in &mut lines {
+                let mut out = Vec::new();
+                for &byte in line.iter() {
+                    if byte == b'\t' {
+                        out.resize(out.len() + interval - out.len() % interval, b' ');
+                    } else {
+                        out.push(byte);
+                    }
+                }
+                *line = out;
+            }
+        }
+    }
     let (mut width, height) = size.resolve(ctx.env);
     let visible_rows = height.max(2) - 1; // GNU keeps one shell line
     let page_size = if cfg.window_size == 0 {
@@ -2345,7 +2506,8 @@ fn run_pager(
         return PagerExit::Quit;
     }
 
-    let mut top_line = 0usize;
+    let mut top_line = cfg.display.initial_line;
+    let mut horizontal = 0usize;
     let mut eof_count = 0usize;
     let mut last_search: Option<SearchState> = None;
     let mut last_match: Option<MatchLocation> = None;
@@ -2373,6 +2535,7 @@ fn run_pager(
             last_search = Some(search);
         }
     }
+    let mut unread = None;
     let mut first_draw = true;
 
     loop {
@@ -2394,7 +2557,12 @@ fn run_pager(
             rows = layout_rows(cfg, &lines, width);
             rows_width = width;
         }
-        let max_top = max_top_for(&rows, page_size);
+        let header = cfg.display.header.min(page_size.saturating_sub(1));
+        let max_top = if header > 0 && rows.iter().sum::<usize>() <= page_size {
+            0
+        } else {
+            max_top_for(&rows, page_size - header)
+        };
         top_line = top_line.min(max_top);
 
         // The previous prompt sits on the current row; erase it so the
@@ -2407,15 +2575,48 @@ fn run_pager(
         // Fill exactly page_size screen rows. A line that does not fit
         // the rows left is cut at a row boundary, as GNU shows it.
         let mut used = 0usize;
+        let pinned = cfg
+            .display
+            .header
+            .min(page_size.saturating_sub(1))
+            .min(top_line);
+        for (i, line) in lines.iter().take(pinned).enumerate() {
+            let header = render_line(cfg, i, line, width);
+            let (_, end) = wrap_rows(&header, width, 1);
+            io.stdout.write_all(&header[..end]).ok();
+            io.stdout.write_all(b"\n").ok();
+            used += 1;
+        }
         let mut idx = top_line;
         let mut bottom = top_line;
         let mut partial = false;
         while used < page_size && idx < lines.len() {
-            let rendered = render_line(cfg, idx, &lines[idx], width);
+            let line = &lines[idx];
+            let start = horizontal.min(line.len());
+            let mut rendered = render_line(cfg, idx, &line[start..], width);
+            let fresh = unread == Some(idx);
+            if fresh || last_match.is_some_and(|m| m.line == idx) {
+                if cfg.display.status_column {
+                    rendered[0] = b'*';
+                }
+                if cfg.display.status_line || fresh {
+                    let style = if cfg.display.use_color {
+                        b"\x1b[36m".as_slice()
+                    } else {
+                        b"\x1b[7m".as_slice()
+                    };
+                    rendered = [style, &rendered, b"\x1b[0m"].concat();
+                }
+            }
             let left = page_size - used;
-            if rows[idx] <= left {
+            let row_count = if horizontal == 0 {
+                rows[idx]
+            } else {
+                wrap_rows(&rendered, width, usize::MAX).0
+            };
+            if row_count <= left {
                 let _ = io.stdout.write_all(&rendered);
-                used += rows[idx];
+                used += row_count;
             } else {
                 let (_, cut) = wrap_rows(&rendered, width, left);
                 let _ = io.stdout.write_all(&rendered[..cut]);
@@ -2431,6 +2632,7 @@ fn run_pager(
             bottom = idx;
             idx += 1;
         }
+        unread = None;
         for _ in used..page_size {
             let _ = io.stdout.write_all(b"\n");
         }
@@ -2564,6 +2766,18 @@ fn run_pager(
 
         match ch {
             b'q' | b'Q' | 0x1b => return PagerExit::Quit,
+            b'[' | b']' => {
+                let delta = if cfg.display.shift == 0 {
+                    (width / 2).max(1)
+                } else {
+                    cfg.display.shift
+                };
+                horizontal = if ch == b']' {
+                    horizontal.saturating_add(delta)
+                } else {
+                    horizontal.saturating_sub(delta)
+                };
+            }
             b' ' | b'f' | 0x06 | 0x16 => {
                 if at_eof {
                     eof_count += 1;
@@ -2571,13 +2785,16 @@ fn run_pager(
                         return PagerExit::Quit;
                     }
                 } else {
-                    top_line = top_forward(&rows, top_line, page_size).min(max_top);
+                    if cfg.display.hilite_unread {
+                        unread = Some(bottom + 1);
+                    }
+                    top_line = top_forward(&rows, top_line, page_size - pinned).min(max_top);
                     last_match = None;
                     eof_count = 0;
                 }
             }
             b'b' | b'B' | 0x02 => {
-                top_line = top_back(&rows, top_line, page_size, true);
+                top_line = top_back(&rows, top_line, page_size - pinned, true);
                 last_match = None;
                 eof_count = 0;
             }
@@ -2791,7 +3008,7 @@ fn less_with_console(
     for arg in args {
         scanner.scan(io, &arg.to_string_lossy(), true);
     }
-    let scan = scanner.finish();
+    let mut scan = scanner.finish();
     if let Some(desc) = scan.missing_value_desc {
         let _ = writeln!(
             io.stderr,
@@ -2829,6 +3046,46 @@ fn less_with_console(
         }
         files.push(pos.clone());
     }
+    // A tags entry names a file and either a 1-based line or an ex
+    // search. Treat the search as data, never as an editor command.
+    if stdio.is_tty(1) {
+        if let Some(tag) = &scan.display.tag {
+            let table = scan.display.tag_file.as_deref().unwrap_or("tags");
+            let records = std::fs::read_to_string(fsutil::resolve(ctx, table)).unwrap_or_default();
+            let found = records.lines().find_map(|line| {
+                let mut parts = line.split('\t');
+                if parts.next()? != tag {
+                    return None;
+                }
+                Some((parts.next()?, parts.next()?.trim_end_matches(";\"")))
+            });
+            let Some((path, address)) = found else {
+                writeln!(
+                    io.stderr,
+                    "{}",
+                    tr!(
+                        ctx,
+                        "command.less.error.tag_missing",
+                        "Tag is not defined: {tag}",
+                        tag = tag
+                    )
+                )?;
+                return Ok(1);
+            };
+            files = vec![path.to_owned()];
+            if let Ok(line) = address.parse::<usize>() {
+                scan.display.initial_line = line.saturating_sub(1);
+            } else {
+                scan.display.pattern = Some(
+                    address
+                        .trim_matches(['/', '?'])
+                        .trim_start_matches('^')
+                        .trim_end_matches('$')
+                        .to_owned(),
+                );
+            }
+        }
+    }
     let default_stdin = files.is_empty();
     if default_stdin {
         files.push("-".to_string());
@@ -2838,6 +3095,10 @@ fn less_with_console(
         display: DisplayOptions {
             squeeze: scan.flags.contains(&"squeeze-blank-lines"),
             status_column: scan.flags.contains(&"status-column"),
+            wordwrap: scan.flags.contains(&"wordwrap"),
+            hilite_unread: scan.flags.contains(&"hilite-unread"),
+            status_line: scan.flags.contains(&"status-line"),
+            use_color: scan.flags.contains(&"use-color"),
             long_prompt: scan.flags.contains(&"long-prompt"),
             ..scan.display
         },
@@ -2927,7 +3188,21 @@ fn less_with_console(
                 Ok(Vec::new())
             } else {
                 read_stdin = true;
-                read_file_content(ctx, io, "-", cfg.force)
+                let input = read_file_content(ctx, io, "-", cfg.force);
+                if let (Some((path, overwrite)), Ok(data)) = (&cfg.display.log, &input) {
+                    let mut dest = std::fs::OpenOptions::new();
+                    dest.write(true)
+                        .create_new(!overwrite)
+                        .create(*overwrite)
+                        .truncate(*overwrite);
+                    if let Err(err) = dest
+                        .open(fsutil::resolve(ctx, path))
+                        .and_then(|mut f| std::io::Write::write_all(&mut f, data))
+                    {
+                        writeln!(io.stderr, "{path}: {}", fsutil::reason(&err))?;
+                    }
+                }
+                input
             });
         }
     }
@@ -3052,6 +3327,72 @@ mod tests {
         )
         .unwrap();
         assert!(io.out().starts_with("last\nreading a"), "{}", io.out());
+    }
+
+    #[test]
+    fn stdin_logging_and_tag_navigation() {
+        let sc = ScratchCtx::new("less-log");
+        let mut io = MemIo::new("hello\n");
+        let stdio = StdioMeta::with_tty([false, true, false]);
+        let size = ConsoleSize::new(80, 4);
+        less_with_console(
+            &osv(&["-F", "-o", "saved"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &stdio,
+            size,
+        )
+        .unwrap();
+        assert_eq!(fs::read(sc.path("saved")).unwrap(), b"hello\n");
+        let mut io = MemIo::new("again\n");
+        less_with_console(
+            &osv(&["-F", "-O", "saved"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &stdio,
+            size,
+        )
+        .unwrap();
+        assert_eq!(fs::read(sc.path("saved")).unwrap(), b"again\n");
+        fs::write(sc.path("tags"), "label\tsrc\t2;\"\n").unwrap();
+        fs::write(sc.path("src"), "before\nhere\nafter\n").unwrap();
+        let mut io = MemIo::new("q");
+        less_with_console(
+            &osv(&["-tlabel"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 2),
+        )
+        .unwrap();
+        assert!(io.out().starts_with("here\n"), "{}", io.out());
+    }
+
+    #[test]
+    fn header_survives_a_page_forward_and_wordwrap_preserves_text() {
+        let sc = ScratchCtx::new("less-header");
+        fs::write(sc.path("src"), "title\nfirst\nsecond\nlast\n").unwrap();
+        let mut io = MemIo::new(" q");
+        less_with_console(
+            &osv(&["--header=1", "src"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 3),
+        )
+        .unwrap();
+        assert!(io.out().contains("title\nsecond\n"), "{}", io.out());
+        fs::write(sc.path("src"), "abc defg\n").unwrap();
+        let mut io = MemIo::new("");
+        less_with_console(
+            &osv(&["-F", "--wordwrap", "src"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(6, 6),
+        )
+        .unwrap();
+        assert_eq!(io.out(), "abc   defg\n");
     }
 
     #[test]
@@ -3181,7 +3522,7 @@ mod tests {
     #[test]
     fn help_is_the_less_710_summary() {
         let sc = ScratchCtx::new("less_help");
-        for args in [&["--help"][..], &["--hel"][..], &["--he"][..]] {
+        for args in [&["--help"][..], &["--hel"][..]] {
             let mut io = MemIo::new("");
             let rc = less_cmd(&osv(args), &mut io.split(), &sc.ctx()).unwrap();
             assert_eq!(rc, 0, "{args:?}");
@@ -3191,6 +3532,10 @@ mod tests {
                 "ctrl-L ................................... Complete filename, list all.\n"
             ));
         }
+        // --header and --help now both match --he.
+        let mut io = MemIo::new("");
+        less_cmd(&osv(&["--he"]), &mut io.split(), &sc.ctx()).unwrap();
+        assert!(io.err().contains("ambiguous abbreviation"));
         assert_eq!(HELP.len(), 17499);
     }
 
