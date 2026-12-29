@@ -693,7 +693,7 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
   } else if (ctx.positionals.empty()) {
     // [GNU] No operands: usage to stderr, exit 1 (issue #1383).
     if (ctx.has("--checking-printout") || ctx.has("-c")) return true;
-    print_usage();
+    safeErrorPrintLn("Usage: file [OPTION...] [FILE]...");
     return false;
   } else {
     for (const auto& arg : ctx.positionals) {
