@@ -79,6 +79,7 @@ fn procs() -> Vec<LProc> {
     listen445.dev_ch = None;
     vec![
         LProc {
+            tasks: vec![],
             pid: 1000,
             ppid: 900,
             pgid: 1000,
@@ -102,6 +103,7 @@ fn procs() -> Vec<LProc> {
             ],
         },
         LProc {
+            tasks: vec![2010],
             pid: 2000,
             ppid: 1000,
             pgid: 2000,
@@ -138,6 +140,7 @@ fn procs() -> Vec<LProc> {
             ],
         },
         LProc {
+            tasks: vec![],
             pid: 4,
             ppid: 0,
             pgid: 4,
@@ -147,6 +150,7 @@ fn procs() -> Vec<LProc> {
             files: vec![listen445],
         },
         LProc {
+            tasks: vec![],
             pid: 3000,
             ppid: 4,
             pgid: 3000,
@@ -898,6 +902,7 @@ fn path_keys_and_text_helpers() {
 fn ipv6_listener_ignores_unused_peer_fields() {
     let c = Fake::new();
     let names = Namer {
+        peers: HashMap::new(),
         c: &c,
         fhost: false,
         fport: false,
@@ -938,4 +943,31 @@ fn failed_sample_flush_stops_before_sleep() {
     assert!(lsof_run(&args, &mut io, &sb.ctx(), &fake).is_err());
     assert!(!output.0.is_empty());
     assert!(fake.sleeps.borrow().is_empty());
+}
+
+#[test]
+fn tasks_skip_network_and_reverse_peer() {
+    let (_, out, _) = run(&["-K", "-p", "2000", "-X"]);
+    assert!(
+        out.contains("TID TASKCMD")
+            && out.contains("2010 bash")
+            && !out.contains("IPv4")
+            && !out.contains("IPv6"),
+        "{out}"
+    );
+    let (_, fields, _) = run(&["-K", "-p", "2000", "-FKM"]);
+    assert!(fields.contains("K2010\nMbash\n"), "{fields}");
+    let (_, out, _) = run(&["-Ki", "-p", "2000"]);
+    assert!(!out.contains("TASKCMD"));
+    let mut fake = Fake::new();
+    fake.procs[0].files.push(sock(
+        33,
+        false,
+        true,
+        (v4(93, 184, 216, 34), 443),
+        Some((v4(10, 0, 0, 5), 51000)),
+        Some("ESTABLISHED"),
+    ));
+    let (_, out, _) = run_with(&fake, &["-E", "-p", "2000", "-nP"]);
+    assert!(out.contains("1000,explorer,33u"), "{out}");
 }

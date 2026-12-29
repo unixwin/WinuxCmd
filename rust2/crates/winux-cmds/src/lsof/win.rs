@@ -1495,6 +1495,7 @@ impl Collector for Live<'_> {
             )
             .or_else(|| sys::Proc::open(s.pid, sys::PROCESS_QUERY_LIMITED_INFORMATION));
             let mut lp = LProc {
+                tasks: s.threads.iter().map(|t| t.tid).collect(),
                 pid: s.pid,
                 ppid: s.ppid,
                 pgid: s.pid,
