@@ -116,7 +116,8 @@ TEST(cygpath, file_option_reads_paths_line_by_line) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_EQ_TEXT(r.stdout_text, "/c/A\n/d/B\r\n");
+  // Newline normalization would hide a dropped CR from the second name.
+  EXPECT_EQ(r.stdout_text, "/c/A\n/d/B\r\n");
 }
 
 TEST(cygpath, proc_cygdrive_uses_cygwin_style_prefix) {
