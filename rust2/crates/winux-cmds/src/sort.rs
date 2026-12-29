@@ -5,7 +5,7 @@
 //! (rust2/target/sort-probe/p1..p5.sh) and is covered by the unit tests and
 //! the gate cases (gate/cases/sort.tsv).
 //!
-//! Pipeline (LC_ALL=C shape; no locale tables are consulted):
+//! Pipeline (C locale unless explicit en_US UTF-8 whole-line collation applies):
 //! * Inputs are concatenated in argument order ("-"/no operand = stdin) and
 //!   split in memory (the v1 whole-buffer ABI; the in-memory sort replaces
 //!   GNU's temp-file spill without observable output difference). A file
@@ -2062,9 +2062,249 @@ struct Ln {
     klim: usize,
 }
 
+#[cfg(windows)]
+struct EnglishKeys<'a> {
+    weights: Vec<Vec<u8>>,
+    comparison: std::borrow::Cow<'a, [u8]>,
+}
+
+// In glibc en_US.UTF-8 an undefined byte has the same weight as SOH.
+// Unassigned and private-use scalars also contribute one undefined
+// weight per UTF-8 byte. Use the existing glibc nonprint table, excluding
+// controls and line/paragraph separators which have their own weights.
+// Only comparison sees this length-preserving copy. Keep the original
+// records for output, including the first member of a -u equivalence class.
+#[cfg(windows)]
+fn english_comparison(buf: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let mut out = std::borrow::Cow::Borrowed(buf);
+    if buf.is_ascii() && !buf.contains(&1) {
+        return out;
+    }
+    let mut start = 0;
+    for chunk in buf.utf8_chunks() {
+        for (offset, c) in chunk.valid().char_indices() {
+            if c == '\x01'
+                || matches!(c as u32, 0xe000..=0xf8ff | 0xf0000..=0x10ffff)
+                || (!c.is_ascii()
+                    && !c.is_control()
+                    && !c.is_whitespace()
+                    && !crate::col_unicode::iswprint(c))
+            {
+                let i = start + offset;
+                out.to_mut()[i..i + c.len_utf8()].fill(0xff);
+            }
+        }
+        start += chunk.valid().len();
+        let end = start + chunk.invalid().len();
+        if end != start {
+            out.to_mut()[start..end].fill(0xff);
+        }
+        start = end;
+    }
+    out
+}
+
+// An explicit en_US UTF-8 locale selects Windows NLS for whole lines.
+// Build keys up front without changing the process locale. A record's
+// ordering must not depend on the other inputs to a merge.
+#[cfg(windows)]
+fn english_keys<'a>(cfg: &Cfg, ctx: &Ctx, buf: &'a [u8], lines: &[Ln]) -> Option<EnglishKeys<'a>> {
+    // --debug advertises byte comparison. Explicit keys and specialized
+    // ordering modes retain their existing comparators.
+    if cfg.debug {
+        return None;
+    }
+    if !cfg.keys.is_empty() {
+        if !cfg.gkey_only || !cfg.gkey.translate {
+            return None;
+        }
+        let mut key = cfg.gkey.clone();
+        key.translate = false;
+        if !key.default_compare() {
+            return None;
+        }
+    }
+    let locale = ["LC_ALL", "LC_COLLATE", "LANG"]
+        .iter()
+        .find_map(|name| ctx.env.get(name).filter(|s| !s.is_empty()))?;
+    let locale = locale.to_str()?;
+    if !(locale.eq_ignore_ascii_case("en_US.UTF-8") || locale.eq_ignore_ascii_case("en_US.utf8")) {
+        return None;
+    }
+    let comparison = english_comparison(buf);
+    let weights = lines
+        .iter()
+        .map(|line| {
+            let bytes = &comparison[line.start..line.start + line.len - 1];
+            let mut key = Vec::new();
+            let mut case = Vec::new();
+            // GNU compares NUL-separated fields in sequence. Do not
+            // switch the order of unrelated lines on malformed UTF-8.
+            for (i, field) in bytes.split(|&b| b == 0).enumerate() {
+                if i != 0 {
+                    key.extend_from_slice(&[0, 1]);
+                    if !case.is_empty() {
+                        case.push(0);
+                    }
+                }
+                if !field.is_empty() {
+                    append_english_field(&mut key, &mut case, field, cfg)?;
+                }
+            }
+            // -f compares all folded fields before breaking ties by case.
+            // End of record sorts before another field, even for a prefix.
+            if !case.is_empty() {
+                key.extend_from_slice(&[0, 0]);
+                key.extend(case);
+            }
+            Some(key)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(EnglishKeys {
+        weights,
+        comparison,
+    })
+}
+
+#[cfg(windows)]
+fn append_english_field(
+    key: &mut Vec<u8>,
+    case: &mut Vec<u8>,
+    bytes: &[u8],
+    cfg: &Cfg,
+) -> Option<()> {
+    // Undefined bytes carry no letter weight, but their number and
+    // position still participate in the comparison.
+    let clean;
+    let text = match std::str::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(_) => {
+            clean = bytes.utf8_chunks().map(|c| c.valid()).collect::<String>();
+            if clean.is_empty() {
+                key.extend(bytes.iter().map(|_| 1));
+                return Some(());
+            }
+            &clean
+        }
+    };
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    // Ignore punctuation at the primary level, then distinguish it
+    // so that -u does not collapse distinct records like "a" and "_a".
+    const NORM_IGNORESYMBOLS: u32 = 4;
+    const NORM_IGNORECASE: u32 = 1;
+    const SORT_STRINGSORT: u32 = 0x1000;
+    let fold = if cfg.gkey.translate {
+        NORM_IGNORECASE
+    } else {
+        0
+    };
+    // NORM_IGNORESYMBOLS also strips currency signs, which have primary
+    // weight in en_US. Preserve Latin-1 signs and the Currency Symbols
+    // block between runs. Tag 3 follows the three separator levels below.
+    let primary = NORM_IGNORESYMBOLS | fold;
+    let mut rest = wide.as_slice();
+    while let Some(i) = rest
+        .iter()
+        .position(|&c| matches!(c, 0x24 | 0xa2..=0xa5 | 0x20a0..=0x20cf))
+    {
+        if i != 0 {
+            append_sort_key(key, &rest[..i], primary)?;
+        }
+        key.push(3);
+        key.extend_from_slice(&rest[i].to_be_bytes());
+        rest = &rest[i + 1..];
+    }
+    if !rest.is_empty() {
+        append_sort_key(key, rest, primary)?;
+    }
+
+    // Compare separator positions before their NLS spellings. Malformed
+    // bytes have low weight, then ASCII, then Unicode punctuation. Keep
+    // combining marks out of this level so NLS can compare accents.
+    let weights = bytes.utf8_chunks().flat_map(|chunk| {
+        let valid = chunk.valid().chars().map(|c| {
+            if c.is_ascii_whitespace() || c.is_ascii_punctuation() {
+                c as u8
+            } else if c.is_whitespace()
+                || matches!(c, '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205e}')
+                || (('\u{ff01}'..='\u{ff5e}').contains(&c) && !c.is_alphanumeric())
+            {
+                u8::MAX - 1
+            } else {
+                u8::MAX
+            }
+        });
+        valid.chain(chunk.invalid().iter().map(|_| 1))
+    });
+    let mut scan = weights.clone();
+    if scan.any(|w| w != u8::MAX) {
+        // a b < ab < ab!
+        key.push(if scan.all(|w| w != u8::MAX) { 2 } else { 0 });
+        key.extend(weights);
+        key.push(0);
+    } else {
+        key.push(1);
+    }
+    append_sort_key(key, &wide, SORT_STRINGSORT | fold)?;
+    if fold != 0 && !cfg.stable && !cfg.unique {
+        append_sort_key(case, &wide, SORT_STRINGSORT)?;
+    }
+    Some(())
+}
+
+#[cfg(windows)]
+fn append_sort_key(key: &mut Vec<u8>, wide: &[u16], flags: u32) -> Option<()> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LCMapStringEx(
+            locale: *const u16,
+            flags: u32,
+            src: *const u16,
+            len: i32,
+            dst: *mut u8,
+            size: i32,
+            version: *const std::ffi::c_void,
+            reserved: *const std::ffi::c_void,
+            handle: isize,
+        ) -> i32;
+    }
+    const EN_US: &[u16] = &[101, 110, 45, 85, 83, 0];
+    const LCMAP_SORTKEY: u32 = 0x400;
+    let len = i32::try_from(wide.len()).ok()?;
+    // SAFETY: the locale is NUL terminated and src has len UTF-16 units.
+    // LCMAP_SORTKEY uses byte counts for both the result and destination.
+    let map = |dst: &mut [u8]| unsafe {
+        LCMapStringEx(
+            EN_US.as_ptr(),
+            LCMAP_SORTKEY | flags,
+            wide.as_ptr(),
+            len,
+            if dst.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                dst.as_mut_ptr()
+            },
+            dst.len() as i32,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        )
+    };
+    let size = map(&mut []);
+    if size <= 0 {
+        return None;
+    }
+    let start = key.len();
+    key.resize(start.checked_add(size as usize)?, 0);
+    (map(&mut key[start..]) == size).then_some(())
+}
+
 /// Compare driver (sort.c compare): keys, then the last-resort whole-line
 /// comparison unless -s/-u; the last resort is reversed by global -r only.
 struct Cmp<'a> {
+    lines: &'a [Ln],
+    #[cfg(windows)]
+    locale_keys: Option<EnglishKeys<'a>>,
     buf: &'a [u8],
     keys: &'a [KeyField],
     tab: Option<u8>,
@@ -2075,11 +2315,26 @@ struct Cmp<'a> {
 }
 
 impl<'a> Cmp<'a> {
-    fn content(&self, l: &Ln) -> &'a [u8] {
-        &self.buf[l.start..l.start + l.len - 1]
+    fn content(&self, l: &Ln) -> &[u8] {
+        let span = l.start..l.start + l.len - 1;
+        #[cfg(windows)]
+        if let Some(keys) = &self.locale_keys {
+            return &keys.comparison[span];
+        }
+        &self.buf[span]
     }
 
-    fn compare(&self, a: &Ln, b: &Ln) -> i32 {
+    fn compare(&self, i: usize, j: usize) -> i32 {
+        #[cfg(windows)]
+        if let Some(keys) = &self.locale_keys {
+            let order = keys.weights[i].cmp(&keys.weights[j]);
+            // Preserve the existing equality rules for -u, including when
+            // Windows maps distinct character sequences to the same key.
+            if !order.is_eq() {
+                return (if self.reverse { order.reverse() } else { order }) as i32;
+            }
+        }
+        let (a, b) = (&self.lines[i], &self.lines[j]);
         if !self.keys.is_empty() {
             let diff = self.keycompare(a, b);
             if diff != 0 || self.unique || self.stable {
@@ -3320,7 +3575,12 @@ fn run_sort(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
+    #[cfg(windows)]
+    let locale_keys = english_keys(cfg, ctx, &buf, &lines);
     let cmp = Cmp {
+        lines: &lines,
+        #[cfg(windows)]
+        locale_keys,
         buf: &buf,
         keys: &cfg.keys,
         tab: cfg.tab,
@@ -3345,7 +3605,7 @@ fn run_sort(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
                     match best {
                         None => best = Some(fi),
                         Some(bi) => {
-                            if cmp.compare(&lines[pos], &lines[cur[bi]]) < 0 {
+                            if cmp.compare(pos, cur[bi]) < 0 {
                                 best = Some(fi);
                             }
                         }
@@ -3363,7 +3623,7 @@ fn run_sort(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
                 // mergefps: keep the first line of every equal-key run
                 let mut deduped: Vec<usize> = Vec::with_capacity(merged.len());
                 for (k, &idx) in merged.iter().enumerate() {
-                    if k > 0 && cmp.compare(&lines[merged[k - 1]], &lines[idx]) == 0 {
+                    if k > 0 && cmp.compare(merged[k - 1], idx) == 0 {
                         continue;
                     }
                     deduped.push(idx);
@@ -3408,14 +3668,14 @@ fn run_sort(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
             // Sort in place to avoid a second buffer of ranked entries.
             ranked.sort_unstable_by(|&(a, x), &(b, y)| {
                 a.cmp(&b)
-                    .then_with(|| cmp.compare(&lines[x], &lines[y]).cmp(&0))
+                    .then_with(|| cmp.compare(x, y).cmp(&0))
                     .then(x.cmp(&y))
             });
             ranked.into_iter().map(|(_, i)| i).collect()
         } else {
             let mut order: Vec<_> = (0..lines.len()).collect();
             order.sort_by(|&x, &y| {
-                let d = cmp.compare(&lines[x], &lines[y]);
+                let d = cmp.compare(x, y);
                 d.cmp(&0).then(x.cmp(&y))
             });
             order
@@ -3424,7 +3684,7 @@ fn run_sort(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
             // keep the first line of every equal-key run
             let mut kept: Vec<usize> = Vec::with_capacity(order.len());
             for (k, &idx) in order.iter().enumerate() {
-                if k > 0 && cmp.compare(&lines[order[k - 1]], &lines[idx]) == 0 {
+                if k > 0 && cmp.compare(order[k - 1], idx) == 0 {
                     continue;
                 }
                 kept.push(idx);
@@ -3543,7 +3803,12 @@ fn run_check(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
             precompute_key0(&buf, ln, k0, cfg.tab);
         }
     }
+    #[cfg(windows)]
+    let locale_keys = english_keys(cfg, ctx, &buf, &lines);
     let cmp = Cmp {
+        lines: &lines,
+        #[cfg(windows)]
+        locale_keys,
         buf: &buf,
         keys: &cfg.keys,
         tab: cfg.tab,
@@ -3554,7 +3819,7 @@ fn run_check(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
     };
     let mut ordered = true;
     for i in 1..lines.len() {
-        let d = cmp.compare(&lines[i - 1], &lines[i]);
+        let d = cmp.compare(i - 1, i);
         let disorder = if cfg.unique { d >= 0 } else { d > 0 };
         if disorder {
             if cfg.checkonly == Some('c') {
@@ -3581,6 +3846,165 @@ fn run_check(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
 mod tests {
     use std::ffi::OsString;
     use winux_core::test_support::{MemIo, ScratchCtx};
+
+    #[cfg(windows)]
+    #[test]
+    fn whole_line_en_us_collation_and_precedence() {
+        let input = "apple\nBanana\nbanana\nÄpfel\nárvore\n中文行\n日本語\nzebra\n10\n2\n_under\n";
+        let expected =
+            "10\n2\nÄpfel\napple\nárvore\nbanana\nBanana\n_under\nzebra\n中文行\n日本語\n";
+        let check = |all: &str, collate: &str, args: &[&str], data: &str| {
+            let mut sc = ScratchCtx::new("sort-collate");
+            sc.env.set("LC_ALL", all);
+            sc.env.set("LC_COLLATE", collate);
+            sc.env.set("LANG", "en_US.UTF-8");
+            let mut io = MemIo::new(data);
+            let args: Vec<OsString> = args.iter().map(Into::into).collect();
+            let rc = super::sort_cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(io.err(), "");
+            (rc, io.out())
+        };
+        for args in [&[][..], &["-f"]] {
+            assert_eq!(check("en_US.UTF-8", "C", args, input), (0, expected.into()));
+            assert_eq!(check("", "en_US.utf8", args, input), (0, expected.into()));
+            assert_eq!(check("", "", args, input), (0, expected.into()));
+        }
+        // GNU 9.4 en_US: symbols break whole-line ties after letters and case.
+        let marks = "ab\na_b\na/b\na.b\na-b\na+b\na!b\na b\n";
+        let by_mark = "a b\na!b\na+b\na-b\na.b\na/b\na_b\nab\n";
+        for args in [&[][..], &["-f"], &["-fu"]] {
+            assert_eq!(check("en_US.UTF-8", "C", args, marks), (0, by_mark.into()));
+        }
+        assert_eq!(check("", "", &["-C"], by_mark).0, 0);
+        assert_eq!(check("", "", &["-C"], "a-b\na b\n").0, 1);
+        assert_eq!(
+            check("", "en_US.utf8", &["-fu"], "A-b\na b\na-b\nab\n"),
+            (0, "a b\nA-b\nab\n".into())
+        );
+        assert_eq!(check("", "", &["-C"], expected).0, 0);
+        assert_eq!(check("", "", &["-C"], input).0, 1);
+        for loc in ["C", "POSIX", "C.UTF-8"] {
+            assert_eq!(
+                check(loc, "en_US.UTF-8", &[], "a\nB\n"),
+                (0, "B\na\n".into())
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn en_us_merge_keeps_the_order_of_individually_sorted_inputs() {
+        let mut sc = ScratchCtx::new("sort-merge-collate");
+        sc.env.set("LC_ALL", "en_US.UTF-8");
+        std::fs::write(sc.path("first"), "a b\na-b\n").unwrap();
+        std::fs::write(sc.path("second"), "a-b\né\n").unwrap();
+        let check = |args: &[&str], input: &str, expected: &str| {
+            let mut io = MemIo::new(input);
+            let args = winux_core::test_support::os(args);
+            let rc = super::sort_cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!((rc, io.err()), (0, String::new()), "{args:?}");
+            assert_eq!(io.out(), expected, "{args:?}");
+        };
+        for file in ["first", "second"] {
+            check(&["-Cu", file], "", "");
+        }
+        let expected = "a b\na-b\né\n";
+        for option in ["-mu", "-u", "-fmu"] {
+            check(&[option, "first", "second"], "", expected);
+        }
+        check(&["-Cu"], expected, "");
+        check(&[], "ab!\nab\na-b\né\n", "a-b\nab\nab!\né\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn en_us_merge_with_non_text_bytes_keeps_earlier_inputs_sorted() {
+        let mut sc = ScratchCtx::new("sort-merge-bytes");
+        sc.env.set("LC_ALL", "en_US.UTF-8");
+        let check = |args: &[&str], data: &[u8], expected: &[u8]| {
+            let mut io = MemIo::new("");
+            io.input = std::io::Cursor::new(data.to_vec());
+            let args = winux_core::test_support::os(args);
+            let rc = super::sort_cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!((rc, io.err()), (0, String::new()), "{args:?}");
+            assert_eq!(io.output, expected, "{args:?}");
+        };
+        std::fs::write(sc.path("first"), b"apple\nZebra\n").unwrap();
+        for second in [b"Zebra\nzz\xff\n".as_slice(), b"Zebra\nzz\0x\n"] {
+            std::fs::write(sc.path("second"), second).unwrap();
+            for file in ["first", "second"] {
+                check(&["-Cu", file], b"", b"");
+            }
+            let expected = [b"apple\n".as_slice(), second].concat();
+            for option in ["-mu", "-u", "-fmu"] {
+                check(&[option, "first", "second"], b"", &expected);
+            }
+            check(&["-Cu"], &expected, b"");
+        }
+        check(&["-f"], b"b\0z\nB\0a\nB\n", b"B\nB\0a\nb\0z\n");
+        check(
+            &["-u"],
+            b"Zebra\nb\xff\nb\0x\napple\n\xff\na\xffz\n",
+            b"\xff\napple\na\xffz\nb\0x\nb\xff\nZebra\n",
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn en_us_currency_precedes_internal_separators() {
+        let mut sc = ScratchCtx::new("sort-currency");
+        sc.env.set("LC_ALL", "en_US.UTF-8");
+        for flag in ["-u", "-fu"] {
+            let mut io = MemIo::new("a+b\na€b\na b\na$b\na¥b\na£b\nab\na0\nab！\nab!\nab€\n！ab\n");
+            let args = winux_core::test_support::os(&[flag]);
+            let rc = super::sort_cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!((rc, io.err()), (0, String::new()));
+            assert_eq!(
+                io.out(),
+                "a$b\na£b\na¥b\na€b\na0\n！ab\na b\na+b\nab\nab!\nab！\nab€\n"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn en_us_undefined_weights_keep_the_first_original_record() {
+        let mut sc = ScratchCtx::new("sort-undefined");
+        sc.env.set("LC_ALL", "en_US.UTF-8");
+        let check = |args: &[&str], data: &[u8], status: u32, expected: &[u8]| {
+            let mut io = MemIo::new("");
+            io.input = std::io::Cursor::new(data.to_vec());
+            let args = winux_core::test_support::os(args);
+            let rc = super::sort_cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!((rc, io.err()), (status, String::new()), "{args:?}");
+            assert_eq!(io.output, expected, "{args:?}");
+        };
+        for pair in [
+            b"\x01\n\xff\n".as_slice(),
+            b"\xff\n\x01\n",
+            b"z\x01a\nz\xffa\n",
+            b"\xcd\xb8\x80\n\xff\xff\xff\n",
+            b"\xee\x80\x80\n\xff\xff\xff\n",
+            b"z\0\xff\nz\0\xfe\n",
+        ] {
+            check(&["-C"], pair, 0, b"");
+            check(&["-Cu"], pair, 1, b"");
+            check(&["-s"], pair, 0, pair);
+            check(&["-u"], pair, 0, &pair[..pair.len() / 2]);
+        }
+        check(&["-fu"], b"Z\xff\nz\x80\nz\xfe\n", 0, b"Z\xff\n");
+        check(
+            &["-u"],
+            b"z\x80\nz\x80\xff\nz\xff\n",
+            0,
+            b"z\x80\nz\x80\xff\n",
+        );
+        check(&["-u"], b"\xffx\nx\xff\n", 0, b"\xffx\nx\xff\n");
+        std::fs::write(sc.path("left"), b"zz\xff\n").unwrap();
+        std::fs::write(sc.path("right"), b"zz\x80\n").unwrap();
+        check(&["-mu", "left", "right"], b"", 0, b"zz\xff\n");
+        check(&["-mu", "right", "left"], b"", 0, b"zz\x80\n");
+    }
 
     fn run(args: &[&str], stdin: &str) -> (u32, String, String) {
         let mut io = MemIo::new(stdin);
