@@ -31,6 +31,7 @@ TEST(dircolors, escaped_terminal_patterns_at_product_entry) {
 
 TEST(dircolors, dircolors_default_bourne) {
   Pipeline p;
+  p.set_env(L"SHELL", L"/bin/sh");
   p.add(L"dircolors.exe", {});
   auto r = p.run();
 
