@@ -29,6 +29,7 @@
 //! `std`-only + Win32 FFI (winproc.rs) on Windows, explicit `Io`/`Ctx`,
 //! zero globals.
 
+mod procfs;
 use std::ffi::OsString;
 
 use crate::argopt;
@@ -59,6 +60,11 @@ pub struct Sample {
     pub pgpgout: u64,
     pub interrupts: u64,
     pub ctx_switches: u64,
+    pub cpu_nice: u64,
+    pub cpu_wait: u64,
+    pub cpu_steal: u64,
+    pub cpu_guest: u64,
+    pub cpu_guest_nice: u64,
     pub cpu_user: u64,
     pub cpu_system: u64,
     pub cpu_idle: u64,
@@ -95,6 +101,8 @@ fn apply_memory_lists(s: &mut Sample, bytes: &[u8]) {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DiskRow {
     pub name: String,
+    pub merged_reads: u64,
+    pub merged_writes: u64,
     pub reads: u64,
     pub read_sectors: u64,
     pub read_ms: u64,
@@ -121,6 +129,9 @@ pub struct SlabRow {
 /// Where the counters come from (the live system, or a test double).
 pub trait Source {
     fn sample(&self) -> Sample;
+    fn narrow_counters(&self) -> bool {
+        true
+    }
     fn disks(&self) -> Vec<DiskRow>;
     /// Integral of queue length (100 ns), when available for all disks.
     fn queue_time(&self) -> Option<u64> {
@@ -374,6 +385,13 @@ fn parse_failure(ctx: &Ctx, io: &mut Io, arg: &str, range: bool) -> CmdResult {
 }
 
 pub fn vmstat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+    if let Some(root) = ctx.env.get("WINUX_VMSTAT_PROCFS").filter(|p| !p.is_empty()) {
+        let source = procfs::Procfs(root.into());
+        if let Err(err) = std::fs::File::open(source.0.join("stat")) {
+            return die(io, &format!("{}: {err}", source.0.join("stat").display()));
+        }
+        return vmstat_run(args, io, ctx, &source);
+    }
     #[cfg(windows)]
     {
         vmstat_run(args, io, ctx, &win::WinSource::new())
@@ -681,10 +699,13 @@ fn new_format(
     };
     if !o.y_option {
         let s = &prev;
-        let cpu_use = s.cpu_user;
+        let cpu_use = s.cpu_user + s.cpu_nice;
+        let wait = s.cpu_wait;
+        let steal = s.cpu_steal;
+        let guest = s.cpu_guest + s.cpu_guest_nice;
         let cpu_sys = s.cpu_system + s.cpu_irq + s.cpu_softirq;
         let mut cpu_idl = s.cpu_idle;
-        let mut div = cpu_use + cpu_sys + cpu_idl;
+        let mut div = cpu_use + cpu_sys + cpu_idl + wait + steal;
         if div == 0 {
             div = 1;
             cpu_idl = 1;
@@ -706,12 +727,12 @@ fn new_format(
                 (s.pgpgout as f64 / uptime) as u64,
                 (s.interrupts as f64 / uptime) as u64,
                 s.ctx_switches / div,
-                pct(cpu_use),
+                pct(cpu_use.saturating_sub(guest).max(0)),
                 pct(cpu_sys),
                 pct(cpu_idl),
-                0,
-                0,
-                0,
+                pct(wait),
+                pct(steal),
+                pct(guest),
             ],
         );
         out.push_str(&row);
@@ -733,7 +754,12 @@ fn new_format(
             new_header(o, tz, src.now(), out);
         }
         let cur = src.sample();
-        let cpu_use = cur.cpu_user.saturating_sub(prev.cpu_user) as i64;
+        let cpu_use =
+            (cur.cpu_user + cur.cpu_nice).saturating_sub(prev.cpu_user + prev.cpu_nice) as i64;
+        let wait = cur.cpu_wait.saturating_sub(prev.cpu_wait) as i64;
+        let steal = cur.cpu_steal.saturating_sub(prev.cpu_steal) as i64;
+        let guest = (cur.cpu_guest + cur.cpu_guest_nice)
+            .saturating_sub(prev.cpu_guest + prev.cpu_guest_nice) as i64;
         let cpu_sys = (cur.cpu_system + cur.cpu_irq + cur.cpu_softirq)
             .saturating_sub(prev.cpu_system + prev.cpu_irq + prev.cpu_softirq)
             as i64;
@@ -747,7 +773,7 @@ fn new_format(
             debt = cpu_idl;
             cpu_idl = 0;
         }
-        let mut div = cpu_use + cpu_sys + cpu_idl;
+        let mut div = cpu_use + cpu_sys + cpu_idl + wait + steal;
         if div == 0 {
             div = 1;
             cpu_idl = 1;
@@ -756,7 +782,13 @@ fn new_format(
         let pct = |v: i64| ((100 * v + divo2) / div).max(0) as u64;
         // SystemPerformanceInformation returns ULONG paging and switch
         // counters. Subtract at the source width before scaling to KiB.
-        let delta32 = |now: u64, then: u64| u64::from((now as u32).wrapping_sub(then as u32));
+        let delta = |now: u64, then: u64| {
+            if src.narrow_counters() {
+                u64::from((now as u32).wrapping_sub(then as u32))
+            } else {
+                now.saturating_sub(then)
+            }
+        };
         let rate = |d: u64| (d + sleep_half) / o.sleep_time.max(1);
         let row = report_row(
             o,
@@ -769,22 +801,22 @@ fn new_format(
                 unit_convert(o, mem5(&cur)),
                 rate(unit_convert(
                     o,
-                    delta32(cur.pswpin, prev.pswpin) * kb_per_page,
+                    delta(cur.pswpin, prev.pswpin) * kb_per_page,
                 )),
                 rate(unit_convert(
                     o,
-                    delta32(cur.pswpout, prev.pswpout) * kb_per_page,
+                    delta(cur.pswpout, prev.pswpout) * kb_per_page,
                 )),
                 rate(cur.pgpgin.saturating_sub(prev.pgpgin)),
                 rate(cur.pgpgout.saturating_sub(prev.pgpgout)),
                 rate(cur.interrupts.saturating_sub(prev.interrupts)),
-                rate(delta32(cur.ctx_switches, prev.ctx_switches)),
-                pct(cpu_use),
+                rate(delta(cur.ctx_switches, prev.ctx_switches)),
+                pct(cpu_use.saturating_sub(guest).max(0)),
                 pct(cpu_sys),
                 pct(cpu_idl),
-                0,
-                0,
-                0,
+                pct(wait),
+                pct(steal),
+                pct(guest),
             ],
         );
         out.push_str(&row);
@@ -817,15 +849,15 @@ fn sum_format(o: &Opts, s: &Sample, forks: u64, out: &mut String) {
     mem("free swap", s.swap_free, out);
     let rows: [(u64, &str); 18] = [
         (s.cpu_user, "non-nice user cpu ticks"),
-        (0, "nice user cpu ticks"),
+        (s.cpu_nice, "nice user cpu ticks"),
         (s.cpu_system, "system cpu ticks"),
         (s.cpu_idle, "idle cpu ticks"),
-        (0, "IO-wait cpu ticks"),
+        (s.cpu_wait, "IO-wait cpu ticks"),
         (s.cpu_irq, "IRQ cpu ticks"),
         (s.cpu_softirq, "softirq cpu ticks"),
-        (0, "stolen cpu ticks"),
-        (0, "non-nice guest cpu ticks"),
-        (0, "nice guest cpu ticks"),
+        (s.cpu_steal, "stolen cpu ticks"),
+        (s.cpu_guest, "non-nice guest cpu ticks"),
+        (s.cpu_guest_nice, "nice guest cpu ticks"),
         (s.pgpgin, "K paged in"),
         (s.pgpgout, "K paged out"),
         (s.pswpin, "pages swapped in"),
@@ -894,11 +926,11 @@ fn disk_format(
                     "{:<5} {:9} {:9} {:11} {:11} {:9} {:9} {:11} {:11} {:7} {:7}",
                     d.name,
                     d.reads,
-                    0,
+                    d.merged_reads,
                     d.read_sectors,
                     d.read_ms,
                     d.writes,
-                    0,
+                    d.merged_writes,
                     d.write_sectors,
                     d.write_ms,
                     d.in_progress / 1000,
@@ -909,11 +941,11 @@ fn disk_format(
                     "{:<5} {:6} {:6} {:7} {:7} {:6} {:6} {:7} {:7} {:6} {:6}",
                     d.name,
                     d.reads,
-                    0,
+                    d.merged_reads,
                     d.read_sectors,
                     d.read_ms,
                     d.writes,
-                    0,
+                    d.merged_writes,
                     d.write_sectors,
                     d.write_ms,
                     d.in_progress / 1000,
@@ -1013,11 +1045,11 @@ fn disksum_format(src: &dyn Source, out: &mut String) {
     out.push_str(&format!("{:13} disks\n", disks.len()));
     out.push_str(&format!("{:13} partitions\n", src.partition_count()));
     out.push_str(&format!("{:13} total reads\n", sum(&|d| d.reads)));
-    out.push_str(&format!("{:13} merged reads\n", 0));
+    out.push_str(&format!("{:13} merged reads\n", sum(&|d| d.merged_reads)));
     out.push_str(&format!("{:13} read sectors\n", sum(&|d| d.read_sectors)));
     out.push_str(&format!("{:13} milli reading\n", sum(&|d| d.read_ms)));
     out.push_str(&format!("{:13} writes\n", sum(&|d| d.writes)));
-    out.push_str(&format!("{:13} merged writes\n", 0));
+    out.push_str(&format!("{:13} merged writes\n", sum(&|d| d.merged_writes)));
     out.push_str(&format!(
         "{:13} written sectors\n",
         sum(&|d| d.write_sectors)
@@ -1157,6 +1189,8 @@ mod win {
         fn row(name: String, p: &DiskPerf, uptime: u64) -> DiskRow {
             DiskRow {
                 name,
+                merged_reads: 0,
+                merged_writes: 0,
                 reads: p.read_count,
                 read_sectors: p.bytes_read / 512,
                 read_ms: p.read_time / 10_000,

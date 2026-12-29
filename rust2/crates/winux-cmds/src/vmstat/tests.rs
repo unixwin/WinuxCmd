@@ -36,6 +36,7 @@ fn s0() -> Sample {
         boot_time: (NOW - 3600) as u64,
         uptime: 3600.0,
         page_kib: 4,
+        ..Default::default()
     }
 }
 
@@ -99,6 +100,7 @@ fn disk(name: &str) -> DiskRow {
         in_progress: 0,
         io_ms: 120_000,
         weighted_ms: 1_400_000,
+        ..Default::default()
     }
 }
 
@@ -495,4 +497,43 @@ fn memory_lists_exclude_modified_pages_and_repurposed_counts() {
     );
     apply_memory_lists(&mut sample, &bytes[..8]);
     assert_eq!(sample.mem_active, 312);
+}
+
+#[test]
+fn procfs_distinguishes_swap_block_io_guest_and_merged_requests() {
+    let sc = ScratchCtx::new("vmstat-proc");
+    let put = |name: &str, text: &str| std::fs::write(sc.path(name), text).unwrap();
+    put("stat", "cpu 30 5 20 30 10 0 0 5 7 3\nprocesses 1234\n");
+    put("uptime", "10 0");
+    put("vmstat", "pgpgin 120\npgpgout 340\npswpin 5\npswpout 10\n");
+    put(
+        "diskstats",
+        "8 0 sda 1 17 3 4 5 23 7 8 9 10 11\n8 1 sda1 1 2 3 4 5 6 7 8 9 10 11\n",
+    );
+    let source = procfs::Procfs(sc.dir.clone());
+    assert_eq!(source.partition_count(), 1);
+    assert_eq!(source.forks(), 1234);
+    let mut summary = String::new();
+    disksum_format(&source, &mut summary);
+    assert!(summary.contains("17 merged reads") && summary.contains("23 merged writes"));
+    let f = Fake::new();
+    let s = source.sample();
+    *f.samples.borrow_mut() = vec![
+        Sample {
+            uptime: 1.,
+            page_kib: 4,
+            ..Default::default()
+        },
+        s.clone(),
+    ];
+    let (_, out, _) = run_with(&f, &["1", "2"]);
+    assert!(
+        out.lines().last().unwrap().ends_with("25 20 30 10  5 10"),
+        "{out}"
+    );
+    *f.samples.borrow_mut() = vec![s];
+    let (_, out, _) = run_with(&f, &[]);
+    let row: Vec<_> = out.lines().last().unwrap().split_whitespace().collect();
+    assert_eq!(&row[6..10], ["2", "4", "12", "34"]);
+    assert_eq!(&row[12..], ["25", "20", "30", "10", "5", "10"]);
 }
