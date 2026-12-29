@@ -9,6 +9,8 @@
 
 #include "pch/pch.h"
 // include other header after pch.h
+#include <bzlib.h>
+#include <lzma.h>
 #include <zlib.h>
 
 #include "core/command_macros.h"
@@ -38,6 +40,14 @@ using namespace std::string_view_literals;
  */
 auto constexpr FILE_OPTIONS = std::array{
     // [GNU]
+    OPTION("-p", "--preserve-date", "preserve access times on files"),
+    OPTION("-P", "--parameter", "set file engine parameter limits",
+           STRING_TYPE),
+    OPTION("-r", "--raw", "do not escape unprintable characters"),
+    OPTION("-s", "--special-files", "read special files as ordinary files"),
+    // No syscall sandbox is installed by this Windows command.
+    OPTION("-S", "--no-sandbox", "disable system call sandboxing"),
+    OPTION("-v", "--version", "show version information"),
     OPTION("-F", "--separator", "use STRING as the filename separator",
            STRING_TYPE),
     OPTION("-0", "--print0", "terminate filenames with a NUL byte"),
@@ -107,26 +117,87 @@ auto has_prefix(const std::vector<unsigned char>& data,
 // then magic numbers, then shebang / JSON / text analysis. The file name
 // extension is never consulted: file(1) reports a text file named .jpg as
 // "ASCII text" and a PDF named .txt as "PDF document".
-auto read_file_prefix(const std::wstring& path, size_t max_bytes)
-    -> std::vector<unsigned char> {
-  std::ifstream file(
-      std::filesystem::path(native_path::normalize_api_operand_w(path)),
-      std::ios::binary);
-  if (!file) {
-    return {};
-  }
+struct ProbeOptions {
+  size_t limit = 7340032;
+  bool preserve = false;
+  bool raw = false;
+  bool special = false;
+  bool keep = false;
+};
 
-  std::vector<unsigned char> buffer(max_bytes);
-  file.read(reinterpret_cast<char*>(buffer.data()),
-            static_cast<std::streamsize>(buffer.size()));
-  const auto count =
-      static_cast<size_t>(std::max<std::streamsize>(0, file.gcount()));
-  buffer.resize(count);
+auto read_file_prefix(const std::wstring& path, const ProbeOptions& opt)
+    -> std::vector<unsigned char> {
+  std::vector<unsigned char> buffer(opt.limit);
+  const auto open = [&](DWORD access) {
+    return CreateFileW(path.c_str(), access,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  };
+  HANDLE h = open(GENERIC_READ | (opt.preserve ? FILE_WRITE_ATTRIBUTES : 0));
+  if (opt.preserve && h != INVALID_HANDLE_VALUE) {
+    // Suppress last-access updates from this handle only.
+    const FILETIME unchanged{MAXDWORD, MAXDWORD};
+    SetFileTime(h, nullptr, &unchanged, nullptr);
+  } else if (opt.preserve)
+    h = open(GENERIC_READ);
+  if (h == INVALID_HANDLE_VALUE) return {};
+  DWORD used = 0;
+  if (!ReadFile(h, buffer.data(), static_cast<DWORD>(buffer.size()), &used,
+                nullptr))
+    used = 0;
+  CloseHandle(h);
+  buffer.resize(used);
   return buffer;
 }
 
 auto classify_by_magic(const std::vector<unsigned char>& header)
     -> std::optional<FileClassification> {
+  if (has_prefix(header, {0xfd, '7', 'z', 'X', 'Z', 0}) &&
+      header.size() >= 12) {
+    std::string desc =
+        winux::i18n::translate("command.file.xz", "XZ compressed data");
+    const char* check = nullptr;
+    switch (header[7]) {
+      case 1:
+        check = "CRC32";
+        break;
+      case 4:
+        check = "CRC64";
+        break;
+      case 10:
+        check = "SHA-256";
+        break;
+    }
+    if (check)
+      desc += winux::i18n::format("command.file.checksum", ", checksum {}",
+                                  std::string(check));
+    return FileClassification{desc, "application/x-xz; charset=binary"};
+  }
+  if (has_prefix(header, {'B', 'Z', 'h'}) && header.size() >= 4 &&
+      header[3] >= '1' && header[3] <= '9') {
+    return FileClassification{
+        winux::i18n::format("command.file.bzip2",
+                            "bzip2 compressed data, block size = {}00k",
+                            std::string(1, static_cast<char>(header[3]))),
+        "application/x-bzip2; charset=binary"};
+  }
+  if (has_prefix(header, {'f', 'L', 'a', 'C'})) {
+    auto desc = winux::i18n::translate("command.file.flac",
+                                       "FLAC audio bitstream data");
+    if (header.size() >= 26 && (header[4] & 127) == 0) {
+      const unsigned channels = 1 + ((header[20] >> 1) & 7);
+      if (channels == 1)
+        desc += winux::i18n::translate("command.file.mono", ", mono");
+      if (channels == 2)
+        desc += winux::i18n::translate("command.file.stereo", ", stereo");
+      if ((header[21] & 15) == 0 &&
+          std::all_of(header.begin() + 22, header.begin() + 26,
+                      [](auto c) { return c == 0; }))
+        desc += winux::i18n::translate("command.file.length_unknown",
+                                       ", length unknown");
+    }
+    return FileClassification{desc, "audio/flac; charset=binary"};
+  }
   if (has_prefix(header, {'%', 'P', 'D', 'F', '-'})) {
     std::string description = "PDF document";
     if (header.size() >= 8 && header[5] >= '0' && header[5] <= '9' &&
@@ -135,7 +206,12 @@ auto classify_by_magic(const std::vector<unsigned char>& header)
           "command.file.pdf_version", "PDF document, version {}",
           std::string(header.begin() + 5, header.begin() + 8));
     }
-    return FileClassification{description, "application/pdf; charset=binary"};
+    const bool ascii =
+        std::all_of(header.begin(), header.end(),
+                    [](unsigned char c) { return c && c < 128; });
+    return FileClassification{description,
+                              ascii ? "application/pdf; charset=us-ascii"
+                                    : "application/pdf; charset=binary"};
   }
   if (has_prefix(header, {static_cast<unsigned char>(0x89), 'P', 'N', 'G', '\r',
                           '\n', static_cast<unsigned char>(0x1A), '\n'})) {
@@ -320,6 +396,9 @@ auto line_terminator_suffix(const std::vector<unsigned char>& data)
       }
     }
   }
+  if (crlf == 0 && lf_only == 0)
+    return winux::i18n::translate("command.file.no_lines",
+                                  ", with no line terminators");
   if (crlf > 0 && lf_only == 0) return ", with CRLF line terminators";
   if (crlf > 0 && lf_only > 0) return ", with CRLF, LF line terminators";
   return "";
@@ -445,7 +524,11 @@ auto classify_bytes(const std::vector<unsigned char>& data,
   if (!excl.soft) {
     if (auto magic = classify_by_magic(data)) {
       FullClassification full{*magic, ""};
-      if (magic->mime.starts_with("application/pdf")) {
+      if (magic->mime.starts_with("application/x-xz"))
+        full.extension = "xz";
+      else if (magic->mime.starts_with("application/x-bzip2"))
+        full.extension = "bz2";
+      else if (magic->mime.starts_with("application/pdf")) {
         full.extension = "pdf";
       } else if (magic->mime.starts_with("image/png")) {
         full.extension = "png";
@@ -531,28 +614,79 @@ enum class Compression { Off, Describe, Contents };
 // Bound both sides of the probe. Never unpack to disk or execute a helper.
 auto inspect_prefix(const std::vector<unsigned char>& bytes,
                     const Exclusions& excl, OutputMode mode,
-                    Compression compression) -> std::string {
+                    Compression compression, const ProbeOptions& opt = {})
+    -> std::string {
   const auto outer = classify_bytes(bytes, excl);
-  if (compression == Compression::Off || excl.compress ||
-      !has_prefix(bytes, {0x1f, 0x8b, 8})) {
-    return render_result(outer, mode);
-  }
-  std::vector<unsigned char> decoded(256 * 1024);
-  z_stream stream{};
-  stream.next_in = const_cast<Bytef*>(bytes.data());
-  stream.avail_in = static_cast<uInt>(bytes.size());
-  stream.next_out = decoded.data();
-  stream.avail_out = static_cast<uInt>(decoded.size());
-  if (inflateInit2(&stream, MAX_WBITS + 16) != Z_OK) {
-    return render_result(outer, mode);
-  }
-  const int status = inflate(&stream, Z_FINISH);
-  const auto count = stream.total_out;
-  inflateEnd(&stream);
-  if (status != Z_STREAM_END &&
-      !(status == Z_BUF_ERROR && count == decoded.size())) {
-    return render_result(outer, mode);
-  }
+  const auto plain = [&]() {
+    auto result = render_result(outer, mode);
+    if (opt.keep && mode == OutputMode::Description && !excl.soft &&
+        !excl.text && classify_by_magic(bytes)) {
+      auto end = bytes.end();
+      while (end != bytes.begin() && end[-1] == 0) --end;
+      const auto text =
+          classify_text(std::vector<unsigned char>(bytes.begin(), end));
+      result += opt.raw ? "\n- " : "\\012- ";
+      if (text.mime.starts_with("text/")) {
+        if (outer.classification.mime.starts_with("application/pdf"))
+          result += outer.classification.description;
+        result += ", ";
+      }
+      result += text.description;
+    }
+    return result;
+  };
+  if (compression == Compression::Off || excl.compress || bytes.empty())
+    return plain();
+  if (!has_prefix(bytes, {0xfd, '7', 'z', 'X', 'Z', 0}) &&
+      !has_prefix(bytes, {'B', 'Z', 'h'}) &&
+      !has_prefix(bytes, {0x1f, 0x8b, 8}))
+    return plain();
+  std::vector<unsigned char> decoded(opt.limit);
+  if (decoded.empty()) return plain();
+  size_t count = 0;
+  if (has_prefix(bytes, {0xfd, '7', 'z', 'X', 'Z', 0})) {
+    lzma_stream stream = LZMA_STREAM_INIT;
+    if (lzma_stream_decoder(&stream, 64ULL * 1024 * 1024, 0) != LZMA_OK)
+      return plain();
+    stream.next_in = bytes.data();
+    stream.avail_in = bytes.size();
+    stream.next_out = decoded.data();
+    stream.avail_out = decoded.size();
+    const auto status = lzma_code(&stream, LZMA_FINISH);
+    count = decoded.size() - stream.avail_out;
+    lzma_end(&stream);
+    if (status != LZMA_STREAM_END &&
+        !(status == LZMA_OK && count == decoded.size()))
+      return plain();
+  } else if (has_prefix(bytes, {'B', 'Z', 'h'})) {
+    bz_stream stream{};
+    if (BZ2_bzDecompressInit(&stream, 0, 0) != BZ_OK) return plain();
+    stream.next_in =
+        reinterpret_cast<char*>(const_cast<unsigned char*>(bytes.data()));
+    stream.avail_in = static_cast<unsigned>(bytes.size());
+    stream.next_out = reinterpret_cast<char*>(decoded.data());
+    stream.avail_out = static_cast<unsigned>(decoded.size());
+    const auto status = BZ2_bzDecompress(&stream);
+    count = decoded.size() - stream.avail_out;
+    BZ2_bzDecompressEnd(&stream);
+    if (status != BZ_STREAM_END &&
+        !(status == BZ_OK && count == decoded.size()))
+      return plain();
+  } else if (has_prefix(bytes, {0x1f, 0x8b, 8})) {
+    z_stream stream{};
+    stream.next_in = const_cast<Bytef*>(bytes.data());
+    stream.avail_in = static_cast<uInt>(bytes.size());
+    stream.next_out = decoded.data();
+    stream.avail_out = static_cast<uInt>(decoded.size());
+    if (inflateInit2(&stream, MAX_WBITS + 16) != Z_OK) return plain();
+    const int status = inflate(&stream, Z_FINISH);
+    count = stream.total_out;
+    inflateEnd(&stream);
+    if (status != Z_STREAM_END &&
+        !(status == Z_BUF_ERROR && count == decoded.size()))
+      return plain();
+  } else
+    return plain();
   decoded.resize(count);
   auto result = render_result(classify_bytes(decoded, excl), mode);
   if (compression == Compression::Describe) {
@@ -566,9 +700,9 @@ auto inspect_prefix(const std::vector<unsigned char>& bytes,
 }
 
 auto process_file(const std::string& path, bool follow, OutputMode mode,
-                  const Exclusions& excl, Compression compression)
-    -> std::string {
-  constexpr size_t limit = 256 * 1024;
+                  const Exclusions& excl, Compression compression,
+                  const ProbeOptions& opt) -> std::string {
+  const size_t limit = opt.limit;
   if (path == "-") {
     std::vector<unsigned char> bytes(limit);
     size_t used = 0;
@@ -580,7 +714,7 @@ auto process_file(const std::string& path, bool follow, OutputMode mode,
       used += count;
     }
     bytes.resize(used);
-    return inspect_prefix(bytes, excl, mode, compression);
+    return inspect_prefix(bytes, excl, mode, compression, opt);
   }
   auto wpath = utf8_to_wstring(native_path::normalize_api_operand(path));
   const auto cannot_open = [&](DWORD error) {
@@ -588,6 +722,10 @@ auto process_file(const std::string& path, bool follow, OutputMode mode,
                                "cannot open `{}' ({})", path,
                                win32_posix_error_text(error));
   };
+  if (opt.special &&
+      (wpath.starts_with(L"\\\\.\\") || _wcsicmp(wpath.c_str(), L"NUL") == 0))
+    return inspect_prefix(read_file_prefix(wpath, opt), excl, mode, compression,
+                          opt);
   auto attrs = GetFileAttributesW(wpath.c_str());
   if (attrs == INVALID_FILE_ATTRIBUTES) return cannot_open(GetLastError());
   if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) {
@@ -616,8 +754,8 @@ auto process_file(const std::string& path, bool follow, OutputMode mode,
     return render_result(
         {{"fifo (named pipe)", "inode/fifo; charset=binary"}, ""}, mode);
   }
-  return inspect_prefix(read_file_prefix(wpath, limit), excl, mode,
-                        compression);
+  return inspect_prefix(read_file_prefix(wpath, opt), excl, mode, compression,
+                        opt);
 }
 
 auto print_usage() -> void {
@@ -640,6 +778,25 @@ auto print_usage() -> void {
  */
 auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
     -> cp::Result<bool> {
+  if (ctx.has("--version") || ctx.has("-v")) {
+    safePrintLn("file-5.45");
+    safePrintLn(winux::i18n::translate("command.file.magic_source",
+                                       "magic file from built-in signatures"));
+    return true;
+  }
+  ProbeOptions opt;
+  opt.raw = ctx.has("--raw") || ctx.has("-r");
+  opt.special = ctx.has("--special-files") || ctx.has("-s");
+  opt.preserve = ctx.has("--preserve-date") || ctx.has("-p");
+  for (const auto& value : ctx.get_all<std::string>("--parameter")) {
+    if (!value.starts_with("bytes=")) {
+      safeErrorPrintLn(winux::i18n::format("command.file.error.param",
+                                           "file: Unknown param {}", value));
+      return false;
+    }
+    opt.limit = static_cast<size_t>(std::min<unsigned long long>(
+        64ULL * 1024 * 1024, std::strtoull(value.c_str() + 6, nullptr, 0)));
+  }
   // [DIFFERS] -C/--compile: there is no external magic file to compile.
   // Like GNU, this mode needs no file operands.
   if (ctx.get<bool>("--compile", false) || ctx.get<bool>("-C", false)) {
@@ -781,7 +938,7 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
     return false;
   }
 
-  (void)keep_going;  // GNU reports every operand; there is no early stop.
+  opt.keep = keep_going;
 
   if (debug) {
     safeErrorPrintLn("file: [debug] using built-in magic tests");
@@ -796,7 +953,8 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
   }
   for (const auto& path : paths) {
     if (debug) safeErrorPrintLn("file: [debug] classifying '" + path + "'");
-    const auto detail = process_file(path, follow, mode, excl, compression);
+    const auto detail =
+        process_file(path, follow, mode, excl, compression, opt);
     if (!brief) {
       const auto name = display_name(path);
       safePrintRaw(name);
