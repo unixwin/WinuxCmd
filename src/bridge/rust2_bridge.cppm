@@ -700,7 +700,7 @@ auto stdin_feed_read(void* user_data, unsigned char* buf,
 // console treatment, so the feed tracks them explicitly:
 //
 // - Document phase: the cooked record path (file_io::read_stdin_
-//   record), whose VEOF contract (^D/^Z) is what ends typed input.
+//   record), whose line-start VEOF (^D) is what ends typed input.
 //   Raw mode here would deliver those bytes as data and a document
 //   typed at the console could never finish.
 // - Key phase: single keys without Enter, so the console goes raw.
@@ -719,6 +719,7 @@ struct PagerFeedState {
   HANDLE key_handle = nullptr;  // CONIN$ when stdin is redirected
   DWORD saved_mode = 0;
   DWORD saved_key_mode = 0;
+  bool horizontal = false;
   bool prepared = false;
   bool console_stdin = false;
   bool document = false;  // the document itself arrives on stdin
@@ -728,17 +729,43 @@ struct PagerFeedState {
   bool key_raw = false;   // raw mode applied to `key_handle`
   std::string key_bytes;  // translated key bytes not yet handed out
 
+  // A console control callback runs on a separate thread. Serialize the
+  // saved-mode snapshot with normal cleanup, including closing CONIN$.
+  static inline SRWLOCK mode_lock = SRWLOCK_INIT;
+  static inline PagerFeedState* foreground = nullptr;
+
+  static BOOL WINAPI on_control(DWORD event) noexcept {
+    if (event == CTRL_C_EVENT) return FALSE;  // raw Ctrl-C is a key
+    AcquireSRWLockShared(&mode_lock);
+    if (foreground) foreground->restore_modes();
+    ReleaseSRWLockShared(&mode_lock);
+    return FALSE;  // preserve the host's normal termination policy
+  }
+
+  void restore_modes() const noexcept {
+    if (raw) SetConsoleMode(handle, saved_mode);
+    if (key_raw) SetConsoleMode(key_handle, saved_key_mode);
+  }
+
   void apply_raw(HANDLE h, DWORD& saved, bool& flag) noexcept {
     DWORD mode = 0;
     if (h == nullptr || h == INVALID_HANDLE_VALUE) return;
     if (!GetConsoleMode(h, &mode)) return;
     const DWORD raw_mode =
-        mode & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT |
-                 ENABLE_PROCESSED_INPUT | ENABLE_VIRTUAL_TERMINAL_INPUT);
-    if (SetConsoleMode(h, raw_mode)) {
-      saved = mode;
-      flag = true;
+        (mode | ENABLE_WINDOW_INPUT) &
+        ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT |
+          ENABLE_VIRTUAL_TERMINAL_INPUT);
+    AcquireSRWLockExclusive(&mode_lock);
+    if (!foreground && SetConsoleCtrlHandler(on_control, TRUE)) {
+      if (SetConsoleMode(h, raw_mode)) {
+        saved = mode;
+        flag = true;
+        foreground = this;
+      } else {
+        SetConsoleCtrlHandler(on_control, FALSE);
+      }
     }
+    ReleaseSRWLockExclusive(&mode_lock);
   }
 
   void enter_keys() noexcept {
@@ -765,15 +792,15 @@ struct PagerFeedState {
   }
 
   void restore() noexcept {
-    if (raw && handle != nullptr && handle != INVALID_HANDLE_VALUE) {
-      SetConsoleMode(handle, saved_mode);
+    AcquireSRWLockExclusive(&mode_lock);
+    if (foreground == this) {
+      restore_modes();
+      foreground = nullptr;
+      SetConsoleCtrlHandler(on_control, FALSE);
     }
-    raw = false;
-    if (key_handle != nullptr && key_handle != INVALID_HANDLE_VALUE) {
-      if (key_raw) SetConsoleMode(key_handle, saved_key_mode);
-      CloseHandle(key_handle);
-    }
-    key_raw = false;
+    raw = key_raw = false;
+    ReleaseSRWLockExclusive(&mode_lock);
+    if (key_handle) CloseHandle(key_handle);
     key_handle = nullptr;
   }
 };
@@ -831,6 +858,17 @@ auto pager_feed_read_impl(void* user_data, unsigned char* buf, size_t cap)
       }
       return -2;
     }
+    if (rec.EventType == WINDOW_BUFFER_SIZE_EVENT) {
+      // NUL S followed by little-endian u16 viewport width and height.
+      // The event itself describes the buffer, not the visible window.
+      const auto [width, height] = getConsoleViewportSize();
+      state->key_bytes.append("\0S", 2);
+      for (int value : {width, height}) {
+        state->key_bytes.push_back(static_cast<char>(value & 255));
+        state->key_bytes.push_back(static_cast<char>(value >> 8));
+      }
+      continue;
+    }
     if (rec.EventType != KEY_EVENT || !rec.Event.KeyEvent.bKeyDown) {
       continue;
     }
@@ -841,6 +879,12 @@ auto pager_feed_read_impl(void* user_data, unsigned char* buf, size_t cap)
     // Pager command vs prompt-mode handling then happens in Rust (#2153).
     char nav = '\0';
     switch (key.wVirtualKeyCode) {
+      case VK_LEFT:
+        nav = 'L';
+        break;
+      case VK_RIGHT:
+        nav = 'R';
+        break;
       case VK_NEXT: nav = 'N'; break;   // PageDown
       case VK_PRIOR: nav = 'P'; break;  // PageUp
       case VK_UP: nav = 'U'; break;     // Up
@@ -851,6 +895,15 @@ auto pager_feed_read_impl(void* user_data, unsigned char* buf, size_t cap)
     }
     if (nav != '\0') {
       state->high = 0;
+      // Leave selection and terminal shortcuts alone. Ctrl+Home/End
+      // retain their usual document-boundary meaning.
+      if ((nav == 'L' || nav == 'R') && !state->horizontal) continue;
+      const DWORD mods = key.dwControlKeyState;
+      if (mods & (SHIFT_PRESSED | LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED))
+        continue;
+      if ((mods & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) && nav != 'H' &&
+          nav != 'E')
+        continue;
       const char seq[2] = {'\0', nav};
       for (unsigned i = 0; i < reps; ++i) state->key_bytes.append(seq, 2);
       continue;
@@ -1172,6 +1225,7 @@ int run_command_streaming(const char* name,
 int run_command_pager(const char* name,
                       std::span<std::string_view> args) noexcept {
   PagerFeedState feed;
+  feed.horizontal = std::string_view(name) == "less";
   RunShape shape;
   shape.pager_document = &feed.document;
   shape.stdin_read = &pager_feed_read;
