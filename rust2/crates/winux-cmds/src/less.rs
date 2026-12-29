@@ -224,6 +224,11 @@ const OPTS: &[OptSpec] = &[
         takes_value: true,
     },
     OptSpec {
+        short: Some('h'),
+        long: "max-back-scroll",
+        takes_value: true,
+    },
+    OptSpec {
         short: Some('y'),
         long: "max-forw-scroll",
         takes_value: true,
@@ -870,8 +875,7 @@ fn gnu_letter(c: char) -> GnuLetter {
 /// the rest of its string, and a value option left dangling at the end
 /// of one string silently consumes the next string whole. The shared
 /// getopt-shaped `argopt` cannot express any of this (it hard-fails
-/// unknown options), so less no longer uses it; item 15's `-h` hijack
-/// is preserved by the first-letter rule in `scan_letters`.
+/// unknown options).
 struct Scanner<'a, 'e> {
     ctx: &'a Ctx<'e>,
     defs: Vec<OptDef>,
@@ -915,6 +919,9 @@ impl<'a, 'e> Scanner<'a, 'e> {
                     "pattern" => (OptKind::Str, "-p (--pattern)"),
                     "prompt" => (OptKind::Str, "-P (--prompt)"),
                     "jump-target" => (OptKind::Str, "-j (--jump-target)"),
+                    "max-back-scroll" => {
+                        (OptKind::Number { neg_ok: false }, "-h (--max-back-scroll)")
+                    }
                     "max-forw-scroll" => {
                         (OptKind::Number { neg_ok: false }, "-y (--max-forw-scroll)")
                     }
@@ -931,7 +938,7 @@ impl<'a, 'e> Scanner<'a, 'e> {
             })
             .collect();
         defs.push(OptDef {
-            short: Some('h'),
+            short: None,
             long: "help",
             kind: OptKind::Flag,
             desc: "",
@@ -1296,13 +1303,7 @@ impl<'a, 'e> Scanner<'a, 'e> {
                 i += 1;
             } else {
                 i += 1; // consume '-'
-                        // A '+' right after the dash is GNU's reset prefix
-                        // ("-+X"): it recomputes the reset state for this
-                        // word, and a word that is only "-+" is silently
-                        // done. The reset path scans with first = false:
-                        // the letter after '+' is not "immediately after
-                        // a '-'", so 'h' there is GNU's numeric
-                        // --max-back-scroll, not the port's help (item 15).
+                // GNU reset prefix (-+X).
                 self.set_default = i < chars.len() && chars[i] == '+';
                 if self.set_default {
                     i += 1;
@@ -1502,10 +1503,7 @@ impl<'a, 'e> Scanner<'a, 'e> {
 
     /// Scan a run of short-option letters starting at `*i` (just past
     /// the '-' of a short word, or at a rescanned value when `first`
-    /// is false). `first` marks the letter immediately after a real
-    /// '-': only there does 'h' keep the port's help meaning (item
-    /// 15's hijack, preserved); anywhere else 'h' is GNU's numeric
-    /// --max-back-scroll, as the rescan probes show.
+    /// is false). Numeric short options use the same rules in both positions.
     fn scan_letters(
         &mut self,
         io: &mut Io,
@@ -1528,12 +1526,6 @@ impl<'a, 'e> Scanner<'a, 'e> {
             let c = chars[*i];
             let was_first = first;
             first = false;
-            if c == 'h' && was_first {
-                let idx = self.defs.iter().position(|d| d.long == "help").unwrap();
-                let def = self.defs[idx];
-                self.apply_flag(def);
-                return Flow::Stop;
-            }
             if c.is_ascii_digit() {
                 if !was_first {
                     self.warn_no_such(io, &format!("-{c}"));
@@ -1553,9 +1545,6 @@ impl<'a, 'e> Scanner<'a, 'e> {
                     }
                 }
             }
-            // The virtual help entry answers only the first-letter
-            // rule above; a non-first `h` must fall through to
-            // gnu_letter's numeric --max-back-scroll.
             if let Some(idx) = self
                 .defs
                 .iter()
@@ -1635,10 +1624,7 @@ impl<'a, 'e> Scanner<'a, 'e> {
                 *i = chars.len();
                 return Flow::Continue;
             }
-            if fresh_letters && c != 'h' {
-                // (A non-first `h` is exempt: it is GNU's numeric
-                // --max-back-scroll by the rule documented at this
-                // function's head, not an unsupported fresh letter.)
+            if fresh_letters {
                 self.warn_no_such(io, &format!("-{c}"));
                 return Flow::Abandon;
             }
@@ -3123,8 +3109,7 @@ fn less_with_console(
     // failures; the only fatal parse outcome is a value option still
     // dangling after the last string. The shared getopt-shaped
     // `argopt` cannot express any of that, so it is no longer used
-    // here (its `-h` -> help hijack, item 15, is preserved by the
-    // scanner's first-letter rule).
+    // here. Help is a long option only.
     let scan = scan_options(args, io, ctx);
     if let Some(desc) = scan.missing_value_desc {
         let _ = writeln!(
@@ -3276,7 +3261,17 @@ fn less_with_console(
                     // write (broken pipe) leaves the file unshown,
                     // so diagnostics keep to stderr and rc stays 1.
                     // An empty file's empty write still counts.
-                    if io.stdout.write_all(&bytes).is_ok() {
+                    // less 710 reads the modelines before it enters cat_file.
+                    // The noninteractive path continues from that position.
+                    let mut rest = bytes.as_slice();
+                    for _ in 0..cfg.display.modelines {
+                        let Some(end) = rest.iter().position(|&b| b == b'\n') else {
+                            rest = &[];
+                            break;
+                        };
+                        rest = &rest[end + 1..];
+                    }
+                    if io.stdout.write_all(rest).is_ok() {
                         any_ok = true;
                     }
                 }
@@ -4638,10 +4633,6 @@ mod tests {
         assert_eq!(io.err(), "Number is required after -z\n");
     }
 
-    /// REWORK (Minor 4): the virtual help entry may only answer a
-    /// cluster's FIRST letter (item 15's preserved hijack). A non-first
-    /// `h` is GNU's numeric --max-back-scroll: `-Nh f.txt` consumes
-    /// f.txt as its value and warns, exactly like the 710 oracle.
     #[test]
     fn non_first_h_is_max_back_scroll_not_help() {
         let sc = ScratchCtx::new("less_nh");
@@ -4655,11 +4646,26 @@ mod tests {
             "Number is required after -h (--max-back-scroll)\n"
         );
 
-        // First-letter `-h` keeps the port's help face (item 15).
         let mut io = MemIo::new("");
         let rc = less_cmd(&osv(&["-h"]), &mut io.split(), &sc.ctx()).unwrap();
-        assert_eq!(rc, 0);
-        assert!(io.out().contains("Display this help"), "{:?}", io.out());
+        assert_eq!(rc, 1);
+        assert_eq!(io.err(), "Value is required after -h (--max-back-scroll)\n");
+        for args in [vec!["-h", "2"], vec!["--max-back-scroll=2"]] {
+            let mut io = MemIo::new("first\nsecond\n");
+            let rc = less_cmd(&osv(&args), &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!((rc, io.out(), io.err()), (0, "first\nsecond\n".into(), String::new()));
+        }
+    }
+
+    #[test]
+    fn cat_starts_after_modeline_scan() {
+        let sc = ScratchCtx::new("less-modelines");
+        for (n, expected) in [(0, "one\ntwo"), (1, "two"), (2, ""), (9, "")] {
+            let mut io = MemIo::new("one\ntwo");
+            let rc = less_cmd(&osv(&[&format!("--modelines={n}")]), &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rc, 0);
+            assert_eq!(io.out(), expected);
+        }
     }
 
     /// REWORK (Minor 5): a freshly typed short option this port does not

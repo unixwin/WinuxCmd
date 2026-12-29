@@ -1435,9 +1435,9 @@ pub fn stty_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             "{}",
             tr!(
                 ctx,
-                "command.stty.error.ioctl",
-                "stty: '{target}': Inappropriate ioctl for device",
-                target = target_label(ctx, device_arg.as_deref().unwrap_or(""))
+                "command.stty.error.ioctl_unquoted",
+                "stty: {target}: Inappropriate ioctl for device",
+                target = fsutil::quotef(&target_label(ctx, device_arg.as_deref().unwrap_or("")))
             )
         );
         return Ok(1);
@@ -1933,6 +1933,9 @@ mod tests {
         );
         assert_eq!(target_label(&ctx, ""), "standard input");
         assert_eq!(target_label(&ctx, "CONIN$"), "CONIN$");
+        assert_eq!(fsutil::quotef(&target_label(&ctx, "abc")), "abc");
+        assert_eq!(fsutil::quotef(&target_label(&ctx, ".")), ".");
+        assert_eq!(fsutil::quotef(&target_label(&ctx, "")), "'standard input'");
     }
 
     /// A catalog entry reaches the `-a` listing through the same `tr!` seam the
