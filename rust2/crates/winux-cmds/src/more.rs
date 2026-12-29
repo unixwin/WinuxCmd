@@ -261,7 +261,15 @@ fn display_file_interactive(
         }
     }
 
-    let page_height = cfg.lines_per_page.max(1);
+    use crate::pager_key::{read_event, Event};
+    let height = ctx.host.console_size().height;
+    let mut page_height = if cfg.lines_per_page != 0 {
+        cfg.lines_per_page
+    } else if height > 0 {
+        height.max(2) - 1
+    } else {
+        24
+    };
     while current_line < lines.len() {
         let page_start = current_line;
         let end = (page_start + page_height).min(lines.len());
@@ -269,63 +277,36 @@ fn display_file_interactive(
             let _ = writeln!(io.stdout, "{line}");
         }
         current_line = end;
-        if current_line >= lines.len() {
-            if !cfg.exit_on_eof {
-                let _ = write!(io.stdout, "--More--(100%) (END)");
-                let mut ch = [0u8; 1];
-                if io.stdin.read(&mut ch).unwrap_or(0) > 0 && ch[0] == 0x00 {
-                    let mut tag = [0u8; 1];
-                    if io.stdin.read(&mut tag).unwrap_or(0) > 0 {
-                        match tag[0] {
-                            b'U' => {
-                                current_line = page_start.saturating_sub(1);
-                                let _ = write!(io.stdout, "\r\x1b[K");
-                                continue;
-                            }
-                            b'P' => {
-                                current_line = page_start.saturating_sub(page_height);
-                                let _ = write!(io.stdout, "\r\x1b[K");
-                                continue;
-                            }
-                            b'H' => {
-                                current_line = 0;
-                                let _ = write!(io.stdout, "\r\x1b[K");
-                                continue;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                let _ = write!(io.stdout, "\r\x1b[K");
-            }
+        let at_end = current_line >= lines.len();
+        if at_end && cfg.exit_on_eof {
             break;
         }
         let pct = (current_line * 100 / lines.len()).min(100);
-        if cfg.help_prompt {
+        if at_end {
+            let _ = write!(io.stdout, "--More--(100%) (END)");
+        } else if cfg.help_prompt {
             let _ = write!(io.stdout, "--More--({pct}%) [Press h for instructions]");
         } else {
             let _ = write!(io.stdout, "--More--({pct}%)");
         }
-        let mut ch = [0u8; 1];
-        if io.stdin.read(&mut ch).unwrap_or(0) == 0 || ch[0] == b'q' || ch[0] == b'Q' {
-            let _ = write!(io.stdout, "\r\x1b[K");
-            break;
-        }
-        if ch[0] == 0x00 {
-            let mut tag = [0u8; 1];
-            if io.stdin.read(&mut tag).unwrap_or(0) == 0 {
-                let _ = write!(io.stdout, "\r\x1b[K");
-                break;
-            }
-            match tag[0] {
-                b'U' => current_line = page_start.saturating_sub(1),
-                b'P' => current_line = page_start.saturating_sub(page_height),
-                b'H' => current_line = 0,
-                b'E' => current_line = lines.len().saturating_sub(page_height),
-                _ => {}
-            }
-        }
+        let key = read_event(io);
         let _ = write!(io.stdout, "\r\x1b[K");
+        match key {
+            None | Some(Event::Byte(b'q' | b'Q' | 3)) => break,
+            Some(Event::Resize(size)) => {
+                if cfg.lines_per_page == 0 {
+                    page_height = size.height - 1;
+                }
+                current_line = page_start;
+            }
+            Some(Event::Nav(b'U')) => current_line = page_start.saturating_sub(1),
+            Some(Event::Nav(b'P')) => current_line = page_start.saturating_sub(page_height),
+            Some(Event::Nav(b'H')) => current_line = 0,
+            Some(Event::Nav(b'E')) if !at_end => {
+                current_line = lines.len().saturating_sub(page_height)
+            }
+            _ => {}
+        }
     }
 }
 
@@ -398,7 +379,7 @@ fn more_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta) 
         return Ok(0);
     }
 
-    let mut lines_per_page = 24usize;
+    let mut lines_per_page = 0usize; // auto unless -n was supplied
     for ev in &parsed.events {
         if ev.key == "lines" {
             let v = ev.value.as_deref().unwrap_or("");
@@ -597,6 +578,21 @@ mod tests {
         .unwrap();
         assert_eq!(rc, 1);
         assert!(io.err().contains("invalid line count"));
+    }
+
+    #[test]
+    fn audit_resize_and_interrupt() {
+        let sc = ScratchCtx::new("more_resize");
+        fs::write(sc.path("rows"), "row\n".repeat(40)).unwrap();
+        let stdio = StdioMeta::with_tty([true, true, false]);
+        for (args, count) in [
+            (vec!["rows".into()], 27),
+            (vec!["-n".into(), "2".into(), "rows".into()], 4),
+        ] {
+            let mut io = MemIo::new("\0S\x50\0\x04\0\x03 ");
+            more_with_meta(&args, &mut io.split(), &sc.ctx(), &stdio).unwrap();
+            assert_eq!(io.out().matches("row\n").count(), count);
+        }
     }
 
     #[test]

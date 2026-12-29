@@ -140,6 +140,7 @@ pub mod infocmp;
 pub mod ldd;
 pub mod line_endings;
 pub mod less;
+mod pager_key;
 pub mod kill;
 pub mod killall;
 pub mod locate;

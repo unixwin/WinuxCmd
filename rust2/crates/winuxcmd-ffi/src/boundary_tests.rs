@@ -602,6 +602,9 @@ fn pager_document_phase_uses_command_options() {
     for (cmd, args, expected) in [
         ("less", &["-z", "8"][..], 1),
         ("less", &["--window", "8"], 1),
+        ("less", &["-p", "foo"], 1),
+        ("less", &["+G"], 1),
+        ("less", &["--", "+G"], 0),
         ("less", &["-z", "8", "file"], 0),
         ("less", &["--", "-p"], 0),
         ("less", &["file", ""], 1),
