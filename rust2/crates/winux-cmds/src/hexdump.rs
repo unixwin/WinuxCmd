@@ -133,6 +133,7 @@ enum ConvKind {
     Char,
     Str,
     Addr,
+    EndAddr,
     PrintOrDot,
     Escaped,
     /// `%_u`: escaped-ASCII *name* table (util-linux prints "nul"/"soh"/...,
@@ -164,6 +165,7 @@ struct FormatUnit {
 #[derive(Default)]
 struct FormatProgram {
     strings: Vec<Vec<FormatUnit>>,
+    trailer: Option<FormatUnit>,
 }
 
 fn decode_format_escapes(raw: &str) -> Result<String, &'static str> {
@@ -199,7 +201,45 @@ fn decode_format_escapes(raw: &str) -> Result<String, &'static str> {
     Ok(out)
 }
 
-fn parse_format_body(body: &str) -> Result<Vec<FmtItem>, &'static str> {
+#[derive(Debug)]
+enum FormatError {
+    Conversion(char),
+    Count(char),
+    Syntax(String),
+    Other(&'static str),
+}
+
+impl From<&'static str> for FormatError {
+    fn from(reason: &'static str) -> Self {
+        Self::Other(reason)
+    }
+}
+
+impl FormatError {
+    fn message(&self, ctx: &Ctx, inline: bool) -> String {
+        match self {
+            Self::Conversion(c) => winux_core::tr!(
+                ctx, "command.hexdump.error.conversion",
+                "bad conversion character %{c}", c = c
+            ),
+            Self::Count(c) => winux_core::tr!(
+                ctx, "command.hexdump.error.count",
+                "bad byte count for conversion character {c}", c = c
+            ),
+            Self::Syntax(input) => winux_core::tr!(
+                ctx, "command.hexdump.error.format", "bad format {spec}",
+                spec = format!("{{{input}}}")
+            ),
+            Self::Other(reason) if inline => winux_core::tr!(
+                ctx, "command.hexdump.error.format_reason",
+                "bad format string: {reason}", reason = reason
+            ),
+            Self::Other(reason) => reason.to_string(),
+        }
+    }
+}
+
+fn parse_format_body(body: &str) -> Result<Vec<FmtItem>, FormatError> {
     let s = decode_format_escapes(body)?;
     let bytes = s.as_bytes();
     let mut items = Vec::new();
@@ -251,21 +291,21 @@ fn parse_format_body(body: &str) -> Result<Vec<FmtItem>, &'static str> {
             }
         }
         if i >= bytes.len() {
-            return Err("missing conversion character");
+            return Err("missing conversion character".into());
         }
         let mut kind;
         let mut conv;
         if bytes[i] == b'_' {
             if i + 1 >= bytes.len() {
-                return Err("bad %_ conversion");
+                return Err("bad %_ conversion".into());
             }
             let special = bytes[i + 1];
             match special {
                 b'A' | b'a' => {
                     if i + 2 >= bytes.len() || !matches!(bytes[i + 2], b'd' | b'o' | b'x') {
-                        return Err("bad %_A conversion");
+                        return Err("bad %_A conversion".into());
                     }
-                    kind = ConvKind::Addr;
+                    kind = if special == b'A' { ConvKind::EndAddr } else { ConvKind::Addr };
                     conv = bytes[i + 2] as char;
                     i += 3;
                 }
@@ -286,7 +326,7 @@ fn parse_format_body(body: &str) -> Result<Vec<FmtItem>, &'static str> {
                     conv = 'c';
                     i += 2;
                 }
-                _ => return Err("bad %_ conversion"),
+                _ => return Err("bad %_ conversion".into()),
             }
         } else {
             let c = bytes[i] as char;
@@ -295,7 +335,7 @@ fn parse_format_body(body: &str) -> Result<Vec<FmtItem>, &'static str> {
                 'c' => ConvKind::Char,
                 's' => ConvKind::Str,
                 'e' | 'E' | 'f' | 'F' | 'g' | 'G' => ConvKind::Float,
-                _ => return Err("bad conversion character"),
+                _ => return Err(FormatError::Conversion(c)),
             };
             conv = c;
             i += 1;
@@ -364,7 +404,7 @@ fn parse_color_spec(text: &str) -> Result<ColorSpec, &'static str> {
     Ok(ColorSpec { sgr, value })
 }
 
-fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), &'static str> {
+fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), FormatError> {
     let bytes = text.as_bytes();
     let mut i = 0usize;
     let skip_ws = |idx: &mut usize| {
@@ -395,7 +435,7 @@ fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), &'
             i += 1;
             skip_ws(&mut i);
             if i >= bytes.len() || !bytes[i].is_ascii_digit() {
-                return Err("bad byte count");
+                return Err("bad byte count".into());
             }
             let mut bcnt = 0usize;
             while i < bytes.len() && bytes[i].is_ascii_digit() {
@@ -403,13 +443,13 @@ fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), &'
                 i += 1;
             }
             if bcnt == 0 || bcnt > 8 {
-                return Err("byte count out of range");
+                return Err("byte count out of range".into());
             }
             byte_count = bcnt;
             skip_ws(&mut i);
         }
         if i >= bytes.len() || bytes[i] != b'"' {
-            return Err("missing format string quote");
+            return Err(FormatError::Syntax(text.to_string()));
         }
         i += 1;
         let body_start = i;
@@ -426,10 +466,22 @@ fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), &'
             i += 1;
         }
         if !closed {
-            return Err("unterminated format string");
+            return Err(FormatError::Syntax(text.to_string()));
         }
         let items = parse_format_body(&text[body_start..i])?;
         i += 1;
+        if items.iter().any(|item| item.kind == ConvKind::EndAddr) {
+            // util-linux keeps the last %_A unit for the end of the stream.
+            // Units following it in this format string are never displayed.
+            program.trailer = Some(FormatUnit {
+                count: 1,
+                count_specified: true,
+                byte_count: 0,
+                items,
+                consumes_input: false,
+            });
+            break;
+        }
         let mut consuming = 0usize;
         let mut consumes_input = false;
         for item in &items {
@@ -440,12 +492,12 @@ fn parse_format_string(text: &str, program: &mut FormatProgram) -> Result<(), &'
                     && byte_count > 0
                     && !matches!(byte_count, 1 | 2 | 4 | 8)
                 {
-                    return Err("bad byte count for integer conversion");
+                    return Err(FormatError::Count(item.conv));
                 }
             }
         }
         if byte_count > 0 && consuming > 1 {
-            return Err("byte count specified with multiple conversions");
+            return Err("byte count specified with multiple conversions".into());
         }
         units.push(FormatUnit {
             count,
@@ -1053,7 +1105,7 @@ fn apply_unit(
             rendered.push_str(&item.literal);
             continue;
         }
-        if item.kind == ConvKind::Addr {
+        if matches!(item.kind, ConvKind::Addr | ConvKind::EndAddr) {
             let offset = (base_offset + local) as u64;
             if item.conv == 'd' {
                 rendered.push_str(&format_int_like(
@@ -1136,7 +1188,7 @@ fn apply_unit(
                 };
                 cell.push_str(&format_float(item, v));
             }
-            ConvKind::Addr => {}
+            ConvKind::Addr | ConvKind::EndAddr => {}
         }
         if let Some(spec) = &item.color {
             let applies = match spec.value {
@@ -1305,6 +1357,14 @@ fn print_formats(
         star_printed = false;
         cursor += block_len;
     }
+    if let Some(unit) = &program.trailer {
+        let end = base_offset + data.len();
+        if end != 0 {
+            let mut rendered = String::new();
+            apply_unit(unit, &[], end, &mut 0, color, &mut rendered);
+            let _ = write!(io.stdout, "{rendered}");
+        }
+    }
 }
 
 pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
@@ -1379,7 +1439,7 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     continue;
                 }
                 if let Err(e) = parse_format_string(line, &mut program) {
-                    let _ = writeln!(io.stderr, "hexdump: {e}");
+                    let _ = writeln!(io.stderr, "hexdump: {}", e.message(ctx, false));
                     return Ok(1);
                 }
             }
@@ -1387,7 +1447,7 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             has_formats = true;
             let val = ev.value.as_deref().unwrap_or("");
             if let Err(e) = parse_format_string(val, &mut program) {
-                let _ = writeln!(io.stderr, "hexdump: bad format string: {e}");
+                let _ = writeln!(io.stderr, "hexdump: {}", e.message(ctx, true));
                 return Ok(1);
             }
         }
@@ -1572,6 +1632,25 @@ pub fn hexdump_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 mod tests {
     use super::*;
     use winux_core::test_support::{MemIo, ScratchCtx};
+
+    #[test]
+    fn end_address_and_format_diagnostics() {
+        let sc = ScratchCtx::new("hexdump-end");
+        let mut io = MemIo::new("abc");
+        let args = ["-e", r#"1/1 "%02x ""#, "-e", r#""%07_Ax""#].map(OsString::from);
+        assert_eq!(hexdump_cmd(&args, &mut io.split(), &sc.ctx()).unwrap(), 0);
+        assert_eq!(io.out(), "61 62 63 0000003");
+        for (format, message) in [
+            (r#""%q""#, "bad conversion character %q"),
+            (r#"1/3 "%d""#, "bad byte count for conversion character d"),
+            ("bad", "bad format {bad}"),
+        ] {
+            let mut io = MemIo::new("abc");
+            let args = ["-e", format].map(OsString::from);
+            assert_eq!(hexdump_cmd(&args, &mut io.split(), &sc.ctx()).unwrap(), 1);
+            assert_eq!(io.err(), format!("hexdump: {message}\n"));
+        }
+    }
 
     #[test]
     fn canonical_and_format_string() {

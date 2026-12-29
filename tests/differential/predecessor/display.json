@@ -1,0 +1,18 @@
+[
+  {"argv": ["column", "--help"], "stdin": "YSBhYmNkZWZnaGlqa2xtbiAxCmJiYiB4eSAxMjMK"},
+  {"argv": ["column", "--version"], "stdin": "YSBhYmNkZWZnaGlqa2xtbiAxCmJiYiB4eSAxMjMK"},
+  {"argv": ["column", "--table-"], "stdin": "YSBhYmNkZWZnaGlqa2xtbiAxCmJiYiB4eSAxMjMK"},
+  {"argv": ["column", "-t", "-m", "-c", "25"], "stdin": "YSBhYmNkZWZnaGlqa2xtbiAxCmJiYiB4eSAxMjMK"},
+  {"argv": ["column", "-t", "-R", "-1"], "stdin": "YSBhYmNkZWZnaGlqa2xtbiAxCmJiYiB4eSAxMjMK"},
+  {"argv": ["column", "-t", "-W", "2", "-c", "12"], "stdin": "YSBhYmNkZWZnaGlqa2xtbiAxCmJiYiB4eSAxMjMK"},
+  {"argv": ["column", "-t", "-T", "1,2", "-c", "10"], "stdin": "YWJjIOS4reaWh+ihjOaXpeacrOiqngpsb25nbG9uZ3dvcmQgYQo=", "locale": "C.UTF-8"},
+  {"argv": ["column", "-t", "-T", "1,2", "-c", "10"], "stdin": "YWJjIOS4reaWh+ihjOaXpeacrOiqngpsb25nbG9uZ3dvcmQgYQphIGJiCmEgYmIKYSBiYgphIGJiCmEgYmIKYSBiYgphIGJiCmEgYmIKYSBiYgphIGJiCg==", "locale": "C.UTF-8"},
+  {"argv": ["column", "-t"], "stdin": "5LitIDIKYWEgMQr/IDMK", "locale": "C.UTF-8"},
+  {"argv": ["hexdump", "-e", "1/1 \"%02x \"", "-e", "\"%07_Ax\"", "abc"], "files": {"abc": "YWJj"}},
+  {"argv": ["hexdump", "-e", "1/1 \"%02x \"", "-e", "\"%07_Ad\"", "-s1", "-n1", "abc"], "files": {"abc": "YWJj"}},
+  {"argv": ["hexdump", "-e", "\"%q\"", "abc"], "files": {"abc": "YWJj"}},
+  {"argv": ["hexdump", "-e", "1/3 \"%d\"", "abc"], "files": {"abc": "YWJj"}},
+  {"argv": ["hexdump", "-e", "bad", "abc"], "files": {"abc": "YWJj"}},
+  {"argv": ["hexdump", "-C", "-x", "abc"], "files": {"abc": "YWJj"}},
+  {"argv": ["hexdump", "-e", "\"%07_ax \" 1/1 \"%02x \"", "abc"], "files": {"abc": "YWJj"}}
+]
