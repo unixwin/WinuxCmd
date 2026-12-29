@@ -8,7 +8,7 @@ index fd4300d..60d3ab5 100644
 +0.6.88
 \ No newline at end of file
 diff --git a/catalogs/zh-CN/catalog.json b/catalogs/zh-CN/catalog.json
-index ac8af37..88d6ff9 100644
+index ac8af37..3643fea 100644
 --- a/catalogs/zh-CN/catalog.json
 +++ b/catalogs/zh-CN/catalog.json
 @@ -2892,12 +2892,21 @@
@@ -17,13 +17,14 @@ index ac8af37..88d6ff9 100644
 -    "command.xxd.error.cannot_create": "xxd: 无法创建 {}",
 -    "command.xxd.error.cannot_open": "xxd: 无法打开 {}",
 -    "command.xxd.error.invalid_columns": "xxd: 列数无效",
+-    "command.xxd.error.invalid_hex_dump": "xxd: 无效的十六进制转储",
 +    "command.xxd.error.cannot_create": "xxd: {name}：{reason}",
 +    "command.xxd.error.cannot_open": "xxd: {name}：{reason}",
 +    "command.xxd.error.cannot_seek": "xxd: 抱歉，无法定位。",
 +    "command.xxd.error.cannot_seek_backwards": "xxd: 抱歉，无法向后定位。",
 +    "command.xxd.error.group_power_of_two": "xxd: 使用 -e 时每组的字节数必须为 2 的幂。",
 +    "command.xxd.error.invalid_columns": "xxd: 列数无效（最大为 {max}）。",
-     "command.xxd.error.invalid_hex_dump": "xxd: 无效的十六进制转储",
++    "command.xxd.error.invalid_hex_dump": "xxd: 抱歉，无法还原此类型的十六进制转储",
 +    "command.xxd.error.reason": "xxd: {reason}",
 +    "command.xxd.option.autoskip": "切换自动跳过：用单个 '*' 代替全零行",
 +    "command.xxd.option.bits": "二进制位转储（与 -ps、-i 不兼容）",
