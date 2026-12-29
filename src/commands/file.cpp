@@ -9,6 +9,8 @@
 
 #include "pch/pch.h"
 // include other header after pch.h
+#include <zlib.h>
+
 #include "core/command_macros.h"
 
 import std;
@@ -36,6 +38,10 @@ using namespace std::string_view_literals;
  */
 auto constexpr FILE_OPTIONS = std::array{
     // [GNU]
+    OPTION("-F", "--separator", "use STRING as the filename separator",
+           STRING_TYPE),
+    OPTION("-0", "--print0", "terminate filenames with a NUL byte"),
+    OPTION("", "--mime-type", "output only the MIME type"),
     OPTION("-b", "--brief", "do not prepend filenames to output lines"),
     // [DIFFERS] checking format not meaningful on Windows; prints stub
     OPTION("-c", "--checking-printout", "print the checking format"),
@@ -56,6 +62,8 @@ auto constexpr FILE_OPTIONS = std::array{
     // [GNU]
     OPTION("-N", "--no-pad", "do not pad output"),
     // [GNU]
+    OPTION("-Z", "--uncompress-noreport",
+           "report only the contents of compressed files"),
     OPTION("-z", "--uncompress", "try to decompress compressed files"),
     // [GNU] -e, --exclude TEST: exclude a test stage (may be repeated)
     OPTION("-e", "--exclude", "exclude the named test from classification",
@@ -120,8 +128,14 @@ auto read_file_prefix(const std::wstring& path, size_t max_bytes)
 auto classify_by_magic(const std::vector<unsigned char>& header)
     -> std::optional<FileClassification> {
   if (has_prefix(header, {'%', 'P', 'D', 'F', '-'})) {
-    return FileClassification{"PDF document",
-                              "application/pdf; charset=binary"};
+    std::string description = "PDF document";
+    if (header.size() >= 8 && header[5] >= '0' && header[5] <= '9' &&
+        header[6] == '.' && header[7] >= '0' && header[7] <= '9') {
+      description = winux::i18n::format(
+          "command.file.pdf_version", "PDF document, version {}",
+          std::string(header.begin() + 5, header.begin() + 8));
+    }
+    return FileClassification{description, "application/pdf; charset=binary"};
   }
   if (has_prefix(header, {static_cast<unsigned char>(0x89), 'P', 'N', 'G', '\r',
                           '\n', static_cast<unsigned char>(0x1A), '\n'})) {
@@ -392,18 +406,22 @@ struct Exclusions {
   bool ascmagic = false;
   bool encoding = false;
   bool text = false;
+  bool json = false;
+  bool compress = false;
 };
 
 auto known_test_name(std::string_view name) -> bool {
   static constexpr std::string_view kNames[] = {
-      "apptype",  "ascmagic", "compress", "elf",
-      "encoding", "soft",     "tar",      "text"};
+      "apptype", "ascii",    "csv",  "json", "compress",
+      "elf",     "encoding", "soft", "tar",  "text"};
   return std::ranges::find(kNames, name) != std::end(kNames);
 }
 
 auto apply_test_name(Exclusions& excl, std::string_view name) -> void {
+  if (name == "compress") excl.compress = true;
   if (name == "soft") excl.soft = true;
-  if (name == "ascmagic") excl.ascmagic = true;
+  if (name == "ascii") excl.ascmagic = true;
+  if (name == "json") excl.json = true;
   if (name == "encoding") excl.encoding = true;
   if (name == "text") excl.text = true;
 }
@@ -419,18 +437,10 @@ struct FullClassification {
   std::string apple = "UNKNUNKN";
 };
 
-auto classify_content(const std::wstring& wpath, const Exclusions& excl)
-    -> FullClassification {
-  std::error_code ec;
-  const auto size = std::filesystem::file_size(
-      std::filesystem::path(native_path::normalize_api_operand_w(wpath)), ec);
-  if (!ec && size == 0) {
-    return {{"empty", "inode/x-empty; charset=binary"}, ""};
-  }
-
-  const auto data = read_file_prefix(wpath, 256 * 1024);
+auto classify_bytes(const std::vector<unsigned char>& data,
+                    const Exclusions& excl) -> FullClassification {
   if (data.empty()) {
-    return {{"data", "application/octet-stream; charset=binary"}, ""};
+    return {{"empty", "inode/x-empty; charset=binary"}, ""};
   }
   if (!excl.soft) {
     if (auto magic = classify_by_magic(data)) {
@@ -464,7 +474,7 @@ auto classify_content(const std::wstring& wpath, const Exclusions& excl)
     }
   }
   if (!excl.text) {
-    if (looks_like_json(data)) {
+    if (!excl.json && looks_like_json(data)) {
       return {{"JSON text data", "application/json; charset=us-ascii"}, ""};
     }
     FileClassification text = classify_text(data);
@@ -488,77 +498,139 @@ auto mime_encoding_of(const std::string& mime) -> std::string {
   return "binary";
 }
 
-enum class OutputMode { Description, Mime, MimeEncoding, Extension, Apple };
+enum class OutputMode {
+  Description,
+  Mime,
+  MimeType,
+  MimeEncoding,
+  Extension,
+  Apple
+};
 
-/**
- * @brief Process a single file
- * @param path File path
- * @param brief Brief mode (no filename prefix)
- * @param symlink Follow symlinks
- * @param mode Which output value to render for regular files
- * @param excl Test stages excluded via -e/--exclude[-quiet]
- * @return The full output line for this operand. Like GNU file(1), an
- *         operand that cannot be opened yields a "cannot open" line on
- *         stdout; it is not an error of the command as a whole.
- */
-auto process_file(const std::string& path, bool brief, bool symlink,
-                  OutputMode mode, const Exclusions& excl) -> std::string {
-  std::wstring wpath =
-      utf8_to_wstring(native_path::normalize_api_operand(path));
-
-  DWORD attrs = GetFileAttributesW(wpath.c_str());
-  if (attrs == INVALID_FILE_ATTRIBUTES) {
-    // [GNU] file.c: missing operands are reported on STDOUT and the exit
-    // status stays 0 (issue #1383).
-    const std::string detail = "cannot open '" + path + "' (" +
-                               win32_posix_error_text(GetLastError()) + ")";
-    return brief ? detail : path + ": " + detail;
+auto render_result(const FullClassification& full, OutputMode mode)
+    -> std::string {
+  const auto& mime = full.classification.mime;
+  switch (mode) {
+    case OutputMode::Mime:
+      return mime;
+    case OutputMode::MimeType:
+      return mime.substr(0, mime.find(';'));
+    case OutputMode::MimeEncoding:
+      return mime_encoding_of(mime);
+    case OutputMode::Extension:
+      return full.extension.empty() ? "???" : full.extension;
+    case OutputMode::Apple:
+      return full.apple;
+    default:
+      return full.classification.description;
   }
+}
 
-  std::string type;
+enum class Compression { Off, Describe, Contents };
 
-  // Check if it's a directory
-  if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
-    type = mode == OutputMode::Mime ? "inode/directory; charset=binary"
-           : mode == OutputMode::MimeEncoding ? "binary"
-           : mode == OutputMode::Extension    ? ""
-           : mode == OutputMode::Apple        ? "UNKNUNKN"
-                                              : "directory";
+// Bound both sides of the probe. Never unpack to disk or execute a helper.
+auto inspect_prefix(const std::vector<unsigned char>& bytes,
+                    const Exclusions& excl, OutputMode mode,
+                    Compression compression) -> std::string {
+  const auto outer = classify_bytes(bytes, excl);
+  if (compression == Compression::Off || excl.compress ||
+      !has_prefix(bytes, {0x1f, 0x8b, 8})) {
+    return render_result(outer, mode);
   }
-  // Check if it's a reparse point (symlink or junction)
-  else if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) {
-    type = mode == OutputMode::Mime           ? "inode/symlink; charset=binary"
-           : mode == OutputMode::MimeEncoding ? "binary"
-           : mode == OutputMode::Extension    ? ""
-           : mode == OutputMode::Apple        ? "UNKNUNKN"
-                                              : "symbolic link";
+  std::vector<unsigned char> decoded(256 * 1024);
+  z_stream stream{};
+  stream.next_in = const_cast<Bytef*>(bytes.data());
+  stream.avail_in = static_cast<uInt>(bytes.size());
+  stream.next_out = decoded.data();
+  stream.avail_out = static_cast<uInt>(decoded.size());
+  if (inflateInit2(&stream, MAX_WBITS + 16) != Z_OK) {
+    return render_result(outer, mode);
   }
-  // Regular file
-  else {
-    // A WinuxCmd fifo marker (#1038) classifies as a named pipe.
-    if ((attrs & FILE_ATTRIBUTE_SYSTEM) != 0 &&
-        native_path::is_winux_fifo_w(wpath)) {
-      type = mode == OutputMode::Mime           ? "inode/fifo; charset=binary"
-             : mode == OutputMode::MimeEncoding ? "binary"
-             : mode == OutputMode::Extension    ? ""
-             : mode == OutputMode::Apple        ? "UNKNUNKN"
-                                                : "fifo (named pipe)";
-    } else {
-      auto full = classify_content(wpath, excl);
-      type = mode == OutputMode::Mime ? full.classification.mime
-             : mode == OutputMode::MimeEncoding
-                 ? mime_encoding_of(full.classification.mime)
-             : mode == OutputMode::Extension ? full.extension
-             : mode == OutputMode::Apple     ? full.apple
-                                             : full.classification.description;
+  const int status = inflate(&stream, Z_FINISH);
+  const auto count = stream.total_out;
+  inflateEnd(&stream);
+  if (status != Z_STREAM_END &&
+      !(status == Z_BUF_ERROR && count == decoded.size())) {
+    return render_result(outer, mode);
+  }
+  decoded.resize(count);
+  auto result = render_result(classify_bytes(decoded, excl), mode);
+  if (compression == Compression::Describe) {
+    if (mode == OutputMode::Description) {
+      result += " (" + outer.classification.description + ")";
+    } else if (mode == OutputMode::Mime) {
+      result += " compressed-encoding=" + outer.classification.mime;
     }
   }
+  return result;
+}
 
-  if (brief) {
-    return type;
-  } else {
-    return path + ": " + type;
+auto process_file(const std::string& path, bool follow, OutputMode mode,
+                  const Exclusions& excl, Compression compression)
+    -> std::string {
+  constexpr size_t limit = 256 * 1024;
+  if (path == "-") {
+    std::vector<unsigned char> bytes(limit);
+    size_t used = 0;
+    DWORD count = 0;
+    while (used < limit &&
+           ReadFile(GetStdHandle(STD_INPUT_HANDLE), bytes.data() + used,
+                    static_cast<DWORD>(limit - used), &count, nullptr) &&
+           count) {
+      used += count;
+    }
+    bytes.resize(used);
+    return inspect_prefix(bytes, excl, mode, compression);
   }
+  auto wpath = utf8_to_wstring(native_path::normalize_api_operand(path));
+  const auto cannot_open = [&](DWORD error) {
+    return winux::i18n::format("command.file.cannot_open",
+                               "cannot open `{}' ({})", path,
+                               win32_posix_error_text(error));
+  };
+  auto attrs = GetFileAttributesW(wpath.c_str());
+  if (attrs == INVALID_FILE_ATTRIBUTES) return cannot_open(GetLastError());
+  if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) {
+    std::error_code ec;
+    const std::filesystem::path link(wpath);
+    if (!follow) {
+      const auto target = std::filesystem::read_symlink(link, ec);
+      const auto desc =
+          ec ? std::string("symbolic link")
+             : winux::i18n::format("command.file.symlink_target",
+                                   "symbolic link to {}",
+                                   wstring_to_utf8(target.wstring()));
+      return render_result({{desc, "inode/symlink; charset=binary"}, ""}, mode);
+    }
+    const auto resolved = std::filesystem::canonical(link, ec);
+    if (ec) return cannot_open(static_cast<DWORD>(ec.value()));
+    wpath = resolved.wstring();
+    attrs = GetFileAttributesW(wpath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return cannot_open(GetLastError());
+  }
+  if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+    return render_result({{"directory", "inode/directory; charset=binary"}, ""},
+                         mode);
+  }
+  if ((attrs & FILE_ATTRIBUTE_SYSTEM) && native_path::is_winux_fifo_w(wpath)) {
+    return render_result(
+        {{"fifo (named pipe)", "inode/fifo; charset=binary"}, ""}, mode);
+  }
+  return inspect_prefix(read_file_prefix(wpath, limit), excl, mode,
+                        compression);
+}
+
+auto print_usage() -> void {
+  safeErrorPrint(winux::i18n::translate(
+      "command.file.error.usage",
+      "Usage: file [-bcCdEhikLlNnprsSvzZ0] [--apple] [--extension] "
+      "[--mime-encoding]\n"
+      "            [--mime-type] [-e <testname>] [-F <separator>]  [-f "
+      "<namefile>]\n"
+      "            [-m <magicfiles>] [-P <parameter=value>] [--exclude-quiet]\n"
+      "            <file> ...\n"
+      "       file -C [-m <magicfiles>]\n"
+      "       file [--help]\n"));
 }
 
 /**
@@ -620,6 +692,7 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
     }
   } else if (ctx.positionals.empty()) {
     // [GNU] No operands: usage to stderr, exit 1 (issue #1383).
+    if (ctx.has("--checking-printout") || ctx.has("-c")) return true;
     safeErrorPrintLn("Usage: file [OPTION...] [FILE]...");
     return false;
   } else {
@@ -639,10 +712,10 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
   }
 
   bool brief = ctx.get<bool>("--brief", false) || ctx.get<bool>("-b", false);
-  bool symlink =
-      ctx.get<bool>("--dereference", false) || ctx.get<bool>("-L", false);
-  bool no_deref =
-      ctx.get<bool>("--no-dereference", false) || ctx.get<bool>("-h", false);
+  bool follow = false;
+  unsigned print0 = 0;
+  const auto separator =
+      ctx.get<std::string>("--separator", ctx.get<std::string>("-F", ":"));
   bool debug = ctx.get<bool>("--debug", false) || ctx.get<bool>("-d", false);
   bool checking_format =
       ctx.get<bool>("--checking-printout", false) || ctx.get<bool>("-c", false);
@@ -651,31 +724,17 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
   bool no_buffer =
       ctx.get<bool>("--no-buffer", false) || ctx.get<bool>("-n", false);
   bool no_pad = ctx.get<bool>("--no-pad", false) || ctx.get<bool>("-N", false);
-  bool uncompress =
-      ctx.get<bool>("--uncompress", false) || ctx.get<bool>("-z", false);
+  Compression compression = Compression::Off;
   bool has_magic_file = ctx.has("--magic-file") || ctx.has("-m");
 
-  // -e/--exclude and --exclude-quiet: values may be repeated and may
-  // carry comma-separated test names. An unknown test name is an error
-  // for --exclude and silently ignored for --exclude-quiet.
+  // Each occurrence selects exactly one test, including --exclude-quiet.
   Exclusions excl;
-  auto apply_exclude_value = [&](const std::string& raw, bool quiet) -> bool {
-    size_t start = 0;
-    while (start <= raw.size()) {
-      const size_t comma = raw.find(',', start);
-      const std::string name =
-          raw.substr(start, comma == std::string::npos ? std::string::npos
-                                                       : comma - start);
-      if (!name.empty()) {
-        if (known_test_name(name)) {
-          apply_test_name(excl, name);
-        } else if (!quiet) {
-          safeErrorPrint("file: '" + name + "' is not a valid test\n");
-          return false;
-        }
-      }
-      if (comma == std::string::npos) break;
-      start = comma + 1;
+  auto apply_exclude_value = [&](const std::string& name, bool quiet) -> bool {
+    if (known_test_name(name)) {
+      apply_test_name(excl, name);
+    } else if (!quiet) {
+      print_usage();
+      return false;
     }
     return true;
   };
@@ -692,6 +751,13 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
   for (const auto& occurrence : ctx.options.occurrences()) {
     if (!ctx.metas || occurrence.index >= FILE_OPTIONS.size()) continue;
     const auto& meta = (*ctx.metas)[occurrence.index];
+    if (meta.long_name == "--uncompress") compression = Compression::Describe;
+    if (meta.long_name == "--uncompress-noreport")
+      compression = Compression::Contents;
+    if (meta.long_name == "--dereference") follow = true;
+    if (meta.long_name == "--no-dereference") follow = false;
+    if (meta.long_name == "--print0") ++print0;
+    if (meta.long_name == "--mime-type") mode = OutputMode::MimeType;
     if (meta.long_name == "--mime") mode = OutputMode::Mime;
     if (meta.long_name == "--mime-encoding") mode = OutputMode::MimeEncoding;
     if (meta.long_name == "--extension") mode = OutputMode::Extension;
@@ -715,24 +781,35 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
     return false;
   }
 
-  // [DIFFERS] -z/--uncompress: partial - detect .gz and warn
-  // (actual decompression would require zlib; mark as [DIFFERS])
-  if (uncompress) {
-    // Continue but note compression support is limited
-  }
-
   (void)keep_going;  // GNU reports every operand; there is no early stop.
 
   if (debug) {
     safeErrorPrintLn("file: [debug] using built-in magic tests");
   }
-  for (size_t i = 0; i < paths.size(); ++i) {
-    const auto& path = paths[i];
-    if (debug) {
-      safeErrorPrintLn("file: [debug] classifying '" + path + "'");
+  const auto display_name = [](const std::string& path) {
+    return path == "-" ? std::string("/dev/stdin") : path;
+  };
+  size_t width = 0;
+  if (!brief && !no_pad) {
+    for (const auto& path : paths)
+      width = std::max(width, display_name(path).size());
+  }
+  for (const auto& path : paths) {
+    if (debug) safeErrorPrintLn("file: [debug] classifying '" + path + "'");
+    const auto detail = process_file(path, follow, mode, excl, compression);
+    if (!brief) {
+      const auto name = display_name(path);
+      safePrintRaw(name);
+      if (print0) safePrint(char{'\0'});
+      if (print0 < 2) {
+        safePrintRaw(separator);
+        safePrint(std::string(
+            1 + (width > name.size() ? width - name.size() : 0), ' '));
+      }
     }
-    safePrintLn(utf8_to_wstring(
-        process_file(path, brief, symlink && !no_deref, mode, excl)));
+    safePrint(detail);
+    safePrint(print0 > 1 ? '\0' : '\n');
+    if (no_buffer) std::fflush(stdout);
   }
 
   return true;

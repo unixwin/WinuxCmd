@@ -67,7 +67,7 @@ TEST(file, file_mime) {
   TEST_LOG("file.exe --mime output", r.stdout_text);
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("notes.txt: text/plain; charset=us-ascii") !=
+  EXPECT_TRUE(r.stdout_text.find("notes.txt:   text/plain; charset=us-ascii") !=
               std::string::npos);
   EXPECT_TRUE(
       r.stdout_text.find("payload.bin: application/pdf; charset=binary") !=
@@ -110,7 +110,7 @@ TEST(file, file_nonexistent) {
   // [GNU] Issue #1383: a missing operand is a stdout "cannot open" line
   // and the exit status stays 0.
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("cannot open 'nonexistent.txt'") !=
+  EXPECT_TRUE(r.stdout_text.find("cannot open `nonexistent.txt'") !=
               std::string::npos);
 }
 
@@ -172,7 +172,7 @@ TEST(file, mime_encoding_reports_charset) {
 
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_TRUE(r.stdout_text.find("ascii.txt: us-ascii") != std::string::npos);
-  EXPECT_TRUE(r.stdout_text.find("utf8.txt: utf-8") != std::string::npos);
+  EXPECT_TRUE(r.stdout_text.find("utf8.txt:  utf-8") != std::string::npos);
 }
 
 // [refs #1127] --extension and --apple derive from the signature table.
@@ -217,7 +217,7 @@ TEST(file, exclude_soft_and_unknown_test_handling) {
   bogus.add(L"file.exe", {L"--exclude", L"nosuchtest", L"doc.pdf"});
   auto r_bogus = bogus.run();
   EXPECT_EQ(r_bogus.exit_code, 1);
-  EXPECT_TRUE(r_bogus.stderr_text.find("is not a valid test") !=
+  EXPECT_TRUE(r_bogus.stderr_text.find("Usage: file") !=
               std::string::npos);
 
   Pipeline quiet;
@@ -243,4 +243,71 @@ TEST(file, list_and_compile_modes) {
   EXPECT_EQ(r_compile.exit_code, 1);
   EXPECT_TRUE(r_compile.stderr_text.find("--compile is not available") !=
               std::string::npos);
+}
+
+TEST(file, stdin_mime_separator_and_padding) {
+  TempDir tmp;
+  tmp.write("a", "plain\n");
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.set_stdin("%PDF-1.4\n");
+  p.add(L"file.exe", {L"--mime-type", L"-F", L"|", L"a", L"-"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "a|          text/plain\n/dev/stdin| application/pdf\n");
+}
+
+TEST(file, exclude_is_one_test_per_occurrence) {
+  Pipeline p;
+  p.add(L"file.exe", {L"-e", L"soft,text", L"-"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stderr_text.find("Usage: file") != std::string::npos);
+}
+
+TEST(file, gzip_contents_are_classified_without_unpacking_to_disk) {
+  TempDir tmp;
+  const unsigned char gz[] = {31, 139, 8, 0, 0, 0, 0, 0, 0, 3, 203, 72, 205, 201, 201, 231, 2, 0, 32, 48, 58, 54, 6, 0, 0, 0};
+  tmp.write("sample.gz", std::string(reinterpret_cast<const char*>(gz), sizeof(gz)));
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"file.exe", {L"-Z", L"-b", L"sample.gz"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "ASCII text\n");
+}
+
+TEST(file, double_print0_separates_name_and_type_without_padding) {
+  Pipeline p;
+  p.set_stdin("hello\n");
+  p.add(L"file.exe", {L"-0", L"-0", L"--mime-type", L"-"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  constexpr char expected[] = "/dev/stdin\0text/plain\0";
+  EXPECT_EQ(r.stdout_text, std::string(expected, sizeof(expected) - 1));
+}
+
+TEST(file, last_dereference_option_wins) {
+  TempDir tmp;
+  tmp.write("target", "%PDF-1.4\n");
+  std::error_code ec;
+  std::filesystem::create_symlink("target", tmp.path / "alias", ec);
+  if (ec == std::errc::permission_denied || ec.value() == ERROR_PRIVILEGE_NOT_HELD) {
+    std::cout << "  SKIPPED (requires symbolic link privileges)\n";
+    return;
+  }
+  EXPECT_FALSE(ec);
+  Pipeline follow;
+  follow.set_cwd(tmp.wpath());
+  follow.add(L"file.exe", {L"--no-dereference", L"-L", L"-b", L"--mime-type", L"alias"});
+  const auto target = follow.run();
+  EXPECT_EQ(target.exit_code, 0);
+  EXPECT_EQ_TEXT(target.stdout_text, "application/pdf\n");
+
+  Pipeline link;
+  link.set_cwd(tmp.wpath());
+  link.add(L"file.exe", {L"-L", L"--no-dereference", L"-b", L"--mime-type", L"alias"});
+  const auto result = link.run();
+  EXPECT_EQ(result.exit_code, 0);
+  EXPECT_EQ_TEXT(result.stdout_text, "inode/symlink\n");
 }

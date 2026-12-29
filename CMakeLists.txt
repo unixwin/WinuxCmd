@@ -252,6 +252,18 @@ project(WinuxCmd
         LANGUAGES CXX C
 )
 
+# file -z/-Z uses the gzip decoder only. Keep the SDK and tests out of CPack.
+include(FetchContent)
+set(ZLIB_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(ZLIB_BUILD_STATIC ON CACHE BOOL "" FORCE)
+set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(ZLIB_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(winuxcmd_zlib
+        URL https://zlib.net/fossils/zlib-1.3.2.tar.gz
+        URL_HASH SHA256=bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16
+        EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(winuxcmd_zlib)
+
 if(WINUXCMD_ENABLE_PCRE2)
     include(FetchContent)
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
@@ -587,7 +599,7 @@ file(WRITE "${CMAKE_BINARY_DIR}/rust2-commands.txt" "${WINUXCMD_RUST2_COMMANDS}"
 target_sources(winuxcmd-commands PRIVATE ${COMMAND_SOURCES})
 
 # Link module interface library (for settings only)
-target_link_libraries(winuxcmd-commands PRIVATE winuxcmd-modules)
+target_link_libraries(winuxcmd-commands PRIVATE winuxcmd-modules ZLIB::ZLIBSTATIC)
 
 # Add modules directly (required for static library)
 file(GLOB_RECURSE CXX_MODULE_FILES CONFIGURE_DEPENDS
