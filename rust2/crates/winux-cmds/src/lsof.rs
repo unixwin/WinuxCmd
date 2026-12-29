@@ -8,8 +8,8 @@
 //! -J/-j JSON) and src/usage.c (usage, help, -F? and -v).
 //!
 //! The dialect is "Windows": IPv6, parent PIDs (-R), TCP state selection
-//! (-s), file-system exemption (-e); no device cache (-D), tasks (-K),
-//! kernel name cache (-C), endpoint options (-E), RPC (-M), file-struct
+//! (-s), file-system exemption (-e); tasks (-K), endpoints (-E),
+//! no device cache (-D), kernel name cache (-C), file-struct
 //! flags (+f[cfgGn]), zones or SELinux contexts.
 //!
 //! What the Windows collector (lsof/win.rs) reports:
@@ -42,7 +42,7 @@ use winux_core::{i18n, tr, CmdResult, Ctx, Io};
 // ---- model ------------------------------------------------------------------
 
 /// A file descriptor: a handle value or one of lsof's named kinds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Fd {
     Num(u32),
     Cwd,
@@ -121,8 +121,11 @@ pub struct LFile {
     pub inet: Option<Inet>,
     pub unix: bool,
     pub peer_pid: Option<u32>,
-    /// A file on a network share (\\server\share): what -N selects.
+    pub peer_fd: Option<(Fd, char)>,
+    /// A file on a network share (\\server\share).
     pub network: bool,
+    /// FILE_REMOTE_PROTOCOL_INFO.Protocol, zero when unknown.
+    pub remote_protocol: u32,
 }
 
 impl Default for LFile {
@@ -142,7 +145,9 @@ impl Default for LFile {
             inet: None,
             unix: false,
             peer_pid: None,
+            peer_fd: None,
             network: false,
+            remote_protocol: 0,
         }
     }
 }
@@ -171,12 +176,15 @@ pub struct Gather {
     /// Only Internet sockets are selected (upstream Selinet).
     pub sockets_only: bool,
     pub endpoints: bool,
+    pub query_protocol: bool,
     /// Per-handle query bound (--timeout-ms).
     pub name_timeout_ms: u32,
     /// Path query bound (-S).
     pub stat_timeout_ms: u32,
     /// -b: no path or handle metadata queries that might block.
     pub avoid_stat: bool,
+    /// -O: run path queries inline, accepting the risk of blocking.
+    pub direct_stat: bool,
     /// -e: path keys of file systems whose files are not queried.
     pub exempt: Vec<String>,
 }
@@ -212,6 +220,9 @@ pub trait Collector {
         for ip in ips {
             self.host_name(ip);
         }
+    }
+    fn rpc_names(&self) -> HashMap<u16, String> {
+        HashMap::new()
     }
     fn service_name(&self, port: u16, tcp: bool) -> Option<String>;
     /// getservbyname(name, proto).
@@ -271,7 +282,7 @@ const OFFDECDIG: usize = 8;
 const DEFAULT_NAME_TIMEOUT_MS: u32 = 80;
 
 /// main.c's option mask for this dialect.
-const RULES: &str = "?abc:D:d:e:f:F:g:hHi:JjK:lL:EXnNo:Op:QPr:Rs:S:tT:u:UvVwx:";
+const RULES: &str = "?abc:D:d:e:f:F:g:hHi:JjK:lL:EMXnNo:Op:QPr:Rs:S:tT:u:UvVwx:";
 
 /// Field ids -F accepts (FieldSel[] without file structs).
 const FIELD_IDS: &str = "acdDfGikKMLlmnopgPrRsStTuzZ0";
@@ -313,7 +324,7 @@ const USAGE: &str = concat!(
     " latest revision: https://github.com/lsof-org/lsof\n",
     " latest FAQ: https://github.com/lsof-org/lsof/blob/master/00FAQ\n",
     " latest (non-formatted) man page: https://github.com/lsof-org/lsof/blob/master/Lsof.8\n",
-    " usage: [-?abhHlnNoOPRtUvV] [+|-c c] [+|-d s] [+D D] [+|-e s] [+|-f]\n",
+    " usage: [-?abEhHKlMnNoOPRtUvVX] [+|-c c] [+|-d s] [+D D] [+|-e s] [+|-f]\n",
     " [-F [f]] [-g [s]] [-i [i]] [+|-L [l]] [-o [o]] [-p s]\n",
     " [+|-r [t]] [-s [p:s]] [-S [t]] [-T [t]] [-u s] [+|-w] [-x [fl]] [--] [names]\n",
 );
@@ -338,7 +349,7 @@ const HELP: &str = concat!(
     "  -p s   exclude(^)|select PIDs         -S [t] t second stat timeout (15)\n",
     "  -T  s TCP/TPI St (s) info\n",
     "  -K [i] list|(i)gn tasKs    -X skip TCP&UDP* files\n",
-    "  -E display endpoint info\n",
+    "  +|-E display endpoint info (+ also selects peers)\n  +|-M local RPC port names\n",
     "  -g [s] exclude(^)|select and print process group IDs\n",
     "  -i i   select by IPv[46] address: [46][proto][@host|addr][:svc_list|port_list]\n",
     "  +|-r [t[m<fmt>]] repeat every t seconds (15);  + until no files, - forever.\n",
@@ -460,6 +471,8 @@ struct Opts {
     uids: Vec<UidSel>,
     tasks: bool,
     endpoints: bool,
+    expand: bool,
+    rpc: bool,
     skip_net: bool,
     fnet: bool,
     fnet_ty: u8,
@@ -503,6 +516,7 @@ struct Opts {
     fxover_fs: bool,
     fxover_link: bool,
     avoid_stat: bool,
+    direct_stat: bool,
     stat_timeout_ms: u32,
     name_timeout_ms: u32,
     no_headers: bool,
@@ -525,6 +539,8 @@ impl Default for Opts {
             uids: Vec::new(),
             tasks: false,
             endpoints: false,
+            expand: false,
+            rpc: false,
             skip_net: false,
             fnet: false,
             fnet_ty: 0,
@@ -568,6 +584,7 @@ impl Default for Opts {
             fxover_fs: false,
             fxover_link: false,
             avoid_stat: false,
+            direct_stat: false,
             stat_timeout_ms: TMLIMIT * 1000,
             name_timeout_ms: DEFAULT_NAME_TIMEOUT_MS,
             no_headers: false,
@@ -859,8 +876,12 @@ fn parse(args: &[String], d: &mut Diag, c: &dyn Collector) -> Parsed {
                     g.push_back(0);
                 }
             }
-            'X' => o.skip_net = true,
-            'E' => o.endpoints = true,
+            'X' => o.skip_net = !o.skip_net,
+            'E' => {
+                o.endpoints = true;
+                o.expand = plus;
+            }
+            'M' => o.rpc = plus,
             'a' => o.and = true,
             'b' => o.avoid_stat = true,
             'c' if plus => match val {
@@ -1046,7 +1067,7 @@ fn parse(args: &[String], d: &mut Diag, c: &dyn Collector) -> Parsed {
                     }
                 }
             },
-            'O' => {}
+            'O' => o.direct_stat = true,
             'p' => match val {
                 Some(s) => err |= !enter_id(&mut o, d, s, false),
                 None => {
@@ -2330,13 +2351,109 @@ impl Found {
     }
 }
 
+// Local endpoint names are not unique. Only attach a descriptor when
+// there is one reciprocal match in this snapshot, in both directions.
+fn peer_key(pid: u32, f: &LFile) -> Option<(u32, u32, bool, String)> {
+    Some((
+        pid,
+        f.peer_pid?,
+        f.unix,
+        if f.unix {
+            String::new()
+        } else {
+            path_key(&f.name)
+        },
+    ))
+}
+
+fn link_local(procs: &mut [LProc]) {
+    let mut index = HashMap::new();
+    for p in procs.iter() {
+        for f in &p.files {
+            if let Some(key) = peer_key(p.pid, f) {
+                index
+                    .entry(key)
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some((f.fd, f.access)));
+            }
+        }
+    }
+    for p in procs {
+        for f in &mut p.files {
+            if let Some(key) = peer_key(p.pid, f) {
+                if key.0 != key.1 && index[&key].is_some() {
+                    f.peer_fd = index.get(&(key.1, key.0, key.2, key.3)).copied().flatten();
+                }
+            }
+        }
+    }
+}
+
+fn tcp_state_allowed(o: &Opts, i: &Inet) -> bool {
+    match (i.tcp, i.state) {
+        (true, Some(st)) => {
+            !o.tcp_ex.contains(&st) && (o.tcp_in.is_empty() || o.tcp_in.contains(&st))
+        }
+        _ => true,
+    }
+}
+
+fn expand_peers<'a>(listed: &mut Vec<(&'a LProc, Vec<&'a LFile>)>, procs: &'a [LProc], o: &Opts) {
+    let mut local = std::collections::HashSet::new();
+    let mut remote = std::collections::HashSet::new();
+    for (_, files) in listed.iter() {
+        for f in files {
+            if let (Some(pid), Some((fd, _))) = (f.peer_pid, f.peer_fd) {
+                local.insert((pid, fd));
+            }
+            if let Some(i) = &f.inet {
+                if let Some((a, p)) = i.remote {
+                    remote.insert((i.tcp, a, p, i.laddr, i.lport));
+                }
+            }
+        }
+    }
+    let mut selected: HashMap<_, _> = listed.drain(..).map(|(p, files)| (p.pid, files)).collect();
+    for p in procs {
+        if excluded(p, o) {
+            continue;
+        }
+        let mut files = selected.remove(&p.pid).unwrap_or_default();
+        for f in &p.files {
+            let peer = local.contains(&(p.pid, f.fd))
+                || f.inet.as_ref().is_some_and(|i| {
+                    i.remote.is_some_and(|(a, port)| {
+                        remote.contains(&(i.tcp, i.laddr, i.lport, a, port))
+                    })
+                });
+            if peer
+                && fd_status(o, &f.fd) != 1
+                && f.inet.as_ref().is_none_or(|i| tcp_state_allowed(o, i))
+                && !files.iter().any(|&v| std::ptr::eq(v, f))
+            {
+                files.push(f);
+            }
+        }
+        if !files.is_empty() {
+            files.sort_by_key(|f| f.fd.rank());
+            listed.push((p, files));
+        }
+    }
+}
+
+fn excluded(p: &LProc, o: &Opts) -> bool {
+    o.uids.iter().any(|u| u.excl && u.uid == p.uid)
+        || o.pgids.iter().any(|g| g.excl && g.id == p.pgid)
+        || o.pids.iter().any(|g| g.excl && g.id == p.pid)
+        || o.cmds
+            .iter()
+            .any(|c| c.excl && p.cmd.starts_with(c.name.as_str()))
+}
+
 /// is_proc_excl() + is_cmd_excl(): None when the process is excluded,
 /// else (primary-selected, process selection flags).
 fn select_proc(p: &LProc, o: &Opts, found: &mut Found) -> Option<(bool, u32)> {
-    if o.uids.iter().any(|u| u.excl && u.uid == p.uid)
-        || o.pgids.iter().any(|g| g.excl && g.id == p.pgid)
-        || o.pids.iter().any(|g| g.excl && g.id == p.pid)
-    {
+    if excluded(p, o) {
         return None;
     }
     let (mut pri, mut sf) = (false, 0u32);
@@ -2394,12 +2511,6 @@ fn select_proc(p: &LProc, o: &Opts, found: &mut Found) -> Option<(bool, u32)> {
         }
     }
     let cmd = p.cmd.as_str();
-    if o.cmds
-        .iter()
-        .any(|c| c.excl && cmd.starts_with(c.name.as_str()))
-    {
-        return None;
-    }
     if o.selflags & SELCMD != 0 {
         // Cmdl is a prepended list: the last -c given is tried first.
         if let Some(k) = o
@@ -2538,12 +2649,11 @@ fn file_flags(
         }
     }
     if let Some(i) = &f.inet {
+        if !tcp_state_allowed(o, i) {
+            return None;
+        }
         if let (true, Some(st)) = (i.tcp, i.state) {
-            if o.tcp_ex.contains(&st) {
-                return None;
-            }
-            if !o.tcp_in.is_empty() {
-                let k = o.tcp_in.iter().position(|s| *s == st)?;
+            if let Some(k) = o.tcp_in.iter().position(|s| *s == st) {
                 found.tcp[k] = true;
             }
         }
@@ -2563,7 +2673,14 @@ fn file_flags(
     if f.unix && o.funix {
         sf |= SELUNX;
     }
-    if f.network && o.fnfs {
+    // WNNC_NET_MS_NFS, SUN_PC_NFS, FTP_NFS, BWNFS and HOB_NFS
+    // from wnnc.h. UNC paths alone cannot distinguish SMB from NFS.
+    if o.fnfs
+        && matches!(
+            f.remote_protocol,
+            0x0042_0000 | 0x0007_0000 | 0x000c_0000 | 0x0010_0000 | 0x0032_0000
+        )
+    {
         sf |= SELNFS;
     }
     if let Some(k) = name_lookup(o, idx, f) {
@@ -2668,6 +2785,7 @@ fn offset_text(o: &Opts, off: u64) -> String {
 type Endpoint = (bool, IpAddr, u16, IpAddr, u16);
 struct Namer<'a> {
     commands: Option<HashMap<u32, String>>,
+    rpc: HashMap<u16, String>,
     peers: HashMap<Endpoint, Vec<String>>,
     c: &'a dyn Collector,
     fhost: bool,
@@ -2710,6 +2828,9 @@ impl Namer<'_> {
             if let Some(cmd) = commands.get(&pid) {
                 s.push(',');
                 s.push_str(cmd);
+                if let Some((fd, access)) = f.peer_fd {
+                    s.push_str(&format!(",{}{access}", fd.text()));
+                }
             }
         }
         s
@@ -2717,6 +2838,11 @@ impl Namer<'_> {
 
     fn addresses(&self, i: &Inet) -> String {
         let mut s = format!("{}:{}", self.host(&i.laddr), self.port(i.lport, i.tcp));
+        if i.tcp {
+            if let Some(name) = self.rpc.get(&i.lport) {
+                s.push_str(&format!("[{name}]"));
+            }
+        }
         if let Some((a, p)) = &i.remote {
             if i.state != Some("LISTEN") && !(a.is_unspecified() && *p == 0) {
                 s.push_str(&format!("->{}:{}", self.host(a), self.port(*p, i.tcp)));
@@ -3593,12 +3719,15 @@ pub fn lsof_run(args: &[OsString], io: &mut Io, ctx: &Ctx, c: &dyn Collector) ->
     let gather = Gather {
         sockets_only: selinet,
         endpoints: o.endpoints,
+        query_protocol: o.fnfs && !o.avoid_stat,
         name_timeout_ms: o.name_timeout_ms,
         stat_timeout_ms: o.stat_timeout_ms,
         avoid_stat: o.avoid_stat,
+        direct_stat: o.direct_stat && !o.avoid_stat,
         exempt: o.exempt.clone(),
     };
     let mut namer = Namer {
+        rpc: HashMap::new(),
         commands: None,
         peers: HashMap::new(),
         c,
@@ -3614,8 +3743,12 @@ pub fn lsof_run(args: &[OsString], io: &mut Io, ctx: &Ctx, c: &dyn Collector) ->
         let mut procs = c.gather(&gather, &|p| {
             o.endpoints || select_proc(p, &o, &mut Found::new(&o)).is_some()
         });
+        if o.rpc {
+            namer.rpc = c.rpc_names();
+        }
         procs.sort_by_key(|p| p.pid);
         if o.endpoints {
+            link_local(&mut procs);
             namer.commands = Some(procs.iter().map(|p| (p.pid, p.cmd.clone())).collect());
         }
         if o.endpoints && !o.skip_net {
@@ -3662,6 +3795,9 @@ pub fn lsof_run(args: &[OsString], io: &mut Io, ctx: &Ctx, c: &dyn Collector) ->
             if !files.is_empty() {
                 listed.push((p, files));
             }
+        }
+        if o.expand {
+            expand_peers(&mut listed, &procs, &o);
         }
         if o.fhost {
             // warm every printed address's reverse-DNS answer at once;

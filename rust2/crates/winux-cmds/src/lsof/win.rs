@@ -125,6 +125,42 @@ const JOB_SOCKETS_ONLY: u32 = 1;
 /// JOB_HANDLE: file metadata (size, links, index, volume, position).
 const JOB_META: u32 = 2;
 const JOB_PEER: u32 = 4;
+const JOB_PROTOCOL: u32 = 8;
+
+#[derive(Clone, Copy)]
+struct PathStat {
+    info: Option<ByHandleFileInformation>,
+    protocol: u32,
+}
+
+impl JobResult {
+    fn path_stat(&self) -> Option<PathStat> {
+        // Providers can answer the protocol query even when ordinary
+        // file attributes are unavailable. Never invent zero attributes.
+        (self.stat_ok || self.protocol != 0).then_some(PathStat {
+            info: self.stat_ok.then_some(self.stat),
+            protocol: self.protocol,
+        })
+    }
+}
+
+// SAFETY: h must stay open for the query. The SDK structure is 116
+// bytes, DWORD aligned, with Protocol after two USHORT fields.
+unsafe fn remote_protocol(h: Handle) -> u32 {
+    const FILE_REMOTE_PROTOCOL_INFO: i32 = 13;
+    let mut info = [0u32; 29];
+    if GetFileInformationByHandleEx(
+        h,
+        FILE_REMOTE_PROTOCOL_INFO,
+        info.as_mut_ptr().cast(),
+        std::mem::size_of_val(&info) as u32,
+    ) != 0
+    {
+        info[1]
+    } else {
+        0
+    }
+}
 
 /// OBJECT_NAME_INFORMATION output: a UNICODE_STRING and up to 64 KiB.
 const NAME_WORDS: usize = (0x10000 + 64) / 8;
@@ -160,6 +196,7 @@ extern "system" {
     fn WaitForMultipleObjects(count: u32, handles: *const Handle, all: i32, ms: u32) -> u32;
     fn GetFileType(h: Handle) -> u32;
     fn GetFileInformationByHandle(h: Handle, info: *mut ByHandleFileInformation) -> i32;
+    fn GetFileInformationByHandleEx(h: Handle, class: i32, info: *mut c_void, size: u32) -> i32;
     fn GetFileAttributesW(name: *const u16) -> u32;
     fn GetVolumePathNameW(name: *const u16, out: *mut u16, len: u32) -> i32;
     fn VirtualQueryEx(
@@ -372,6 +409,7 @@ struct JobResult {
     peer_ok: bool,
     peer_pid: u32,
     stat_ok: bool,
+    protocol: u32,
     nlink: u32,
     serial: u32,
     so_type: i32,
@@ -522,6 +560,9 @@ unsafe fn handle_job(s: &Shared, job: Job, res: &mut JobResult) {
     }
     let mut iosb = [0usize; 2];
     if res.ftype == FILE_TYPE_DISK && !res.afd {
+        if job.flags & JOB_PROTOCOL != 0 {
+            res.protocol = remote_protocol(h);
+        }
         let mut std_info = FileStandardInfo::default();
         if sys::NtQueryInformationFile(
             h,
@@ -570,9 +611,8 @@ unsafe fn handle_job(s: &Shared, job: Job, res: &mut JobResult) {
     }
 }
 
-/// SAFETY: runs on the worker thread; the path buffer is NUL-terminated.
-unsafe fn stat_job(s: &Shared, res: &mut JobResult) {
-    let path = &*s.path.get();
+/// SAFETY: the path buffer must be NUL-terminated.
+unsafe fn stat_job(path: &[u16], query_protocol: bool, res: &mut JobResult) {
     let h = sys::CreateFileW(
         path.as_ptr(),
         FILE_READ_ATTRIBUTES,
@@ -584,6 +624,9 @@ unsafe fn stat_job(s: &Shared, res: &mut JobResult) {
     );
     if invalid(h) {
         return;
+    }
+    if query_protocol {
+        res.protocol = remote_protocol(h);
     }
     res.stat_ok = GetFileInformationByHandle(h, &mut res.stat) != 0;
     sys::CloseHandle(h);
@@ -604,7 +647,7 @@ unsafe extern "system" fn worker_main(param: *mut c_void) -> u32 {
         if job.kind == JOB_HANDLE {
             handle_job(s, job, res);
         } else if job.kind == JOB_STAT {
-            stat_job(s, res);
+            stat_job(&*s.path.get(), job.flags & JOB_PROTOCOL != 0, res);
         }
         SetEvent(s.done);
     }
@@ -761,7 +804,12 @@ impl Worker {
 
     /// stat(2) of a path; None when the deadline passed, Some(None) when
     /// the path could not be opened.
-    fn stat(&mut self, path: &str, timeout_ms: u32) -> Option<Option<ByHandleFileInformation>> {
+    fn stat(
+        &mut self,
+        path: &str,
+        timeout_ms: u32,
+        query_protocol: bool,
+    ) -> Option<Option<PathStat>> {
         if self.inner.is_none() {
             self.inner = WorkerInner::spawn();
         }
@@ -775,10 +823,11 @@ impl Worker {
         }
         let job = Job {
             kind: JOB_STAT,
+            flags: if query_protocol { JOB_PROTOCOL } else { 0 },
             ..Job::default()
         };
         let (res, _) = self.run(job, timeout_ms)?;
-        Some(res.stat_ok.then_some(res.stat))
+        Some(res.path_stat())
     }
 }
 
@@ -1188,17 +1237,11 @@ fn stat_root(key: &str) -> String {
 
 #[derive(Default)]
 struct StatCache {
-    map: HashMap<String, Option<ByHandleFileInformation>>,
+    map: HashMap<String, Option<PathStat>>,
     dead: Vec<String>,
 }
 
-fn path_file(
-    fd: Fd,
-    name: String,
-    dir: bool,
-    network: bool,
-    info: Option<ByHandleFileInformation>,
-) -> LFile {
+fn path_file(fd: Fd, name: String, dir: bool, network: bool, info: Option<PathStat>) -> LFile {
     let mut f = LFile {
         fd,
         ftype: if dir { "DIR" } else { "REG" }.to_string(),
@@ -1206,7 +1249,9 @@ fn path_file(
         network,
         ..LFile::default()
     };
-    if let Some(i) = info {
+    if let Some(stat) = info {
+        f.remote_protocol = stat.protocol;
+        let Some(i) = stat.info else { return f };
         if i.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
             f.ftype = "DIR".to_string();
         }
@@ -1344,7 +1389,7 @@ impl<'a> Live<'a> {
         path: &str,
         g: &Gather,
         cache: &mut StatCache,
-    ) -> Option<ByHandleFileInformation> {
+    ) -> Option<PathStat> {
         if g.avoid_stat {
             return None;
         }
@@ -1360,7 +1405,21 @@ impl<'a> Live<'a> {
             return *v;
         }
         let ts = Instant::now();
-        let r = w.stat(&extended(path), g.stat_timeout_ms);
+        let path = extended(path);
+        let r = if g.direct_stat {
+            // -O opts out of stat timeout protection only. Handle queries
+            // still run on bounded workers, including endpoint lookups.
+            let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+            // SAFETY: JobResult has an all-zero initial state. The terminated
+            // path stays alive for the entire synchronous call.
+            unsafe {
+                let mut res: JobResult = std::mem::zeroed();
+                stat_job(&wide, g.query_protocol, &mut res);
+                Some(res.path_stat())
+            }
+        } else {
+            w.stat(&path, g.stat_timeout_ms, g.query_protocol)
+        };
         if TRACE.load(AtomicOrdering::Relaxed) {
             tick(&T_STAT, ts);
             N_STAT.fetch_add(1, AtomicOrdering::Relaxed);
@@ -1407,6 +1466,7 @@ impl<'a> Live<'a> {
             .to_string();
             f.name = name;
             f.network = network;
+            f.remote_protocol = res.protocol;
             if res.std_ok {
                 f.size = Some(res.size);
                 f.nlink = Some(u64::from(res.nlink));
@@ -1540,6 +1600,9 @@ impl Drop for Live<'_> {
 }
 
 impl Collector for Live<'_> {
+    fn rpc_names(&self) -> HashMap<u16, String> {
+        local_rpc_names()
+    }
     fn gather(&self, g: &Gather, want: &dyn Fn(&LProc) -> bool) -> Vec<LProc> {
         let _trace = trace_on();
         let mut t0 = Instant::now();
@@ -1646,6 +1709,9 @@ impl Collector for Live<'_> {
         }
         if !g.avoid_stat {
             flags |= JOB_META;
+            if g.query_protocol {
+                flags |= JOB_PROTOCOL;
+            }
         }
         // SAFETY: a pseudo handle; never closed.
         let current = unsafe { sys::GetCurrentProcess() };
@@ -2196,4 +2262,109 @@ impl Collector for Live<'_> {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0)
     }
+}
+
+// +M uses only the local endpoint mapper (NULL binding). No remote
+// requests or assumptions about which dynamic ports belong to RPC.
+fn local_rpc_names() -> HashMap<u16, String> {
+    type Binding = *mut c_void;
+    #[link(name = "Rpcrt4")]
+    unsafe extern "system" {
+        fn RpcMgmtEpEltInqBegin(
+            binding: Binding,
+            kind: u32,
+            id: Binding,
+            vers: u32,
+            object: Binding,
+            ctx: *mut Binding,
+        ) -> i32;
+        fn RpcMgmtEpEltInqNextW(
+            ctx: Binding,
+            id: *mut [u32; 5],
+            binding: *mut Binding,
+            object: Binding,
+            note: *mut *mut u16,
+        ) -> i32;
+        fn RpcMgmtEpEltInqDone(ctx: *mut Binding) -> i32;
+        fn RpcBindingToStringBindingW(binding: Binding, out: *mut *mut u16) -> i32;
+        fn RpcBindingFree(binding: *mut Binding) -> i32;
+        fn RpcStringFreeW(s: *mut *mut u16) -> i32;
+    }
+    unsafe fn string(p: *const u16) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        let mut len = 0;
+        // SAFETY: RPC returns a NUL-terminated string valid until RpcStringFreeW.
+        unsafe {
+            while *p.add(len) != 0 {
+                len += 1;
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+        }
+    }
+    let mut names = HashMap::new();
+    let null = std::ptr::null_mut();
+    let mut ctx = null;
+    // SAFETY: RPC_IF_ID is a GUID and two USHORTs (20 bytes, alignment
+    // four). Every successful inquiry, binding and string is released here.
+    unsafe {
+        if RpcMgmtEpEltInqBegin(null, 0, null, 1, null, &mut ctx) != 0 {
+            return names;
+        }
+        loop {
+            let mut binding = null;
+            let mut note = std::ptr::null_mut();
+            let mut id = [0; 5];
+            if RpcMgmtEpEltInqNextW(ctx, &mut id, &mut binding, null, &mut note) != 0 {
+                break;
+            }
+            let mut text = std::ptr::null_mut();
+            if RpcBindingToStringBindingW(binding, &mut text) == 0 {
+                let value = string(text);
+                if let Some(port) = value
+                    .split_once("ncacn_ip_tcp:")
+                    .and_then(|(_, addr)| addr.rsplit_once('['))
+                    .and_then(|(_, tail)| tail.strip_suffix(']'))
+                    .and_then(|p| p.parse::<u16>().ok())
+                {
+                    let label = string(note);
+                    names.entry(port).or_insert_with(|| {
+                        if label.is_empty() {
+                            format!("{:08x}", id[0])
+                        } else {
+                            label
+                        }
+                    });
+                }
+                RpcStringFreeW(&mut text);
+            }
+            if !note.is_null() {
+                RpcStringFreeW(&mut note);
+            }
+            RpcBindingFree(&mut binding);
+        }
+        RpcMgmtEpEltInqDone(&mut ctx);
+    }
+    names
+}
+
+#[test]
+fn mapped_path_keeps_protocol_without_file_attributes() {
+    // SAFETY: JobResult uses all-zero for an unanswered query.
+    let mut result: JobResult = unsafe { std::mem::zeroed() };
+    assert!(result.path_stat().is_none());
+    result.protocol = 0x0042_0000;
+    let file = path_file(
+        Fd::Mem,
+        "Z:\\mapped".into(),
+        false,
+        false,
+        result.path_stat(),
+    );
+    assert_eq!(file.remote_protocol, result.protocol);
+    assert_eq!(
+        (file.dev, file.size, file.inode, file.nlink),
+        (None, None, None, None)
+    );
 }

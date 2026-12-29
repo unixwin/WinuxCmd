@@ -72,6 +72,7 @@ fn procs() -> Vec<LProc> {
     let mut share = file(Fd::Num(4), "REG", r"\\server\share\log.txt");
     share.access = 'w';
     share.network = true;
+    share.remote_protocol = 0x0042_0000;
     share.size = Some(10);
     let mut listen445 = sock(0, false, true, (v4(0, 0, 0, 0), 445), None, Some("LISTEN"));
     listen445.fd = Fd::Unk;
@@ -167,6 +168,8 @@ struct Fake {
     /// gathers that return processes (None: always).
     rounds: Option<u32>,
     gathers: Cell<u32>,
+    direct_stat: Cell<bool>,
+    query_protocol: Cell<bool>,
     sleeps: RefCell<Vec<u64>>,
 }
 
@@ -176,6 +179,8 @@ impl Fake {
             procs: procs(),
             rounds: None,
             gathers: Cell::new(0),
+            direct_stat: Cell::new(false),
+            query_protocol: Cell::new(false),
             sleeps: RefCell::new(Vec::new()),
         }
     }
@@ -193,7 +198,9 @@ fn info(key: &str, dir: bool, mount: bool, inode: u64) -> PathInfo {
 }
 
 impl Collector for Fake {
-    fn gather(&self, _g: &Gather, want: &dyn Fn(&LProc) -> bool) -> Vec<LProc> {
+    fn gather(&self, g: &Gather, want: &dyn Fn(&LProc) -> bool) -> Vec<LProc> {
+        self.direct_stat.set(g.direct_stat);
+        self.query_protocol.set(g.query_protocol);
         let n = self.gathers.get();
         self.gathers.set(n + 1);
         if self.rounds.is_some_and(|r| n >= r) {
@@ -203,6 +210,9 @@ impl Collector for Fake {
     }
     fn host_name(&self, ip: &IpAddr) -> Option<String> {
         (*ip == v4(127, 0, 0, 1)).then(|| "localhost".to_string())
+    }
+    fn rpc_names(&self) -> HashMap<u16, String> {
+        HashMap::from([(8080, "local".into())])
     }
     fn service_name(&self, port: u16, tcp: bool) -> Option<String> {
         match (port, tcp) {
@@ -902,6 +912,7 @@ fn path_keys_and_text_helpers() {
 fn ipv6_listener_ignores_unused_peer_fields() {
     let c = Fake::new();
     let names = Namer {
+        rpc: HashMap::new(),
         commands: None,
         peers: HashMap::new(),
         c: &c,
@@ -990,4 +1001,108 @@ fn local_peers_are_optional_and_independent_of_ip_selection() {
         assert_eq!(rc, 0);
         assert!(text.contains(peer), "{text}");
     }
+}
+
+#[test]
+fn reciprocal_pipe_fd_and_plus_selection() {
+    let mut fake = Fake::new();
+    let pipe = &mut fake.procs[0].files[0];
+    pipe.peer_pid = Some(2000);
+    let mut other = pipe.clone();
+    other.fd = Fd::Num(60);
+    other.peer_pid = Some(1000);
+    fake.procs[1].files.push(other.clone());
+    let opts = ["-p", "1000", "-Fn", "-E"];
+    let (_, out, _) = run_with(&fake, &opts);
+    assert!(
+        out.contains("->2000,bash,60u") && !out.contains("p2000\n"),
+        "{out}"
+    );
+    let (_, out, _) = run_with(&fake, &["+E", "-p", "1000", "-Fn"]);
+    assert!(
+        out.contains("p2000\n") && out.contains("->1000,explorer,8u") && !out.contains("8080"),
+        "{out}"
+    );
+    other.fd = Fd::Num(64);
+    fake.procs[1].files.push(other);
+    assert!(!run_with(&fake, &opts).1.contains("bash,60"));
+}
+#[test]
+fn rpc_toggle_and_dialect_specific_switches() {
+    assert!(run(&["+M", "-nP", "-p", "2000"]).1.contains("8080[local]"));
+    assert!(!run(&["+M", "-M", "-nP", "-p", "2000"])
+        .1
+        .contains("[local]"));
+    for ch in ["C", "k", "z"] {
+        assert_eq!(
+            run(&[&format!("-{ch}")]).2,
+            usage_error(&[&format!("illegal option character: {ch}")])
+        );
+    }
+    assert_eq!(run(&["-D"]).2, usage_error(&["unsupported option: -D"]));
+}
+
+#[test]
+fn direct_stat_requires_opt_in_and_respects_avoid_blocking() {
+    for (arg, direct) in [("-n", false), ("-O", true), ("-Ob", false), ("-bO", false)] {
+        let fake = Fake::new();
+        let (rc, _, err) = run_with(&fake, &[arg]);
+        assert_eq!(rc, 0, "{arg}: {err}");
+        assert_eq!(fake.gathers.get(), 1);
+        assert_eq!(fake.direct_stat.get(), direct, "{arg}");
+    }
+}
+
+#[test]
+fn nfs_requires_protocol_evidence_even_for_unc_paths() {
+    let mut fake = Fake::new();
+    for (protocol, expected) in [(0, ""), (0x0002_0000, ""), (0x0042_0000, "3000\n")] {
+        fake.procs.last_mut().unwrap().files[0].remote_protocol = protocol;
+        let (rc, out, _) = run_with(&fake, &["-t", "-N"]);
+        assert_eq!(rc, u32::from(expected.is_empty()));
+        assert_eq!(out, expected);
+    }
+}
+
+#[test]
+fn protocol_query_requires_nfs_and_permitted_metadata() {
+    for (arg, query) in [
+        ("-O", false),
+        ("-N", true),
+        ("-ON", true),
+        ("-Nb", false),
+        ("-bN", false),
+    ] {
+        let fake = Fake::new();
+        let _ = run_with(&fake, &[arg]);
+        assert_eq!(fake.gathers.get(), 1);
+        assert_eq!(fake.query_protocol.get(), query, "{arg}");
+    }
+}
+
+#[test]
+fn plus_e_respects_tcp_state_exclusions_on_the_peer() {
+    let mut fake = Fake::new();
+    let client = (v4(127, 0, 0, 1), 43210);
+    let server = (v4(127, 0, 0, 1), 8888);
+    fake.procs[0].files = vec![sock(
+        40,
+        false,
+        true,
+        client,
+        Some(server),
+        Some("FIN_WAIT2"),
+    )];
+    fake.procs[1].files = vec![sock(
+        44,
+        false,
+        true,
+        server,
+        Some(client),
+        Some("CLOSE_WAIT"),
+    )];
+    let (_, both, _) = run_with(&fake, &["+E", "-p", "1000", "-t"]);
+    assert_eq!(both, "1000\n2000\n");
+    let (_, selected, _) = run_with(&fake, &["+E", "-p", "1000", "-t", "-sTCP:^CLOSE_WAIT"]);
+    assert_eq!(selected, "1000\n");
 }
