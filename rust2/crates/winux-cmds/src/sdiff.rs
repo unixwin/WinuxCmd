@@ -1142,6 +1142,32 @@ mod tests {
         assert!(err.contains("missing-tool-2001"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn external_program_receives_options_and_controls_merge() {
+        let sc = ScratchCtx::new("sdiff-child");
+        fs::write(sc.path("a"), "left\n").unwrap();
+        fs::write(sc.path("b"), "right\n").unwrap();
+        fs::write(
+            sc.path("compare.cmd"),
+            concat!(
+                "@echo off\r\n",
+                "if not \"%1\"==\"--minimal\" exit /b 2\r\n",
+                "if \"%2\"==\"--side-by-side\" (echo custom& exit /b 1)\r\n",
+                "if not \"%2\"==\"--sdiff-merge-assist\" exit /b 2\r\n",
+                "echo c1,1\r\necho changed\r\nexit /b 1\r\n"
+            ),
+        )
+        .unwrap();
+        let program = format!("--diff-program={}", sc.path("compare.cmd").display());
+        let (rc, out, err) = run(&sc, &[&program, "-d", "a", "b"], "");
+        assert_eq!(rc, 1, "{err}");
+        assert_eq!(out.trim(), "custom");
+        let (rc, _, err) = run(&sc, &[&program, "-d", "-o", "merged", "a", "b"], "r\n");
+        assert_eq!(rc, 1, "{err}");
+        assert_eq!(fs::read(sc.path("merged")).unwrap(), b"right\n");
+    }
+
     #[test]
     fn width_rejects_zero_and_negative() {
         let sc = ScratchCtx::new("sdiff_bad_w");
