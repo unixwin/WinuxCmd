@@ -37,6 +37,10 @@ def compare_side(case, launcher):
                 stderr=subprocess.PIPE,
             )
         effects = [(Path(folder) / name).read_bytes() for name in case.get("check", [])]
+        if "stat" in case:
+            mode = subprocess.run(launcher + ["stat", "-c", "%a", case["stat"]],
+                                  cwd=folder, env=env, capture_output=True, check=True, timeout=20)
+            effects.append(mode.stdout.strip())
         return [result.returncode, result.stdout, result.stderr, *effects]
 
 
@@ -49,6 +53,8 @@ if __name__ == "__main__":
         actual = compare_side(probe, sys.argv[2:])
         expected = compare_side(probe, [])
         labels = ["exit", "stdout", "stderr", *probe.get("check", [])]
+        if "stat" in probe:
+            labels.append("mode")
         differences = [name for name, x, y in zip(labels, actual, expected) if x != y]
         failures += bool(differences)
         print(differences or "PASS", probe["argv"], probe.get("locale", "C"))
