@@ -207,7 +207,7 @@ export auto option_policy_for_command(std::string_view command)
   // pre-passes stand down (the sed/find treatment) — without this, the
   // generic parser judges --dirsfirst against the registration table and
   // exit-codes the product before the GNU-correct body ever runs.
-  if (command == "tree") {
+  if (command == "tree" || command == "cpio") {
     policy.all_args_are_positionals = true;
   }
   if (command == "test" || command == "[") {

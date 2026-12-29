@@ -8363,7 +8363,7 @@ cpio_rows = [
     ("cp14-list-missing", "exit", "", "", "", ["-t", "-F", "nosuch.bin"]),
     ("cp15-no-mode", "exit", "", "", "", []),
     ("cp16-bad-format", "exit", "", "", "", ["-o", "-H", "nosuch"]),
-    ("cp17-bin-refused", "win", "", "", "", ["-o", "-H", "bin", "--quiet"]),
+    ("cp17-bin-create", "strict", "", "", "", ["-o", "-H", "bin", "--quiet"]),
     # --version/--help: strict against the oracle now that the body embeds
     # cpio 2.15's own blocks (it used to print the coreutils 9.4 block). The
     # product dispatcher still answers BRANDED text for the exe, so what is

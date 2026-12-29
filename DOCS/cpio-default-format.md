@@ -6,8 +6,8 @@ C++ 1.x applet and the Rust port alike; both write `newc` by default.
 ## Decision
 
 `cpio -o` with no `-H` writes the **new ASCII format, magic `070701`**
-(`newc`). `-H crc` writes `070702`. These are the only two formats the
-product writes or reads.
+(`newc`). `-H crc` writes `070702`. Explicit `-H bin` and `-H odc` select the legacy formats.
+Copy-in detects all four formats.
 
 `rust2/crates/winux-cmds/src/cpio.rs::default_format_is_newc` pins the
 magic, so a refactor cannot change the default silently. Change that test
@@ -31,16 +31,10 @@ This product does not follow it, deliberately:
   archiver that reads cpio reads newc; writing the legacy binary format
   would add a writer nobody consumes.
 
-## The one real gap, recorded not hidden
+## Legacy archives
 
-This product **cannot read a raw GNU default (`bin`) stream**. Given a
-`070707` archive it reports `cpio: unsupported archive format (bad magic
-number)` and exits 2. GNU lists and extracts the same stream fine.
-
-That is a missing reader for a legacy format, not a reason to write it.
-It is tracked separately from the port; the gate records the refusal as a
-`win`-mode row (`cpio.tsv cp17-bin-refused`) rather than pretending the
-comparison is meaningful.
+The reader accepts both byte orders of GNU binary archives. Use
+`-H bin` to write a binary archive or append to one. Use `-c` for odc.
 
 ## Gate consequences
 
@@ -64,14 +58,6 @@ Fatal usage/format/archive errors exit **2**, matching cpio 2.15
 (`initialize_exit_failure(2)`): no `-oipt` mode, unknown `-H`, unreadable
 or malformed archives, zero `--block-size`, `--append` misuse, and `-p`
 without a destination. `cpio.rs::fatal_errors_exit_two` pins this.
-
-That includes a *known but unimplemented* `-H` (`bin`, `odc`, `tar`). GNU
-exits 0 there because it implements the 070707 writer; this product refuses
-a format it knows and does not support, which is a fatal refusal like the
-rest and exits 2. A caller can therefore tell "you gave me bad input" from
-"the run failed" consistently, rather than getting a status that looks like
-a different kind of failure. The missing bin reader/writer is the real gap
-and is tracked on its own item.
 
 ## `--version` and `--help` are GNU cpio's own blocks
 

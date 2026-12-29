@@ -29,6 +29,6 @@ cp13-list-garbage	exit	printf 'garbage-not-cpio' > bad.bin			-t	-F	bad.bin
 cp14-list-missing	exit				-t	-F	nosuch.bin
 cp15-no-mode	exit			
 cp16-bad-format	exit				-o	-H	nosuch
-cp17-bin-refused	win				-o	-H	bin	--quiet
+cp17-bin-create	strict				-o	-H	bin	--quiet
 cp18-version	strict				--version
 cp19-help	strict				--help
