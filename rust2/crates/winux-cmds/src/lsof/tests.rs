@@ -204,6 +204,9 @@ impl Collector for Fake {
     fn host_name(&self, ip: &IpAddr) -> Option<String> {
         (*ip == v4(127, 0, 0, 1)).then(|| "localhost".to_string())
     }
+    fn rpc_names(&self) -> HashMap<u16, String> {
+        HashMap::from([(8080, "local".into())])
+    }
     fn service_name(&self, port: u16, tcp: bool) -> Option<String> {
         match (port, tcp) {
             (8080, true) => Some("http-alt".to_string()),
@@ -902,6 +905,7 @@ fn path_keys_and_text_helpers() {
 fn ipv6_listener_ignores_unused_peer_fields() {
     let c = Fake::new();
     let names = Namer {
+        rpc: HashMap::new(),
         commands: None,
         peers: HashMap::new(),
         c: &c,
@@ -990,4 +994,43 @@ fn local_peers_are_optional_and_independent_of_ip_selection() {
         assert_eq!(rc, 0);
         assert!(text.contains(peer), "{text}");
     }
+}
+
+#[test]
+fn reciprocal_pipe_fd_and_plus_selection() {
+    let mut fake = Fake::new();
+    let pipe = &mut fake.procs[0].files[0];
+    pipe.peer_pid = Some(2000);
+    let mut other = pipe.clone();
+    other.fd = Fd::Num(60);
+    other.peer_pid = Some(1000);
+    fake.procs[1].files.push(other.clone());
+    let opts = ["-p", "1000", "-Fn", "-E"];
+    let (_, out, _) = run_with(&fake, &opts);
+    assert!(
+        out.contains("->2000,bash,60u") && !out.contains("p2000\n"),
+        "{out}"
+    );
+    let (_, out, _) = run_with(&fake, &["+E", "-p", "1000", "-Fn"]);
+    assert!(
+        out.contains("p2000\n") && out.contains("->1000,explorer,8u") && !out.contains("8080"),
+        "{out}"
+    );
+    other.fd = Fd::Num(64);
+    fake.procs[1].files.push(other);
+    assert!(!run_with(&fake, &opts).1.contains("bash,60"));
+}
+#[test]
+fn rpc_toggle_and_dialect_specific_switches() {
+    assert!(run(&["+M", "-nP", "-p", "2000"]).1.contains("8080[local]"));
+    assert!(!run(&["+M", "-M", "-nP", "-p", "2000"])
+        .1
+        .contains("[local]"));
+    for ch in ["C", "k", "z"] {
+        assert_eq!(
+            run(&[&format!("-{ch}")]).2,
+            usage_error(&[&format!("illegal option character: {ch}")])
+        );
+    }
+    assert_eq!(run(&["-D"]).2, usage_error(&["unsupported option: -D"]));
 }

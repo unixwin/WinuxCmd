@@ -1540,6 +1540,9 @@ impl Drop for Live<'_> {
 }
 
 impl Collector for Live<'_> {
+    fn rpc_names(&self) -> HashMap<u16, String> {
+        local_rpc_names()
+    }
     fn gather(&self, g: &Gather, want: &dyn Fn(&LProc) -> bool) -> Vec<LProc> {
         let _trace = trace_on();
         let mut t0 = Instant::now();
@@ -2196,4 +2199,89 @@ impl Collector for Live<'_> {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0)
     }
+}
+
+// +M uses only the local endpoint mapper (NULL binding). No remote
+// requests or assumptions about which dynamic ports belong to RPC.
+fn local_rpc_names() -> HashMap<u16, String> {
+    type Binding = *mut c_void;
+    #[link(name = "Rpcrt4")]
+    unsafe extern "system" {
+        fn RpcMgmtEpEltInqBegin(
+            binding: Binding,
+            kind: u32,
+            id: Binding,
+            vers: u32,
+            object: Binding,
+            ctx: *mut Binding,
+        ) -> i32;
+        fn RpcMgmtEpEltInqNextW(
+            ctx: Binding,
+            id: *mut [u32; 5],
+            binding: *mut Binding,
+            object: Binding,
+            note: *mut *mut u16,
+        ) -> i32;
+        fn RpcMgmtEpEltInqDone(ctx: *mut Binding) -> i32;
+        fn RpcBindingToStringBindingW(binding: Binding, out: *mut *mut u16) -> i32;
+        fn RpcBindingFree(binding: *mut Binding) -> i32;
+        fn RpcStringFreeW(s: *mut *mut u16) -> i32;
+    }
+    unsafe fn string(p: *const u16) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        let mut len = 0;
+        // SAFETY: RPC returns a NUL-terminated string valid until RpcStringFreeW.
+        unsafe {
+            while *p.add(len) != 0 {
+                len += 1;
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+        }
+    }
+    let mut names = HashMap::new();
+    let null = std::ptr::null_mut();
+    let mut ctx = null;
+    // SAFETY: RPC_IF_ID is a GUID and two USHORTs (20 bytes, alignment
+    // four). Every successful inquiry, binding and string is released here.
+    unsafe {
+        if RpcMgmtEpEltInqBegin(null, 0, null, 1, null, &mut ctx) != 0 {
+            return names;
+        }
+        loop {
+            let mut binding = null;
+            let mut note = std::ptr::null_mut();
+            let mut id = [0; 5];
+            if RpcMgmtEpEltInqNextW(ctx, &mut id, &mut binding, null, &mut note) != 0 {
+                break;
+            }
+            let mut text = std::ptr::null_mut();
+            if RpcBindingToStringBindingW(binding, &mut text) == 0 {
+                let value = string(text);
+                if let Some(port) = value
+                    .split_once("ncacn_ip_tcp:")
+                    .and_then(|(_, addr)| addr.rsplit_once('['))
+                    .and_then(|(_, tail)| tail.strip_suffix(']'))
+                    .and_then(|p| p.parse::<u16>().ok())
+                {
+                    let label = string(note);
+                    names.entry(port).or_insert_with(|| {
+                        if label.is_empty() {
+                            format!("{:08x}", id[0])
+                        } else {
+                            label
+                        }
+                    });
+                }
+                RpcStringFreeW(&mut text);
+            }
+            if !note.is_null() {
+                RpcStringFreeW(&mut note);
+            }
+            RpcBindingFree(&mut binding);
+        }
+        RpcMgmtEpEltInqDone(&mut ctx);
+    }
+    names
 }
