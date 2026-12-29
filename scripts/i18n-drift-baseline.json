@@ -13,6 +13,8 @@
         "command.chroot.error.unsupported",
         "command.chroot.help",
         "command.comm.error.multiple_output_delimiters",
+        "command.cygpath.option.close",
+        "command.cygpath.option.root-local",
         "command.diff3.option.version",
         "command.dircolors.error.read_error",
         "command.hostname.option.help",

@@ -34,23 +34,28 @@ auto constexpr CYGPATH_OPTIONS = std::array{
     // [EXT]
     OPTION("-d", "--dos", "print DOS short form of NAMEs"),
     // [EXT]
-    OPTION("-a", "--absolute",
-           "output absolute path [accepted, partial lexical support]"),
+    OPTION("-a", "--absolute", "output absolute path"),
     // [EXT]
     OPTION("-i", "--ignore", "ignore missing or empty arguments"),
     // [EXT]
     OPTION("-f", "--file", "read input paths from FILE", STRING_TYPE),
     // [EXT]
-    OPTION("-o", "--option",
-           "read options from FILE as well [accepted, not implemented]"),
+    OPTION("-o", "--option", "read options from FILE as well (use with -f)"),
     // [EXT]
-    OPTION("-l", "--long-name", "print Windows long form"),
+    OPTION("-l", "--long-name", "print Windows long form (with -w or -m)"),
     // [EXT]
-    OPTION("-s", "--short-name", "print DOS short form"),
+    OPTION("-r", "--root-local",
+           "print Windows path with \\\\?\\ prefix (with -w)"),
+    // [EXT]
+    OPTION("-s", "--short-name", "print DOS short form (with -w or -m)"),
+    // [EXT]
+    OPTION("-c", "--close", "close HANDLE (for use in captured process)",
+           STRING_TYPE),
     // [EXT]
     OPTION("-U", "--proc-cygdrive", "emit /proc/cygdrive paths"),
     // [EXT]
-    OPTION("-C", "--codepage", "print Windows path in codepage CP",
+    OPTION("-C", "--codepage",
+           "print Windows path in codepage CP (number, ANSI, OEM, or UTF8)",
            STRING_TYPE),
     // [EXT]
     OPTION("-M", "--mode", "report file text/binary mode"),
@@ -69,7 +74,7 @@ auto constexpr CYGPATH_OPTIONS = std::array{
     // [EXT]
     OPTION("-W", "--windir", "output Windows directory"),
     // [EXT]
-    OPTION("-F", "--folder", "output special folder ID [not implemented]",
+    OPTION("-F", "--folder", "output special folder with numeric ID",
            STRING_TYPE)};
 
 REGISTER_COMMAND(cygpath,
