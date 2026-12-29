@@ -51,7 +51,7 @@
 //!   prints, and `-R` names resolve through LookupAccountNameW with the
 //!   stat/id RID formula); extraction never changes ownership.
 //! * modes map to the read-only attribute; devices and FIFOs cannot be
-//!   created ("Cannot mknod"); `--sparse` writes ordinary files;
+//!   created ("Cannot mknod");
 //!   `-M`/`--rsh-command`/`--force-local` are accepted no-ops (no tape
 //!   volumes, no remote archives: archive names are always local).
 //! * `-r` prompts on the console (CONIN$/CONOUT$) instead of /dev/tty.
@@ -1394,6 +1394,66 @@ fn to_ascii(out: &mut Vec<u8>, v: u64, digits: usize, logbase: u32) -> bool {
     }
     out.extend_from_slice(&buf);
     val != 0
+}
+
+// Seek over zero blocks. On Windows the filesystem also needs the sparse
+// attribute to avoid allocating the gaps. Unsupported volumes can still
+// represent the same contents using an ordinary file.
+fn write_member(path: &std::path::Path, data: &[u8], sparse: bool) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+    if !sparse {
+        return fs::write(path, data);
+    }
+    let mut file = fs::File::create(path)?;
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use std::os::windows::io::AsRawHandle;
+        use std::ptr::null_mut;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn DeviceIoControl(
+                handle: *mut c_void,
+                code: u32,
+                input: *mut c_void,
+                in_len: u32,
+                output: *mut c_void,
+                out_len: u32,
+                returned: *mut u32,
+                overlapped: *mut c_void,
+            ) -> i32;
+        }
+        const FSCTL_SET_SPARSE: u32 = 0x900c4;
+        let mut returned = 0;
+        // SAFETY: synchronous call on a live writable file. SET_SPARSE
+        // needs no input or output buffer when enabling sparse storage.
+        unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                FSCTL_SET_SPARSE,
+                null_mut(),
+                0,
+                null_mut(),
+                0,
+                &mut returned,
+                null_mut(),
+            );
+        }
+    }
+    let mut gap = 0;
+    for block in data.chunks(4096) {
+        if block.iter().all(|&byte| byte == 0) {
+            gap += block.len() as i64;
+        } else {
+            if gap != 0 {
+                file.seek(SeekFrom::Current(gap))?;
+                gap = 0;
+            }
+            file.write_all(block)?;
+        }
+    }
+    // Seeking alone does not extend a file ending in a hole.
+    file.set_len(data.len() as u64)
 }
 
 fn checksum(data: &[u8]) -> u64 {
@@ -3013,10 +3073,10 @@ impl Cpio {
             return Ok(());
         }
         let path = fsutil::resolve(ctx, target);
-        let mut written = fs::write(&path, &data);
+        let mut written = write_member(&path, &data, self.o.sparse);
         if written.is_err() && self.o.create_dir {
             self.create_all_directories(io.stderr, ctx, target)?;
-            written = fs::write(&path, &data);
+            written = write_member(&path, &data, self.o.sparse);
         }
         if let Err(e) = written {
             self.open_error(io.stderr, ctx, &h.name, fsutil::reason(&e))?;
@@ -3472,10 +3532,10 @@ impl Cpio {
                         }
                     };
                     let out_path = fsutil::resolve(ctx, &out_name);
-                    let mut written = fs::write(&out_path, &content);
+                    let mut written = write_member(&out_path, &content, self.o.sparse);
                     if written.is_err() && self.o.create_dir {
                         self.create_all_directories(io.stderr, ctx, &out_name)?;
-                        written = fs::write(&out_path, &content);
+                        written = write_member(&out_path, &content, self.o.sparse);
                     }
                     if let Err(e) = written {
                         self.open_error(io.stderr, ctx, &out_name, fsutil::reason(&e))?;
@@ -3811,6 +3871,21 @@ mod tests {
         // the trailer's nlink is 1 like the members'; keep it
         out.append(&mut t);
         out
+    }
+
+    #[test]
+    fn sparse_extract_and_pass_preserve_holes_and_length() {
+        let sb = ScratchCtx::new("cpio-sparse");
+        let mut data = vec![0; 262_147];
+        data[131_072] = 42;
+        let member = newc_member("holes", 0o100644, &data, (0, 0), 0, false);
+        let archive = newc_archive(&[member], false);
+        let (rc, _, err) = run(&sb, &["-i", "--sparse"], &archive);
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(fs::read(sb.path("holes")).unwrap(), data);
+        let (rc, _, err) = run(&sb, &["-pd", "--sparse", "dest"], b"holes\n");
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(fs::read(sb.path("dest/holes")).unwrap(), data);
     }
 
     #[test]
