@@ -67,7 +67,7 @@ TEST(file, file_mime) {
   TEST_LOG("file.exe --mime output", r.stdout_text);
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("notes.txt: text/plain; charset=us-ascii") !=
+  EXPECT_TRUE(r.stdout_text.find("notes.txt:   text/plain; charset=us-ascii") !=
               std::string::npos);
   EXPECT_TRUE(
       r.stdout_text.find("payload.bin: application/pdf; charset=binary") !=
@@ -110,7 +110,7 @@ TEST(file, file_nonexistent) {
   // [GNU] Issue #1383: a missing operand is a stdout "cannot open" line
   // and the exit status stays 0.
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("cannot open 'nonexistent.txt'") !=
+  EXPECT_TRUE(r.stdout_text.find("cannot open `nonexistent.txt'") !=
               std::string::npos);
 }
 
@@ -172,7 +172,7 @@ TEST(file, mime_encoding_reports_charset) {
 
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_TRUE(r.stdout_text.find("ascii.txt: us-ascii") != std::string::npos);
-  EXPECT_TRUE(r.stdout_text.find("utf8.txt: utf-8") != std::string::npos);
+  EXPECT_TRUE(r.stdout_text.find("utf8.txt:  utf-8") != std::string::npos);
 }
 
 // [refs #1127] --extension and --apple derive from the signature table.
@@ -217,7 +217,7 @@ TEST(file, exclude_soft_and_unknown_test_handling) {
   bogus.add(L"file.exe", {L"--exclude", L"nosuchtest", L"doc.pdf"});
   auto r_bogus = bogus.run();
   EXPECT_EQ(r_bogus.exit_code, 1);
-  EXPECT_TRUE(r_bogus.stderr_text.find("is not a valid test") !=
+  EXPECT_TRUE(r_bogus.stderr_text.find("Usage: file") !=
               std::string::npos);
 
   Pipeline quiet;
@@ -243,4 +243,24 @@ TEST(file, list_and_compile_modes) {
   EXPECT_EQ(r_compile.exit_code, 1);
   EXPECT_TRUE(r_compile.stderr_text.find("--compile is not available") !=
               std::string::npos);
+}
+
+TEST(file, stdin_mime_separator_and_padding) {
+  TempDir tmp;
+  tmp.write("a", "plain\n");
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.set_stdin("%PDF-1.4\n");
+  p.add(L"file.exe", {L"--mime-type", L"-F", L"|", L"a", L"-"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "a|          text/plain\n/dev/stdin| application/pdf\n");
+}
+
+TEST(file, exclude_is_one_test_per_occurrence) {
+  Pipeline p;
+  p.add(L"file.exe", {L"-e", L"soft,text", L"-"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stderr_text.find("Usage: file") != std::string::npos);
 }
