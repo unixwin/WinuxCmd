@@ -121,8 +121,10 @@ pub struct LFile {
     pub inet: Option<Inet>,
     pub unix: bool,
     pub peer_pid: Option<u32>,
-    /// A file on a network share (\\server\share): what -N selects.
+    /// A file on a network share (\\server\share).
     pub network: bool,
+    /// FILE_REMOTE_PROTOCOL_INFO.Protocol, zero when unknown.
+    pub remote_protocol: u32,
 }
 
 impl Default for LFile {
@@ -143,6 +145,7 @@ impl Default for LFile {
             unix: false,
             peer_pid: None,
             network: false,
+            remote_protocol: 0,
         }
     }
 }
@@ -171,6 +174,7 @@ pub struct Gather {
     /// Only Internet sockets are selected (upstream Selinet).
     pub sockets_only: bool,
     pub endpoints: bool,
+    pub query_protocol: bool,
     /// Per-handle query bound (--timeout-ms).
     pub name_timeout_ms: u32,
     /// Path query bound (-S).
@@ -2567,7 +2571,14 @@ fn file_flags(
     if f.unix && o.funix {
         sf |= SELUNX;
     }
-    if f.network && o.fnfs {
+    // WNNC_NET_MS_NFS, SUN_PC_NFS, FTP_NFS, BWNFS and HOB_NFS
+    // from wnnc.h. UNC paths alone cannot distinguish SMB from NFS.
+    if o.fnfs
+        && matches!(
+            f.remote_protocol,
+            0x0042_0000 | 0x0007_0000 | 0x000c_0000 | 0x0010_0000 | 0x0032_0000
+        )
+    {
         sf |= SELNFS;
     }
     if let Some(k) = name_lookup(o, idx, f) {
@@ -3597,6 +3608,7 @@ pub fn lsof_run(args: &[OsString], io: &mut Io, ctx: &Ctx, c: &dyn Collector) ->
     let gather = Gather {
         sockets_only: selinet,
         endpoints: o.endpoints,
+        query_protocol: o.fnfs && !o.avoid_stat,
         name_timeout_ms: o.name_timeout_ms,
         stat_timeout_ms: o.stat_timeout_ms,
         avoid_stat: o.avoid_stat,

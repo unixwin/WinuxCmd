@@ -72,6 +72,7 @@ fn procs() -> Vec<LProc> {
     let mut share = file(Fd::Num(4), "REG", r"\\server\share\log.txt");
     share.access = 'w';
     share.network = true;
+    share.remote_protocol = 0x0042_0000;
     share.size = Some(10);
     let mut listen445 = sock(0, false, true, (v4(0, 0, 0, 0), 445), None, Some("LISTEN"));
     listen445.fd = Fd::Unk;
@@ -1003,5 +1004,15 @@ fn direct_stat_requires_opt_in_and_respects_avoid_blocking() {
         assert_eq!(rc, 0, "{arg}: {err}");
         assert_eq!(fake.gathers.get(), 1);
         assert_eq!(fake.direct_stat.get(), direct, "{arg}");
+    }
+}
+
+#[test]
+fn nfs_requires_protocol_evidence_even_for_unc_paths() {
+    let mut fake = Fake::new();
+    for (protocol, expected) in [(0, ""), (0x0002_0000, ""), (0x0042_0000, "3000\n")] {
+        fake.procs.last_mut().unwrap().files[0].remote_protocol = protocol;
+        let (_, out, _) = run_with(&fake, &["-t", "-N"]);
+        assert_eq!(out, expected);
     }
 }
