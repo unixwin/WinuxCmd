@@ -77,7 +77,7 @@ endif()
 # source, three REGISTER_COMMANDs): the split-engine wire keeps grep.cpp
 # in the build for the -P/PCRE2 face even with rust2 ON, and the OFF
 # filter below drops all three applets together (no dual track).
-set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;basenc;cal;cat;chattr;chcon;chgrp;chmod;chown;chroot;cksum;clear;cmp;col;column;comm;cp;cpio;csplit;cut;cygpath;d2u;date;dd;df;diff;diff3;dir;dircolors;dirname;dos2unix;du;echo;env;envsubst;expand;expr;factor;false;file;find;fmt;fold;free;getconf;getfacl;getopt;grep;groups;head;hexdump;hmac256;hostid;hostname;id;infocmp;install;join;kill;killall;ldd;less;ln;locale;locate;logger;logname;look;ls;lsof;lsattr;man;md5sum;mkdir;mkfifo;mkgroup;mknod;mkpasswd;mktemp;more;mpicalc;mv;namei;nice;nl;nohup;nproc;numfmt;od;paste;patch;pathchk;pgrep;pidof;pinky;pkill;pldd;pr;printenv;printf;ps;ptx;pwd;readlink;realpath;regtool;renice;reset;rev;rm;rmdir;runcon;sdiff;sed;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shred;shuf;sleep;sort;split;stat;stdbuf;strings;stty;sum;sync;tac;tail;tee;test;test_bracket;tic;time;timeout;toe;top;touch;tput;tr;tree;true;truncate;tsort;tty;tzset;u2d;uname;unexpand;uniq;unix2dos;unlink;updatedb;uptime;users;vdir;vmstat;w;watch;wc;whereis;which;who;whoami;xargs;xxd;yes")
+set(WINUXCMD_RUST2_COMMANDS "arch;b2sum;base32;base64;basename;basenc;cal;cat;chattr;chcon;chgrp;chmod;chown;chroot;cksum;clear;cmp;col;column;comm;cp;cpio;csplit;cut;cygpath;d2u;date;dd;df;diff;diff3;dir;dircolors;dirname;dos2unix;du;echo;env;envsubst;expand;expr;factor;false;file;find;fmt;fold;free;getconf;getfacl;getopt;grep;groups;head;hexdump;hmac256;hostid;hostname;id;infocmp;install;join;kill;killall;ldd;less;ln;locale;locate;logger;logname;look;ls;lsattr;lsof;man;md5sum;mkdir;mkfifo;mkgroup;mknod;mkpasswd;mktemp;more;mpicalc;mv;namei;nice;nl;nohup;nproc;numfmt;od;paste;patch;pathchk;pgrep;pidof;pinky;pkill;pldd;pr;printenv;printf;ps;ptx;pwd;readlink;realpath;regtool;renice;reset;rev;rm;rmdir;runcon;sdiff;sed;seq;sha1sum;sha224sum;sha256sum;sha384sum;sha512sum;shred;shuf;sleep;sort;split;stat;stdbuf;strings;stty;sum;sync;tac;tail;tee;test;test_bracket;tic;time;timeout;toe;top;touch;tput;tr;tree;true;truncate;tsort;tty;tzset;u2d;uname;unexpand;uniq;unix2dos;unlink;updatedb;uptime;users;vdir;vmstat;w;watch;wc;whereis;which;who;whoami;xargs;xxd;yes")
 
 # Guard the command-set union itself (#195).
 #
@@ -252,7 +252,7 @@ project(WinuxCmd
         LANGUAGES CXX C
 )
 
-# file -z/-Z uses the gzip decoder only. Keep the SDK and tests out of CPack.
+# file -z/-Z uses static in-process decoders. Keep the SDK and tests out of CPack.
 include(FetchContent)
 set(ZLIB_BUILD_SHARED OFF CACHE BOOL "" FORCE)
 set(ZLIB_BUILD_STATIC ON CACHE BOOL "" FORCE)
@@ -263,6 +263,36 @@ FetchContent_Declare(winuxcmd_zlib
         URL_HASH SHA256=bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16
         EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(winuxcmd_zlib)
+
+# Bound file's in-process decoders to static libraries, without command-line
+# tools or SDK install rules. Keep the subproject settings local.
+function(winuxcmd_file_codecs)
+    set(BUILD_SHARED_LIBS OFF)
+    set(BUILD_TESTING OFF)
+    foreach(tool XZ XZDEC LZMADEC LZMAINFO)
+        set(XZ_TOOL_${tool} OFF)
+    endforeach()
+    set(XZ_NLS OFF)
+    FetchContent_Declare(winuxcmd_xz
+        URL https://github.com/tukaani-project/xz/releases/download/v5.8.1/xz-5.8.1.tar.gz
+        URL_HASH SHA256=507825b599356c10dca1cd720c9d0d0c9d5400b9de300af00e4d1ea150795543
+        EXCLUDE_FROM_ALL)
+    FetchContent_Declare(winuxcmd_bzip
+        URL https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz
+        URL_HASH SHA256=ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269
+        EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(winuxcmd_xz winuxcmd_bzip)
+    target_include_directories(liblzma INTERFACE "$<BUILD_INTERFACE:${winuxcmd_xz_SOURCE_DIR}/src/liblzma/api>")
+    add_library(winuxcmd_bz2 STATIC)
+    foreach(unit blocksort huffman crctable randtable compress decompress bzlib)
+        target_sources(winuxcmd_bz2 PRIVATE "${winuxcmd_bzip_SOURCE_DIR}/${unit}.c")
+    endforeach()
+    target_include_directories(winuxcmd_bz2 PUBLIC "${winuxcmd_bzip_SOURCE_DIR}")
+    install(FILES "${winuxcmd_bzip_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME bzip2.txt)
+    install(FILES "${winuxcmd_xz_SOURCE_DIR}/COPYING" DESTINATION licenses RENAME xz.txt)
+endfunction()
+winuxcmd_file_codecs()
+include(cmake/FileMagic.cmake)
 
 if(WINUXCMD_ENABLE_PCRE2)
     include(FetchContent)
@@ -599,7 +629,7 @@ file(WRITE "${CMAKE_BINARY_DIR}/rust2-commands.txt" "${WINUXCMD_RUST2_COMMANDS}"
 target_sources(winuxcmd-commands PRIVATE ${COMMAND_SOURCES})
 
 # Link module interface library (for settings only)
-target_link_libraries(winuxcmd-commands PRIVATE winuxcmd-modules ZLIB::ZLIBSTATIC)
+target_link_libraries(winuxcmd-commands PRIVATE winuxcmd-modules ZLIB::ZLIBSTATIC winuxcmd_bz2 liblzma winux_magic)
 
 # Add modules directly (required for static library)
 file(GLOB_RECURSE CXX_MODULE_FILES CONFIGURE_DEPENDS

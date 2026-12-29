@@ -70,7 +70,7 @@ TEST(file, file_mime) {
   EXPECT_TRUE(r.stdout_text.find("notes.txt:   text/plain; charset=us-ascii") !=
               std::string::npos);
   EXPECT_TRUE(
-      r.stdout_text.find("payload.bin: application/pdf; charset=binary") !=
+      r.stdout_text.find("payload.bin: application/pdf; charset=us-ascii") !=
       std::string::npos);
 }
 
@@ -217,8 +217,7 @@ TEST(file, exclude_soft_and_unknown_test_handling) {
   bogus.add(L"file.exe", {L"--exclude", L"nosuchtest", L"doc.pdf"});
   auto r_bogus = bogus.run();
   EXPECT_EQ(r_bogus.exit_code, 1);
-  EXPECT_TRUE(r_bogus.stderr_text.find("Usage: file") !=
-              std::string::npos);
+  EXPECT_TRUE(r_bogus.stderr_text.find("Usage: file") != std::string::npos);
 
   Pipeline quiet;
   quiet.set_cwd(tmp.wpath());
@@ -254,7 +253,8 @@ TEST(file, stdin_mime_separator_and_padding) {
   p.add(L"file.exe", {L"--mime-type", L"-F", L"|", L"a", L"-"});
   const auto r = p.run();
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_EQ_TEXT(r.stdout_text, "a|          text/plain\n/dev/stdin| application/pdf\n");
+  EXPECT_EQ_TEXT(r.stdout_text,
+                 "a|          text/plain\n/dev/stdin| application/pdf\n");
 }
 
 TEST(file, exclude_is_one_test_per_occurrence) {
@@ -267,8 +267,11 @@ TEST(file, exclude_is_one_test_per_occurrence) {
 
 TEST(file, gzip_contents_are_classified_without_unpacking_to_disk) {
   TempDir tmp;
-  const unsigned char gz[] = {31, 139, 8, 0, 0, 0, 0, 0, 0, 3, 203, 72, 205, 201, 201, 231, 2, 0, 32, 48, 58, 54, 6, 0, 0, 0};
-  tmp.write("sample.gz", std::string(reinterpret_cast<const char*>(gz), sizeof(gz)));
+  const unsigned char gz[] = {31, 139, 8,  0,   0,   0,   0,   0, 0,
+                              3,  203, 72, 205, 201, 201, 231, 2, 0,
+                              32, 48,  58, 54,  6,   0,   0,   0};
+  tmp.write("sample.gz",
+            std::string(reinterpret_cast<const char*>(gz), sizeof(gz)));
   Pipeline p;
   p.set_cwd(tmp.wpath());
   p.add(L"file.exe", {L"-Z", L"-b", L"sample.gz"});
@@ -292,22 +295,113 @@ TEST(file, last_dereference_option_wins) {
   tmp.write("target", "%PDF-1.4\n");
   std::error_code ec;
   std::filesystem::create_symlink("target", tmp.path / "alias", ec);
-  if (ec == std::errc::permission_denied || ec.value() == ERROR_PRIVILEGE_NOT_HELD) {
+  if (ec == std::errc::permission_denied ||
+      ec.value() == ERROR_PRIVILEGE_NOT_HELD) {
     std::cout << "  SKIPPED (requires symbolic link privileges)\n";
     return;
   }
   EXPECT_FALSE(ec);
   Pipeline follow;
   follow.set_cwd(tmp.wpath());
-  follow.add(L"file.exe", {L"--no-dereference", L"-L", L"-b", L"--mime-type", L"alias"});
+  follow.add(L"file.exe",
+             {L"--no-dereference", L"-L", L"-b", L"--mime-type", L"alias"});
   const auto target = follow.run();
   EXPECT_EQ(target.exit_code, 0);
   EXPECT_EQ_TEXT(target.stdout_text, "application/pdf\n");
 
   Pipeline link;
   link.set_cwd(tmp.wpath());
-  link.add(L"file.exe", {L"-L", L"--no-dereference", L"-b", L"--mime-type", L"alias"});
+  link.add(L"file.exe",
+           {L"-L", L"--no-dereference", L"-b", L"--mime-type", L"alias"});
   const auto result = link.run();
   EXPECT_EQ(result.exit_code, 0);
   EXPECT_EQ_TEXT(result.stdout_text, "inode/symlink\n");
+}
+
+TEST(file, bounded_compressed_streams) {
+  TempDir tmp;
+  tmp.write(
+      "sample.xz",
+      std::string("\xfd\x37\x7a\x58\x5a\x00\x00\x04\xe6\xd6\xb4\x46\x04\xc0\x0a"
+                  "\x06\x21\x01\x16\x00\x00\x00\x00\x00\x00\x00\x00\x00\xaa\x30"
+                  "\x8e\xa6\x01\x00\x05\x68\x65\x6c\x6c\x6f\x0a\x00\x00\x00\xa5"
+                  "\x60\x97\xf1\x94\xf6\xfd\xe0\x00\x01\x26\x06\x3a\x93\x3b\x0a"
+                  "\x1f\xb6\xf3\x7d\x01\x00\x00\x00\x00\x04\x59\x5a",
+                  72));
+  tmp.write(
+      "hello.bz2",
+      std::string("\x42\x5a\x68\x39\x31\x41\x59\x26\x53\x59\xc1\xc0\x80\xe2\x00"
+                  "\x00\x01\x41\x00\x00\x10\x02\x44\xa0\x00\x30\xcd\x00\xc3\x46"
+                  "\x29\x97\x17\x72\x45\x38\x50\x90\xc1\xc0\x80\xe2",
+                  42));
+
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"file.exe", {L"-bZ", L"sample.xz", L"hello.bz2"});
+  auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "ASCII text\nASCII text\n");
+}
+
+TEST(file, keep_raw_and_byte_limit) {
+  TempDir tmp;
+  tmp.write("pdf", "%PDF-1.4\n");
+  tmp.write("flac", std::string("fLaC") + std::string(60, '\0'));
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"file.exe", {L"-bkr", L"pdf", L"flac"});
+  auto r = p.run();
+  EXPECT_EQ_TEXT(
+      r.stdout_text,
+      "PDF document, version 1.4\n- PDF document, version 1.4, ASCII "
+      "text\nFLAC audio bitstream data, mono, length unknown\n- , ASCII "
+      "text, with no line terminators\n");
+  Pipeline limited;
+  limited.set_cwd(tmp.wpath());
+  limited.add(L"file.exe", {L"-b", L"-P", L"bytes=3", L"pdf"});
+  EXPECT_EQ_TEXT(limited.run().stdout_text,
+                 "ASCII text, with no line terminators\n");
+}
+
+TEST(file, short_version_names_the_magic_source) {
+  Pipeline p;
+  p.add(L"file.exe", {L"-v"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stdout_text.find("file-5.45\nmagic file from ") == 0);
+}
+
+TEST(file, encoding_limit_and_keep_mime) {
+  TempDir tmp;
+  tmp.write("text", "hello\n");
+  tmp.write("pdf", "%PDF-1.4\n");
+  Pipeline limited;
+  limited.set_cwd(tmp.wpath());
+  limited.add(L"file.exe", {L"-b", L"-P", L"encoding=2", L"text", L"pdf"});
+  auto result = limited.run();
+  EXPECT_EQ(result.exit_code, 0);
+  EXPECT_EQ_TEXT(
+      result.stdout_text,
+      "ASCII text, with no line terminators\nPDF document, version 1.4\n");
+  Pipeline keep;
+  keep.set_cwd(tmp.wpath());
+  keep.add(L"file.exe", {L"-bki", L"pdf"});
+  auto mime = keep.run();
+  EXPECT_EQ(mime.exit_code, 0);
+  EXPECT_EQ_TEXT(mime.stdout_text,
+                 "application/pdf\\012- application/pdf\\012- text/plain; "
+                 "charset=us-ascii\n");
+}
+
+TEST(file, embedded_magic_and_parameter_limits) {
+  TempDir tmp;
+  tmp.write("unknown", std::string("\0asm\1\0\0\0", 8));
+  Pipeline probe;
+  probe.set_cwd(tmp.wpath());
+  probe.add(L"file.exe", {L"-b", L"--mime-type", L"-P", L"regex=4096", L"-P",
+                          L"elf_notes=32", L"-P", L"indir=20", L"-P",
+                          L"name=40", L"unknown"});
+  auto r = probe.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "application/wasm\n");
 }

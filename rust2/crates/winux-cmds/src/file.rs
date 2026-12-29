@@ -14,6 +14,31 @@ use crate::{fsutil, glob};
 
 const OPTS: &[OptSpec] = &[
     OptSpec {
+        short: Some('p'),
+        long: "preserve-date",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('P'),
+        long: "parameter",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('r'),
+        long: "raw",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('s'),
+        long: "special-files",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('S'),
+        long: "no-sandbox",
+        takes_value: false,
+    },
+    OptSpec {
         short: Some('F'),
         long: "separator",
         takes_value: true,
@@ -162,6 +187,11 @@ Determine type of FILEs.
   -m, --magic-file=LIST      use LIST as a colon-separated list of magic
   -n, --no-buffer            do not buffer output
   -N, --no-pad               do not pad output
+  -p, --preserve-date        preserve access times
+  -P, --parameter=NAME=VALUE set an inspection limit
+  -r, --raw                  do not escape unprintable characters
+  -s, --special-files        read special files
+  -S, --no-sandbox           disable system call sandboxing
   -z, --uncompress           try to look inside compressed files
       --help                 display this help and exit
   -v, --version              output version information and exit
@@ -980,37 +1010,160 @@ fn render_mode(c: &Classification, mode: OutputMode) -> String {
     }
 }
 
-const LIMIT: usize = 256 * 1024;
+const LIMIT: usize = 7 * 1024 * 1024;
 
 #[cfg(feature = "host-zlib")]
-fn inflate(data: &[u8]) -> Option<Vec<u8>> {
-    extern "C" {
-        fn winux_file_inflate(input: *const u8, size: u32, output: *mut u8, capacity: u32) -> i32;
+mod host {
+    use super::{argopt, OutputMode};
+    use std::ffi::{c_char, c_void, CStr, CString};
+
+    unsafe extern "C" {
+        fn winux_file_open(
+            mode: u32,
+            compression: u32,
+            raw: bool,
+            keep: bool,
+            database: *const c_char,
+            params: *const *const c_char,
+            np: usize,
+            excludes: *const *const c_char,
+            ne: usize,
+        ) -> *mut c_void;
+        fn winux_file_inspect(handle: *mut c_void, data: *const u8, size: usize) -> *const c_char;
+        fn winux_file_close(handle: *mut c_void);
     }
-    let mut out = vec![0u8; LIMIT];
-    // SAFETY: both slices are live and disjoint, bounded by LIMIT, and the
-    // host uses the supplied lengths without retaining either pointer.
-    let n = unsafe {
-        winux_file_inflate(
-            data.as_ptr(),
-            data.len() as u32,
-            out.as_mut_ptr(),
-            LIMIT as u32,
-        )
-    };
-    out.truncate(usize::try_from(n).ok()?);
-    Some(out)
+
+    pub(super) struct Engine(*mut c_void);
+    impl Engine {
+        pub(super) fn new(
+            args: &argopt::Parsed,
+            mode: OutputMode,
+            contents: Option<bool>,
+        ) -> Option<Self> {
+            let database = CString::new(args.value_of("magic-file").unwrap_or("")).ok()?;
+            let mut params = Vec::new();
+            let mut excludes = Vec::new();
+            for (key, value) in &args.values {
+                let list = match key.as_str() {
+                    "parameter" => &mut params,
+                    "exclude" | "exclude-quiet" => &mut excludes,
+                    _ => continue,
+                };
+                list.push(CString::new(value.as_str()).ok()?);
+            }
+            let pointers =
+                |strings: &[CString]| strings.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
+            let p = pointers(&params);
+            let e = pointers(&excludes);
+            let compression = match contents {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            };
+            // SAFETY: the C++ constructor copies all options during this call.
+            let handle = unsafe {
+                winux_file_open(
+                    mode as u32,
+                    compression,
+                    args.has("raw"),
+                    args.has("keep-going"),
+                    database.as_ptr(),
+                    p.as_ptr(),
+                    p.len(),
+                    e.as_ptr(),
+                    e.len(),
+                )
+            };
+            if handle.is_null() {
+                None
+            } else {
+                Some(Self(handle))
+            }
+        }
+        pub(super) fn inspect(&self, data: &[u8]) -> Option<String> {
+            // SAFETY: the host borrows the input only for this call. Copy
+            // the returned string before reusing or dropping the engine.
+            unsafe {
+                let result = winux_file_inspect(self.0, data.as_ptr(), data.len());
+                if result.is_null() {
+                    return None;
+                }
+                Some(CStr::from_ptr(result).to_string_lossy().into_owned())
+            }
+        }
+    }
+    impl Drop for Engine {
+        fn drop(&mut self) {
+            // SAFETY: this non-cloneable owner releases its handle once.
+            unsafe { winux_file_close(self.0) }
+        }
+    }
 }
 
-#[cfg(not(feature = "host-zlib"))]
-fn inflate(_: &[u8]) -> Option<Vec<u8>> {
-    None
+fn read_prefix(
+    path: &std::path::Path,
+    preserve: bool,
+    limit: usize,
+    data: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let file = if preserve {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        unsafe extern "system" {
+            fn SetFileTime(
+                file: *mut std::ffi::c_void,
+                created: *const u32,
+                accessed: *const u32,
+                written: *const u32,
+            ) -> i32;
+        }
+        let file = File::options()
+            .read(true)
+            .access_mode(0x80000000 | 0x100)
+            .open(path)?;
+        // SAFETY: the live handle has FILE_WRITE_ATTRIBUTES. The all-ones
+        // FILETIME suppresses automatic access-time updates on this handle.
+        let unchanged = [u32::MAX; 2];
+        if unsafe {
+            SetFileTime(
+                file.as_raw_handle(),
+                std::ptr::null(),
+                unchanged.as_ptr(),
+                std::ptr::null(),
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        file
+    } else {
+        File::open(path)?
+    };
+    #[cfg(not(windows))]
+    let file = File::open(path)?;
+    #[cfg(not(windows))]
+    let atime = if preserve {
+        Some(file.metadata()?.accessed()?)
+    } else {
+        None
+    };
+    (&file).take(limit as u64).read_to_end(data)?;
+    #[cfg(not(windows))]
+    if let Some(t) = atime {
+        file.set_times(fs::FileTimes::new().set_accessed(t))?;
+    }
+    Ok(())
 }
 
 struct Probe<'a> {
+    #[cfg(feature = "host-zlib")]
+    engine: host::Engine,
+    limit: usize,
+    preserve: bool,
+    special: bool,
+    raw: bool,
     mode: OutputMode,
     deref: bool,
-    contents_only: Option<bool>,
     excl: &'a Exclusions,
 }
 
@@ -1027,7 +1180,11 @@ fn process_file(ctx: &Ctx, operand: &str, stdin: &mut dyn Read, probe: &Probe) -
     };
     let mut data = Vec::new();
     if operand == "-" {
-        if stdin.take(LIMIT as u64).read_to_end(&mut data).is_err() {
+        if stdin
+            .take(probe.limit as u64)
+            .read_to_end(&mut data)
+            .is_err()
+        {
             return render_mode(
                 &Classification::plain("data", "application/octet-stream; charset=binary"),
                 mode,
@@ -1050,7 +1207,21 @@ fn process_file(ctx: &Ctx, operand: &str, stdin: &mut dyn Read, probe: &Probe) -
                     ctx,
                     "command.file.symlink_target",
                     "symbolic link to {target}",
-                    target = target.to_string_lossy()
+                    target = if probe.raw {
+                        target.to_string_lossy().into_owned()
+                    } else {
+                        target
+                            .to_string_lossy()
+                            .chars()
+                            .map(|c| {
+                                if c.is_ascii_control() {
+                                    format!("\\{:03o}", c as u32)
+                                } else {
+                                    c.to_string()
+                                }
+                            })
+                            .collect::<String>()
+                    }
                 ),
                 Err(_) => "symbolic link".to_owned(),
             };
@@ -1065,43 +1236,37 @@ fn process_file(ctx: &Ctx, operand: &str, stdin: &mut dyn Read, probe: &Probe) -
                 mode,
             );
         }
-        if crate::fs_win::is_winux_fifo_path(&crate::fs_win::api_path(ctx, operand)) {
+        let api = crate::fs_win::api_path(ctx, operand);
+        let fifo = crate::fs_win::is_winux_fifo_path(&api);
+        if fifo && !probe.special {
             return render_mode(
                 &Classification::plain("fifo (named pipe)", "inode/fifo; charset=binary"),
                 mode,
             );
         }
-        if File::open(path)
-            .and_then(|f| f.take(LIMIT as u64).read_to_end(&mut data))
-            .is_err()
-        {
-            return render_mode(
-                &Classification::plain("data", "application/octet-stream; charset=binary"),
-                mode,
-            );
+        let read = if fifo {
+            crate::fs_win::open_fifo_read(&api).and_then(|f| {
+                f.take(probe.limit as u64)
+                    .read_to_end(&mut data)
+                    .map(|_| ())
+            })
+        } else {
+            read_prefix(
+                &path,
+                probe.preserve && meta.is_file(),
+                probe.limit,
+                &mut data,
+            )
+        };
+        if let Err(e) = read {
+            return cannot_open(&e);
         }
     }
-    let outer = classify_content(&data, probe.excl, ctx);
-    if let Some(only) = probe.contents_only {
-        if !probe.excl.compress && data.starts_with(&[31, 139, 8]) {
-            if let Some(bytes) = inflate(&data) {
-                let mut value = render_mode(&classify_content(&bytes, probe.excl, ctx), mode);
-                if !only {
-                    match mode {
-                        OutputMode::Description => {
-                            value.push_str(&format!(" ({})", outer.description))
-                        }
-                        OutputMode::Mime => {
-                            value.push_str(&format!(" compressed-encoding={}", outer.mime))
-                        }
-                        _ => {}
-                    }
-                }
-                return value;
-            }
-        }
+    #[cfg(feature = "host-zlib")]
+    if let Some(answer) = probe.engine.inspect(&data) {
+        return answer;
     }
-    render_mode(&outer, mode)
+    render_mode(&classify_content(&data, probe.excl, ctx), mode)
 }
 
 fn display_name(path: &str) -> &str {
@@ -1122,7 +1287,15 @@ pub fn file_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(0);
     }
     if parsed.has("version") {
-        writeln!(io.stdout, "file-5.45 (WinuxCmd)")?;
+        writeln!(
+            io.stdout,
+            "file-5.45\n{}",
+            i18n::text(
+                ctx,
+                "command.file.magic_source",
+                "magic file from built-in database"
+            )
+        )?;
         return Ok(0);
     }
     if parsed.has("compile") {
@@ -1358,6 +1531,7 @@ pub fn file_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         )?;
         return Ok(0);
     }
+    #[cfg(not(feature = "host-zlib"))]
     if parsed.has("magic-file") {
         writeln!(
             io.stderr,
@@ -1391,10 +1565,68 @@ pub fn file_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             )
         )?;
     }
+    let mut limit = LIMIT;
+    for (key, value) in &parsed.values {
+        if key != "parameter" {
+            continue;
+        }
+        let names = [
+            "bytes",
+            "elf_notes",
+            "elf_phnum",
+            "elf_shnum",
+            "elf_shsize",
+            "encoding",
+            "indir",
+            "name",
+            "regex",
+        ];
+        let param = value.split_once('=').and_then(|(k, v)| {
+            names
+                .iter()
+                .find(|name| name.starts_with(k))
+                .map(|name| (*name, v))
+        });
+        match param {
+            Some(("bytes", v)) => limit = v.parse::<usize>().unwrap_or(0).min(64 * 1024 * 1024),
+            Some(_) => {}
+            None => {
+                writeln!(
+                    io.stderr,
+                    "{}",
+                    tr!(
+                        ctx,
+                        "command.file.error.param",
+                        "file: Unknown param {value}",
+                        value = value
+                    )
+                )?;
+                return Ok(1);
+            }
+        }
+    }
+    #[cfg(feature = "host-zlib")]
+    let Some(engine) = host::Engine::new(&parsed, mode, contents_only) else {
+        writeln!(
+            io.stderr,
+            "{}",
+            i18n::text(
+                ctx,
+                "command.file.error.database",
+                "file: cannot load magic database"
+            )
+        )?;
+        return Ok(1);
+    };
     let probe = Probe {
+        #[cfg(feature = "host-zlib")]
+        engine,
+        limit,
+        preserve: parsed.has("preserve-date"),
+        special: parsed.has("special-files"),
+        raw: parsed.has("raw"),
         mode,
         deref,
-        contents_only,
         excl: &excl,
     };
     let width = if brief || parsed.has("no-pad") {
@@ -1480,6 +1712,33 @@ mod tests {
         (rc, io.out(), io.err())
     }
 
+    #[test]
+    fn inspection_controls_and_limits() {
+        let sc = ScratchCtx::new("file-limits");
+        fs::write(sc.path("pdf"), b"%PDF-1.4\n").unwrap();
+        assert_eq!(
+            run(&sc, &["-bpSr", "-P", "bytes=3", "pdf"]).1,
+            "ASCII text, with no line terminators\n"
+        );
+        assert_eq!(run(&sc, &["-P", "unknown=1", "pdf"]).0, 1);
+        assert!(run(&sc, &["-v"])
+            .1
+            .starts_with("file-5.45\nmagic file from "));
+    }
+
+    #[cfg(feature = "host-zlib")]
+    #[test]
+    fn host_database_reports_webassembly_and_multiple_matches() {
+        let sc = ScratchCtx::new("file-embedded");
+        fs::write(sc.path("module"), b"\0asm\x01\0\0\0").unwrap();
+        assert_eq!(
+            run(&sc, &["--mime-type", "-b", "-P", "regex=4096", "module"]).1,
+            "application/wasm\n"
+        );
+        fs::write(sc.path("doc"), b"%PDF-1.4\n").unwrap();
+        assert!(run(&sc, &["-bkr", "doc"]).1.contains("\n- PDF document"));
+    }
+
     /// The JSON test recognizes the buffer, as one document or as
     /// newline-delimited JSON.
     fn says_json(data: &[u8]) -> bool {
@@ -1519,7 +1778,14 @@ mod tests {
 
         let (rc_m, out_m, _) = run(&sc, &["-b", "-i", "doc.txt"]);
         assert_eq!(rc_m, 0);
-        assert_eq!(out_m, "application/pdf; charset=binary\n");
+        assert_eq!(
+            out_m,
+            if cfg!(feature = "host-zlib") {
+                "application/pdf; charset=us-ascii\n"
+            } else {
+                "application/pdf; charset=binary\n"
+            }
+        );
 
         let (rc_miss, out_miss, _) = run(&sc, &["missing_file_xyz"]);
         assert_eq!(rc_miss, 0);
