@@ -1285,8 +1285,8 @@ auto behavior_for(std::string_view name) -> CommandBehavior {
         command_owned_help_interception_disabled;
   }
 
-  // split supplies its own coreutils 9.4 help and version.
-  if (name == "split") {
+  // Both commands supply coreutils 9.4 help and version.
+  if (name == "split" || name == "shred") {
     behavior.standard_interception_enabled =
         command_owned_help_interception_disabled;
   }

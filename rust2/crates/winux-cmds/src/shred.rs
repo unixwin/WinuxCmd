@@ -758,7 +758,7 @@ fn shred_with_truncate(
     if parsed.has("help") {
         let _ = io
             .stdout
-            .write_all(winux_core::i18n::text(ctx, "command.shred.usage", HELP).as_bytes());
+            .write_all(winux_core::i18n::text(ctx, "command.shred.help", HELP).as_bytes());
         return Ok(0);
     }
     if parsed.has("version") {
@@ -885,7 +885,7 @@ fn shred_with_truncate(
         if original > i64::MAX as u64 {
             let message = winux_core::i18n::text(
                 ctx,
-                "command.shred.error.negative",
+                "command.shred.error.negative_size",
                 "file has negative size",
             );
             writeln!(io.stderr, "shred: {exp}: {message}")?;
@@ -1159,6 +1159,17 @@ fn shred_with_truncate(
 mod tests {
     use super::*;
     use winux_core::test_support::{MemIo, ScratchCtx};
+
+    #[test]
+    fn verbose_zero_pass_reports_the_actual_pattern() {
+        let sc = ScratchCtx::new("shred-zero-verbose");
+        std::fs::write(sc.path("f"), b"123456").unwrap();
+        let args = ["-n", "0", "-z", "-v", "f"].map(OsString::from);
+        let mut io = MemIo::new("");
+        assert_eq!(shred_cmd(&args, &mut io.split(), &sc.ctx()).unwrap(), 0);
+        assert_eq!(io.err(), "shred: f: pass 1/1 (000000)...\n");
+        assert_eq!(std::fs::read(sc.path("f")).unwrap(), vec![0; 4096]);
+    }
 
     #[test]
     fn small_files_before_slack() {
