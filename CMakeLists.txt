@@ -282,7 +282,7 @@ function(winuxcmd_file_codecs)
         URL_HASH SHA256=ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269
         EXCLUDE_FROM_ALL)
     FetchContent_MakeAvailable(winuxcmd_xz winuxcmd_bzip)
-    target_include_directories(liblzma INTERFACE "${winuxcmd_xz_SOURCE_DIR}/src/liblzma/api")
+    target_include_directories(liblzma INTERFACE "$<BUILD_INTERFACE:${winuxcmd_xz_SOURCE_DIR}/src/liblzma/api>")
     add_library(winuxcmd_bz2 STATIC)
     foreach(unit blocksort huffman crctable randtable compress decompress bzlib)
         target_sources(winuxcmd_bz2 PRIVATE "${winuxcmd_bzip_SOURCE_DIR}/${unit}.c")

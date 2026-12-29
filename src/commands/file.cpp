@@ -19,7 +19,6 @@ import std;
 import core;
 import utils;
 import container;
-import container;
 
 using cmd::meta::OptionMeta;
 using cmd::meta::OptionType;
@@ -127,10 +126,10 @@ struct ProbeOptions {
     const auto key = value.substr(0, eq);
     const auto n = static_cast<size_t>(std::min<unsigned long long>(
         64ULL * 1024 * 1024,
-        std::strtoull(value.c_str() + eq + 1, nullptr, 0)));
-    if (key == "bytes")
+        std::strtoull(value.c_str() + eq + 1, nullptr, 10)));
+    if ("bytes"sv.starts_with(key))
       limit = n;
-    else if (key == "encoding")
+    else if (key.size() >= 2 && "encoding"sv.starts_with(key))
       encoding_limit = n;
     else
       return false;
@@ -142,26 +141,41 @@ struct ProbeOptions {
   bool keep = false;
 };
 
-auto read_file_prefix(const std::wstring& path, const ProbeOptions& opt)
-    -> std::vector<unsigned char> {
+auto read_file_prefix(const std::wstring& path, const ProbeOptions& opt,
+                      bool fifo = false)
+    -> std::expected<std::vector<unsigned char>, DWORD> {
   std::vector<unsigned char> buffer(opt.limit);
   const auto open = [&](DWORD access) {
     return CreateFileW(path.c_str(), access,
                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   };
-  HANDLE h = open(GENERIC_READ | (opt.preserve ? FILE_WRITE_ATTRIBUTES : 0));
-  if (opt.preserve && h != INVALID_HANDLE_VALUE) {
-    // Suppress last-access updates from this handle only.
+  const bool preserve = opt.preserve && !fifo;
+  HANDLE h = fifo ? file_io::open_fifo_read_handle(path)
+                  : open(GENERIC_READ | (preserve ? FILE_WRITE_ATTRIBUTES : 0));
+  if (h == INVALID_HANDLE_VALUE) return std::unexpected(GetLastError());
+  const auto fail = [h](DWORD error) {
+    CloseHandle(h);
+    return std::unexpected(error);
+  };
+  if (preserve && GetFileType(h) == FILE_TYPE_DISK) {
+    // No fallback read if we cannot suppress the access-time update.
     const FILETIME unchanged{MAXDWORD, MAXDWORD};
-    SetFileTime(h, nullptr, &unchanged, nullptr);
-  } else if (opt.preserve)
-    h = open(GENERIC_READ);
-  if (h == INVALID_HANDLE_VALUE) return {};
+    if (!SetFileTime(h, nullptr, &unchanged, nullptr))
+      return fail(GetLastError());
+  }
   DWORD used = 0;
-  if (!ReadFile(h, buffer.data(), static_cast<DWORD>(buffer.size()), &used,
-                nullptr))
-    used = 0;
+  while (used < buffer.size()) {
+    DWORD n = 0;
+    if (!ReadFile(h, buffer.data() + used,
+                  static_cast<DWORD>(buffer.size() - used), &n, nullptr)) {
+      const DWORD error = GetLastError();
+      if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) break;
+      return fail(error);
+    }
+    used += n;
+    if (!fifo || !n) break;
+  }
   CloseHandle(h);
   buffer.resize(used);
   return buffer;
@@ -726,13 +740,31 @@ auto inspect_prefix(const std::vector<unsigned char>& bytes,
   } else
     return plain();
   decoded.resize(count);
-  auto result =
-      render_result(classify_bytes(decoded, excl, opt.encoding_limit), mode);
+  // Apply -k/-r to both classifications. Disable further expansion to
+  // keep nested archives within the same input and output budgets.
+  auto result = inspect_prefix(decoded, excl, mode, Compression::Off, opt);
   if (compression == Compression::Describe) {
     if (mode == OutputMode::Description) {
-      result += " (" + outer.classification.description + ")";
+      result += " (" + plain() + ")";
     } else if (mode == OutputMode::Mime) {
-      result += " compressed-encoding=" + outer.classification.mime;
+      result += " compressed-encoding=" + plain();
+    }
+  }
+  return result;
+}
+
+// Escape control bytes in descriptive text, never in the operand label.
+auto display_target(const std::string& target, bool raw) -> std::string {
+  if (raw) return target;
+  std::string result;
+  for (unsigned char c : target) {
+    if (c < 32 || c == 127) {
+      result += '\\';
+      result += static_cast<char>('0' + (c >> 6));
+      result += static_cast<char>('0' + ((c >> 3) & 7));
+      result += static_cast<char>('0' + (c & 7));
+    } else {
+      result += static_cast<char>(c);
     }
   }
   return result;
@@ -761,10 +793,14 @@ auto process_file(const std::string& path, bool follow, OutputMode mode,
                                "cannot open `{}' ({})", path,
                                win32_posix_error_text(error));
   };
+  const auto inspect_path = [&](bool fifo = false) {
+    auto bytes = read_file_prefix(wpath, opt, fifo);
+    if (!bytes) return cannot_open(bytes.error());
+    return inspect_prefix(*bytes, excl, mode, compression, opt);
+  };
   if (opt.special &&
       (wpath.starts_with(L"\\\\.\\") || _wcsicmp(wpath.c_str(), L"NUL") == 0))
-    return inspect_prefix(read_file_prefix(wpath, opt), excl, mode, compression,
-                          opt);
+    return inspect_path();
   auto attrs = GetFileAttributesW(wpath.c_str());
   if (attrs == INVALID_FILE_ATTRIBUTES) return cannot_open(GetLastError());
   if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) {
@@ -774,9 +810,9 @@ auto process_file(const std::string& path, bool follow, OutputMode mode,
       const auto target = std::filesystem::read_symlink(link, ec);
       const auto desc =
           ec ? std::string("symbolic link")
-             : winux::i18n::format("command.file.symlink_target",
-                                   "symbolic link to {}",
-                                   wstring_to_utf8(target.wstring()));
+             : winux::i18n::format(
+                   "command.file.symlink_target", "symbolic link to {}",
+                   display_target(wstring_to_utf8(target.wstring()), opt.raw));
       return render_result({{desc, "inode/symlink; charset=binary"}, ""}, mode);
     }
     const auto resolved = std::filesystem::canonical(link, ec);
@@ -790,11 +826,11 @@ auto process_file(const std::string& path, bool follow, OutputMode mode,
                          mode);
   }
   if ((attrs & FILE_ATTRIBUTE_SYSTEM) && native_path::is_winux_fifo_w(wpath)) {
+    if (opt.special) return inspect_path(true);
     return render_result(
         {{"fifo (named pipe)", "inode/fifo; charset=binary"}, ""}, mode);
   }
-  return inspect_prefix(read_file_prefix(wpath, opt), excl, mode, compression,
-                        opt);
+  return inspect_path();
 }
 
 auto print_usage() -> void {

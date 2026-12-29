@@ -22,5 +22,12 @@
   {"argv": ["file", "-bZ", "sample"], "files": {"sample": "JVBERi0xLjQK"}},
   {"argv": ["file", "-bz", "sample"], "files": {"sample": "JVBERi0xLjQK"}},
   {"argv": ["file", "-bk", "sample"], "files": {"sample": "JVBERi0xLjQK"}},
-  {"argv": ["file", "-brk", "sample"], "files": {"sample": "JVBERi0xLjQK"}}
+  {"argv": ["file", "-brk", "sample"], "files": {"sample": "JVBERi0xLjQK"}},
+  {"argv": ["file", "-bkz", "sample"], "files": {"sample": "/Td6WFoAAATm1rRGBMANCSEBFgAAAAAAAAAAAF9PM+QBAAglUERGLTEuNAoAAAAANJYzQB+4C6MAASkJZJIcHR+2830BAAAAAARZWg=="}},
+  {"argv": ["file", "-bikz", "sample"], "files": {"sample": "/Td6WFoAAATm1rRGBMANCSEBFgAAAAAAAAAAAF9PM+QBAAglUERGLTEuNAoAAAAANJYzQB+4C6MAASkJZJIcHR+2830BAAAAAARZWg=="}},
+  {"argv": ["file", "-brkZ", "sample"], "files": {"sample": "/Td6WFoAAATm1rRGBMANCSEBFgAAAAAAAAAAAF9PM+QBAAglUERGLTEuNAoAAAAANJYzQB+4C6MAASkJZJIcHR+2830BAAAAAARZWg=="}},
+  {"argv": ["file", "-bkZ", "sample"], "files": {"sample": "/Td6WFoAAATm1rRGBMANCSEBFgAAAAAAAAAAAF9PM+QBAAglUERGLTEuNAoAAAAANJYzQB+4C6MAASkJZJIcHR+2830BAAAAAARZWg=="}},
+  {"argv": ["file", "-b", "-P", "bytes=08", "sample"], "files": {"sample": "JVBERi0xLjQK"}},
+  {"argv": ["file", "-b", "-P", "en=2", "sample"], "files": {"sample": "aGVsbG8K"}},
+  {"argv": ["file", "-b", "-S", "sample"], "files": {"sample": "JVBERi0xLjQK"}}
 ]
