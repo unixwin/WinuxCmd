@@ -1,0 +1,6 @@
+[
+  {"argv": ["logger", "--no-act", "-s", "-d", "-n", "127.0.0.1", "--octet-count", "--rfc5424=notime,nohost,notq", "-t", "x", "-S", "0", "abc"], "stdin": "aGVsbG8K"},
+  {"argv": ["logger", "--no-act", "-s", "-d", "-n", "127.0.0.1", "--octet-count", "--rfc5424=notime,nohost,notq", "-t", "x", "-S", "5", "abc", "def", "ghi"], "stdin": "aGVsbG8K"},
+  {"argv": ["logger", "--no-act", "-s", "-d", "-n", "127.0.0.1", "--octet-count", "--rfc5424=notime,nohost,notq", "-t", "x", "--sd-id", "timeQuality", "--sd-param", "tzKnown=\"0\"", "foo"], "stdin": "aGVsbG8K"},
+  {"argv": ["logger", "--no-act", "-s", "-d", "-n", "127.0.0.1", "--octet-count", "--rfc5424=notime,nohost,notq", "-t", "x"], "stdin": "aGVsbG8K"}
+]

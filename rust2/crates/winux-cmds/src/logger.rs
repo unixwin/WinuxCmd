@@ -38,7 +38,7 @@
 //!   run only when socket errors are reported (logger.c:271-275);
 //! * `-u/--socket` and `--journald` are refused: there is no AF_UNIX syslog
 //!   daemon or systemd journal to write to;
-//! * timeQuality reports `isSynced="0"` (no ntp_gettime());
+//! * timeQuality queries Windows Time and falls back to unsynced;
 //! * a CR immediately before LF in stdin/`-f` input belongs to the line
 //!   terminator (CRLF text files);
 //! * `-S 0` with stdin/`-f` input: upstream's read loop never consumes a byte
@@ -773,6 +773,86 @@ fn valid_sd_id(s: &str) -> bool {
 // Clock, host and identity (TEST_LOGGER hooks under cfg(test))
 // ---------------------------------------------------------------------------
 
+// w32tm /query /status places the leap indicator and stratum before
+// precision, root delay and dispersion. The labels depend on the UI language.
+// RFC 5905 root distance is dispersion + half of the round-trip delay.
+#[cfg(any(windows, test))]
+fn root_distance(status: &str) -> Option<u64> {
+    let mut fields = status.lines().filter(|s| !s.trim().is_empty()).map(|s| {
+        s.split_once(':')
+            .and_then(|(_, v)| v.split_whitespace().next())
+    });
+    let leap = fields.next()??.parse::<u8>().ok()?;
+    let stratum = fields.next()??.parse::<u8>().ok()?;
+    if leap > 2 || !(1..=15).contains(&stratum) {
+        return None;
+    }
+    fields.next()??;
+    let seconds = |v: &str| {
+        let n = v.strip_suffix('s')?.replace(',', ".").parse::<f64>().ok()?;
+        (n.is_finite() && n >= 0.0).then_some(n)
+    };
+    let delay = seconds(fields.next()??)?;
+    let dispersion = seconds(fields.next()??)?;
+    let us = ((delay / 2.0 + dispersion) * 1_000_000.0).ceil();
+    (us <= u32::MAX as f64).then_some(us as u64)
+}
+
+#[cfg(all(windows, not(test)))]
+fn clock_accuracy() -> Option<u64> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    unsafe extern "system" {
+        fn GetSystemDirectoryW(buf: *mut u16, size: u32) -> u32;
+    }
+    let mut buf = [0; 260];
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len == 0 || len >= buf.len() {
+        return None;
+    }
+    let exe = std::path::PathBuf::from(String::from_utf16(&buf[..len]).ok()?).join("w32tm.exe");
+    let mut child = Command::new(exe)
+        .args(["/query", "/status"])
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if start.elapsed().as_millis() < 500 => {
+                std::thread::sleep(std::time::Duration::from_millis(5))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let output = child.wait_with_output().ok()?;
+    root_distance(&String::from_utf8_lossy(&output.stdout))
+}
+#[cfg(any(not(windows), test))]
+fn clock_accuracy() -> Option<u64> {
+    None
+}
+
+fn time_quality(accuracy: Option<u64>) -> Vec<String> {
+    let mut params = vec!["tzKnown=\"1\"".to_string()];
+    if let Some(us) = accuracy {
+        params.push("isSynced=\"1\"".to_string());
+        params.push(format!("syncAccuracy=\"{us}\""));
+    } else {
+        params.push("isSynced=\"0\"".to_string());
+    }
+    params
+}
+
 struct Stamp {
     secs: i64,
     micros: u32,
@@ -1348,7 +1428,7 @@ impl Logger {
                 if self.rfc5424_tq && !self.reserved_sd.iter().any(|e| e.id == "timeQuality") {
                     self.reserved_sd.push(SdElement {
                         id: "timeQuality".to_string(),
-                        params: vec!["tzKnown=\"1\"".to_string(), "isSynced=\"0\"".to_string()],
+                        params: time_quality(clock_accuracy()),
                     });
                 }
                 let mut sd = String::new();
@@ -2041,6 +2121,22 @@ mod tests {
         let mut v = vec!["--no-act", "-s", "-t", "tg"];
         v.extend_from_slice(extra);
         v
+    }
+
+    #[test]
+    fn windows_clock_quality() {
+        let ok="Leap Indicator: 0 (ok)\nStratum: 3 (secondary)\nPrecision: -23\nRoot Delay: 0.0080000s\nRoot Dispersion: 0.0010000s";
+        assert_eq!(
+            time_quality(root_distance(ok)),
+            [
+                r#"tzKnown="1""#,
+                r#"isSynced="1""#,
+                r#"syncAccuracy="5000""#
+            ]
+        );
+        assert_eq!(root_distance(&ok.replace(": 0 (", ": 3 (")), None);
+        assert_eq!(root_distance(&ok.replace(": 3 (", ": 0 (")), None);
+        assert_eq!(root_distance("service unavailable"), None);
     }
 
     #[test]
