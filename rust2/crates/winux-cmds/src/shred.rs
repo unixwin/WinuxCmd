@@ -60,26 +60,45 @@ const OPTS: &[OptSpec] = &[
     },
 ];
 
-const HELP: &str = "\
-Usage: shred [OPTION]... FILE...
-Overwrite the specified FILE(s) repeatedly to help prevent data recovery.
+const HELP: &str = r#"Usage: shred [OPTION]... FILE...
+Overwrite the specified FILE(s) repeatedly, in order to make it harder
+for even very expensive hardware probing to recover the data.
 
-  -f, --force                  ignore write-protection
-  -n, --iterations=N           overwrite N times (default 3)
-      --random-source=FILE     use FILE as the source of random data
-  -s, --size=N                 shred only BYTES bytes instead of the whole file
-  -u                           truncate and remove file after overwriting
-      --remove[=HOW]           truncate and remove FILE after overwriting; HOW can be 'unlink', 'wipe', or 'wipesync'
-  -v, --verbose                show progress
-  -x, --exact                  do not round file size up to the next full block
-  -z, --zero                   add a final overwrite with zeros to hide shredding
-      --help                   display this help and exit
-      --version                output version information and exit
+If FILE is -, shred standard output.
 
-Examples:
-  shred -v -n 5 secret.txt
-  shred -f -u -z keyfile.bin
-";
+Mandatory arguments to long options are mandatory for short options too.
+  -f, --force    change permissions to allow writing if necessary
+  -n, --iterations=N  overwrite N times instead of the default (3)
+      --random-source=FILE  get random bytes from FILE
+  -s, --size=N   shred this many bytes (suffixes like K, M, G accepted)
+  -u             deallocate and remove file after overwriting
+      --remove[=HOW]  like -u but give control on HOW to delete;  See below
+  -v, --verbose  show progress
+  -x, --exact    do not round file sizes up to the next full block;
+                   this is the default for non-regular files
+  -z, --zero     add a final overwrite with zeros to hide shredding
+      --help        display this help and exit
+      --version     output version information and exit
+
+Delete FILE(s) if --remove (-u) is specified.  The default is not to remove
+the files because it is common to operate on device files like /dev/hda,
+and those files usually should not be removed.
+The optional HOW parameter indicates how to remove a directory entry:
+'unlink' => use a standard unlink call.
+'wipe' => also first obfuscate bytes in the name.
+'wipesync' => also sync each obfuscated byte to the device.
+The default mode is 'wipesync', but note it can be expensive.
+
+CAUTION: shred assumes the file system and hardware overwrite data in place.
+Although this is common, many platforms operate otherwise.  Also, backups
+and mirrors may contain unremovable copies that will let a shredded file
+be recovered later.  See the GNU coreutils manual for details.
+
+GNU coreutils online help: <https://www.gnu.org/software/coreutils/>
+Report any translation bugs to <https://translationproject.org/team/>
+Full documentation <https://www.gnu.org/software/coreutils/shred>
+or available locally via: info '(coreutils) shred invocation'
+"#;
 
 #[cfg(windows)]
 mod sys {
@@ -106,6 +125,7 @@ mod sys {
             lpNumberOfFreeClusters: *mut u32,
             lpTotalNumberOfClusters: *mut u32,
         ) -> i32;
+        fn GetFinalPathNameByHandleW(h: isize, path: *mut u16, len: u32, flags: u32) -> u32;
         fn GetStdHandle(nStdHandle: u32) -> isize;
         fn GetFileType(hFile: isize) -> u32;
         fn GetConsoleMode(hConsoleHandle: isize, lpMode: *mut u32) -> i32;
@@ -151,13 +171,8 @@ mod sys {
                 let mut bps = 0u32;
                 let mut unused1 = 0u32;
                 let mut unused2 = 0u32;
-                if GetDiskFreeSpaceW(
-                    vol.as_ptr(),
-                    &mut spc,
-                    &mut bps,
-                    &mut unused1,
-                    &mut unused2,
-                ) != 0
+                if GetDiskFreeSpaceW(vol.as_ptr(), &mut spc, &mut bps, &mut unused1, &mut unused2)
+                    != 0
                     && spc > 0
                     && bps > 0
                 {
@@ -165,7 +180,7 @@ mod sys {
                 }
             }
         }
-        512
+        4096
     }
 
     /// The shape of the `shred -` sink.
@@ -175,7 +190,13 @@ mod sys {
     /// shred.c:466-484). `Device` is a non-terminal character device (NUL
     /// and friends): no size, no meaningful offset.
     pub enum StdoutSink {
-        Disk { handle: isize, size: u64 },
+        Disk {
+            handle: isize,
+            size: u64,
+            block: u64,
+        },
+        AppendOnly,
+        StatError(std::io::Error),
         Device,
     }
 
@@ -203,11 +224,40 @@ mod sys {
             return Some(StdoutSink::Device);
         }
         if ftype == FILE_TYPE_DISK {
-            let mut size = 0u64;
-            let ok = unsafe { GetFileSizeEx(h, &mut size) } != 0;
+            #[link(name = "ntdll")]
+            unsafe extern "system" {
+                fn NtQueryInformationFile(
+                    h: isize,
+                    status: *mut [usize; 2],
+                    info: *mut u32,
+                    len: u32,
+                    class: u32,
+                ) -> i32;
+            }
+            let mut access = 0;
+            let mut status = [0; 2];
+            // FileAccessInformation: FILE_APPEND_DATA without FILE_WRITE_DATA.
+            if unsafe { NtQueryInformationFile(h, &mut status, &mut access, 4, 8) } == 0
+                && access & 6 == 4
+            {
+                return Some(StdoutSink::AppendOnly);
+            }
+            let mut size = 0;
+            if unsafe { GetFileSizeEx(h, &mut size) } == 0 {
+                return Some(StdoutSink::StatError(std::io::Error::last_os_error()));
+            }
+            let mut path = vec![0; 32768];
+            let n = unsafe { GetFinalPathNameByHandleW(h, path.as_mut_ptr(), path.len() as u32, 0) }
+                as usize;
+            let block = if n > 0 && n < path.len() {
+                block_size_for(Path::new(&String::from_utf16_lossy(&path[..n])))
+            } else {
+                4096
+            };
             return Some(StdoutSink::Disk {
                 handle: h,
-                size: if ok { size } else { 0 },
+                size,
+                block,
             });
         }
         Some(StdoutSink::Device)
@@ -274,7 +324,13 @@ mod sys {
     }
 
     pub enum StdoutSink {
-        Disk { handle: isize, size: u64 },
+        Disk {
+            handle: isize,
+            size: u64,
+            block: u64,
+        },
+        AppendOnly,
+        StatError(std::io::Error),
         Device,
     }
 
@@ -544,12 +600,21 @@ fn remove_one(
     }
 
     let dir_part = resolved.parent().unwrap_or_else(|| Path::new("."));
-    let Some(base_name) = resolved.file_name().map(|s| s.to_string_lossy().into_owned()) else {
-        let _ = writeln!(io.stderr, "shred: {display}: failed to remove: Invalid argument");
+    let Some(base_name) = resolved
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+    else {
+        let _ = writeln!(
+            io.stderr,
+            "shred: {display}: failed to remove: Invalid argument"
+        );
         return false;
     };
     if base_name.is_empty() {
-        let _ = writeln!(io.stderr, "shred: {display}: failed to remove: Invalid argument");
+        let _ = writeln!(
+            io.stderr,
+            "shred: {display}: failed to remove: Invalid argument"
+        );
         return false;
     }
     if verbose {
@@ -613,6 +678,68 @@ fn remove_one(
     true
 }
 
+fn wipe_lengths(original: u64, block: u64, limit: Option<u64>, exact: bool) -> [u64; 2] {
+    let end = limit.unwrap_or_else(|| {
+        if exact {
+            original
+        } else {
+            (original.div_ceil(block) * block).min(i64::MAX as u64)
+        }
+    });
+    // Overwrite resident data before extending the file out of its inode.
+    [
+        if original < block && original < end {
+            original
+        } else {
+            0
+        },
+        end,
+    ]
+}
+
+fn checked_close(file: File) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::IntoRawHandle;
+        unsafe extern "system" {
+            fn CloseHandle(h: *mut std::ffi::c_void) -> i32;
+        }
+        if unsafe { CloseHandle(file.into_raw_handle()) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(windows))]
+    drop(file);
+    Ok(())
+}
+
+fn progress_bytes(n: u64, ceil: bool) -> String {
+    let mut divisor = 1;
+    let mut unit = "";
+    for suffix in ["K", "M", "G", "T", "P", "E"] {
+        if n / divisor < 1024 {
+            break;
+        }
+        divisor *= 1024;
+        unit = suffix;
+    }
+    if divisor == 1 {
+        return n.to_string();
+    }
+    let scale = if n / divisor < 10 { 10 } else { 1 };
+    let scaled = n as u128 * scale;
+    let value = if ceil {
+        scaled.div_ceil(divisor as u128)
+    } else {
+        scaled / divisor as u128
+    };
+    if scale == 10 && value < 100 {
+        format!("{}.{}{unit}", value / 10, value % 10)
+    } else {
+        format!("{}{unit}", value / scale)
+    }
+}
+
 pub fn shred_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     shred_with_truncate(args, io, ctx, |file| file.set_len(0))
 }
@@ -629,11 +756,17 @@ fn shred_with_truncate(
         Err(rc) => return Ok(rc),
     };
     if parsed.has("help") {
-        let _ = write!(io.stdout, "{HELP}");
+        let _ = io
+            .stdout
+            .write_all(winux_core::i18n::text(ctx, "command.shred.usage", HELP).as_bytes());
         return Ok(0);
     }
     if parsed.has("version") {
-        let _ = write!(io.stdout, "{}", gnuhelp::coreutils_version("shred", "WinuxCmd"));
+        let _ = write!(
+            io.stdout,
+            "{}",
+            gnuhelp::coreutils_version("shred", "Colin Plumb")
+        );
         return Ok(0);
     }
 
@@ -719,11 +852,7 @@ fn shred_with_truncate(
         match File::open(&resolved) {
             Ok(f) => Some(f),
             Err(e) => {
-                let _ = writeln!(
-                    io.stderr,
-                    "shred: {random_source}: {}",
-                    fsutil::reason(&e)
-                );
+                let _ = writeln!(io.stderr, "shred: {random_source}: {}", fsutil::reason(&e));
                 return Ok(1);
             }
         }
@@ -744,6 +873,98 @@ fn shred_with_truncate(
         } else {
             sys::fill_csprng(buf)
         }
+    };
+
+    let mut wipe = |mut file: Option<&mut File>,
+                    handle: Option<isize>,
+                    original: u64,
+                    block: u64,
+                    exp: &str,
+                    io: &mut Io|
+     -> std::io::Result<bool> {
+        if original > i64::MAX as u64 {
+            let message = winux_core::i18n::text(
+                ctx,
+                "command.shred.error.negative",
+                "file has negative size",
+            );
+            writeln!(io.stderr, "shred: {exp}: {message}")?;
+            return Ok(false);
+        }
+        let total = passes + u64::from(zero_fill);
+        let mut buf = vec![0; 64 * 1024];
+        for (stage, size) in wipe_lengths(original, block, size_limit, exact)
+            .into_iter()
+            .enumerate()
+        {
+            if size == 0 {
+                continue;
+            }
+            for pass in 0..total {
+                let zero = pass == passes;
+                let label = if zero { "000000" } else { "random" };
+                let show = verbose && stage == 1;
+                let mut timer = std::time::Instant::now();
+                let mut reported = false;
+                if show {
+                    writeln!(
+                        io.stderr,
+                        "shred: {exp}: pass {}/{total} ({label})...",
+                        pass + 1
+                    )?;
+                }
+                if let Some(f) = file.as_mut() {
+                    if f.seek(SeekFrom::Start(0)).is_err() {
+                        return Ok(false);
+                    }
+                } else if !stdout_rewind_to_start(handle) {
+                    return Ok(false);
+                }
+                if zero {
+                    buf.fill(0);
+                }
+                let mut done = 0;
+                while done < size {
+                    let count = (size - done).min(buf.len() as u64) as usize;
+                    let chunk = &mut buf[..count];
+                    if !zero && !fill_random(chunk) {
+                        return Ok(false);
+                    }
+                    if let Some(f) = file.as_mut() {
+                        if f.write_all(chunk).is_err() {
+                            return Ok(false);
+                        }
+                    } else if !stdout_write(handle, io, chunk) {
+                        return Ok(false);
+                    }
+                    done += count as u64;
+                    if show && (timer.elapsed().as_secs() >= 5 || (reported && done == size)) {
+                        let pct = done as u128 * 100 / size as u128;
+                        writeln!(
+                            io.stderr,
+                            "shred: {exp}: pass {}/{total} ({label})...{}/{} {pct}%",
+                            pass + 1,
+                            progress_bytes(done, done == size),
+                            progress_bytes(size, true)
+                        )?;
+                        reported = true;
+                        timer = std::time::Instant::now();
+                    }
+                }
+                if let Some(f) = file.as_mut() {
+                    if let Err(e) = f.sync_data() {
+                        let message = winux_core::i18n::text(
+                            ctx,
+                            "command.shred.error.sync",
+                            "error syncing",
+                        );
+                        writeln!(io.stderr, "shred: {exp}: {message}: {}", fsutil::reason(&e))?;
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
     };
 
     let mut exit_code = 0u32;
@@ -774,10 +995,16 @@ fn shred_with_truncate(
                         (fsutil::resolve(ctx, &f), shown)
                     })
                     .collect(),
-                _ => vec![(fsutil::resolve(ctx, filename.as_ref()), filename.into_owned())],
+                _ => vec![(
+                    fsutil::resolve(ctx, filename.as_ref()),
+                    filename.into_owned(),
+                )],
             }
         } else {
-            vec![(fsutil::resolve(ctx, filename.as_ref()), filename.into_owned())]
+            vec![(
+                fsutil::resolve(ctx, filename.as_ref()),
+                filename.into_owned(),
+            )]
         };
 
         for (resolved, exp) in jobs {
@@ -795,89 +1022,35 @@ fn shred_with_truncate(
                         continue;
                     }
                 };
-                let (handle, file_size) = match sink {
-                    sys::StdoutSink::Disk { handle, size } => (Some(handle), size),
-                    sys::StdoutSink::Device => (None, 0),
-                };
-                let size = match size_limit {
-                    Some(lim) => lim,
-                    None if !exact && file_size > 0 => file_size.div_ceil(512) * 512,
-                    None => file_size,
-                };
-                if size == 0 {
-                    continue;
-                }
-                // Every pass rewrites the SAME bytes: GNU rewinds fd 1 at
-                // the head of each dopass (shred.c:635 dorewind). Writing
-                // the passes back to back instead appended them, so
-                // `shred -s 6 -` over a 6-byte file left 18 bytes (#917
-                // harness case shred_dash_stdout_regular_file).
-                //
-                // The block round-up for the no `-s` shape keeps the 1.x
-                // 512 constant for the stdout face (shred.cpp, ported
-                // verbatim): GNU uses ST_BLKSIZE here, which is 4096 on a
-                // Linux ext4 probe; the harness pins only the -s shape.
-                if handle.is_some() {
-                    // The real handle writes bypass the injected writer;
-                    // flush it first so their order stays sane.
-                    let _ = io.stdout.flush();
-                }
-                let total_passes = passes + if zero_fill { 1 } else { 0 };
-                let mut wipe_ok = true;
-                let mut buf = vec![0u8; 64 * 1024];
-                for i in 0..passes {
-                    if !stdout_rewind_to_start(handle) {
-                        wipe_ok = false;
-                        exit_code = 1;
-                        break;
-                    }
-                    let mut remaining = size;
-                    while remaining > 0 {
-                        let count = remaining.min(buf.len() as u64) as usize;
-                        if !fill_random(&mut buf[..count])
-                            || !stdout_write(handle, io, &buf[..count])
-                        {
-                            wipe_ok = false;
-                            exit_code = 1;
-                            break;
-                        }
-                        remaining -= count as u64;
-                    }
-                    if !wipe_ok {
-                        break;
-                    }
-                    if verbose {
-                        let _ = writeln!(
-                            io.stderr,
-                            "shred: -: pass {}/{total_passes} (random)...",
-                            i + 1
+                let (handle, original, block) = match sink {
+                    sys::StdoutSink::Disk {
+                        handle,
+                        size,
+                        block,
+                    } => (Some(handle), size, block),
+                    sys::StdoutSink::Device => (None, 0, 1),
+                    sys::StdoutSink::AppendOnly => {
+                        let message = winux_core::i18n::text(
+                            ctx,
+                            "command.shred.error.append",
+                            "cannot shred append-only file descriptor",
                         );
-                    }
-                }
-                if zero_fill && wipe_ok {
-                    buf.fill(0);
-                    if !stdout_rewind_to_start(handle) {
-                        wipe_ok = false;
+                        writeln!(io.stderr, "shred: -: {message}")?;
                         exit_code = 1;
-                    } else {
-                        let mut remaining = size;
-                        while remaining > 0 {
-                            let count = remaining.min(buf.len() as u64) as usize;
-                            if !stdout_write(handle, io, &buf[..count]) {
-                                wipe_ok = false;
-                                exit_code = 1;
-                                break;
-                            }
-                            remaining -= count as u64;
-                        }
-                        if wipe_ok && verbose {
-                            let _ = writeln!(
-                                io.stderr,
-                                "shred: -: pass {}/{total_passes} (zero)...",
-                                passes + 1
-                            );
-                        }
+                        continue;
                     }
+                    sys::StdoutSink::StatError(e) => {
+                        writeln!(io.stderr, "shred: -: fstat failed: {}", fsutil::reason(&e))?;
+                        exit_code = 1;
+                        continue;
+                    }
+                };
+                if handle.is_some() {
+                    io.stdout.flush()?;
+                }
+                let wipe_ok = wipe(None, handle, original, block, &exp, io)?;
+                if !wipe_ok {
+                    exit_code = 1;
                 }
                 // GNU's ftruncate (fd, 0) for -u on '-' (shred.c:938-947).
                 if remove && wipe_ok {
@@ -920,7 +1093,7 @@ fn shred_with_truncate(
                 }
             };
 
-            let mut size = match file.metadata() {
+            let size = match file.metadata() {
                 Ok(m) => m.len(),
                 Err(e) => {
                     let _ = writeln!(
@@ -932,78 +1105,17 @@ fn shred_with_truncate(
                     continue;
                 }
             };
-            if let Some(lim) = size_limit {
-                size = lim;
-            } else if !exact && size > 0 {
-                let block = sys::block_size_for(&resolved);
-                size = size.div_ceil(block) * block;
+            let mut wipe_ok = wipe(
+                Some(&mut file),
+                None,
+                size,
+                sys::block_size_for(&resolved),
+                &exp,
+                io,
+            )?;
+            if !wipe_ok {
+                exit_code = 1;
             }
-
-            // Even -s 0 must truncate before unlinking, but does no passes.
-            let passes = if size == 0 { 0 } else { passes };
-            let zero_fill = zero_fill && size != 0;
-            let total_passes = passes + if zero_fill { 1 } else { 0 };
-            let mut wipe_ok = true;
-            let mut buf = vec![0u8; 64 * 1024];
-
-            for i in 0..passes {
-                if file.seek(SeekFrom::Start(0)).is_err() {
-                    wipe_ok = false;
-                    exit_code = 1;
-                    break;
-                }
-                let mut remaining = size;
-                while remaining > 0 {
-                    let count = remaining.min(buf.len() as u64) as usize;
-                    if !fill_random(&mut buf[..count]) || file.write_all(&buf[..count]).is_err() {
-                        wipe_ok = false;
-                        exit_code = 1;
-                        break;
-                    }
-                    remaining -= count as u64;
-                }
-                if !wipe_ok {
-                    break;
-                }
-                let _ = file.sync_data();
-                if verbose {
-                    let _ = writeln!(
-                        io.stderr,
-                        "shred: {exp}: pass {}/{total_passes} (random)...",
-                        i + 1
-                    );
-                }
-            }
-
-            if zero_fill && wipe_ok {
-                if file.seek(SeekFrom::Start(0)).is_err() {
-                    wipe_ok = false;
-                    exit_code = 1;
-                } else {
-                    buf.fill(0);
-                    let mut remaining = size;
-                    while remaining > 0 {
-                        let count = remaining.min(buf.len() as u64) as usize;
-                        if file.write_all(&buf[..count]).is_err() {
-                            wipe_ok = false;
-                            exit_code = 1;
-                            break;
-                        }
-                        remaining -= count as u64;
-                    }
-                    if wipe_ok {
-                        let _ = file.sync_data();
-                        if verbose {
-                            let _ = writeln!(
-                                io.stderr,
-                                "shred: {exp}: pass {}/{total_passes} (zero)...",
-                                passes + 1
-                            );
-                        }
-                    }
-                }
-            }
-
             if remove && wipe_ok {
                 if let Err(e) = truncate(&file) {
                     // GNU ignores truncate failures on non-regular targets.
@@ -1027,7 +1139,13 @@ fn shred_with_truncate(
                     }
                 }
             }
-            drop(file);
+            if let Err(e) = checked_close(file) {
+                let message =
+                    winux_core::i18n::text(ctx, "command.shred.error.close", "failed to close");
+                writeln!(io.stderr, "shred: {exp}: {message}: {}", fsutil::reason(&e))?;
+                exit_code = 1;
+                continue;
+            }
             if remove && wipe_ok && !remove_one(&resolved, &exp, &remove_how, verbose, io) {
                 exit_code = 1;
             }
@@ -1041,6 +1159,15 @@ fn shred_with_truncate(
 mod tests {
     use super::*;
     use winux_core::test_support::{MemIo, ScratchCtx};
+
+    #[test]
+    fn small_files_before_slack() {
+        assert_eq!(wipe_lengths(6, 4096, None, false), [6, 4096]);
+        assert_eq!(wipe_lengths(6, 4096, None, true), [0, 6]);
+        assert_eq!(wipe_lengths(6, 4096, Some(8), true), [6, 8]);
+        assert_eq!(wipe_lengths(6, 4096, Some(0), false), [0, 0]);
+        assert_eq!(progress_bytes(4096, true), "4.0K");
+    }
 
     #[test]
     fn shred_exact_zero_and_remove() {
