@@ -34,7 +34,7 @@
 //!   failure is "write error: REASON".
 //! * The range splits on the FIRST '-'; both endpoints are non-negative
 //!   decimals (GNU xstrtoumax tolerates surrounding spaces where the C++
-//!   value model rejects them — win-classified rows); lo > hi is
+//!   value model rejects them — win-classified rows); lo > hi + 1 is
 //!   "invalid input range: 'V'"; overflow appends ": Value too large for
 //!   defined data type" to the same message.
 //! * Usage errors (message + Try line, rc 1): -e with -i, an operand with
@@ -527,7 +527,7 @@ fn range_error(value: &str, overflow: bool) -> String {
 }
 
 /// Mirrors GNU shuf: the range splits on the FIRST '-', both endpoints must
-/// be non-negative decimals, lo <= hi.
+/// be non-negative decimals. A lower bound one past the upper denotes zero lines.
 fn split_range(range: &str) -> Result<(u64, u64), String> {
     let dash = match range.find('-') {
         None => {
@@ -546,7 +546,7 @@ fn split_range(range: &str) -> Result<(u64, u64), String> {
     if !hi.ok {
         return Err(range_error(range, hi.overflow));
     }
-    if lo.value > hi.value {
+    if lo.value.saturating_sub(hi.value) > 1 {
         return Err(range_error(range, false));
     }
     Ok((lo.value, hi.value))
@@ -743,7 +743,12 @@ pub fn shuf_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         // [GNU] With -n, huge ranges are sampled without materializing
         // every number (default-RNG path only; the source/seed paths keep
         // the eager materialization, C++ model).
-        if head_count.is_some() && !repeat && random_source.is_none() && random_seed.is_none() {
+        if lo <= hi
+            && head_count.is_some()
+            && !repeat
+            && random_source.is_none()
+            && random_seed.is_none()
+        {
             Source::Deferred((lo, hi))
         } else {
             let mut lines = Vec::new();
@@ -1181,6 +1186,19 @@ mod tests {
 
     const SEED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const F5: &str = "a\nb\nc\nd\ne\n";
+
+    #[test]
+    fn adjacent_reversed_range_is_empty() {
+        for args in [&["-i", "3-2"][..], &["-i", "3-2", "-n", "1"]] {
+            let r = run(&[], "ignored", args);
+            assert_eq!((r.rc, r.out, r.err), (0, String::new(), String::new()));
+        }
+        assert_eq!(run(&[], "", &["-i", "3-1"]).rc, 1);
+        assert_eq!(
+            run(&[], "", &["-r", "-i", "3-2"]).err,
+            "shuf: no lines to repeat\n"
+        );
+    }
 
     #[test]
     fn random_source_is_gnu_deterministic() {
