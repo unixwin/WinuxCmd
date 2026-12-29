@@ -963,6 +963,27 @@ mod tests {
     }
 
     #[test]
+    fn shell_basename_and_explicit_override_with_stdin() {
+        let mut sc = ScratchCtx::new("dircolors-shell-basename");
+        let csh = "setenv LS_COLORS 'di=01;33:'\n";
+        let sh = "LS_COLORS='di=01;33:';\nexport LS_COLORS\n";
+        for (shell, flag, expected) in [
+            ("/bin/tcsh", None, csh),
+            (r"C:\bin\csh", None, csh),
+            ("/bin/notcsh", None, sh),
+            ("/bin/tcsh", Some("--bourne-shell"), sh),
+            ("/bin/sh", Some("--c-shell"), csh),
+        ] {
+            sc.env.set("SHELL", shell);
+            let args: Vec<_> = flag.into_iter().chain(["-"]).map(OsString::from).collect();
+            let mut io = MemIo::new("DIR 01;33\n");
+            assert_eq!(dircolors_cmd(&args, &mut io.split(), &sc.ctx()).unwrap(), 0);
+            assert_eq!(io.out(), expected, "SHELL={shell}, flag={flag:?}");
+            assert_eq!(io.err(), "");
+        }
+    }
+
+    #[test]
     fn default_bourne_and_last_wins_csh() {
         let mut sc = ScratchCtx::new("dircolors-basic");
         sc.env.set("SHELL", "/bin/sh");
