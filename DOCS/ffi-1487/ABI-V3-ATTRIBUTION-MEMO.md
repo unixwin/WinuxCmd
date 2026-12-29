@@ -1,5 +1,7 @@
 # ABI v3 输出状态归属裁定备忘录（broken→141：host 还是 command？）
 
+> **历史档案，现行形态见 #1488**：本文件记录早期 `winuxcore.dll`（#1487）动态加载调查，不代表当前已定版的静态 `winuxcmd-ffi` / `winuxcmd_run` 形态。
+
 **状态：调研材料，不是裁定。** 给 owner 做决定用；本文件不修改任何
 产品代码、不改变 ABI v3 的现状。
 

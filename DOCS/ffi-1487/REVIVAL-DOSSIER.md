@@ -1,5 +1,7 @@
 # FFI 复活裁定材料汇总（issue #1487 / niubash#727）
 
+> **历史档案，现行形态见 #1488**：本文件记录早期 `winuxcore.dll`（#1487）动态加载调查，不代表当前已定版的静态 `winuxcmd-ffi` / `winuxcmd_run` 形态。
+
 **日期**：2026-11-14 ｜ **性质**：只读调研 + 证据脚本 + 裁定材料；
 零产品代码改动、零 commit、零 push ｜ **工作树**：
 `D:/repo/wc-ffi1487`（detached at `origin/main = b781ff35`）。

@@ -1,5 +1,7 @@
 # SignPath 材料：产品路径签名所需 artifact 形态 + policy secret 切换
 
+> **历史档案，现行形态见 #1488**：本文件记录早期 `winuxcore.dll`（#1487）动态加载调查，不代表当前已定版的静态 `winuxcmd-ffi` / `winuxcmd_run` 形态。
+
 **性质**：准备材料，不执行任何 SignPath 操作、不改仓库 secret、不改
 workflow。对应 niubash#727 的“签名门”（第 4 条）：DLL 正式启用必须经
 SignPath release 批准；未批前即使①③全过也只维持实验形态。
