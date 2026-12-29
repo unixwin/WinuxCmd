@@ -1079,3 +1079,30 @@ fn protocol_query_requires_nfs_and_permitted_metadata() {
         assert_eq!(fake.query_protocol.get(), query, "{arg}");
     }
 }
+
+#[test]
+fn plus_e_respects_tcp_state_exclusions_on_the_peer() {
+    let mut fake = Fake::new();
+    let client = (v4(127, 0, 0, 1), 43210);
+    let server = (v4(127, 0, 0, 1), 8888);
+    fake.procs[0].files = vec![sock(
+        40,
+        false,
+        true,
+        client,
+        Some(server),
+        Some("FIN_WAIT2"),
+    )];
+    fake.procs[1].files = vec![sock(
+        44,
+        false,
+        true,
+        server,
+        Some(client),
+        Some("CLOSE_WAIT"),
+    )];
+    let (_, both, _) = run_with(&fake, &["+E", "-p", "1000", "-t"]);
+    assert_eq!(both, "1000\n2000\n");
+    let (_, selected, _) = run_with(&fake, &["+E", "-p", "1000", "-t", "-sTCP:^CLOSE_WAIT"]);
+    assert_eq!(selected, "1000\n");
+}

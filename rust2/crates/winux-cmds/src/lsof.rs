@@ -2389,6 +2389,15 @@ fn link_local(procs: &mut [LProc]) {
     }
 }
 
+fn tcp_state_allowed(o: &Opts, i: &Inet) -> bool {
+    match (i.tcp, i.state) {
+        (true, Some(st)) => {
+            !o.tcp_ex.contains(&st) && (o.tcp_in.is_empty() || o.tcp_in.contains(&st))
+        }
+        _ => true,
+    }
+}
+
 fn expand_peers<'a>(listed: &mut Vec<(&'a LProc, Vec<&'a LFile>)>, procs: &'a [LProc], o: &Opts) {
     let mut local = std::collections::HashSet::new();
     let mut remote = std::collections::HashSet::new();
@@ -2417,7 +2426,11 @@ fn expand_peers<'a>(listed: &mut Vec<(&'a LProc, Vec<&'a LFile>)>, procs: &'a [L
                         remote.contains(&(i.tcp, i.laddr, i.lport, a, port))
                     })
                 });
-            if peer && fd_status(o, &f.fd) != 1 && !files.iter().any(|&v| std::ptr::eq(v, f)) {
+            if peer
+                && fd_status(o, &f.fd) != 1
+                && f.inet.as_ref().is_none_or(|i| tcp_state_allowed(o, i))
+                && !files.iter().any(|&v| std::ptr::eq(v, f))
+            {
                 files.push(f);
             }
         }
@@ -2636,12 +2649,11 @@ fn file_flags(
         }
     }
     if let Some(i) = &f.inet {
+        if !tcp_state_allowed(o, i) {
+            return None;
+        }
         if let (true, Some(st)) = (i.tcp, i.state) {
-            if o.tcp_ex.contains(&st) {
-                return None;
-            }
-            if !o.tcp_in.is_empty() {
-                let k = o.tcp_in.iter().position(|s| *s == st)?;
+            if let Some(k) = o.tcp_in.iter().position(|s| *s == st) {
                 found.tcp[k] = true;
             }
         }
