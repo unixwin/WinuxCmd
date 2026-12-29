@@ -459,3 +459,27 @@ fn paging_counters_wrap_before_conversion_to_kib() {
     let fields: Vec<_> = out.lines().last().unwrap().split_whitespace().collect();
     assert_eq!(&fields[6..8], &["12", "8"]);
 }
+
+#[test]
+fn memory_lists_exclude_modified_pages_and_repurposed_counts() {
+    let mut sample = Sample {
+        mem_total: 400,
+        mem_used: 340,
+        page_kib: 4,
+        ..Default::default()
+    };
+    let mut words = [0usize; 22];
+    words[..6].copy_from_slice(&[1, 2, 3, 4, 0, 12]);
+    words[13] = 1000;
+    let bytes = words
+        .into_iter()
+        .flat_map(usize::to_ne_bytes)
+        .collect::<Vec<_>>();
+    apply_memory_lists(&mut sample, &bytes);
+    assert_eq!(
+        (sample.mem_free, sample.mem_inactive, sample.mem_active),
+        (12, 48, 312)
+    );
+    apply_memory_lists(&mut sample, &bytes[..8]);
+    assert_eq!(sample.mem_active, 312);
+}
