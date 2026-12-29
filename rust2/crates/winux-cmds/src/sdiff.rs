@@ -491,7 +491,12 @@ fn external_diff(
         .map(|mut pipe| std::thread::spawn(move || pipe.write_all(&input)));
     let result = child.wait_with_output();
     if let Some(w) = writer {
-        let _ = w.join();
+        match w.join() {
+            Ok(Ok(())) => {}
+            // The comparator may exit without consuming all input.
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            _ => return Err(2),
+        }
     }
     let output = result.map_err(|_| 2u32)?;
     io.stderr.write_all(&output.stderr).map_err(|_| 2u32)?;
@@ -608,8 +613,15 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let digits = digits.strip_prefix('+').unwrap_or(digits);
         if !digits.bytes().all(|b| b.is_ascii_digit()) || digits.trim_start_matches('0').is_empty()
         {
+            let (l, r) = if winux_core::locale::effective_locale_ci(ctx.env).is_some()
+                && winux_core::locale::locale_is_utf8_ci(ctx.env)
+            {
+                ("‘", "’")
+            } else {
+                ("'", "'")
+            };
             width_error = Some(format!(
-                "diff: invalid width '{w}'\ndiff: Try 'diff --help' for more information."
+                "diff: invalid width {l}{w}{r}\ndiff: Try {l}diff --help{r} for more information."
             ));
             break;
         }
@@ -1174,6 +1186,19 @@ mod tests {
             err,
             format!("{expected}sdiff: subsidiary program 'diff' failed (exit status 2)\n")
         );
+    }
+
+    #[test]
+    fn width_is_checked_in_order_and_quotes_follow_locale() {
+        let mut sc = ScratchCtx::new("sdiff-width-order");
+        sc.env.set("LC_ALL", "en_US.UTF-8");
+        let (rc, _, err) = run(&sc, &["-w0", "-w20", "-", "-"], "");
+        assert_eq!(rc, 2);
+        assert_eq!(
+            err,
+            "diff: invalid width ‘0’\ndiff: Try ‘diff --help’ for more information.\n"
+        );
+        assert_eq!(run(&sc, &["-w", " +20", "-", "-"], "").0, 0);
     }
 
     #[test]
