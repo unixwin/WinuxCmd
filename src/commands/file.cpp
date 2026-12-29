@@ -40,6 +40,13 @@ auto constexpr FILE_OPTIONS = std::array{
     // [GNU]
     OPTION("-F", "--separator", "use STRING as the filename separator",
            STRING_TYPE),
+    OPTION("-P", "--parameter", "set the bytes=NUMBER input limit",
+           STRING_TYPE),
+    OPTION("-p", "--preserve-date", "preserve file access times"),
+    OPTION("-r", "--raw", "do not escape control characters in results"),
+    OPTION("-s", "--special-files", "read special files as ordinary files"),
+    OPTION("-S", "--no-sandbox", "disable system call sandboxing"),
+    OPTION("-v", "--version", "output version information and exit"),
     OPTION("-0", "--print0", "terminate filenames with a NUL byte"),
     OPTION("", "--mime-type", "output only the MIME type"),
     OPTION("-b", "--brief", "do not prepend filenames to output lines"),
@@ -107,21 +114,32 @@ auto has_prefix(const std::vector<unsigned char>& data,
 // then magic numbers, then shebang / JSON / text analysis. The file name
 // extension is never consulted: file(1) reports a text file named .jpg as
 // "ASCII text" and a PDF named .txt as "PDF document".
-auto read_file_prefix(const std::wstring& path, size_t max_bytes)
+auto read_file_prefix(const std::wstring& path, size_t max_bytes, bool preserve)
     -> std::vector<unsigned char> {
-  std::ifstream file(
-      std::filesystem::path(native_path::normalize_api_operand_w(path)),
-      std::ios::binary);
-  if (!file) {
-    return {};
-  }
-
   std::vector<unsigned char> buffer(max_bytes);
-  file.read(reinterpret_cast<char*>(buffer.data()),
-            static_cast<std::streamsize>(buffer.size()));
-  const auto count =
-      static_cast<size_t>(std::max<std::streamsize>(0, file.gcount()));
-  buffer.resize(count);
+  const auto native = native_path::normalize_api_operand_w(path);
+  const auto open = [&](DWORD access) {
+    return CreateFileW(native.c_str(), access,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       nullptr, OPEN_EXISTING, 0, nullptr);
+  };
+  HANDLE handle = INVALID_HANDLE_VALUE;
+  if (preserve) {
+    handle = open(GENERIC_READ | FILE_WRITE_ATTRIBUTES);
+    if (handle != INVALID_HANDLE_VALUE) {
+      // Suppress access-time updates on this handle only. Never restore
+      // a stale timestamp over a concurrent access through another handle.
+      const FILETIME unchanged{MAXDWORD, MAXDWORD};
+      SetFileTime(handle, nullptr, &unchanged, nullptr);
+    }
+  }
+  if (handle == INVALID_HANDLE_VALUE) handle = open(GENERIC_READ);
+  if (handle == INVALID_HANDLE_VALUE) return {};
+  DWORD count = 0;
+  const auto ok = ReadFile(handle, buffer.data(), static_cast<DWORD>(max_bytes),
+                           &count, nullptr);
+  CloseHandle(handle);
+  buffer.resize(ok ? count : 0);
   return buffer;
 }
 
@@ -565,10 +583,39 @@ auto inspect_prefix(const std::vector<unsigned char>& bytes,
   return result;
 }
 
+// Limit allocation even when the requested prefix exceeds the input size.
+constexpr size_t max_prefix = 16 * 1024 * 1024;
+
+auto set_parameter(std::string_view arg, size_t& limit) -> bool {
+  if (!arg.starts_with("bytes=")) return false;
+  arg.remove_prefix(6);
+  size_t value = 0;
+  const auto end = arg.data() + arg.size();
+  const auto result = std::from_chars(arg.data(), end, value);
+  if (result.ec != std::errc{} || result.ptr != end || value > max_prefix)
+    return false;
+  limit = value;
+  return true;
+}
+
+auto escape_result(std::string_view text) -> std::string {
+  std::string out;
+  for (unsigned char ch : text) {
+    if (ch < 32 || ch == 127) {
+      out.push_back('\\');
+      out.push_back('0' + (ch >> 6));
+      out.push_back('0' + ((ch >> 3) & 7));
+      out.push_back('0' + (ch & 7));
+    } else {
+      out.push_back(static_cast<char>(ch));
+    }
+  }
+  return out;
+}
+
 auto process_file(const std::string& path, bool follow, OutputMode mode,
-                  const Exclusions& excl, Compression compression)
-    -> std::string {
-  constexpr size_t limit = 256 * 1024;
+                  const Exclusions& excl, Compression compression, size_t limit,
+                  bool preserve, bool special) -> std::string {
   if (path == "-") {
     std::vector<unsigned char> bytes(limit);
     size_t used = 0;
@@ -612,11 +659,12 @@ auto process_file(const std::string& path, bool follow, OutputMode mode,
     return render_result({{"directory", "inode/directory; charset=binary"}, ""},
                          mode);
   }
-  if ((attrs & FILE_ATTRIBUTE_SYSTEM) && native_path::is_winux_fifo_w(wpath)) {
+  if (!special && (attrs & FILE_ATTRIBUTE_SYSTEM) &&
+      native_path::is_winux_fifo_w(wpath)) {
     return render_result(
         {{"fifo (named pipe)", "inode/fifo; charset=binary"}, ""}, mode);
   }
-  return inspect_prefix(read_file_prefix(wpath, limit), excl, mode,
+  return inspect_prefix(read_file_prefix(wpath, limit, preserve), excl, mode,
                         compression);
 }
 
@@ -640,6 +688,24 @@ auto print_usage() -> void {
  */
 auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
     -> cp::Result<bool> {
+  if (ctx.has("--version") || ctx.has("-v")) {
+    constexpr std::string_view version = "file-5.45";
+    safePrintLn(version);
+    safePrintLn(winux::i18n::translate("command.file.builtin_magic",
+                                       "magic file from built-in table"));
+    return true;
+  }
+  size_t limit = 256 * 1024;
+  for (const auto& arg : ctx.get_all<std::string>("--parameter")) {
+    if (!set_parameter(arg, limit)) {
+      print_usage();
+      return false;
+    }
+  }
+  const bool preserve = ctx.has("--preserve-date") || ctx.has("-p");
+  const bool special = ctx.has("--special-files") || ctx.has("-s");
+  const bool raw = ctx.has("--raw") || ctx.has("-r");
+  // -S has no effect here. Windows does not install a seccomp filter.
   // [DIFFERS] -C/--compile: there is no external magic file to compile.
   // Like GNU, this mode needs no file operands.
   if (ctx.get<bool>("--compile", false) || ctx.get<bool>("-C", false)) {
@@ -693,7 +759,7 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
   } else if (ctx.positionals.empty()) {
     // [GNU] No operands: usage to stderr, exit 1 (issue #1383).
     if (ctx.has("--checking-printout") || ctx.has("-c")) return true;
-    safeErrorPrintLn("Usage: file [OPTION...] [FILE]...");
+    print_usage();
     return false;
   } else {
     for (const auto& arg : ctx.positionals) {
@@ -796,7 +862,8 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
   }
   for (const auto& path : paths) {
     if (debug) safeErrorPrintLn("file: [debug] classifying '" + path + "'");
-    const auto detail = process_file(path, follow, mode, excl, compression);
+    const auto detail = process_file(path, follow, mode, excl, compression,
+                                     limit, preserve, special);
     if (!brief) {
       const auto name = display_name(path);
       safePrintRaw(name);
@@ -807,7 +874,7 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
             1 + (width > name.size() ? width - name.size() : 0), ' '));
       }
     }
-    safePrint(detail);
+    safePrint(raw ? detail : escape_result(detail));
     safePrint(print0 > 1 ? '\0' : '\n');
     if (no_buffer) std::fflush(stdout);
   }

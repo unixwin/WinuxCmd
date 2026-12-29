@@ -2224,6 +2224,8 @@ class RegistryImpl {
             event = Event::Version;
           }
           if (event == Event::None) continue;
+          // file reports its own version and the active magic source.
+          if (cmdName == "file" && event == Event::Version) break;
           if (argv_prefix_has_parse_error(cmdName, effective_args.first(i),
                                           options)) {
             // An earlier option already terminates the parse with an

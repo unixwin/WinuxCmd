@@ -156,6 +156,7 @@ TEST(file, file_no_operands_usage) {
   // [GNU] Issue #1383: no operands -> usage on stderr, exit 1.
   EXPECT_EQ(r.exit_code, 1);
   EXPECT_TRUE(r.stderr_text.find("Usage: file") != std::string::npos);
+  EXPECT_TRUE(r.stderr_text.find("       file [--help]") != std::string::npos);
 }
 
 // [refs #1127] --mime-encoding prints only the charset part.
@@ -310,4 +311,41 @@ TEST(file, last_dereference_option_wins) {
   const auto result = link.run();
   EXPECT_EQ(result.exit_code, 0);
   EXPECT_EQ_TEXT(result.stdout_text, "inode/symlink\n");
+}
+
+TEST(file, parameter_limits_stdin_before_magic) {
+  Pipeline p;
+  p.set_stdin("%PDF-1.4\n");
+  p.add(L"file.exe", {L"-P", L"bytes=4", L"-b", L"--mime-type", L"-"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "text/plain\n");
+}
+
+TEST(file, last_parameter_limits_file_before_magic) {
+  TempDir tmp;
+  tmp.write("probe", "%PDF-1.4\n");
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"file.exe", {L"-p", L"-r", L"-s", L"-S", L"--parameter=bytes=4", L"-P",
+                      L"bytes=5", L"--mime-type", L"-b", L"probe"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "application/pdf\n");
+}
+
+TEST(file, reject_overflowing_byte_limit) {
+  Pipeline p;
+  p.add(L"file.exe", {L"-P", L"bytes=18446744073709551616", L"-"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 1);
+  EXPECT_TRUE(r.stderr_text.find("Usage: file") != std::string::npos);
+}
+
+TEST(file, short_version_names_the_magic_source) {
+  Pipeline p;
+  p.add(L"file.exe", {L"-v"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stdout_text.find("file-5.45\nmagic file from ") == 0);
 }
