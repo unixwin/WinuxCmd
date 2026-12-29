@@ -462,9 +462,18 @@ pub fn ptx_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let width = match p.value_of("width") {
         None => 72usize,
         Some(text) => match text.parse::<usize>() {
-            Ok(v) => v,
-            Err(_) => {
-                let _ = writeln!(io.stderr, "ptx: invalid line width: '{text}'");
+            Ok(v) if v > 0 => v,
+            _ => {
+                let _ = writeln!(
+                    io.stderr,
+                    "ptx: {}",
+                    winux_core::tr!(
+                        ctx,
+                        "command.ptx.error.invalid_line_width",
+                        "invalid line width: '{width}'",
+                        width = text
+                    )
+                );
                 return Ok(1);
             }
         },
@@ -884,6 +893,15 @@ mod tests {
     // inputs printed exactly these lines).
     const HW: &str = "hello world\n";
     const AB: &str = "aaa bbb ccc ddd\n";
+
+    #[test]
+    fn zero_line_width_is_fatal() {
+        let r = run(&[], "abc\n", &["-w", "0"]);
+        assert_eq!(
+            (r.rc, r.out, r.err),
+            (1, String::new(), "ptx: invalid line width: '0'\n".into())
+        );
+    }
 
     #[test]
     fn indexed_layout_propagates_a_full_output_stream() {
