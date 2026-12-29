@@ -873,25 +873,26 @@ export void safeErrorPrint(bool b) { safeErrorPrint(b ? "true" : "false"); }
 /// @brief Calculate the terminal display width of a wide string.
 /// Fullwidth characters (e.g., Chinese, Japanese) count as 2 columns.
 /// Halfwidth characters (e.g., ASCII) count as 1 column.
-export size_t string_display_width(const std::wstring& s) {
+// Shared approximate cell width for Windows UTF-16 strings and pager rows.
+export size_t string_display_width(std::wstring_view s) {
   size_t width = 0;
-  for (wchar_t c : s) {
-    // Check for fullwidth Unicode ranges
-    if ((c >= 0x3000 && c <= 0x303F) ||    // CJK Symbols and Punctuation
-        (c >= 0xFF00 && c <= 0xFFEF) ||    // Fullwidth forms
-        (c >= 0x4E00 && c <= 0x9FFF) ||    // CJK Unified Ideographs
-        (c >= 0x3400 && c <= 0x4DBF) ||    // CJK Extension A
-        (c >= 0x20000 && c <= 0x2A6DF) ||  // CJK Extension B
-        (c >= 0x2A700 && c <= 0x2B73F) ||  // CJK Extension C
-        (c >= 0x2B740 && c <= 0x2B81F) ||  // CJK Extension D
-        (c >= 0x2B820 && c <= 0x2CEAF) ||  // CJK Extension E/F/G
-        (c >= 0xAC00 && c <= 0xD7AF) ||    // Hangul Syllables
-        (c >= 0x1100 && c <= 0x11FF)) {
-      // Hangul Jamo
-      width += 2;
-    } else {
-      width += 1;
+  for (size_t i = 0; i < s.size(); ++i) {
+    unsigned c = s[i];
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.size() && s[i + 1] >= 0xdc00 &&
+        s[i + 1] <= 0xdfff) {
+      c = 0x10000 + ((c - 0xd800) << 10) + (s[++i] - 0xdc00);
     }
+    if ((c >= 0x0300 && c <= 0x036f) || (c >= 0xfe00 && c <= 0xfe0f) ||
+        c == 0x200d)
+      continue;
+    bool wide = (c >= 0x1100 && c <= 0x115f) ||
+                (c >= 0x2e80 && c <= 0xa4cf && c != 0x303f) ||
+                (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) ||
+                (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff01 && c <= 0xff60) ||
+                (c >= 0xffe0 && c <= 0xffe6) ||
+                (c >= 0x1f300 && c <= 0x1faff) ||
+                (c >= 0x20000 && c <= 0x3fffd);
+    width += wide ? 2 : 1;
   }
   return width;
 }

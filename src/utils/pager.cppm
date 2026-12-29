@@ -20,6 +20,7 @@ import :console;
 import :file_io;
 import :i18n;
 import :native_path;
+import :utf8;
 
 namespace winux::pager {
 export struct Options {
@@ -30,7 +31,7 @@ export struct Options {
 
 export class ConsoleInputMode {
  public:
-  explicit ConsoleInputMode(bool processed_input = true)
+  explicit ConsoleInputMode(bool processed_input = false)
       : input_(GetStdHandle(STD_INPUT_HANDLE)) {
     if (input_ == INVALID_HANDLE_VALUE || input_ == nullptr) {
       input_ = nullptr;
@@ -51,6 +52,8 @@ export class ConsoleInputMode {
     }
   }
 
+  ConsoleInputMode(const ConsoleInputMode&) = delete;
+  ConsoleInputMode& operator=(const ConsoleInputMode&) = delete;
   ~ConsoleInputMode() {
     if (active_) SetConsoleMode(input_, original_mode_);
     if (close_input_ && input_ != nullptr) CloseHandle(input_);
@@ -65,6 +68,7 @@ export class ConsoleInputMode {
     if (!GetConsoleMode(input_, &original_mode_)) return false;
     DWORD raw_mode = original_mode_ & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT |
                                         ENABLE_VIRTUAL_TERMINAL_INPUT);
+    raw_mode |= ENABLE_WINDOW_INPUT;
     if (!processed_input) raw_mode &= ~ENABLE_PROCESSED_INPUT;
     active_ = SetConsoleMode(input_, raw_mode) != 0;
     return active_;
@@ -216,9 +220,28 @@ export auto load_seekable_document(const std::string& filename)
 
 namespace {
 auto clamp_to_width(std::string_view line, int width) -> std::string_view {
-  if (width <= 0 || line.size() <= static_cast<size_t>(width)) return line;
-  return line.substr(0, static_cast<size_t>(width));
+  if (width <= 0) return {};
+  if (line.size() <= static_cast<size_t>(width) && line.find('\t') == line.npos)
+    return line;
+  size_t bytes = 0, cells = 0;
+  while (bytes < line.size()) {
+    size_t next = bytes + 1;
+    while (next < line.size() && (line[next] & 0xc0) == 0x80) ++next;
+    unsigned char ch = line[bytes];
+    cells += ch == '\t' ? 8 - cells % 8
+             : ch < 128 ? 1
+                        : string_display_width(utf8_to_wstring(
+                              line.substr(bytes, next - bytes)));
+    if (cells > static_cast<size_t>(width)) break;
+    bytes = next;
+  }
+  return line.substr(0, bytes);
 }
+
+struct AlternateScreen {
+  AlternateScreen() { safePrintRaw("\033[?1049h"); }
+  ~AlternateScreen() { safePrintRaw("\033[?1049l"); }
+};
 
 enum class Action {
   None,
@@ -256,9 +279,9 @@ struct MatchLocation {
 };
 
 auto redraw_prompt_text(wchar_t prompt, std::wstring_view text) -> void {
-  safePrint("\r\033[K");
-  safePrint(std::wstring_view(&prompt, 1));
-  safePrint(text);
+  safePrintRaw("\r\033[K");
+  safePrintRaw(wstring_to_utf8(std::wstring_view(&prompt, 1)));
+  safePrintRaw(wstring_to_utf8(text));
 }
 
 auto push_history(std::vector<std::wstring>& history, std::wstring_view text)
@@ -272,10 +295,11 @@ auto read_prompt_text(HANDLE input, wchar_t prompt,
                       std::vector<std::wstring>& history)
     -> std::optional<std::string> {
   std::wstring text;
+  wchar_t high = 0;
   std::optional<std::wstring> draft;
   size_t history_index = history.size();
-  safePrint("\r\033[K");
-  safePrint(std::wstring_view(&prompt, 1));
+  safePrintRaw("\r\033[K");
+  safePrintRaw(wstring_to_utf8(std::wstring_view(&prompt, 1)));
 
   INPUT_RECORD record{};
   DWORD read = 0;
@@ -285,6 +309,8 @@ auto read_prompt_text(HANDLE input, wchar_t prompt,
     }
 
     const auto& key = record.Event.KeyEvent;
+    if (key.uChar.UnicodeChar == 3) return std::nullopt;
+    const auto lead = std::exchange(high, wchar_t{});
     if (key.wVirtualKeyCode == VK_ESCAPE) return std::nullopt;
     if (key.wVirtualKeyCode == VK_RETURN) {
       safePrint("\n");
@@ -307,21 +333,30 @@ auto read_prompt_text(HANDLE input, wchar_t prompt,
       continue;
     }
     if (key.wVirtualKeyCode == VK_BACK) {
-      if (!text.empty()) {
-        text.pop_back();
-        history_index = history.size();
-        draft.reset();
-        redraw_prompt_text(prompt, text);
-      }
+      if (text.empty()) return std::nullopt;
+      if (text.back() >= 0xdc00 && text.back() <= 0xdfff) text.pop_back();
+      if (!text.empty()) text.pop_back();
+      history_index = history.size();
+      draft.reset();
+      redraw_prompt_text(prompt, text);
       continue;
     }
 
     wchar_t ch = key.uChar.UnicodeChar;
+    if (ch >= 0xd800 && ch <= 0xdbff) {
+      high = ch;
+      continue;
+    }
     if (ch >= L' ') {
+      const size_t start = text.size();
+      if (ch >= 0xdc00 && ch <= 0xdfff) {
+        if (!lead) continue;
+        text.push_back(lead);
+      }
       text.push_back(ch);
       history_index = history.size();
       draft.reset();
-      safePrint(std::wstring_view(&ch, 1));
+      safePrintRaw(wstring_to_utf8(std::wstring_view(text).substr(start)));
     }
   }
   return std::nullopt;
@@ -332,13 +367,14 @@ auto read_action(HANDLE input, std::vector<std::wstring>& search_history)
   INPUT_RECORD record{};
   DWORD read = 0;
   while (ReadConsoleInputW(input, &record, 1, &read)) {
+    if (record.EventType == WINDOW_BUFFER_SIZE_EVENT) return {Action::Repaint};
     if (record.EventType != KEY_EVENT || !record.Event.KeyEvent.bKeyDown) {
       continue;
     }
 
     const auto& key = record.Event.KeyEvent;
     const wchar_t ch = key.uChar.UnicodeChar;
-    if (ch == 'q' || ch == 'Q') return {Action::Quit};
+    if (ch == 3 || ch == 'q' || ch == 'Q') return {Action::Quit};
     if (ch == ' ' || ch == 'f' || ch == 6 || ch == 22) {
       return {Action::NextPage};
     }
@@ -385,7 +421,7 @@ auto read_action(HANDLE input, std::vector<std::wstring>& search_history)
       case VK_ESCAPE:
         return {Action::Quit};
       default:
-        return {};
+        continue;
     }
   }
 
@@ -443,9 +479,9 @@ auto find_match(const std::vector<std::string>& lines,
 }
 
 auto highlighted_line(std::string_view line, const SearchState* search,
-                      std::optional<std::pair<size_t, size_t>> current_range)
-    -> std::string {
-  if (!search || search->text.empty() || !shouldUseAnsiColorStdout()) {
+                      std::optional<std::pair<size_t, size_t>> current_range,
+                      bool color) -> std::string {
+  if (!search || search->text.empty() || !color) {
     return std::string(line);
   }
 
@@ -471,9 +507,10 @@ auto highlighted_line(std::string_view line, const SearchState* search,
 
 auto render(const Options& options, const std::vector<std::string>& lines,
             size_t top_line, size_t page_size, int width,
-            const SearchState* search, const MatchLocation* current_match)
-    -> void {
+            const SearchState* search, const MatchLocation* current_match,
+            bool missed) -> void {
   clearConsoleViewport();
+  const bool color = search && shouldUseAnsiColorStdout();
 
   for (size_t i = 0; i < page_size; ++i) {
     size_t line_index = top_line + i;
@@ -482,7 +519,7 @@ auto render(const Options& options, const std::vector<std::string>& lines,
       continue;
     }
 
-    auto line = clamp_to_width(lines[line_index], width);
+    auto line = clamp_to_width(lines[line_index], width - 1);
     std::optional<std::pair<size_t, size_t>> current_range;
     if (current_match && current_match->line == line_index &&
         current_match->begin < line.size()) {
@@ -490,29 +527,24 @@ auto render(const Options& options, const std::vector<std::string>& lines,
           current_match->begin,
           std::min(current_match->end, static_cast<size_t>(line.size()))};
     }
-    safePrintRaw(highlighted_line(line, search, current_range));
+    safePrintRaw(highlighted_line(line, search, current_range, color));
     safePrintRaw("\n");
   }
 
   bool at_eof = top_line + page_size >= lines.size();
-  safePrint(":");
-  if (at_eof) safePrint(winux::i18n::translate("utils.pager.end", "(END) "));
-  if (!options.title.empty()) {
-    safePrintRaw(options.title);
-    safePrint("  ");
-  }
-  size_t top_display = lines.empty() ? 0 : top_line + 1;
-  size_t bottom_line =
-      lines.empty() ? 0 : std::min(lines.size(), top_line + page_size);
-  safePrint(winux::i18n::translate("utils.pager.lines", "lines "));
-  safePrint(std::to_string(top_display));
-  safePrint("-");
-  safePrint(std::to_string(bottom_line));
-  safePrint("/");
-  safePrint(std::to_string(lines.size()));
-  safePrint(winux::i18n::translate(
+  std::string status = missed ? "! " : ":";
+  if (current_match)
+    status += "/" + std::to_string(current_match->line + 1) + " ";
+  if (at_eof) status += winux::i18n::translate("utils.pager.end", "(END) ");
+  const size_t bottom = std::min(lines.size(), top_line + page_size);
+  status += winux::i18n::translate("utils.pager.lines", "lines ");
+  status += std::to_string(lines.empty() ? 0 : top_line + 1) + "-" +
+            std::to_string(bottom) + "/" + std::to_string(lines.size());
+  if (!options.title.empty()) status += "  " + options.title;
+  status += winux::i18n::translate(
       "utils.pager.controls",
-      "  SPACE/f:next  j/k:line  b:back  /:search  n/N  g/G  q"));
+      "  SPACE/f:next  j/k:line  b:back  /:search  n/N  g/G  q");
+  safePrintRaw(clamp_to_width(status, width - 1));
 }
 }  // namespace
 
@@ -532,11 +564,13 @@ export auto page_text(std::string_view content, const Options& options = {})
   }
 
   ConsoleInputMode input_mode;
-  if (!input_mode.active()) {
+  if (!input_mode.active() || !enableAnsiColorStdout()) {
     safePrintRaw(content);
     return 0;
   }
 
+  AlternateScreen screen;
+  bool missed = false;
   size_t top_line = 0;
   std::optional<SearchState> last_search;
   std::optional<MatchLocation> last_match;
@@ -548,7 +582,8 @@ export auto page_text(std::string_view content, const Options& options = {})
     top_line = std::min(top_line, max_top);
     render(options, lines, top_line, page_size, width,
            last_search ? &*last_search : nullptr,
-           last_match ? &*last_match : nullptr);
+           last_match ? &*last_match : nullptr, missed);
+    missed = false;
 
     Command command = read_action(input_mode.input(), search_history);
     switch (command.action) {
@@ -592,9 +627,12 @@ export auto page_text(std::string_view content, const Options& options = {})
         if (command.text.empty()) break;
         bool forward = command.action == Action::SearchForward;
         last_search = SearchState{std::move(command.text), forward};
+        last_match.reset();
         if (auto match = find_match(lines, *last_search, top_line, forward)) {
           last_match = *match;
           top_line = top_line_for_match(match->line, max_top, page_size);
+        } else {
+          missed = true;
         }
         break;
       }
@@ -607,6 +645,9 @@ export auto page_text(std::string_view content, const Options& options = {})
           if (auto match = find_match(lines, *last_search, anchor, forward)) {
             last_match = *match;
             top_line = top_line_for_match(match->line, max_top, page_size);
+          } else {
+            missed = true;
+            last_match.reset();
           }
         }
         break;
@@ -614,7 +655,6 @@ export auto page_text(std::string_view content, const Options& options = {})
       case Action::Status:
         break;
       case Action::Quit:
-        clearConsoleViewport();
         return 0;
       case Action::None:
         break;
