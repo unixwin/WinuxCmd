@@ -167,6 +167,7 @@ struct Fake {
     /// gathers that return processes (None: always).
     rounds: Option<u32>,
     gathers: Cell<u32>,
+    direct_stat: Cell<bool>,
     sleeps: RefCell<Vec<u64>>,
 }
 
@@ -176,6 +177,7 @@ impl Fake {
             procs: procs(),
             rounds: None,
             gathers: Cell::new(0),
+            direct_stat: Cell::new(false),
             sleeps: RefCell::new(Vec::new()),
         }
     }
@@ -193,7 +195,8 @@ fn info(key: &str, dir: bool, mount: bool, inode: u64) -> PathInfo {
 }
 
 impl Collector for Fake {
-    fn gather(&self, _g: &Gather, want: &dyn Fn(&LProc) -> bool) -> Vec<LProc> {
+    fn gather(&self, g: &Gather, want: &dyn Fn(&LProc) -> bool) -> Vec<LProc> {
+        self.direct_stat.set(g.direct_stat);
         let n = self.gathers.get();
         self.gathers.set(n + 1);
         if self.rounds.is_some_and(|r| n >= r) {
@@ -989,5 +992,16 @@ fn local_peers_are_optional_and_independent_of_ip_selection() {
         let (rc, text, _) = run_with(&fake, &with);
         assert_eq!(rc, 0);
         assert!(text.contains(peer), "{text}");
+    }
+}
+
+#[test]
+fn direct_stat_requires_opt_in_and_respects_avoid_blocking() {
+    for (arg, direct) in [("-n", false), ("-O", true), ("-Ob", false), ("-bO", false)] {
+        let fake = Fake::new();
+        let (rc, _, err) = run_with(&fake, &[arg]);
+        assert_eq!(rc, 0, "{arg}: {err}");
+        assert_eq!(fake.gathers.get(), 1);
+        assert_eq!(fake.direct_stat.get(), direct, "{arg}");
     }
 }
