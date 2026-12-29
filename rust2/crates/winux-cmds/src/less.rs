@@ -1844,6 +1844,16 @@ fn split_lines(content: &[u8], squeeze: bool) -> Vec<Vec<u8>> {
 /// consults a UTF-8 boundary — a multibyte line chopped mid-sequence is
 /// valid output because the bytes are copied, not re-encoded.
 fn render_line(cfg: &Config, line_index: usize, line: &[u8], width: usize) -> Vec<u8> {
+    render_shifted(cfg, line_index, line, width, 0)
+}
+
+fn render_shifted(
+    cfg: &Config,
+    line_index: usize,
+    line: &[u8],
+    width: usize,
+    shift: usize,
+) -> Vec<u8> {
     // Reserve the number field only when numbering is on: an unused
     // (and possibly huge) width must not drive the allocation.
     let mut rendered = Vec::with_capacity(
@@ -1865,7 +1875,11 @@ fn render_line(cfg: &Config, line_index: usize, line: &[u8], width: usize) -> Ve
         rendered.extend_from_slice(num.as_bytes());
         rendered.push(b' ');
     }
-    let stops = &cfg.display.tabs;
+    let margin = rendered.len();
+    let mut stops = cfg.display.tabs.as_slice();
+    if shift > 0 && stops.is_empty() {
+        stops = &[8];
+    }
     if let Some(&last) = stops.last() {
         let interval = last - stops.iter().rev().nth(1).copied().unwrap_or(0);
         let mut col = 0;
@@ -1888,6 +1902,30 @@ fn render_line(cfg: &Config, line_index: usize, line: &[u8], width: usize) -> Ve
         }
     } else {
         rendered.extend_from_slice(line);
+    }
+    // Shift in terminal cells after expanding tabs. Keep the gutter fixed
+    // and leave malformed input byte-preserving.
+    if shift > 0 {
+        let body = &rendered[margin..];
+        let mut cut = shift.min(body.len());
+        let mut pad = false;
+        if let Ok(text) = std::str::from_utf8(body) {
+            let mut cells = 0;
+            cut = body.len();
+            for (offset, ch) in text.char_indices() {
+                let size = crate::col_unicode::wcwidth(ch).max(0) as usize;
+                if cells >= shift && size > 0 {
+                    cut = offset;
+                    break;
+                }
+                cells += size;
+            }
+            pad = cells > shift;
+        }
+        rendered.drain(margin..margin + cut);
+        if pad {
+            rendered.insert(margin, b' ');
+        }
     }
     if cfg.display.wordwrap && !cfg.chop_long_lines && width > 0 && rendered.is_ascii() {
         // Fill to a terminal wrap boundary before a word that fits on its
@@ -2090,14 +2128,14 @@ fn wrap_rows(bytes: &[u8], width: usize, limit: usize) -> (usize, usize) {
 }
 
 /// Rows each line takes on screen: always one under `-S`, which chops.
-fn layout_rows(cfg: &Config, lines: &[Vec<u8>], width: usize) -> Vec<usize> {
+fn layout_rows(cfg: &Config, lines: &[Vec<u8>], width: usize, shift: usize) -> Vec<usize> {
     if cfg.chop_long_lines {
         return vec![1; lines.len()];
     }
     lines
         .iter()
         .enumerate()
-        .map(|(i, l)| wrap_rows(&render_line(cfg, i, l, width), width, usize::MAX).0)
+        .map(|(i, l)| wrap_rows(&render_shifted(cfg, i, l, width, shift), width, usize::MAX).0)
         .collect()
 }
 
@@ -2491,7 +2529,7 @@ fn run_pager(
     // Screen rows per line at the current width: paging counts rows,
     // because a line wider than the terminal wraps, and counting lines
     // made every page overflow and scroll its first lines away.
-    let mut rows = layout_rows(cfg, &lines, width);
+    let mut rows = layout_rows(cfg, &lines, width, 0);
     let mut rows_width = width;
 
     // `-F`: quit only when the whole file fits the real screen, and only
@@ -2549,12 +2587,12 @@ fn run_pager(
                 if f.read_to_end(&mut fresh).is_ok() && fresh.as_slice() != snapshot.as_ref() {
                     snapshot = std::borrow::Cow::Owned(fresh);
                     lines = split_lines(&snapshot, cfg.display.squeeze);
-                    rows = layout_rows(cfg, &lines, width);
+                    rows = layout_rows(cfg, &lines, width, horizontal);
                 }
             }
         }
         if rows_width != width {
-            rows = layout_rows(cfg, &lines, width);
+            rows = layout_rows(cfg, &lines, width, horizontal);
             rows_width = width;
         }
         let header = cfg.display.header.min(page_size.saturating_sub(1));
@@ -2581,7 +2619,7 @@ fn run_pager(
             .min(page_size.saturating_sub(1))
             .min(top_line);
         for (i, line) in lines.iter().take(pinned).enumerate() {
-            let header = render_line(cfg, i, line, width);
+            let header = render_shifted(cfg, i, line, width, horizontal);
             let (_, end) = wrap_rows(&header, width, 1);
             io.stdout.write_all(&header[..end]).ok();
             io.stdout.write_all(b"\n").ok();
@@ -2592,8 +2630,7 @@ fn run_pager(
         let mut partial = false;
         while used < page_size && idx < lines.len() {
             let line = &lines[idx];
-            let start = horizontal.min(line.len());
-            let mut rendered = render_line(cfg, idx, &line[start..], width);
+            let mut rendered = render_shifted(cfg, idx, line, width, horizontal);
             let fresh = unread == Some(idx);
             if fresh || last_match.is_some_and(|m| m.line == idx) {
                 if cfg.display.status_column {
@@ -2609,11 +2646,7 @@ fn run_pager(
                 }
             }
             let left = page_size - used;
-            let row_count = if horizontal == 0 {
-                rows[idx]
-            } else {
-                wrap_rows(&rendered, width, usize::MAX).0
-            };
+            let row_count = rows[idx];
             if row_count <= left {
                 let _ = io.stdout.write_all(&rendered);
                 used += row_count;
@@ -2777,6 +2810,7 @@ fn run_pager(
                 } else {
                     horizontal.saturating_sub(delta)
                 };
+                rows = layout_rows(cfg, &lines, width, horizontal);
             }
             b' ' | b'f' | 0x06 | 0x16 => {
                 if at_eof {
@@ -3327,6 +3361,22 @@ mod tests {
         )
         .unwrap();
         assert!(io.out().starts_with("last\nreading a"), "{}", io.out());
+    }
+
+    #[test]
+    fn shift_uses_cells_and_reflows_the_page() {
+        let sc = ScratchCtx::new("less-shift");
+        fs::write(sc.path("src"), "界abcde\nxxnext\nxxlast\n").unwrap();
+        let mut io = MemIo::new("]q");
+        less_with_console(
+            &osv(&["-#2", "src"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(5, 3),
+        )
+        .unwrap();
+        assert!(io.out().contains("abcde\nnext\n"), "{:?}", io.out());
     }
 
     #[test]
