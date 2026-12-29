@@ -3433,6 +3433,26 @@ mod tests {
     }
 
     #[test]
+    fn sccs_discovery_respects_get_and_output_file() {
+        let sc = ScratchCtx::new("patch-sccs");
+        fs::create_dir(sc.path("SCCS")).unwrap();
+        fs::write(sc.path("SCCS/s.v.c"), "").unwrap();
+        let diff = "--- v.c\n+++ v.c\n@@ -1 +1 @@\n-a\n+b\n";
+        for (args, expected) in [
+            (&["--dry-run", "-g1", "v.c"][..], "get -e ./SCCS/s.v.c"),
+            (&["--dry-run", "-g1", "-o", "out", "v.c"], "get ./SCCS/s.v.c"),
+        ] {
+            let (rc, _, err) = run_in(&sc, args, diff);
+            assert_eq!(rc, 2);
+            assert!(err.contains(expected), "{err}");
+        }
+        let (_, _, err) = run_in(&sc, &["--dry-run", "-g1", "-g0", "v.c"], diff);
+        assert!(!err.contains("invoke 'get"));
+        assert!(!sc.path("v.c").exists());
+        assert!(!sc.path("out").exists());
+    }
+
+    #[test]
     fn vcs_dry_run_and_debug_options() {
         let sc = ScratchCtx::new("patch-vcs");
         fs::create_dir(sc.path("RCS")).unwrap();
