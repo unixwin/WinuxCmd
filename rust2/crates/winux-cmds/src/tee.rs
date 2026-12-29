@@ -108,6 +108,11 @@ fn tee_files(
                 handle: Some(f),
             }),
             Err(e) => {
+                let reason = if std::path::Path::new(&path).is_dir() {
+                    tr!(ctx, "command.tee.error.is_directory", "Is a directory")
+                } else {
+                    reason_str(&e).to_owned()
+                };
                 let _ = writeln!(
                     io.stderr,
                     "tee: {}",
@@ -116,7 +121,7 @@ fn tee_files(
                         "command.tee.error.open_failed",
                         "{file}: {reason}",
                         file = name,
-                        reason = reason_str(&e)
+                        reason = reason
                     )
                 );
                 // tee.c tee_files(): the open-loop error carries a nonzero
@@ -406,6 +411,14 @@ mod tests {
 
     fn read_sc(sc: &ScratchCtx, name: &str) -> String {
         std::fs::read_to_string(sc.path(name)).unwrap_or_default()
+    }
+
+    #[test]
+    fn directory_error_preserves_stdout() {
+        assert_eq!(
+            run(&["."], "a\0b"),
+            (1, "a\0b".into(), "tee: .: Is a directory\n".into())
+        );
     }
 
     #[test]
