@@ -2527,8 +2527,17 @@ fn run_pager(
                 let Some(pat) = read_prompt_bytes(ctx, io, ch) else {
                     continue;
                 };
-                if let Some(search) = compile_search(cfg, &pat, forward) {
-                    match find_match(&lines, &search.needle, search.icase, top_line, forward) {
+                // An empty / or ? reuses the last pattern, but sets a new
+                // direction for n/N. Start after the hit, not its context.
+                let anchor = if let Some(search) = compile_search(cfg, &pat, forward) {
+                    last_search = Some(search);
+                    top_line
+                } else {
+                    last_match.map(|m| m.line).unwrap_or(top_line)
+                };
+                if let Some(search) = &mut last_search {
+                    search.forward = forward;
+                    match find_match(&lines, &search.needle, search.icase, anchor, forward) {
                         Some(m) => {
                             top_line = top_for_match(&rows, m.line, max_top, page_size);
                             last_match = Some(m);
@@ -2541,7 +2550,6 @@ fn run_pager(
                             ));
                         }
                     }
-                    last_search = Some(search);
                 }
                 eof_count = 0;
             }
@@ -3183,6 +3191,41 @@ mod tests {
         // The first page shows aaa/bbb; ddd is only reachable once the
         // wrap lands on the last match, so its presence proves the jump.
         assert!(io.out().contains("ddd"), "{:?}", io.out());
+    }
+
+    #[test]
+    fn empty_search_repeats_the_pattern_in_the_requested_direction() {
+        let sc = ScratchCtx::new("less_repeat_search");
+        // Leave enough context above each hit that searching from the top
+        // of the screen would find the same hit again.
+        let mut body = String::new();
+        for marker in ["first", "second", "third"] {
+            body.push_str(&"filler\n".repeat(8));
+            body.push_str(&format!("HIT {marker}\n"));
+        }
+        body.push_str(&"filler\n".repeat(8));
+        fs::write(sc.path("hits.txt"), body).unwrap();
+
+        // less 710: empty / and ? reuse the pattern (including -i), and
+        // n follows the new direction after the empty backward search.
+        let mut io = MemIo::new("/hit\r/\r/\r?\rnNq");
+        less_with_console(
+            &osv(&["-i", "hits.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 7),
+        )
+        .unwrap();
+        let out = io.out();
+        let hits: Vec<_> = out
+            .lines()
+            .filter_map(|line| line.strip_prefix("HIT "))
+            .collect();
+        assert_eq!(
+            hits,
+            ["first", "second", "third", "second", "first", "second"]
+        );
     }
 
     /// #2150/#2151: the prompt echoes (`/` plus the typed pattern, as GNU
