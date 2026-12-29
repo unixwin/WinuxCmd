@@ -2672,6 +2672,7 @@
     "command.sha512sum.warning.unreadable_one": "ae2465290e79f1a4",
     "command.sha512sum.warning.unreadable_other": "542897d82a053f10",
     "command.shred.description": "b958b34ba4570e00",
+    "command.shred.error.truncate": "fb2710a273e7887f",
     "command.shred.option.exact": "29b80620641ba052",
     "command.shred.option.force": "bcf6cb16c8a6da19",
     "command.shred.option.iterations": "3d68f983fd11d010",

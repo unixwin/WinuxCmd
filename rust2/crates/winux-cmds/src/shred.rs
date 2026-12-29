@@ -7,7 +7,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use winux_core::{CmdResult, Ctx, Io};
+use winux_core::{tr, CmdResult, Ctx, Io};
 
 use crate::argopt::{self, OptSpec};
 use crate::{fsutil, glob, gnuhelp};
@@ -1004,7 +1004,13 @@ fn shred_with_truncate(
                         } else {
                             fsutil::reason(&e)
                         };
-                        let _ = writeln!(io.stderr, "shred: {exp}: error truncating: {reason}");
+                        let detail = tr!(
+                            ctx,
+                            "command.shred.error.truncate",
+                            "error truncating: {reason}",
+                            reason = reason
+                        );
+                        let _ = writeln!(io.stderr, "shred: {exp}: {detail}");
                         wipe_ok = false;
                         exit_code = 1;
                     }
