@@ -1,0 +1,31 @@
+diff --git a/VERSION b/VERSION
+index fd4300d..60d3ab5 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-0.6.87
+\ No newline at end of file
++0.6.88
+\ No newline at end of file
+diff --git a/catalogs/zh-CN/catalog.json b/catalogs/zh-CN/catalog.json
+index ac8af37..ca4329d 100644
+--- a/catalogs/zh-CN/catalog.json
++++ b/catalogs/zh-CN/catalog.json
+@@ -1582,7 +1582,7 @@
+     "command.lsof.error.x_needs_d": "-x 必须搭配 +d 或 +D 使用",
+     "command.lsof.error.x_option": "未知的交叉选项：{option}",
+     "command.lsof.field_help": "lsof:\tID    字段说明\n\t a    访问方式：r = 读；w = 写；u = 读写\n\t c    命令名\n\t d    设备字符代码\n\t D    主/次设备号，形如 0x<hex>\n\t f    文件描述符\n\t i    inode 编号\n\t k    链接计数\n\t l    锁：r/R = 读；w/W = 写；u = 读写\n\t L    登录名\n\t m    重复输出之间的标记\n\t n    注释、名称、Internet 地址\n\t o    文件偏移，形如 0t<dec> 或 0x<hex>\n\t p    进程 ID（PID）\n\t g    进程组 ID（PGID）\n\t P    协议名\n\t r    原始设备号，形如 0x<hex>\n\t R    父进程 PID\n\t s    文件大小\n\t S    流模块与设备名\n\t t    文件类型\n\t T    TCP/TPI 信息\n\t u    用户 ID（UID）\n\t 0    （零）用 NUL 代替 NL 作为字段终止符\n",
+-    "command.lsof.help": "括号内为默认值；集合（s）各项以逗号分隔；范围以短横线分隔。\n  -?|-h 列出帮助        -a 选择条件取与（OR）  -b 避免内核阻塞\n  -c c  命令名 c ^c /c/[bix]  +c w  COMMAND 宽度（9）  +d s  目录 s 下的文件\n  -d s  按 FD 集合选择  +D D  目录 D 树 *慢？*  +|-e s  豁免 s *有风险*\n  -i 选择 IPv[46] 文件  -l 列出 UID 数字      -n 不解析主机名\n  -N 选择 NFS 文件      -o 列出文件偏移       -O 无额外开销 *有风险*\n  -P 不解析端口名       -Q 允许失败的搜索     -R 列出父进程 PID\n  -s 列出文件大小       -t 精简输出           -T 禁用 TCP/TPI 信息\n  -U 选择 Unix socket   -v 列出版本信息       -V 详细搜索\n  +|-w  警告开关（+）   -H 人类可读的大小     -- 结束选项扫描\n  +f|-f  +按文件系统或 -按文件名\n  -F [f] 选择输出字段；-F? 查看帮助\n  +|-L [l] 列出（+）或隐藏（-）小于 l 的链接计数（0 = 全部；默认 = 0）\n                                        -o o   o 位 0t 偏移数字（8）\n  -p s   排除（^）或选择 PID            -S [t] t 秒 stat 超时（15）\n  -T  s TCP/TPI 状态（s）信息\n  -g [s] 排除（^）或选择并打印进程组 ID\n  -i i   按 IPv[46] 地址选择：[46][proto][@host|addr][:svc_list|port_list]\n  +|-r [t[m<fmt>]] 每 t 秒重复（15）；+ 直到没有文件，- 永远重复。\n       t 的可选后缀是 m<fmt>；m 必须将 t 与 <fmt> 隔开，\n      <fmt> 是用于标记行的 strftime(3) 格式。\n  -s p:s  排除（^）或选择协议（p = TCP|UDP）的状态名。\n  -u s   排除（^）或选择登录名|UID 集合 s\n  -x [fl] 跨越 +d|+D 的文件系统或符号链接\n  names  选择指定文件，或指定文件系统上的文件\n任何人都可以列出所有文件；/dev 警告已禁用；内核 ID 检查已禁用。\n",
++    "command.lsof.help": "括号内为默认值；集合（s）各项以逗号分隔；范围以短横线分隔。\n  -?|-h 列出帮助        -a 选择条件取与（OR）  -b 避免内核阻塞\n  -c c  命令名 c ^c /c/[bix]  +c w  COMMAND 宽度（9）  +d s  目录 s 下的文件\n  -d s  按 FD 集合选择  +D D  目录 D 树 *慢？*  +|-e s  豁免 s *有风险*\n  -i 选择 IPv[46] 文件  -l 列出 UID 数字      -n 不解析主机名\n  -N 选择 NFS 文件      -o 列出文件偏移       -O 无额外开销 *有风险*\n  -P 不解析端口名       -Q 允许失败的搜索     -R 列出父进程 PID\n  -s 列出文件大小       -t 精简输出           -T 禁用 TCP/TPI 信息\n  -U 选择 Unix socket   -v 列出版本信息       -V 详细搜索\n  +|-w  警告开关（+）   -H 人类可读的大小     -- 结束选项扫描\n  +f|-f  +按文件系统或 -按文件名\n  -F [f] 选择输出字段；-F? 查看帮助\n  +|-L [l] 列出（+）或隐藏（-）小于 l 的链接计数（0 = 全部；默认 = 0）\n                                        -o o   o 位 0t 偏移数字（8）\n  -p s   排除（^）或选择 PID            -S [t] t 秒 stat 超时（15）\n  -T  s TCP/TPI 状态（s）信息\n  -K [i] 列出或忽略任务    -X 跳过 TCP 和 UDP 文件\n  +|-E 显示端点信息（+ 同时选择对端）\n  +|-M 显示本地 RPC 端口名称\n  -g [s] 排除（^）或选择并打印进程组 ID\n  -i i   按 IPv[46] 地址选择：[46][proto][@host|addr][:svc_list|port_list]\n  +|-r [t[m<fmt>]] 每 t 秒重复（15）；+ 直到没有文件，- 永远重复。\n       t 的可选后缀是 m<fmt>；m 必须将 t 与 <fmt> 隔开，\n      <fmt> 是用于标记行的 strftime(3) 格式。\n  -s p:s  排除（^）或选择协议（p = TCP|UDP）的状态名。\n  -u s   排除（^）或选择登录名|UID 集合 s\n  -x [fl] 跨越 +d|+D 的文件系统或符号链接\n  names  选择指定文件，或指定文件系统上的文件\n任何人都可以列出所有文件；/dev 警告已禁用；内核 ID 检查已禁用。\n",
+     "command.lsof.option.J": "JSON 输出",
+     "command.lsof.option.N": "选择网络共享上的文件",
+     "command.lsof.option.O": "无额外开销",
+@@ -1613,7 +1613,7 @@
+     "command.lsof.option.w": "抑制警告（+w：启用警告）",
+     "command.lsof.option.x": "跨越 +d/+D 的文件系统或符号链接",
+     "command.lsof.synopsis": "lsof [options]",
+-    "command.lsof.usage": "lsof 4.99.7\n 最新修订：https://github.com/lsof-org/lsof\n 最新 FAQ：https://github.com/lsof-org/lsof/blob/master/00FAQ\n 最新（未格式化）man 页：https://github.com/lsof-org/lsof/blob/master/Lsof.8\n 用法：[-?abhHlnNoOPRtUvV] [+|-c c] [+|-d s] [+D D] [+|-e s] [+|-f]\n [-F [f]] [-g [s]] [-i [i]] [+|-L [l]] [-o [o]] [-p s]\n [+|-r [t]] [-s [p:s]] [-S [t]] [-T [t]] [-u s] [+|-w] [-x [fl]] [--] [names]\n",
++    "command.lsof.usage": "lsof 4.99.7\n 最新修订：https://github.com/lsof-org/lsof\n 最新 FAQ：https://github.com/lsof-org/lsof/blob/master/00FAQ\n 最新（未格式化）man 页：https://github.com/lsof-org/lsof/blob/master/Lsof.8\n 用法：[-?abEhHKlMnNoOPRtUvVX] [+|-c c] [+|-d s] [+D D] [+|-e s] [+|-f]\n [-F [f]] [-g [s]] [-i [i]] [+|-L [l]] [-o [o]] [-p s]\n [+|-r [t]] [-s [p:s]] [-S [t]] [-T [t]] [-u s] [+|-w] [-x [fl]] [--] [names]\n",
+     "command.lsof.usage_hint": "使用 ``-h'' 选项获取更多帮助信息。\n",
+     "command.lsof.verbose.command": "未找到命令：{name}",
+     "command.lsof.verbose.file": "未找到使用该文件的进程：{name}",
