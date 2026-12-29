@@ -179,6 +179,8 @@ pub struct Gather {
     pub stat_timeout_ms: u32,
     /// -b: no path or handle metadata queries that might block.
     pub avoid_stat: bool,
+    /// -O: run path queries inline, accepting the risk of blocking.
+    pub direct_stat: bool,
     /// -e: path keys of file systems whose files are not queried.
     pub exempt: Vec<String>,
 }
@@ -510,6 +512,7 @@ struct Opts {
     fxover_fs: bool,
     fxover_link: bool,
     avoid_stat: bool,
+    direct_stat: bool,
     stat_timeout_ms: u32,
     name_timeout_ms: u32,
     no_headers: bool,
@@ -577,6 +580,7 @@ impl Default for Opts {
             fxover_fs: false,
             fxover_link: false,
             avoid_stat: false,
+            direct_stat: false,
             stat_timeout_ms: TMLIMIT * 1000,
             name_timeout_ms: DEFAULT_NAME_TIMEOUT_MS,
             no_headers: false,
@@ -1059,7 +1063,7 @@ fn parse(args: &[String], d: &mut Diag, c: &dyn Collector) -> Parsed {
                     }
                 }
             },
-            'O' => {}
+            'O' => o.direct_stat = true,
             'p' => match val {
                 Some(s) => err |= !enter_id(&mut o, d, s, false),
                 None => {
@@ -3695,6 +3699,7 @@ pub fn lsof_run(args: &[OsString], io: &mut Io, ctx: &Ctx, c: &dyn Collector) ->
         name_timeout_ms: o.name_timeout_ms,
         stat_timeout_ms: o.stat_timeout_ms,
         avoid_stat: o.avoid_stat,
+        direct_stat: o.direct_stat && !o.avoid_stat,
         exempt: o.exempt.clone(),
     };
     let mut namer = Namer {

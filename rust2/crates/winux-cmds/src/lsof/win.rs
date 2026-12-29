@@ -570,9 +570,8 @@ unsafe fn handle_job(s: &Shared, job: Job, res: &mut JobResult) {
     }
 }
 
-/// SAFETY: runs on the worker thread; the path buffer is NUL-terminated.
-unsafe fn stat_job(s: &Shared, res: &mut JobResult) {
-    let path = &*s.path.get();
+/// SAFETY: the path buffer must be NUL-terminated.
+unsafe fn stat_job(path: &[u16], res: &mut JobResult) {
     let h = sys::CreateFileW(
         path.as_ptr(),
         FILE_READ_ATTRIBUTES,
@@ -604,7 +603,7 @@ unsafe extern "system" fn worker_main(param: *mut c_void) -> u32 {
         if job.kind == JOB_HANDLE {
             handle_job(s, job, res);
         } else if job.kind == JOB_STAT {
-            stat_job(s, res);
+            stat_job(&*s.path.get(), res);
         }
         SetEvent(s.done);
     }
@@ -1360,7 +1359,21 @@ impl<'a> Live<'a> {
             return *v;
         }
         let ts = Instant::now();
-        let r = w.stat(&extended(path), g.stat_timeout_ms);
+        let path = extended(path);
+        let r = if g.direct_stat {
+            // -O opts out of stat timeout protection only. Handle queries
+            // still run on bounded workers, including endpoint lookups.
+            let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+            // SAFETY: JobResult has an all-zero initial state. The terminated
+            // path stays alive for the entire synchronous call.
+            unsafe {
+                let mut res: JobResult = std::mem::zeroed();
+                stat_job(&wide, &mut res);
+                Some(res.stat_ok.then_some(res.stat))
+            }
+        } else {
+            w.stat(&path, g.stat_timeout_ms)
+        };
         if TRACE.load(AtomicOrdering::Relaxed) {
             tick(&T_STAT, ts);
             N_STAT.fetch_add(1, AtomicOrdering::Relaxed);
