@@ -471,24 +471,65 @@ pub fn cksum_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     let mut bits = algorithm_bits(algo);
-    if p.has("length") {
-        // probed: -l is blake2b-only; the error precedes any file work
-        if algo != Algo::Blake2b {
+    // digest.c checks byte alignment as it reads each -l. Only the final
+    // length is checked against the selected algorithm. Zero means default.
+    let invalid_length = |raw: &str| {
+        winux_core::tr!(
+            ctx,
+            "command.cksum.error.invalid_length",
+            "invalid length: '{length}'",
+            length = raw
+        )
+    };
+    let mut length = 0;
+    for (_, raw) in p.values.iter().filter(|(key, _)| key == "length") {
+        let Ok(n) = raw.parse::<usize>() else {
+            let _ = writeln!(io.stderr, "cksum: {}", invalid_length(raw));
+            return Ok(1);
+        };
+        if n % 8 != 0 {
+            let _ = writeln!(io.stderr, "cksum: {}", invalid_length(raw));
             let _ = writeln!(
                 io.stderr,
-                "cksum: --length is only supported with --algorithm=blake2b"
+                "cksum: {}",
+                winux_core::tr!(
+                    ctx,
+                    "command.cksum.error.length_alignment",
+                    "length is not a multiple of 8"
+                )
             );
             return Ok(1);
         }
-        match parse_bits(p.value_of("length").unwrap_or("")) {
-            Ok(parsed) => bits = if parsed == 0 { 512 } else { parsed },
-            Err(msgs) => {
-                for m in msgs {
-                    let _ = writeln!(io.stderr, "cksum: {m}");
-                }
-                return Ok(1);
-            }
+        length = n;
+    }
+    if length != 0 {
+        if algo != Algo::Blake2b {
+            let _ = writeln!(
+                io.stderr,
+                "cksum: {}",
+                winux_core::tr!(
+                    ctx,
+                    "command.cksum.error.length_algorithm",
+                    "--length is only supported with --algorithm=blake2b"
+                )
+            );
+            return Ok(1);
         }
+        if length > 512 {
+            let raw = p.value_of("length").unwrap_or_default();
+            let _ = writeln!(io.stderr, "cksum: {}", invalid_length(raw));
+            let _ = writeln!(
+                io.stderr,
+                "cksum: {}",
+                winux_core::tr!(
+                    ctx,
+                    "command.cksum.error.maximum_length",
+                    "maximum digest length for 'BLAKE2b' is 512 bits"
+                )
+            );
+            return Ok(1);
+        }
+        bits = length;
     }
 
     let (prefix_tag, binary) = output_mode(&p);
@@ -561,34 +602,6 @@ pub fn cksum_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     let binary_mode = binary.unwrap_or(false);
     Ok(run_files(&p, io, ctx, algo, bits, prefix_tag, binary_mode))
-}
-
-/// -l parse: non-numeric/non-multiple-of-8/over-512 diagnostics, probed
-/// ('7' -> two lines: invalid length + not-a-multiple; '520' -> invalid
-/// length + max-is-512).
-fn parse_bits(raw: &str) -> Result<usize, Vec<String>> {
-    let mut errs = Vec::new();
-    let bits: Option<usize> = raw.parse().ok();
-    match bits {
-        None => {
-            errs.push(format!("invalid length: '{raw}'"));
-            errs.push("length is not a multiple of 8".to_string());
-            return Err(errs);
-        }
-        Some(b) => {
-            if b % 8 != 0 {
-                errs.push(format!("invalid length: '{raw}'"));
-                errs.push("length is not a multiple of 8".to_string());
-            } else if b > 512 {
-                errs.push(format!("invalid length: '{raw}'"));
-                errs.push("maximum digest length for 'BLAKE2b' is 512 bits".to_string());
-            }
-            if errs.is_empty() {
-                return Ok(b);
-            }
-            return Err(errs);
-        }
-    }
 }
 
 fn run_files(
@@ -911,9 +924,7 @@ fn parse_check_line(
     // algorithm_from_tag to detect (probe p-cksum-check.sh: `-a md5 -c`
     // verifies `hex  f` -> "f: OK"; bare `-c` rejects it).
     if is_explicit {
-        if let Some(parsed) =
-            parse_untagged(line, algo, configured_bits, bsd_reversed)
-        {
+        if let Some(parsed) = parse_untagged(line, algo, configured_bits, bsd_reversed) {
             return Some(parsed);
         }
     }
@@ -1139,6 +1150,21 @@ mod tests {
         let owned: Vec<OsString> = args.iter().map(Into::into).collect();
         let r = cksum_cmd(&owned, &mut io.split(), &ctx).unwrap();
         (r, io.out(), io.err())
+    }
+
+    #[test]
+    fn misaligned_length_precedes_algorithm_check() {
+        for args in [&["-a", "crc", "-l", "5"], &["-l", "5", "-l", "8"]] {
+            assert_eq!(
+                run3(args, ""),
+                (
+                    1,
+                    String::new(),
+                    "cksum: invalid length: '5'\ncksum: length is not a multiple of 8\n".into()
+                )
+            );
+        }
+        assert_eq!(run3(&["-a", "crc", "-l", "0"], ""), run3(&[], ""));
     }
 
     #[test]
@@ -1590,7 +1616,6 @@ mod tests {
              cksum: mixed.lst: no properly formatted checksum lines found\n"
         );
     }
-
 
     #[test]
     fn check_base64_digest_validation_issue1752() {
