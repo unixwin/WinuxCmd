@@ -902,6 +902,7 @@ fn path_keys_and_text_helpers() {
 fn ipv6_listener_ignores_unused_peer_fields() {
     let c = Fake::new();
     let names = Namer {
+        commands: None,
         peers: HashMap::new(),
         c: &c,
         fhost: false,
@@ -970,4 +971,23 @@ fn tasks_skip_network_and_reverse_peer() {
     ));
     let (_, out, _) = run_with(&fake, &["-E", "-p", "2000", "-nP"]);
     assert!(out.contains("1000,explorer,33u"), "{out}");
+}
+
+#[test]
+fn local_peers_are_optional_and_independent_of_ip_selection() {
+    let mut fake = Fake::new();
+    fake.procs[0].files[0].peer_pid = Some(2000);
+    fake.procs[1].files.last_mut().unwrap().peer_pid = Some(1000);
+    for (pid, fd, peer) in [
+        ("1000", "8", "->2000,bash"),
+        ("2000", "24", "->1000,explorer"),
+    ] {
+        let opts = ["-a", "-p", pid, "-d", fd, "-X", "-Fn"];
+        assert!(!run_with(&fake, &opts).1.contains(peer));
+        let mut with = opts.to_vec();
+        with.push("-E");
+        let (rc, text, _) = run_with(&fake, &with);
+        assert_eq!(rc, 0);
+        assert!(text.contains(peer), "{text}");
+    }
 }

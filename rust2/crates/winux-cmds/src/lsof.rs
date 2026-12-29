@@ -120,6 +120,7 @@ pub struct LFile {
     pub name: String,
     pub inet: Option<Inet>,
     pub unix: bool,
+    pub peer_pid: Option<u32>,
     /// A file on a network share (\\server\share): what -N selects.
     pub network: bool,
 }
@@ -140,6 +141,7 @@ impl Default for LFile {
             name: String::new(),
             inet: None,
             unix: false,
+            peer_pid: None,
             network: false,
         }
     }
@@ -168,6 +170,7 @@ pub struct LProc {
 pub struct Gather {
     /// Only Internet sockets are selected (upstream Selinet).
     pub sockets_only: bool,
+    pub endpoints: bool,
     /// Per-handle query bound (--timeout-ms).
     pub name_timeout_ms: u32,
     /// Path query bound (-S).
@@ -2664,6 +2667,7 @@ fn offset_text(o: &Opts, off: u64) -> String {
 /// Host and port names for socket addresses.
 type Endpoint = (bool, IpAddr, u16, IpAddr, u16);
 struct Namer<'a> {
+    commands: Option<HashMap<u32, String>>,
     peers: HashMap<Endpoint, Vec<String>>,
     c: &'a dyn Collector,
     fhost: bool,
@@ -2699,6 +2703,18 @@ impl Namer<'_> {
     }
 
     /// printinaddr(): local[->remote].
+    fn local_name(&self, f: &LFile) -> String {
+        let mut s = f.name.clone();
+        if let (Some(commands), Some(pid)) = (&self.commands, f.peer_pid) {
+            s.push_str(&format!(" ->{pid}"));
+            if let Some(cmd) = commands.get(&pid) {
+                s.push(',');
+                s.push_str(cmd);
+            }
+        }
+        s
+    }
+
     fn addresses(&self, i: &Inet) -> String {
         let mut s = format!("{}:{}", self.host(&i.laddr), self.port(i.lport, i.tcp));
         if let Some((a, p)) = &i.remote {
@@ -2731,7 +2747,7 @@ fn user_text(o: &Opts, p: &LProc) -> String {
 fn plain_name(n: &Namer, f: &LFile) -> String {
     match &f.inet {
         Some(i) => n.addresses(i),
-        None => safe_str(&f.name),
+        None => safe_str(&n.local_name(f)),
     }
 }
 
@@ -3143,7 +3159,7 @@ fn json_file(o: &Opts, n: &Namer, f: &LFile, j: &mut Json) {
     if o.has('n') {
         let name = match &f.inet {
             Some(i) => n.addresses(i),
-            None => f.name.clone(),
+            None => n.local_name(f),
         };
         if !name.is_empty() {
             j.string("name", &name);
@@ -3576,12 +3592,14 @@ pub fn lsof_run(args: &[OsString], io: &mut Io, ctx: &Ctx, c: &dyn Collector) ->
 
     let gather = Gather {
         sockets_only: selinet,
+        endpoints: o.endpoints,
         name_timeout_ms: o.name_timeout_ms,
         stat_timeout_ms: o.stat_timeout_ms,
         avoid_stat: o.avoid_stat,
         exempt: o.exempt.clone(),
     };
     let mut namer = Namer {
+        commands: None,
         peers: HashMap::new(),
         c,
         fhost: o.fhost,
@@ -3597,6 +3615,9 @@ pub fn lsof_run(args: &[OsString], io: &mut Io, ctx: &Ctx, c: &dyn Collector) ->
             o.endpoints || select_proc(p, &o, &mut Found::new(&o)).is_some()
         });
         procs.sort_by_key(|p| p.pid);
+        if o.endpoints {
+            namer.commands = Some(procs.iter().map(|p| (p.pid, p.cmd.clone())).collect());
+        }
         if o.endpoints && !o.skip_net {
             namer.peers.clear();
             for p in &procs {
