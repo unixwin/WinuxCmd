@@ -1569,6 +1569,18 @@ mod tests {
     }
 
     #[test]
+    fn folded_duplicate_keys_keep_each_original_spelling() {
+        let (rc, out, err) = run_files(
+            &[("left", "A 1\na 2\n"), ("right", "a X\nA Y\n")],
+            &["-i", "-o", "0 1.2 2.2", "left", "right"],
+            "",
+        );
+        assert_eq!(rc, 0);
+        assert!(err.is_empty());
+        assert_eq!(out, "A 1 X\nA 1 Y\na 2 X\na 2 Y\n");
+    }
+
+    #[test]
     fn duplicate_keys_cross_product() {
         let d1 = "d1";
         let d2 = "d2";
