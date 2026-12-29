@@ -418,3 +418,28 @@ fn broken_output_stops_before_the_next_sample() {
         assert!(src.sleeps.borrow().is_empty(), "{args:?}");
     }
 }
+
+#[test]
+fn failed_sample_flush_stops_before_sleep() {
+    #[derive(Default)]
+    struct ClosedPipe(Vec<u8>);
+    impl std::io::Write for ClosedPipe {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+    let sb = ScratchCtx::new("vmstat-flush");
+    let fake = Fake::new();
+    let mut input = std::io::empty();
+    let mut output = ClosedPipe::default();
+    let mut err = std::io::sink();
+    let mut io = Io::new(&mut input, &mut output, &mut err);
+    let args = os(&["1", "2"]);
+    assert!(vmstat_run(&args, &mut io, &sb.ctx(), &fake).is_err());
+    assert!(!output.0.is_empty());
+    assert!(fake.sleeps.borrow().is_empty());
+}

@@ -906,3 +906,28 @@ fn ipv6_listener_ignores_unused_peer_fields() {
     socket.state = Some("ESTABLISHED");
     assert_eq!(names.addresses(&socket), "[::1]:8080->[::1]:42");
 }
+
+#[test]
+fn failed_sample_flush_stops_before_sleep() {
+    #[derive(Default)]
+    struct ClosedPipe(Vec<u8>);
+    impl std::io::Write for ClosedPipe {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+    let sb = ScratchCtx::new("lsof-flush");
+    let fake = Fake::new();
+    let mut input = std::io::empty();
+    let mut output = ClosedPipe::default();
+    let mut err = std::io::sink();
+    let mut io = Io::new(&mut input, &mut output, &mut err);
+    let args = os(&["-r1c2", "-t", "-p", "2000"]);
+    assert!(lsof_run(&args, &mut io, &sb.ctx(), &fake).is_err());
+    assert!(!output.0.is_empty());
+    assert!(fake.sleeps.borrow().is_empty());
+}

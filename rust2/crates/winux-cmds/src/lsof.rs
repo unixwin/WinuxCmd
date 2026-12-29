@@ -3588,6 +3588,7 @@ pub fn lsof_run(args: &[OsString], io: &mut Io, ctx: &Ctx, c: &dyn Collector) ->
             break;
         }
         io.stdout.write_all(out.as_bytes())?;
+        io.stdout.flush()?;
         out.clear();
         c.sleep(o.rpt);
     }
