@@ -1,0 +1,10 @@
+[
+  {"argv": ["cpio", "-o"]},
+  {"argv": ["cpio", "-o", "-B"]},
+  {"argv": ["cpio", "-o", "-Hnewc"]},
+  {"argv": ["cpio", "-o", "-H", "bin"]},
+  {"argv": ["cpio", "-o", "--block-size=2"]},
+  {"argv": ["dircolors", "-b", "-"], "closed": true},
+  {"argv": ["dircolors", "-b", "-"], "stdin": "VEVSTSB4dGVybQpESVIgMDE7MzMK"},
+  {"argv": ["dircolors", "-p"]}
+]

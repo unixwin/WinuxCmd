@@ -502,17 +502,29 @@ fn report_read_error(ctx: &Ctx, stderr: &mut dyn Write, name: &str, reason: &str
 /// descriptor` and `-: Bad file descriptor`, probed 9.4). Windows surfaces
 /// the closed handle as ERROR_INVALID_HANDLE, which is the same EBADF shape.
 fn parse_stdin(entries: &mut Vec<DbEntry>, io: &mut Io, ctx: &Ctx) -> bool {
-    match parse_db_stream(&mut *io.stdin, "-", false, entries, &mut *io.stderr, ctx) {
-        DbEnd::Eof(ok) => ok,
-        DbEnd::ReadError(e) => {
-            let reason = read_reason(&e);
-            report_read_error(ctx, &mut *io.stderr, "-", reason);
-            if e.raw_os_error() == Some(fs_win::ERROR_INVALID_HANDLE as i32) {
-                let _ = writeln!(io.stderr, "dircolors: -: {reason}");
+    // Rust maps a missing Windows stdin handle to EOF. Consult the host
+    // before reading so this remains distinct from a valid empty pipe.
+    let kind = ctx.host.stdin_meta().kind;
+    let reason = fs_win::win32_reason(fs_win::ERROR_INVALID_HANDLE);
+    if kind != winux_core::StdinKind::Unknown {
+        match parse_db_stream(&mut *io.stdin, "-", false, entries, &mut *io.stderr, ctx) {
+            DbEnd::Eof(ok) => return ok,
+            DbEnd::ReadError(e) => {
+                // Wine maps a closed Unix fd 0 to a disk-class placeholder.
+                // ReadFile on that placeholder reports ERROR_INVALID_FUNCTION.
+                let closed = e.raw_os_error() == Some(fs_win::ERROR_INVALID_HANDLE as i32)
+                    || (cfg!(windows) && kind == winux_core::StdinKind::Disk
+                        && e.raw_os_error() == Some(1));
+                if !closed {
+                    report_read_error(ctx, &mut *io.stderr, "-", read_reason(&e));
+                    return false;
+                }
             }
-            false
         }
     }
+    report_read_error(ctx, &mut *io.stderr, "-", reason);
+    let _ = writeln!(io.stderr, "dircolors: -: {reason}");
+    false
 }
 
 fn parse_db_stream(
@@ -910,6 +922,19 @@ mod tests {
             assert_eq!(io.out(), expected);
             assert_eq!(io.err(), "");
         }
+    }
+
+    #[test]
+    fn closed_stdin_reports_both_read_and_close() {
+        let sc = ScratchCtx::new("dircolors-closed");
+        let mut host = winux_core::host::MapHost::default();
+        host.stdin.kind = winux_core::StdinKind::Unknown;
+        let ctx = Ctx::with_host(sc.dir.clone(), &sc.env, &host);
+        let mut io = MemIo::new("");
+        let rc = dircolors_cmd(&["-b".into(), "-".into()], &mut io.split(), &ctx).unwrap();
+        assert_eq!(rc, 1);
+        assert_eq!(io.out(), "");
+        assert_eq!(io.err(), "dircolors: -: read error: Bad file descriptor\ndircolors: -: Bad file descriptor\n");
     }
 
     #[test]

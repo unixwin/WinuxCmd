@@ -235,8 +235,8 @@ TABLE_NOTES = {
         '# written.',
         "# cp09 passes -H newc on both sides: GNU's default writer is `bin`",
         '# (070707), so it cannot append to the newc image the fixture builds',
-        "# unless the row names the format; this port's default is newc, a",
-        '# recorded decision (DOCS/cpio-default-format.md).',
+        "# unless the row names the format. Both default to binary.",
+        '# See DOCS/cpio-default-format.md.',
         '# cp07-cp10 measure the fatal-error status (GNU 2), now matched.',
     ],
     "cygpath": [

@@ -258,7 +258,19 @@ fn parse_codepage(value: &str) -> Option<u32> {
     if value.is_empty() {
         return Some(0);
     }
-    value.trim_start().parse::<u32>().ok()
+    // cygpath.cc checks strtoul's end pointer only. Cygwin uses a
+    // 64-bit unsigned long and then casts to the 32-bit UINT code page.
+    let trimmed = value.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let digits = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let value = match digits.parse::<u64>() {
+        Ok(n) if trimmed.starts_with('-') => n.wrapping_neg(),
+        Ok(n) => n,
+        Err(_) => u64::MAX,
+    };
+    Some(value as u32)
 }
 
 /// `-F`'s `sscanf("%i")`: decimal, `0x` hex or leading-0 octal, not negative.
@@ -510,7 +522,58 @@ mod win32 {
             .into_owned()
     }
 
-    // Only an existing Cygwin host has a mount table. Never load a DLL
+    // A standalone process can consult the installation's static mounts.
+    pub fn installed_root() -> Option<std::path::PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(bin) = exe.parent() {
+                if bin.join("cygwin1.dll").is_file() {
+                    return bin.parent().map(std::path::Path::to_owned);
+                }
+            }
+        }
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn RegGetValueW(
+                key: isize,
+                sub: *const u16,
+                name: *const u16,
+                flags: u32,
+                ty: *mut u32,
+                data: *mut c_void,
+                len: *mut u32,
+            ) -> i32;
+        }
+        let key: Vec<_> = r"SOFTWARE\Cygwin\setup".encode_utf16().chain([0]).collect();
+        let value: Vec<_> = "rootdir".encode_utf16().chain([0]).collect();
+        for hive in [-2147483647isize, -2147483646isize] {
+            // HKCU, HKLM
+            let mut buf = vec![0u16; 32768];
+            let mut bytes = (buf.len() * 2) as u32;
+            if unsafe {
+                RegGetValueW(
+                    hive,
+                    key.as_ptr(),
+                    value.as_ptr(),
+                    2,
+                    std::ptr::null_mut(),
+                    buf.as_mut_ptr().cast(),
+                    &mut bytes,
+                )
+            } == 0
+            {
+                let root = std::path::PathBuf::from(std::ffi::OsString::from_wide(
+                    &buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())],
+                ));
+                if root.has_root() && root.to_string_lossy().as_bytes().get(1) == Some(&b':') {
+                    return Some(root);
+                }
+            }
+        }
+        None
+    }
+
+    // Only an existing Cygwin host has a live mount table. Never load a DLL
     // from the command's working directory to answer a mode query.
     pub fn mount_flags(name: &str) -> Option<usize> {
         let path = std::ffi::CString::new(name).ok()?;
@@ -644,6 +707,9 @@ mod win32 {
 
 #[cfg(not(windows))]
 mod win32 {
+    pub fn installed_root() -> Option<std::path::PathBuf> {
+        None
+    }
     pub fn mount_flags(_: &str) -> Option<usize> {
         None
     }
@@ -935,6 +1001,65 @@ fn system_folder(option: char, o: &Options, io: &mut Io, ctx: &Ctx) -> Result<()
     print_line(io, &text, codepage).map_err(|_| Exit(1))
 }
 
+fn fstab_flags(table: &str, name: &str) -> Option<usize> {
+    let path = name.replace('\\', "/").to_ascii_lowercase();
+    let mut best = None;
+    for line in table.lines() {
+        let fields: Vec<_> = line.split('#').next()?.split_whitespace().collect();
+        if fields.len() < 4 || fields[2] == "cygdrive" {
+            continue;
+        }
+        let key = if path.starts_with('/') {
+            fields[1]
+        } else {
+            fields[0]
+        };
+        let prefix = key
+            .replace(r"\040", " ")
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        let prefix = prefix.trim_end_matches('/');
+        if path != prefix
+            && !path
+                .strip_prefix(prefix)
+                .is_some_and(|tail| tail.starts_with('/'))
+        {
+            continue;
+        }
+        let mode = fields[3].split(',').fold(0x10000, |v, flag| match flag {
+            "text" => 0x20000,
+            "binary" => 0x10000,
+            _ => v,
+        });
+        if best.is_none_or(|(n, _)| prefix.len() >= n) {
+            best = Some((prefix.len(), mode));
+        }
+    }
+    best.map(|(_, mode)| mode)
+}
+
+fn static_mount_flags(name: &str, ctx: &Ctx) -> Option<usize> {
+    let etc = win32::installed_root()?.join("etc");
+    let mut table = std::fs::read_to_string(etc.join("fstab")).unwrap_or_default();
+    if let Some(user) = ctx.env.get("USERNAME") {
+        if matches!(
+            Path::new(&user).components().collect::<Vec<_>>().as_slice(),
+            [std::path::Component::Normal(_)]
+        ) {
+            if let Ok(extra) = std::fs::read_to_string(etc.join("fstab.d").join(user)) {
+                table.push('\n');
+                table.push_str(&extra);
+            }
+        }
+    }
+    let path = if name.starts_with('/') {
+        name.to_string()
+    } else {
+        make_absolute_windows(name, ctx)
+    };
+    fstab_flags(&table, &path)
+}
+
 /// `action`: one set of options applied to its operands.
 fn action(
     o: &Options,
@@ -957,7 +1082,7 @@ fn action(
             let mode = if name.is_empty() || name.contains('\0') {
                 None
             } else {
-                mode_label(win32::mount_flags(name))
+                mode_label(win32::mount_flags(name).or_else(|| static_mount_flags(name, ctx)))
             };
             if let Some(mode) = mode {
                 writeln!(io.stdout, "{name}: {mode}").map_err(|_| Exit(1))?;
@@ -1154,6 +1279,16 @@ mod tests {
     }
 
     #[test]
+    fn static_mounts_match_longest_component_and_native_alias() {
+        let table = r"C:/text\040files /text ntfs text,acl 0 0
+C:/text\040files/bin /text/bin ntfs binary 0 0";
+        assert_eq!(super::fstab_flags(table, "/text/doc"), Some(0x20000));
+        assert_eq!(super::fstab_flags(table, r"c:\text files\a"), Some(0x20000));
+        assert_eq!(super::fstab_flags(table, "/text/bin/foo"), Some(0x10000));
+        assert_eq!(super::fstab_flags(table, "/textual"), None);
+    }
+
+    #[test]
     fn mode_reports_path_and_mode() {
         assert_eq!(ok(&["-M", r"C:\A", "b"]), "C:\\A: binary\nb: binary\n");
         let (rc, out, err) = cyg(&["-M", ""]);
@@ -1210,6 +1345,14 @@ mod tests {
 
     #[test]
     fn codepage_selects_the_output_encoding() {
+        assert_eq!(super::parse_codepage("4294967296"), Some(0));
+        assert_eq!(super::parse_codepage("4295032297"), Some(65001));
+        assert_eq!(super::parse_codepage("-1"), Some(u32::MAX));
+        assert_eq!(super::parse_codepage("1252x"), None);
+        assert_eq!(
+            super::parse_codepage("18446744073709551616"),
+            Some(u32::MAX)
+        );
         let sb = ScratchCtx::new("cygpath-cp");
         let ctx = sb.ctx();
         let mut h = MemIo::new("");

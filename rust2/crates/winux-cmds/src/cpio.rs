@@ -14,7 +14,7 @@
 //!   modifiers that are meaningless in the selected mode. Usage errors exit
 //!   2 (PAXEXIT_FAILURE), as do the run-time errors of the ERROR class
 //!   ("Cannot stat", "Cannot open", ...), reported at the end of the run.
-//! * Formats: copy-out writes bin (explicit -H bin; little-endian 070707),
+//! * Formats: copy-out writes bin (default or -H bin; little-endian 070707),
 //!   odc (`-c`, `-H odc`/`hpodc`), newc and crc (uppercase hex like
 //!   to_ascii()); `-H`/`-c` may be given once ("Archive format multiply
 //!   defined"), never in copy-pass mode. Copy-in detects newc/odc/crc/bin
@@ -49,11 +49,11 @@
 //!   unless inodes are renumbered: NTFS file ids are not archive identities.
 //! * owners are numeric (no passwd database: `-tv` prints what `-tvn`
 //!   prints, and `-R` names resolve through LookupAccountNameW with the
-//!   stat/id RID formula); extraction never changes ownership.
+//!   stat/id RID formula). Only explicit -R identities are applied on extraction.
 //! * modes map to the read-only attribute; devices and FIFOs cannot be
 //!   created ("Cannot mknod");
-//!   `-M`/`--rsh-command`/`--force-local` are accepted no-ops (no tape
-//!   volumes, no remote archives: archive names are always local).
+//!   `-M` changes media on a named Windows tape device. Archive
+//!   names are local, without remote-shell support.
 //! * `-r` prompts on the console (CONIN$/CONOUT$) instead of /dev/tty.
 
 use std::collections::{HashMap, HashSet};
@@ -625,6 +625,7 @@ struct Opts {
     verbose: bool,
     dot: bool,
     quiet: bool,
+    media_message: Option<String>,
     archive_name: Option<String>,
     input_archive: Option<String>,
     output_archive: Option<String>,
@@ -652,6 +653,8 @@ struct Opts {
     link: bool,
     name_end: u8,
     no_chown: bool,
+    owner_sid: Option<Vec<u8>>,
+    group_sid: Option<Vec<u8>>,
     set_owner: Option<u64>,
     set_group: Option<u64>,
     sparse: bool,
@@ -671,6 +674,7 @@ impl Default for Opts {
             verbose: false,
             dot: false,
             quiet: false,
+            media_message: None,
             archive_name: None,
             input_archive: None,
             output_archive: None,
@@ -695,6 +699,8 @@ impl Default for Opts {
             link: false,
             name_end: b'\n',
             no_chown: false,
+            owner_sid: None,
+            group_sid: None,
             set_owner: None,
             set_group: None,
             sparse: false,
@@ -801,13 +807,17 @@ fn account_id(name: &str) -> Option<(u64, Vec<u8>)> {
     Some((sid_to_id(&sid)?, sid))
 }
 
+#[derive(Default)]
+struct OwnerSpec {
+    uid: Option<u64>,
+    gid: Option<u64>,
+    owner: Option<Vec<u8>>,
+    group: Option<Vec<u8>>,
+}
+
 /// gnulib parse_with_separator() behind cpio's -R: (uid, gid) on success,
 /// else the userspec message.
-fn parse_with_separator(
-    ctx: &Ctx,
-    spec: &str,
-    sep: Option<usize>,
-) -> Result<(Option<u64>, Option<u64>), String> {
+fn parse_with_separator(ctx: &Ctx, spec: &str, sep: Option<usize>) -> Result<OwnerSpec, String> {
     let (u, g) = match sep {
         None => ((!spec.is_empty()).then_some(spec), None),
         Some(i) => {
@@ -816,17 +826,25 @@ fn parse_with_separator(
             ((!u.is_empty()).then_some(u), (!g.is_empty()).then_some(g))
         }
     };
+    let mut result = OwnerSpec::default();
     let mut uid = None;
     let mut gid = None;
     if let Some(u) = u {
         match account_id(u) {
             Some((id, sid)) => {
                 uid = Some(id);
+                result.owner = Some(sid.clone());
                 if g.is_none() && sep.is_some() {
                     // The login group: Windows accounts have no pw_gid; the
                     // primary group of a local/domain account is RID 513.
                     let is_nt = sid.len() >= 12 && sid[1] >= 5 && sid[2..8] == [0, 0, 0, 0, 0, 5];
                     gid = Some(if is_nt { 0x30000 + 513 } else { id });
+                    let mut primary = sid.clone();
+                    if is_nt {
+                        let last = primary.len() - 4;
+                        primary[last..].copy_from_slice(&513u32.to_le_bytes());
+                    }
+                    result.group = Some(primary);
                 }
             }
             None => {
@@ -848,7 +866,10 @@ fn parse_with_separator(
     }
     if let Some(g) = g {
         match account_id(g) {
-            Some((id, _)) => gid = Some(id),
+            Some((id, sid)) => {
+                gid = Some(id);
+                result.group = Some(sid);
+            }
             None => match parse_id_number(g) {
                 Some(n) => gid = Some(n),
                 None => {
@@ -861,12 +882,14 @@ fn parse_with_separator(
             },
         }
     }
-    Ok((uid, gid))
+    result.uid = uid;
+    result.gid = gid;
+    Ok(result)
 }
 
 /// gnulib parse_user_spec(): ':' first; without one, a failed whole-word
 /// lookup retries with '.' as the separator.
-fn parse_user_spec(ctx: &Ctx, spec: &str) -> Result<(Option<u64>, Option<u64>), String> {
+fn parse_user_spec(ctx: &Ctx, spec: &str) -> Result<OwnerSpec, String> {
     let colon = spec.find(':');
     let first = parse_with_separator(ctx, spec, colon);
     if colon.is_none() && first.is_err() {
@@ -992,9 +1015,7 @@ fn apply_option(ctx: &Ctx, o: &mut Opts, key: Key, arg: Option<String>) -> Resul
         Key::Short(b'l') => o.link = true,
         Key::Short(b'L') => o.deref = true,
         Key::Short(b'm') => o.retain_time = true,
-        // New-volume message: an archive file never reaches the end of a
-        // tape volume, so the message is never shown.
-        Key::Short(b'M') => {}
+        Key::Short(b'M') => o.media_message = Some(arg),
         Key::Short(b'n') => o.numeric_uid = true,
         Key::NoAbsoluteFilenames => {
             o.no_abs_paths = true;
@@ -1039,12 +1060,14 @@ fn apply_option(ctx: &Ctx, o: &mut Opts, key: Key, arg: Option<String>) -> Resul
                 )));
             }
             match parse_user_spec(ctx, &arg) {
-                Ok((u, g)) => {
-                    if u.is_some() {
-                        o.set_owner = u;
+                Ok(spec) => {
+                    if spec.uid.is_some() {
+                        o.set_owner = spec.uid;
+                        o.owner_sid = spec.owner;
                     }
-                    if g.is_some() {
-                        o.set_group = g;
+                    if spec.gid.is_some() {
+                        o.set_group = spec.gid;
+                        o.group_sid = spec.group;
                     }
                 }
                 Err(e) => return Err(OptStop::Usage(format!("{arg}: {e}"))),
@@ -1181,8 +1204,7 @@ fn check_usage(ctx: &Ctx, o: &mut Opts, operands: &[String]) -> Result<(), Strin
                 ));
             }
             if o.format.is_none() {
-                // Keep the documented WinuxCmd default. See DOCS/cpio-default-format.md.
-                o.format = Some(Fmt::Newc);
+                o.format = Some(Fmt::Bin);
             }
             if let Some(name) = o.output_archive.take() {
                 o.archive_name = Some(name);
@@ -3083,7 +3105,7 @@ impl Cpio {
             rd.skip_padding(fmt, h.filesize)?;
             return Ok(());
         }
-        self.set_perms(ctx, h, target, false);
+        self.set_perms(io.stderr, ctx, h, target, false)?;
         if fmt == Fmt::Crc && crc != h.chksum {
             self.checksum_error(io.stderr, ctx, &h.name, crc, h.chksum)?;
         }
@@ -3095,8 +3117,40 @@ impl Cpio {
     }
 
     /// set_perms(): mode -> read-only attribute, -m -> the stored mtime.
-    fn set_perms(&self, ctx: &Ctx, h: &Hdr, target: &str, is_dir: bool) {
+    fn set_perms(
+        &mut self,
+        err: &mut dyn Write,
+        ctx: &Ctx,
+        h: &Hdr,
+        target: &str,
+        is_dir: bool,
+    ) -> std::io::Result<()> {
         let path = fsutil::resolve(ctx, target);
+        // Never derive a SID from untrusted archive metadata. Only -R
+        // supplies identities, and the final component must not be followed.
+        if self.o.set_owner.is_some() || self.o.set_group.is_some() {
+            let missing = self.o.set_owner.is_some() != self.o.owner_sid.is_some()
+                || self.o.set_group.is_some() != self.o.group_sid.is_some();
+            let status = if missing {
+                Err(1332)
+            } else {
+                crate::chown::set_owner_group_link(
+                    &path,
+                    self.o.owner_sid.as_deref(),
+                    self.o.group_sid.as_deref(),
+                )
+            };
+            if let Err(code) = status {
+                let msg = tr!(
+                    ctx,
+                    "command.cpio.error.chown",
+                    "Cannot chown {name}: {reason}",
+                    name = target,
+                    reason = fs_win::win32_reason(code)
+                );
+                self.error(err, &msg)?;
+            }
+        }
         if self.o.retain_time {
             let ft = fs_win::FileTime::from_epoch(h.mtime as i64, 0);
             let _ = fs_win::set_file_times(ctx, target, None, Some(ft), Some(ft), is_dir, false);
@@ -3108,6 +3162,7 @@ impl Cpio {
                 let _ = fs::set_permissions(&path, p);
             }
         }
+        Ok(())
     }
 
     fn create_defered_links(
@@ -3186,7 +3241,7 @@ impl Cpio {
                     .open(&path);
             }
             match made {
-                Ok(_) => self.set_perms(ctx, &d, &d_target, false),
+                Ok(_) => self.set_perms(err, ctx, &d, &d_target, false)?,
                 Err(e) => self.open_error(err, ctx, &d.name, fsutil::reason(&e))?,
             }
         }
@@ -3241,7 +3296,7 @@ impl Cpio {
                 return say(err, &msg);
             }
         }
-        self.set_perms(ctx, h, target, true);
+        self.set_perms(err, ctx, h, target, true)?;
         Ok(())
     }
 
@@ -3548,7 +3603,7 @@ impl Cpio {
                         mtime,
                         ..Hdr::default()
                     };
-                    self.set_perms(ctx, &h, &out_name, false);
+                    self.set_perms(io.stderr, ctx, &h, &out_name, false)?;
                     if self.o.reset_time {
                         let _ = fs_win::set_file_times(
                             ctx,
@@ -3655,6 +3710,115 @@ fn usage_fail(io: &mut Io, ctx: &Ctx, msg: &str) -> CmdResult {
     Ok(PAXEXIT_FAILURE)
 }
 
+// A disk-full error on an ordinary file is not an invitation to
+// reopen it. Only named Windows tape devices have reel semantics here.
+fn tape_name(name: &str) -> bool {
+    let Some(prefix) = name.get(..8) else {
+        return false;
+    };
+    prefix.eq_ignore_ascii_case(r"\\.\TAPE")
+        && name.len() > 8
+        && name[8..].bytes().all(|b| b.is_ascii_digit())
+}
+
+fn tape_prompt(
+    message: &str,
+    reel: u64,
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
+) -> std::io::Result<()> {
+    output.write_all(message.replacen("%d", &reel.to_string(), 1).as_bytes())?;
+    output.flush()?;
+    let mut line = Vec::new();
+    if input.read_until(b'\n', &mut line)? == 0 {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
+// Close the old handle before waiting for a media change. Retry only
+// ERROR_END_OF_MEDIA, with the unconsumed portion of the current record.
+fn tape_io<T>(
+    mut open: impl FnMut() -> std::io::Result<T>,
+    mut change: impl FnMut(u64) -> std::io::Result<()>,
+    mut record: impl FnMut(&mut T) -> std::io::Result<bool>,
+) -> std::io::Result<()> {
+    let mut device = open()?;
+    let mut reel = 1;
+    loop {
+        match record(&mut device) {
+            Ok(false) => return Ok(()),
+            Ok(true) => {}
+            Err(e) if e.raw_os_error() == Some(1100) => {
+                drop(device);
+                reel += 1;
+                change(reel)?;
+                device = open()?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn transfer_tape(
+    name: &str,
+    message: &str,
+    block: u64,
+    contents: &mut Vec<u8>,
+    writing: bool,
+) -> std::io::Result<()> {
+    #[cfg(windows)]
+    use std::os::windows::fs::OpenOptionsExt;
+    let block = usize::try_from(block)
+        .ok()
+        .filter(|b| (1..=u32::MAX as usize).contains(b))
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut scratch = Vec::new();
+    if !writing {
+        scratch
+            .try_reserve_exact(block)
+            .map_err(|_| std::io::ErrorKind::OutOfMemory)?;
+        scratch.resize(block, 0u8);
+    }
+    let mut pos = 0usize;
+    tape_io(
+        || {
+            let mut opts = fs::OpenOptions::new();
+            opts.read(true).write(writing);
+            #[cfg(windows)]
+            opts.share_mode(0);
+            opts.open(name)
+        },
+        |reel| {
+            let (input, mut output) = open_tty()?;
+            tape_prompt(message, reel, &mut BufReader::new(input), &mut output)
+        },
+        |dev| {
+            if writing {
+                if pos == contents.len() {
+                    return Ok(false);
+                }
+                let end = contents.len().min(pos.saturating_add(block - pos % block));
+                let n = dev.write(&contents[pos..end])?;
+                if n == 0 {
+                    return Err(std::io::ErrorKind::WriteZero.into());
+                }
+                pos += n;
+            } else {
+                match dev.read(&mut scratch) {
+                    Ok(0) => return Ok(false),
+                    Ok(n) => contents.extend_from_slice(&scratch[..n]),
+                    // ERROR_FILEMARK_DETECTED or ERROR_NO_DATA_DETECTED
+                    Err(e) if matches!(e.raw_os_error(), Some(1101 | 1104)) => return Ok(false),
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(true)
+        },
+    )
+}
+
 pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let argv: Vec<String> = args
         .iter()
@@ -3722,18 +3886,30 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Ok(PAXEXIT_FAILURE)
     };
     let archive_name = o.archive_name.clone();
+    let tape = archive_name
+        .as_deref()
+        .filter(|n| cfg!(windows) && tape_name(n) && !o.append)
+        .zip(o.media_message.clone());
     let mut cp = Cpio::new(o);
     let result = match mode {
         Mode::In => {
-            let data = match &archive_name {
-                Some(name) => match fs::read(fsutil::resolve(ctx, name)) {
-                    Ok(d) => d,
-                    Err(e) => return cannot_open(io, name, &e),
-                },
-                None => {
-                    let mut buf = Vec::new();
-                    io.stdin.read_to_end(&mut buf)?;
-                    buf
+            let data = if let Some((name, message)) = &tape {
+                let mut bytes = Vec::new();
+                if let Err(e) = transfer_tape(name, message, cp.o.io_block, &mut bytes, false) {
+                    return cannot_open(io, name, &e);
+                }
+                bytes
+            } else {
+                match &archive_name {
+                    Some(name) => match fs::read(fsutil::resolve(ctx, name)) {
+                        Ok(d) => d,
+                        Err(e) => return cannot_open(io, name, &e),
+                    },
+                    None => {
+                        let mut buf = Vec::new();
+                        io.stdin.read_to_end(&mut buf)?;
+                        buf
+                    }
                 }
             };
             cp.copy_in(io, ctx, &operands, data)
@@ -3742,7 +3918,7 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             // open_archive(): truncate now, or read the archive to append to.
             let mut existing = None;
             let mut file = None;
-            if let Some(name) = &archive_name {
+            if let Some(name) = archive_name.as_ref().filter(|_| tape.is_none()) {
                 let path = fsutil::resolve(ctx, name);
                 if cp.o.append {
                     match fs::read(&path) {
@@ -3776,6 +3952,11 @@ pub fn cpio_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                             if let Err(e) = fs::write(fsutil::resolve(ctx, name), &out) {
                                 return cannot_open(io, name, &e);
                             }
+                        }
+                    } else if let Some((name, message)) = &tape {
+                        if let Err(e) = transfer_tape(name, message, cp.o.io_block, &mut out, true)
+                        {
+                            return cannot_open(io, name, &e);
                         }
                     } else if let Some(mut f) = file {
                         f.write_all(&out)?;
@@ -3889,11 +4070,15 @@ mod tests {
     }
 
     #[test]
-    fn default_format_is_newc() {
+    fn default_format_is_binary() {
         let sb = ScratchCtx::new("cpio-newc");
         let (rc, out, _) = run(&sb, &["-o", "--quiet"], b"");
         assert_eq!(rc, 0);
-        assert_eq!(&out[..6], b"070701");
+        assert_eq!(&out[..2], &[0xc7, 0x71]);
+        assert_eq!(out, run(&sb, &["-o", "--quiet", "-H", "bin"], b"").1);
+        let (rc, ascii, _) = run(&sb, &["-o", "--quiet", "-H", "newc"], b"");
+        assert_eq!(rc, 0);
+        assert_eq!(&ascii[..6], b"070701");
     }
 
     #[test]
@@ -4202,6 +4387,51 @@ mod tests {
             "cpio: a.txt: checksum error (0x20e, should be 0x21e)\na.txt\n1 block\n"
         );
         assert!(!sb.path("a.txt").exists());
+    }
+
+    #[test]
+    fn unmapped_numeric_override_does_not_silently_succeed() {
+        let sb = ScratchCtx::new("cpio-unmapped-owner");
+        fs::write(sb.path("x"), b"x").unwrap();
+        let (_, archive, _) = run(&sb, &["-o", "--quiet"], b"x\n");
+        fs::remove_file(sb.path("x")).unwrap();
+        let (rc, _, err) = run(&sb, &["-i", "-R", "+123:+456", "--quiet"], &archive);
+        assert_eq!(rc, 2);
+        assert!(err.contains("Cannot chown x"));
+    }
+
+    #[test]
+    fn next_reel_reopens_after_eom_only() {
+        assert!(tape_name(r"\\.\Tape0"));
+        assert!(!tape_name("tape0"));
+        assert!(!tape_name(r"\\.\Tape0\file"));
+        let mut opens = 0;
+        let mut prompt = Vec::new();
+        let mut seen = Vec::new();
+        tape_io(
+            || {
+                opens += 1;
+                Ok(opens)
+            },
+            |reel| tape_prompt("Reel %d %d", reel, &mut &b"\n"[..], &mut prompt),
+            |device| {
+                seen.push(*device);
+                if *device == 1 {
+                    Err(std::io::Error::from_raw_os_error(1100))
+                } else {
+                    Ok(false)
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(seen, [1, 2]);
+        assert_eq!(prompt, b"Reel 2 %d");
+        assert!(tape_io(
+            || Ok(()),
+            |_| panic!("disk full must not prompt"),
+            |_| Err(std::io::Error::from_raw_os_error(112))
+        )
+        .is_err());
     }
 
     #[test]
