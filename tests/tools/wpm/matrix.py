@@ -68,7 +68,8 @@ class Root:
         link.unlink(missing_ok=True)
         os.link(self.usr / 'winuxcmd.exe', link)
         emit(case=self.label, arch=self.arch, wine=bool(self.runner), engine=digest(link))
-        self.run(link, '--version')
+        if self.run(link, '--version') != 0:
+            raise RuntimeError(f'{self.label}: wpm --version failed')
 
     def run(self, exe, *args):
         try:
