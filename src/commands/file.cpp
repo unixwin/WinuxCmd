@@ -119,6 +119,23 @@ auto has_prefix(const std::vector<unsigned char>& data,
 // "ASCII text" and a PDF named .txt as "PDF document".
 struct ProbeOptions {
   size_t limit = 7340032;
+  size_t encoding_limit = 65536;
+
+  bool set_limit(const std::string& value) {
+    const auto eq = value.find('=');
+    if (eq == std::string::npos) return false;
+    const auto key = value.substr(0, eq);
+    const auto n = static_cast<size_t>(std::min<unsigned long long>(
+        64ULL * 1024 * 1024,
+        std::strtoull(value.c_str() + eq + 1, nullptr, 0)));
+    if (key == "bytes")
+      limit = n;
+    else if (key == "encoding")
+      encoding_limit = n;
+    else
+      return false;
+    return true;
+  }
   bool preserve = false;
   bool raw = false;
   bool special = false;
@@ -517,7 +534,8 @@ struct FullClassification {
 };
 
 auto classify_bytes(const std::vector<unsigned char>& data,
-                    const Exclusions& excl) -> FullClassification {
+                    const Exclusions& excl, size_t encoding_limit)
+    -> FullClassification {
   if (data.empty()) {
     return {{"empty", "inode/x-empty; charset=binary"}, ""};
   }
@@ -551,8 +569,14 @@ auto classify_bytes(const std::vector<unsigned char>& data,
       return full;
     }
   }
+  // The encoding budget bounds text analysis independently of the
+  // binary signature search (file's MAGIC_PARAM_ENCODING_MAX).
+  std::vector<unsigned char> prefix;
+  if (data.size() > encoding_limit)
+    prefix.assign(data.begin(), data.begin() + encoding_limit);
+  const auto& sample = data.size() > encoding_limit ? prefix : data;
   if (!excl.ascmagic) {
-    if (auto script = classify_by_shebang(data)) {
+    if (auto script = classify_by_shebang(sample)) {
       return {*script, ""};
     }
   }
@@ -560,7 +584,7 @@ auto classify_bytes(const std::vector<unsigned char>& data,
     if (!excl.json && looks_like_json(data)) {
       return {{"JSON text data", "application/json; charset=us-ascii"}, ""};
     }
-    FileClassification text = classify_text(data);
+    FileClassification text = classify_text(sample);
     if (excl.encoding &&
         text.mime.find("charset=binary") == std::string::npos &&
         text.mime.find("charset=us-ascii") == std::string::npos) {
@@ -616,15 +640,29 @@ auto inspect_prefix(const std::vector<unsigned char>& bytes,
                     const Exclusions& excl, OutputMode mode,
                     Compression compression, const ProbeOptions& opt = {})
     -> std::string {
-  const auto outer = classify_bytes(bytes, excl);
+  const auto outer = classify_bytes(bytes, excl, opt.encoding_limit);
   const auto plain = [&]() {
     auto result = render_result(outer, mode);
-    if (opt.keep && mode == OutputMode::Description && !excl.soft &&
-        !excl.text && classify_by_magic(bytes)) {
+    if (opt.keep &&
+        (mode == OutputMode::Description || mode == OutputMode::Mime ||
+         mode == OutputMode::MimeType) &&
+        !excl.soft && !excl.text && classify_by_magic(bytes)) {
       auto end = bytes.end();
       while (end != bytes.begin() && end[-1] == 0) --end;
+      end = std::min(
+          end, bytes.begin() + std::min(bytes.size(), opt.encoding_limit));
       const auto text =
           classify_text(std::vector<unsigned char>(bytes.begin(), end));
+      if (mode != OutputMode::Description) {
+        const auto primary = render_result(outer, OutputMode::MimeType);
+        const auto separator = opt.raw ? "\n- " : "\\012- ";
+        result = primary + separator;
+        if (primary == "application/pdf") result += primary + separator;
+        result += text.mime.substr(0, text.mime.find(';'));
+        if (mode == OutputMode::Mime)
+          result += "; charset=" + mime_encoding_of(outer.classification.mime);
+        return result;
+      }
       result += opt.raw ? "\n- " : "\\012- ";
       if (text.mime.starts_with("text/")) {
         if (outer.classification.mime.starts_with("application/pdf"))
@@ -688,7 +726,8 @@ auto inspect_prefix(const std::vector<unsigned char>& bytes,
   } else
     return plain();
   decoded.resize(count);
-  auto result = render_result(classify_bytes(decoded, excl), mode);
+  auto result =
+      render_result(classify_bytes(decoded, excl, opt.encoding_limit), mode);
   if (compression == Compression::Describe) {
     if (mode == OutputMode::Description) {
       result += " (" + outer.classification.description + ")";
@@ -790,13 +829,11 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
   opt.special = ctx.has("--special-files") || ctx.has("-s");
   opt.preserve = ctx.has("--preserve-date") || ctx.has("-p");
   for (const auto& value : ctx.get_all<std::string>("--parameter")) {
-    if (!value.starts_with("bytes=")) {
+    if (!opt.set_limit(value)) {
       safeErrorPrintLn(winux::i18n::format("command.file.error.param",
                                            "file: Unknown param {}", value));
       return false;
     }
-    opt.limit = static_cast<size_t>(std::min<unsigned long long>(
-        64ULL * 1024 * 1024, std::strtoull(value.c_str() + 6, nullptr, 0)));
   }
   // [DIFFERS] -C/--compile: there is no external magic file to compile.
   // Like GNU, this mode needs no file operands.

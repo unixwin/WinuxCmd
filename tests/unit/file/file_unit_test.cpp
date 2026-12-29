@@ -371,3 +371,25 @@ TEST(file, short_version_names_the_magic_source) {
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_TRUE(r.stdout_text.find("file-5.45\nmagic file from ") == 0);
 }
+
+TEST(file, encoding_limit_and_keep_mime) {
+  TempDir tmp;
+  tmp.write("text", "hello\n");
+  tmp.write("pdf", "%PDF-1.4\n");
+  Pipeline limited;
+  limited.set_cwd(tmp.wpath());
+  limited.add(L"file.exe", {L"-b", L"-P", L"encoding=2", L"text", L"pdf"});
+  auto result = limited.run();
+  EXPECT_EQ(result.exit_code, 0);
+  EXPECT_EQ_TEXT(
+      result.stdout_text,
+      "ASCII text, with no line terminators\nPDF document, version 1.4\n");
+  Pipeline keep;
+  keep.set_cwd(tmp.wpath());
+  keep.add(L"file.exe", {L"-bki", L"pdf"});
+  auto mime = keep.run();
+  EXPECT_EQ(mime.exit_code, 0);
+  EXPECT_EQ_TEXT(mime.stdout_text,
+                 "application/pdf\\012- application/pdf\\012- text/plain; "
+                 "charset=us-ascii\n");
+}
