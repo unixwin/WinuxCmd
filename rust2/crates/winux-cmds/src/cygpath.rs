@@ -441,6 +441,15 @@ fn make_absolute_posix(path: &str, ctx: &Ctx) -> String {
     make_absolute_windows(path, ctx)
 }
 
+// sys/_default_fcntl.h. These are mount flags, independent of file contents.
+fn mode_label(flags: Option<usize>) -> Option<&'static str> {
+    match flags {
+        None | Some(0x10000) => Some("binary"),
+        Some(0x20000) => Some("text"),
+        _ => None,
+    }
+}
+
 #[cfg(windows)]
 mod win32 {
     use std::ffi::{c_void, OsStr};
@@ -448,6 +457,9 @@ mod win32 {
 
     #[link(name = "kernel32")]
     extern "system" {
+        fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut isize) -> i32;
+        fn GetProcAddress(module: isize, proc_name: *const u8) -> *const c_void;
+        fn FreeLibrary(module: isize) -> i32;
         fn GetSystemDirectoryW(buf: *mut u16, size: u32) -> u32;
         fn GetSystemWindowsDirectoryW(buf: *mut u16, size: u32) -> u32;
         fn GetShortPathNameW(long: *const u16, short: *mut u16, size: u32) -> u32;
@@ -496,6 +508,32 @@ mod win32 {
         std::ffi::OsString::from_wide(&buf[..end])
             .to_string_lossy()
             .into_owned()
+    }
+
+    // Only an existing Cygwin host has a mount table. Never load a DLL
+    // from the command's working directory to answer a mode query.
+    pub fn mount_flags(name: &str) -> Option<usize> {
+        let path = std::ffi::CString::new(name).ok()?;
+        let dll: Vec<u16> = "cygwin1.dll".encode_utf16().chain([0]).collect();
+        let mut module = 0;
+        // SAFETY: GetModuleHandleExW takes a reference until FreeLibrary.
+        // sys/cygwin.h declares uintptr_t cygwin_internal(enum, ...).
+        // The CW_GET_BINMODE case in external.cc consumes one const char*.
+        unsafe {
+            if GetModuleHandleExW(0, dll.as_ptr(), &mut module) == 0 {
+                return None;
+            }
+            let addr = GetProcAddress(module, c"cygwin_internal".as_ptr().cast());
+            let flags = if addr.is_null() {
+                None
+            } else {
+                const CW_GET_BINMODE: i32 = 27;
+                let query: unsafe extern "C" fn(i32, ...) -> usize = std::mem::transmute(addr);
+                Some(query(CW_GET_BINMODE, path.as_ptr()))
+            };
+            FreeLibrary(module);
+            flags
+        }
     }
 
     pub fn system_directory() -> String {
@@ -606,6 +644,10 @@ mod win32 {
 
 #[cfg(not(windows))]
 mod win32 {
+    pub fn mount_flags(_: &str) -> Option<usize> {
+        None
+    }
+
     pub fn system_directory() -> String {
         r"C:\Windows\System32".to_string()
     }
@@ -912,12 +954,18 @@ fn action(
     }
     for name in names {
         if o.mode {
-            // The mode is a property of the mount, and every mount here is
-            // binary.
-            if name.is_empty() {
-                let _ = writeln!(io.stderr, "cygpath: file '' - No such file or directory");
+            let mode = if name.is_empty() || name.contains('\0') {
+                None
             } else {
-                writeln!(io.stdout, "{name}: binary").map_err(|_| Exit(1))?;
+                mode_label(win32::mount_flags(name))
+            };
+            if let Some(mode) = mode {
+                writeln!(io.stdout, "{name}: {mode}").map_err(|_| Exit(1))?;
+            } else {
+                let _ = writeln!(
+                    io.stderr,
+                    "cygpath: file '{name}' - No such file or directory"
+                );
             }
             continue;
         }
@@ -1095,6 +1143,14 @@ mod tests {
             cyg(&["-i", "-u", "-w", "x"]),
             (0, String::new(), String::new())
         );
+    }
+
+    #[test]
+    fn mount_mode_distinguishes_text_binary_and_query_failure() {
+        assert_eq!(super::mode_label(Some(0x20000)), Some("text"));
+        assert_eq!(super::mode_label(Some(0x10000)), Some("binary"));
+        assert_eq!(super::mode_label(None), Some("binary"));
+        assert_eq!(super::mode_label(Some(usize::MAX)), None);
     }
 
     #[test]
