@@ -48,6 +48,7 @@
         "command.look.error.invalid_argument",
         "command.look.error.no_such_device",
         "command.shred.error.truncate",
+        "command.split.help",
         "command.stdbuf.error.failed_to_run",
         "command.stdbuf.error.line_buffering_stdin",
         "command.stdbuf.option.error",

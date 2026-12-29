@@ -86,14 +86,13 @@ const OPTS: &[OptSpec] = &[
     },
 ];
 
-const HELP: &str = "\
-Usage: split [OPTION]... [INPUT [PREFIX]]
-Output fixed-size pieces of INPUT to PREFIXaa, PREFIXab, ...
+const HELP: &str = r#"Usage: split [OPTION]... [FILE [PREFIX]]
+Output pieces of FILE to PREFIXaa, PREFIXab, ...;
+default size is 1000 lines, and default PREFIX is 'x'.
 
-By default, split puts 1000 lines of INPUT (or stdin) into each output file.
+With no FILE, or when FILE is -, read standard input.
 
 Mandatory arguments to long options are mandatory for short options too.
-
   -a, --suffix-length=N   generate suffixes of length N (default 2)
       --additional-suffix=SUFFIX  append an additional SUFFIX to file names
   -b, --bytes=SIZE        put SIZE bytes per output file
@@ -101,31 +100,36 @@ Mandatory arguments to long options are mandatory for short options too.
   -d                      use numeric suffixes starting at 0, not alphabetic
       --numeric-suffixes[=FROM]  same as -d, but allow setting the start value
   -x                      use hex suffixes starting at 0, not alphabetic
-      --hex-suffixes[=FROM]      same as -x, but allow setting the start value
+      --hex-suffixes[=FROM]  same as -x, but allow setting the start value
   -e, --elide-empty-files  do not generate empty output files with '-n'
       --filter=COMMAND    write to shell COMMAND; file name is $FILE
   -l, --lines=NUMBER      put NUMBER lines/records per output file
   -n, --number=CHUNKS     generate CHUNKS output files; see explanation below
   -t, --separator=SEP     use SEP instead of newline as the record separator;
-                            '\\0' (zero) specifies the NUL character
+                            '\0' (zero) specifies the NUL character
   -u, --unbuffered        immediately copy input to output with '-n r/...'
       --verbose           print a diagnostic just before each
                             output file is opened
-      --help              display this help and exit
-      --version           output version information and exit
+      --help        display this help and exit
+      --version     output version information and exit
 
-SIZE may have a multiplier suffix: b for 512, K for 1K, M for 1M, G for 1G, etc.
+The SIZE argument is an integer and optional unit (example: 10K is 10*1024).
+Units are K,M,G,T,P,E,Z,Y,R,Q (powers of 1024) or KB,MB,... (powers of 1000).
+Binary prefixes can be used, too: KiB=K, MiB=M, and so on.
 
-Examples:
-  split -l 1000 largefile.txt
-  split -b 100M largefile.txt
-  split -C 64K log.txt chunk-
-  split -n 5 largefile.txt
-  split -d -a 3 largefile.txt part
-  split --filter='gzip > $FILE.gz' -b 1M input.dat
-  split -t '\\0' null-delimited.txt
-  split -b 1M -x --additional-suffix=.bin input.dat output
-";
+CHUNKS may be:
+  N       split into N files based on size of input
+  K/N     output Kth of N to stdout
+  l/N     split into N files without splitting lines/records
+  l/K/N   output Kth of N to stdout without splitting lines/records
+  r/N     like 'l' but use round robin distribution
+  r/K/N   likewise but only output Kth of N to stdout
+
+GNU coreutils online help: <https://www.gnu.org/software/coreutils/>
+Report any translation bugs to <https://translationproject.org/team/>
+Full documentation <https://www.gnu.org/software/coreutils/split>
+or available locally via: info '(coreutils) split invocation'
+"#;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -791,14 +795,15 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Err(rc) => return Ok(rc),
     };
     if parsed.has("help") {
-        let _ = write!(io.stdout, "{HELP}");
+        let help = winux_core::i18n::text(ctx, "command.split.help", HELP);
+        let _ = write!(io.stdout, "{help}");
         return Ok(0);
     }
     if parsed.has("version") {
         let _ = write!(
             io.stdout,
             "{}",
-            gnuhelp::coreutils_version("split", "WinuxCmd")
+            gnuhelp::coreutils_version("split", "Torbjorn Granlund and Richard M. Stallman")
         );
         return Ok(0);
     }
@@ -1310,85 +1315,108 @@ pub fn split_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(0);
     }
 
-    // Stream `-u/--unbuffered -n r/k/N` directly without buffering the whole input.
+    // Dispatch partial records as each input buffer arrives, even before a separator.
     if cfg.unbuffered
         && cfg.filter_command.is_empty()
         && cfg.mode == Mode::Number
         && cfg.number_mode == NumberMode::RoundRobin
     {
-        if let Some(sel) = cfg.selected_chunk {
-            let mut file_reader: Option<File> = None;
-            if !cfg.input_file.is_empty() && cfg.input_file != "-" {
-                let resolved = fsutil::resolve(ctx, &cfg.input_file);
-                if fs::metadata(&resolved).is_ok_and(|m| m.is_dir()) {
+        let mut file_reader: Option<File> = None;
+        if !cfg.input_file.is_empty() && cfg.input_file != "-" {
+            let resolved = fsutil::resolve(ctx, &cfg.input_file);
+            if fs::metadata(&resolved).is_ok_and(|m| m.is_dir()) {
+                let _ = writeln!(
+                    io.stderr,
+                    "split: cannot open '{}' for reading: Is a directory",
+                    cfg.input_file
+                );
+                return Ok(1);
+            }
+            match File::open(&resolved) {
+                Ok(f) => file_reader = Some(f),
+                Err(e) => {
                     let _ = writeln!(
                         io.stderr,
-                        "split: cannot open '{}' for reading: Is a directory",
-                        cfg.input_file
+                        "split: cannot open '{}' for reading: {}",
+                        cfg.input_file,
+                        fsutil::reason(&e)
                     );
                     return Ok(1);
                 }
-                match File::open(&resolved) {
-                    Ok(f) => file_reader = Some(f),
-                    Err(e) => {
+            }
+        }
+        let target = cfg.selected_chunk.map(|sel| (sel - 1) as usize);
+        // Allocate only for buckets actually reached (N may be very large).
+        let mut outputs: Vec<(String, File)> = Vec::new();
+        let num_chunks = cfg.num_chunks as usize;
+        let mut bucket = 0usize;
+        let mut buf = [0u8; 4096];
+        let source: &mut dyn Read = match file_reader.as_mut() {
+            Some(f) => f,
+            None => &mut io.stdin,
+        };
+        loop {
+            let n = match source.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    if cfg.input_file.is_empty() || cfg.input_file == "-" {
+                        let _ = writeln!(io.stderr, "split: error reading from file");
+                    } else {
                         let _ = writeln!(
                             io.stderr,
                             "split: cannot open '{}' for reading: {}",
                             cfg.input_file,
                             fsutil::reason(&e)
                         );
-                        return Ok(1);
                     }
+                    return Ok(1);
                 }
-            }
-            let target = (sel - 1) as usize;
-            let num_chunks = cfg.num_chunks as usize;
-            let mut bucket = 0usize;
-            let mut buf = [0u8; 4096];
-            let source: &mut dyn Read = match file_reader.as_mut() {
-                Some(f) => f,
-                None => &mut io.stdin,
             };
-            loop {
-                let n = match source.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => n,
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(e) => {
-                        if cfg.input_file.is_empty() || cfg.input_file == "-" {
-                            let _ = writeln!(io.stderr, "split: error reading from file");
-                        } else {
-                            let _ = writeln!(
-                                io.stderr,
-                                "split: cannot open '{}' for reading: {}",
-                                cfg.input_file,
-                                fsutil::reason(&e)
-                            );
+            for piece in buf[..n].split_inclusive(|&byte| byte == cfg.separator) {
+                if target == Some(bucket) {
+                    io.stdout.write_all(piece)?;
+                    io.stdout.flush()?;
+                } else if target.is_none() {
+                    if bucket == outputs.len() {
+                        let suffix = match generate_suffix(&cfg, bucket as u64) {
+                            Ok(suffix) => suffix,
+                            Err(reason) => {
+                                writeln!(io.stderr, "split: {reason}")?;
+                                return Ok(1);
+                            }
+                        };
+                        let name = format!("{}{suffix}{}", cfg.prefix, cfg.additional_suffix);
+                        if cfg.verbose {
+                            writeln!(io.stdout, "creating file {}", quoteaf_verbose(&name))?;
                         }
+                        let Ok(file) = File::create(fsutil::resolve(ctx, &name)) else {
+                            writeln!(io.stderr, "split: cannot create '{name}'")?;
+                            return Ok(1);
+                        };
+                        outputs.push((name, file));
+                    }
+                    let (name, file) = &mut outputs[bucket];
+                    if file.write_all(piece).is_err() {
+                        writeln!(io.stderr, "split: error writing '{name}'")?;
                         return Ok(1);
                     }
-                };
-                let mut pos = 0usize;
-                while pos < n {
-                    if let Some(rel) = buf[pos..n].iter().position(|&b| b == cfg.separator) {
-                        let end = pos + rel + 1;
-                        if bucket == target {
-                            io.stdout.write_all(&buf[pos..end])?;
-                            io.stdout.flush()?;
-                        }
-                        bucket = (bucket + 1) % num_chunks;
-                        pos = end;
-                    } else {
-                        if bucket == target {
-                            io.stdout.write_all(&buf[pos..n])?;
-                            io.stdout.flush()?;
-                        }
-                        break;
-                    }
+                }
+                if piece.last() == Some(&cfg.separator) {
+                    bucket = (bucket + 1) % num_chunks;
                 }
             }
-            return Ok(0);
         }
+        if target.is_none() && !cfg.elide_empty {
+            for part in outputs.len()..num_chunks {
+                if let Err(e) = write_chunk(&cfg, part as u64, &[], &mut io.stdout, ctx) {
+                    writeln!(io.stderr, "split: {}", e.message)?;
+                    return Ok(e.code);
+                }
+            }
+        }
+        return Ok(0);
     }
 
     // In-memory path for --filter or -n (Number) mode.
@@ -1637,6 +1665,26 @@ mod tests {
     use winux_core::test_support::{MemIo, ScratchCtx};
 
     #[test]
+    fn gnu_banners() {
+        let sc = ScratchCtx::new("split-banners");
+        for (flag, expected) in [
+            ("--help", HELP.to_owned()),
+            (
+                "--version",
+                gnuhelp::coreutils_version("split", "Torbjorn Granlund and Richard M. Stallman"),
+            ),
+        ] {
+            let mut io = MemIo::new("");
+            assert_eq!(
+                split_cmd(&[flag.into()], &mut io.split(), &sc.ctx()).unwrap(),
+                0
+            );
+            assert_eq!(io.out(), expected);
+            assert_eq!(io.err(), "");
+        }
+    }
+
+    #[test]
     fn three_dash_blksize_accepts_a_detached_value() {
         // GNU's getopt_long takes both `---io-blksize=4096` and
         // `---io-blksize 4096`; only the first used to work here, and the
@@ -1753,6 +1801,9 @@ mod tests {
         }
         let ctx = sc.ctx();
         std::fs::write(sc.path("input.txt"), "a\nb\n").unwrap();
+        #[cfg(not(windows))]
+        let filter = r#"cat > "$FILE""#;
+        #[cfg(windows)]
         let filter = "powershell -NoProfile -Command \"$out=[System.IO.File]::Open($env:FILE,[System.IO.FileMode]::Create,[System.IO.FileAccess]::Write);[Console]::OpenStandardInput().CopyTo($out);$out.Dispose()\"";
         let args = vec![
             OsString::from(format!("--filter={filter}")),
@@ -1867,6 +1918,21 @@ mod tests {
                 r"split: multi-character separator '\303\251'"
             );
         }
+    }
+
+    #[test]
+    fn unbuffered_files_keep_partial_records_and_empty_buckets() {
+        let sc = ScratchCtx::new("split-unbuffered-files");
+        let args = ["-u", "-t", ":", "-n", "r/3"].map(OsString::from);
+        let long = "a".repeat(5000);
+        let mut io = MemIo::new(&format!("{long}:b"));
+        assert_eq!(split_cmd(&args, &mut io.split(), &sc.ctx()).unwrap(), 0);
+        assert_eq!(
+            fs::read(sc.path("xaa")).unwrap(),
+            format!("{long}:").as_bytes()
+        );
+        assert_eq!(fs::read(sc.path("xab")).unwrap(), b"b");
+        assert_eq!(fs::read(sc.path("xac")).unwrap(), b"");
     }
 
     #[test]
