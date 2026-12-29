@@ -68,7 +68,13 @@ Exit status:
 
 "#;
 
-fn parse_buffer_suffix(suffix: &str) -> Option<usize> {
+#[derive(Debug, PartialEq, Eq)]
+enum ModeError {
+    Invalid,
+    Overflow,
+}
+
+fn scale_buffer_size(value: usize, suffix: &str) -> Result<usize, ModeError> {
     let (base, power): (usize, u32) = match suffix {
         "" => (1, 0),
         "K" | "k" | "KiB" => (1024, 1),
@@ -91,49 +97,50 @@ fn parse_buffer_suffix(suffix: &str) -> Option<usize> {
         "RB" => (1000, 9),
         "Q" | "QiB" => (1024, 10),
         "QB" => (1000, 10),
-        _ => return None,
+        _ => return Err(ModeError::Invalid),
     };
-    let mut res = 1usize;
+    let mut res = value;
     for _ in 0..power {
-        res = res.checked_mul(base)?;
+        res = res.checked_mul(base).ok_or(ModeError::Overflow)?;
     }
-    Some(res)
+    Ok(res)
 }
 
 /// `stdbuf.c` `parse_size`: `xstrtoumax (str, nullptr, 10, &size, "EGkKMPQRTYZ0")`
 /// then `SIZE_MAX < tmp_size -> EOVERFLOW`. It reads the number with
 /// `strtoumax` semantics, so a leading `+` is accepted and a leading `-`
 /// is not; the suffix table is dd's, minus `b`/`c`/`w`.
-fn parse_buffer_size(s: &str) -> Option<usize> {
+fn parse_buffer_size(s: &str) -> Result<usize, ModeError> {
     // xstrtoumax's `-` rejection and `+` acceptance happen before the
     // digits; the caller has already stripped leading whitespace, exactly
     // like stdbuf.c's `while (c_isspace (*optarg)) optarg++;`.
     let unsigned = s.strip_prefix('+').unwrap_or(s);
     if unsigned.starts_with('-') || unsigned.is_empty() {
-        return None;
+        return Err(ModeError::Invalid);
     }
     let digits = unsigned.bytes().take_while(|b| b.is_ascii_digit()).count();
     if digits == 0 {
         // `0` is not a digit-run prefix here only when the value is a bare
         // suffix; stdbuf.c's suffix string includes '0', so a bare "0" is
         // the zero byte-size spelling (handled by the digit path).
-        return parse_buffer_suffix(unsigned);
+        return scale_buffer_size(1, unsigned);
     }
-    let value: usize = unsigned[..digits].parse().ok()?;
-    let mult = parse_buffer_suffix(&unsigned[digits..])?;
-    value.checked_mul(mult)
+    let value = unsigned[..digits]
+        .parse()
+        .map_err(|_| ModeError::Overflow)?;
+    scale_buffer_size(value, &unsigned[digits..])
 }
 
-fn validate_mode(mode: &str) -> Option<String> {
+fn validate_mode(mode: &str) -> Result<String, ModeError> {
     // `stdbuf.c`: `while (c_isspace (*optarg)) optarg++;` before both the
     // `L` test and parse_size, so `-o ' 0'` is a valid zero-size mode and
     // `-o ' L'` is line buffering. GNU strips only the leading run.
     let trimmed = mode.trim_start_matches(|c: char| c.is_ascii_whitespace());
     if trimmed == "L" {
-        return Some("L".to_owned());
+        return Ok("L".to_owned());
     }
     let sz = parse_buffer_size(trimmed)?;
-    Some(if sz == 0 {
+    Ok(if sz == 0 {
         "0".to_owned()
     } else {
         sz.to_string()
@@ -241,24 +248,23 @@ pub fn stdbuf_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     ] {
         if let Some(m) = raw {
             match validate_mode(m) {
-                Some(v) => *slot = Some(v),
-                None => {
-                    // Named `{mode}` (GNU's positional '{}' was the C++
-                    // body's spelling). Migrating the KEY to a named
-                    // placeholder is what lets this call extract without a
-                    // `POSITIONAL_TO_NAMED` annotation; the same route nproc
-                    // took when its C++ body was deleted, and the reason
-                    // this PR needs no `scripts/i18n_rust.py` hunk.
-                    let _ = writeln!(
-                        io.stderr,
-                        "stdbuf: {}",
-                        tr!(
-                            ctx,
-                            "command.stdbuf.error.invalid_mode",
-                            "invalid mode '{mode}'",
-                            mode = m
-                        )
+                Ok(v) => *slot = Some(v),
+                Err(error) => {
+                    let message = tr!(
+                        ctx,
+                        "command.stdbuf.error.invalid_mode",
+                        "invalid mode '{mode}'",
+                        mode = m.trim_start_matches(|c: char| c.is_ascii_whitespace())
                     );
+                    let reason = match error {
+                        ModeError::Invalid => String::new(),
+                        ModeError::Overflow => tr!(
+                            ctx,
+                            "common.error.value_too_large",
+                            ": Value too large for defined data type"
+                        ),
+                    };
+                    let _ = writeln!(io.stderr, "stdbuf: {message}{reason}");
                     return Ok(RC_STDBUF_FAIL);
                 }
             }
@@ -427,21 +433,40 @@ mod tests {
     }
 
     #[test]
+    fn overflow_has_a_reason_and_never_launches_the_command() {
+        let sc = ScratchCtx::new("stdbuf-overflow");
+        let mut io = MemIo::new("");
+        let rc = stdbuf_cmd(
+            &["-oQ".into(), "nonexistent_xyz".into()],
+            &mut io.split(),
+            &sc.ctx(),
+        )
+        .unwrap();
+        assert_eq!(rc, 125);
+        assert!(io.out().is_empty());
+        assert_eq!(
+            io.err(),
+            "stdbuf: invalid mode 'Q': Value too large for defined data type\n"
+        );
+        assert_eq!(parse_buffer_size("0Q"), Ok(0));
+    }
+
+    #[test]
     fn parses_buffer_sizes() {
-        assert_eq!(parse_buffer_size("0"), Some(0));
-        assert_eq!(parse_buffer_size("00"), Some(0));
-        assert_eq!(parse_buffer_size("KiB"), Some(1024));
-        assert_eq!(parse_buffer_size("4K"), Some(4096));
-        assert_eq!(parse_buffer_size("2KB"), Some(2000));
+        assert_eq!(parse_buffer_size("0"), Ok(0));
+        assert_eq!(parse_buffer_size("00"), Ok(0));
+        assert_eq!(parse_buffer_size("KiB"), Ok(1024));
+        assert_eq!(parse_buffer_size("4K"), Ok(4096));
+        assert_eq!(parse_buffer_size("2KB"), Ok(2000));
         // xstrtoumax semantics: `+` is accepted, `-` is not (probed 9.4:
         // `-o +4` runs, `-o -1` is an invalid mode).
-        assert_eq!(parse_buffer_size("+4"), Some(4));
-        assert_eq!(parse_buffer_size("-1"), None);
+        assert_eq!(parse_buffer_size("+4"), Ok(4));
+        assert_eq!(parse_buffer_size("-1"), Err(ModeError::Invalid));
         // dd's suffix table, minus b/c/w; a bare suffix is a size.
-        assert_eq!(parse_buffer_size("1M"), Some(1024 * 1024));
-        assert_eq!(parse_buffer_size("1MB"), Some(1_000_000));
-        assert_eq!(parse_buffer_size("1b"), None);
-        assert_eq!(parse_buffer_size("1x"), None);
+        assert_eq!(parse_buffer_size("1M"), Ok(1024 * 1024));
+        assert_eq!(parse_buffer_size("1MB"), Ok(1_000_000));
+        assert_eq!(parse_buffer_size("1b"), Err(ModeError::Invalid));
+        assert_eq!(parse_buffer_size("1x"), Err(ModeError::Invalid));
     }
 
     // stdbuf.c strips leading whitespace from optarg before validating, so
@@ -449,11 +474,11 @@ mod tests {
     // (probed 9.4: both run; without the strip both are "invalid mode").
     #[test]
     fn validate_mode_strips_leading_whitespace() {
-        assert_eq!(validate_mode(" 0").as_deref(), Some("0"));
-        assert_eq!(validate_mode("\t4K").as_deref(), Some("4096"));
-        assert_eq!(validate_mode(" L").as_deref(), Some("L"));
-        assert_eq!(validate_mode("L").as_deref(), Some("L"));
-        assert_eq!(validate_mode("bogus"), None);
+        assert_eq!(validate_mode(" 0").as_deref(), Ok("0"));
+        assert_eq!(validate_mode("\t4K").as_deref(), Ok("4096"));
+        assert_eq!(validate_mode(" L").as_deref(), Ok("L"));
+        assert_eq!(validate_mode("L").as_deref(), Ok("L"));
+        assert_eq!(validate_mode("bogus"), Err(ModeError::Invalid));
     }
 
     // `--help` is the probed GNU 9.4 body: the NOTE paragraph, the Exit
