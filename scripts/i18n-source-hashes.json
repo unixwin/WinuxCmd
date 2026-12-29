@@ -945,6 +945,7 @@
     "command.file.option.print0": "9ec0e3d9040ff170",
     "command.file.option.separator": "5939d911e2354f10",
     "command.file.option.uncompress": "e2c557b10bf27fa8",
+    "command.file.option.uncompress-noreport": "203b5f184fbbd259",
     "command.file.pdf_version": "edaba7ef204d4259",
     "command.file.symlink_target": "e8ee0605e0ca9b95",
     "command.file.synopsis": "64cc8b2596cee9f1",

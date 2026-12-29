@@ -22,6 +22,7 @@
         "command.file.option.mime-type",
         "command.file.option.print0",
         "command.file.option.separator",
+        "command.file.option.uncompress-noreport",
         "command.file.pdf_version",
         "command.file.symlink_target",
         "command.hostname.option.help",

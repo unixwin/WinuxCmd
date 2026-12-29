@@ -264,3 +264,15 @@ TEST(file, exclude_is_one_test_per_occurrence) {
   EXPECT_EQ(r.exit_code, 1);
   EXPECT_TRUE(r.stderr_text.find("Usage: file") != std::string::npos);
 }
+
+TEST(file, gzip_contents_are_classified_without_unpacking_to_disk) {
+  TempDir tmp;
+  const unsigned char gz[] = {31, 139, 8, 0, 0, 0, 0, 0, 0, 3, 203, 72, 205, 201, 201, 231, 2, 0, 32, 48, 58, 54, 6, 0, 0, 0};
+  tmp.write("sample.gz", std::string(reinterpret_cast<const char*>(gz), sizeof(gz)));
+  Pipeline p;
+  p.set_cwd(tmp.wpath());
+  p.add(L"file.exe", {L"-Z", L"-b", L"sample.gz"});
+  const auto r = p.run();
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_EQ_TEXT(r.stdout_text, "ASCII text\n");
+}

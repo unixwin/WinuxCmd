@@ -9,6 +9,8 @@
 
 #include "pch/pch.h"
 // include other header after pch.h
+#include <zlib.h>
+
 #include "core/command_macros.h"
 
 import std;
@@ -60,6 +62,8 @@ auto constexpr FILE_OPTIONS = std::array{
     // [GNU]
     OPTION("-N", "--no-pad", "do not pad output"),
     // [GNU]
+    OPTION("-Z", "--uncompress-noreport",
+           "report only the contents of compressed files"),
     OPTION("-z", "--uncompress", "try to decompress compressed files"),
     // [GNU] -e, --exclude TEST: exclude a test stage (may be repeated)
     OPTION("-e", "--exclude", "exclude the named test from classification",
@@ -403,6 +407,7 @@ struct Exclusions {
   bool encoding = false;
   bool text = false;
   bool json = false;
+  bool compress = false;
 };
 
 auto known_test_name(std::string_view name) -> bool {
@@ -413,6 +418,7 @@ auto known_test_name(std::string_view name) -> bool {
 }
 
 auto apply_test_name(Exclusions& excl, std::string_view name) -> void {
+  if (name == "compress") excl.compress = true;
   if (name == "soft") excl.soft = true;
   if (name == "ascii") excl.ascmagic = true;
   if (name == "json") excl.json = true;
@@ -520,8 +526,48 @@ auto render_result(const FullClassification& full, OutputMode mode)
   }
 }
 
+enum class Compression { Off, Describe, Contents };
+
+// Bound both sides of the probe. Never unpack to disk or execute a helper.
+auto inspect_prefix(const std::vector<unsigned char>& bytes,
+                    const Exclusions& excl, OutputMode mode,
+                    Compression compression) -> std::string {
+  const auto outer = classify_bytes(bytes, excl);
+  if (compression == Compression::Off || excl.compress ||
+      !has_prefix(bytes, {0x1f, 0x8b, 8})) {
+    return render_result(outer, mode);
+  }
+  std::vector<unsigned char> decoded(256 * 1024);
+  z_stream stream{};
+  stream.next_in = const_cast<Bytef*>(bytes.data());
+  stream.avail_in = static_cast<uInt>(bytes.size());
+  stream.next_out = decoded.data();
+  stream.avail_out = static_cast<uInt>(decoded.size());
+  if (inflateInit2(&stream, MAX_WBITS + 16) != Z_OK) {
+    return render_result(outer, mode);
+  }
+  const int status = inflate(&stream, Z_FINISH);
+  const auto count = stream.total_out;
+  inflateEnd(&stream);
+  if (status != Z_STREAM_END &&
+      !(status == Z_BUF_ERROR && count == decoded.size())) {
+    return render_result(outer, mode);
+  }
+  decoded.resize(count);
+  auto result = render_result(classify_bytes(decoded, excl), mode);
+  if (compression == Compression::Describe) {
+    if (mode == OutputMode::Description) {
+      result += " (" + outer.classification.description + ")";
+    } else if (mode == OutputMode::Mime) {
+      result += " compressed-encoding=" + outer.classification.mime;
+    }
+  }
+  return result;
+}
+
 auto process_file(const std::string& path, bool follow, OutputMode mode,
-                  const Exclusions& excl) -> std::string {
+                  const Exclusions& excl, Compression compression)
+    -> std::string {
   constexpr size_t limit = 256 * 1024;
   if (path == "-") {
     std::vector<unsigned char> bytes(limit);
@@ -534,7 +580,7 @@ auto process_file(const std::string& path, bool follow, OutputMode mode,
       used += count;
     }
     bytes.resize(used);
-    return render_result(classify_bytes(bytes, excl), mode);
+    return inspect_prefix(bytes, excl, mode, compression);
   }
   auto wpath = utf8_to_wstring(native_path::normalize_api_operand(path));
   const auto cannot_open = [&](DWORD error) {
@@ -570,8 +616,8 @@ auto process_file(const std::string& path, bool follow, OutputMode mode,
     return render_result(
         {{"fifo (named pipe)", "inode/fifo; charset=binary"}, ""}, mode);
   }
-  return render_result(classify_bytes(read_file_prefix(wpath, limit), excl),
-                       mode);
+  return inspect_prefix(read_file_prefix(wpath, limit), excl, mode,
+                        compression);
 }
 
 auto print_usage() -> void {
@@ -678,8 +724,7 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
   bool no_buffer =
       ctx.get<bool>("--no-buffer", false) || ctx.get<bool>("-n", false);
   bool no_pad = ctx.get<bool>("--no-pad", false) || ctx.get<bool>("-N", false);
-  bool uncompress =
-      ctx.get<bool>("--uncompress", false) || ctx.get<bool>("-z", false);
+  Compression compression = Compression::Off;
   bool has_magic_file = ctx.has("--magic-file") || ctx.has("-m");
 
   // Each occurrence selects exactly one test, including --exclude-quiet.
@@ -706,6 +751,9 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
   for (const auto& occurrence : ctx.options.occurrences()) {
     if (!ctx.metas || occurrence.index >= FILE_OPTIONS.size()) continue;
     const auto& meta = (*ctx.metas)[occurrence.index];
+    if (meta.long_name == "--uncompress") compression = Compression::Describe;
+    if (meta.long_name == "--uncompress-noreport")
+      compression = Compression::Contents;
     if (meta.long_name == "--dereference") follow = true;
     if (meta.long_name == "--no-dereference") follow = false;
     if (meta.long_name == "--print0") ++print0;
@@ -733,12 +781,6 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
     return false;
   }
 
-  // [DIFFERS] -z/--uncompress: partial - detect .gz and warn
-  // (actual decompression would require zlib; mark as [DIFFERS])
-  if (uncompress) {
-    // Continue but note compression support is limited
-  }
-
   (void)keep_going;  // GNU reports every operand; there is no early stop.
 
   if (debug) {
@@ -754,7 +796,7 @@ auto process_files(const CommandContext<FILE_OPTIONS.size()>& ctx)
   }
   for (const auto& path : paths) {
     if (debug) safeErrorPrintLn("file: [debug] classifying '" + path + "'");
-    const auto detail = process_file(path, follow, mode, excl);
+    const auto detail = process_file(path, follow, mode, excl, compression);
     if (!brief) {
       const auto name = display_name(path);
       safePrint(name);
