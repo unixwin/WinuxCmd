@@ -426,25 +426,32 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(try_help(io, &format!("extra operand '{}'", files[2])));
     }
     // GNU sdiff checks operand count before forwarding widths to diff.
-    let mut width = 130;
+    let mut requested = None;
+    let mut width_error = None;
     for (_, w) in parsed.values.iter().filter(|(key, _)| key == "width") {
-        match w.parse::<i32>() {
-            Ok(v) if v > 0 => width = v,
-            _ => {
-                if !output_file.is_empty() && files.iter().any(|f| de::operand_is_stdin(f)) {
-                    let _ = writeln!(io.stderr, "sdiff: cannot interactively merge standard input");
-                    return Ok(2);
-                }
-                let _ = writeln!(io.stderr, "diff: invalid width '{w}'");
-                let _ = writeln!(io.stderr, "diff: Try 'diff --help' for more information.");
-                if !output_file.is_empty() {
-                    let _ = writeln!(
-                        io.stderr,
-                        "sdiff: subsidiary program 'diff' failed (exit status 2)"
-                    );
-                }
-                return Ok(2);
-            }
+        // diffutils accepts leading whitespace and saturates at PTRDIFF_MAX.
+        let digits = w.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let digits = digits.strip_prefix('+').unwrap_or(digits);
+        if !digits.bytes().all(|b| b.is_ascii_digit()) || digits.trim_start_matches('0').is_empty()
+        {
+            width_error = Some(format!(
+                "diff: invalid width '{w}'\ndiff: Try 'diff --help' for more information."
+            ));
+            break;
+        }
+        let value = digits.parse::<i64>().unwrap_or(i64::MAX);
+        if requested.replace(value).is_some_and(|prev| prev != value) {
+            width_error = Some("diff: conflicting width options".to_string());
+            break;
+        }
+    }
+    let width = requested.unwrap_or(130);
+    // With -o, sdiff opens the operands and output before invoking diff.
+    let interactive = !output_file.is_empty();
+    if !interactive {
+        if let Some(message) = &width_error {
+            let _ = writeln!(io.stderr, "{message}");
+            return Ok(2);
         }
     }
     let (file1_owned, file2_owned) = resolve_directory_operands(ctx, &files[0], &files[1]);
@@ -468,38 +475,35 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     };
 
-    let raw1 = match de::read_file_raw_result(ctx, io, file1) {
+    let mut read_operand = |file: &str| {
+        if interactive && de::operand_is_stdin(file) {
+            return Err("sdiff: cannot interactively merge standard input".to_string());
+        }
+        let reader = if interactive { "sdiff" } else { "diff" };
+        de::read_file_raw_result(ctx, io, file).map_err(|e| format!("{reader}: {e}"))
+    };
+    let raw1 = match read_operand(file1) {
         Ok(v) => v,
         Err(e) => {
-            let _ = writeln!(io.stderr, "diff: {e}");
+            let _ = writeln!(io.stderr, "{e}");
             return Ok(2);
         }
     };
     let raw2 = if de::operand_is_stdin(file1) && de::operand_is_stdin(file2) {
         raw1.clone()
     } else {
-        match de::read_file_raw_result(ctx, io, file2) {
+        match read_operand(file2) {
             Ok(v) => v,
             Err(e) => {
-                let _ = writeln!(io.stderr, "diff: {e}");
+                let _ = writeln!(io.stderr, "{e}");
                 return Ok(2);
             }
         }
     };
 
-    // With -o, reject stdin operands and create/truncate the output file
-    // before the binary branch so stale merged bytes are never left behind
-    // and uncreatable destinations are still reported.
-    let mut out_file = if output_file.is_empty() {
+    let mut out_file = if !interactive {
         None
     } else {
-        if de::operand_is_stdin(file1) || de::operand_is_stdin(file2) {
-            let _ = writeln!(
-                io.stderr,
-                "sdiff: cannot interactively merge standard input"
-            );
-            return Ok(2);
-        }
         let out_path = fsutil::resolve(ctx, &output_file);
         match File::create(&out_path) {
             Ok(f) => Some(f),
@@ -509,6 +513,15 @@ pub fn sdiff_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
         }
     };
+
+    if let Some(message) = width_error {
+        let _ = writeln!(io.stderr, "{message}");
+        let _ = writeln!(
+            io.stderr,
+            "sdiff: subsidiary program 'diff' failed (exit status 2)"
+        );
+        return Ok(2);
+    }
 
     // GNU diffutils 3.10 (#2001): unless -a/--text is set, any NUL byte
     // classifies the comparison as binary — identical raw bytes exit 0
@@ -876,7 +889,9 @@ mod tests {
             assert!(out.is_empty());
             assert_eq!(
                 err,
-                format!("diff: invalid width '{bad}'\ndiff: Try 'diff --help' for more information.\n")
+                format!(
+                    "diff: invalid width '{bad}'\ndiff: Try 'diff --help' for more information.\n"
+                )
             );
         }
     }
@@ -889,7 +904,20 @@ mod tests {
         assert_eq!((rc, out.as_str(), err.as_str()), (2, "", expected));
         let (_, _, err) = run(&sc, &["-w", "0", "a"], "");
         assert!(err.starts_with("sdiff: missing operand after 'a'"));
+        let (_, _, err) = run(&sc, &["-w5", "-w6", "a", "b"], "");
+        assert_eq!(err, "diff: conflicting width options\n");
+        let (_, _, err) = run(&sc, &["-o", "out", "-w0", "a", "b"], "");
+        assert_eq!(err, "sdiff: a: No such file or directory\n");
+        assert!(!sc.path("out").exists());
+        for name in ["a", "b", "out"] {
+            std::fs::write(sc.path(name), "text\n").unwrap();
+        }
+        let (rc, _, _) = run(&sc, &["-w", " +5", "-w05", "a", "b"], "");
+        assert_eq!(rc, 0);
+        let (rc, _, _) = run(&sc, &["-w2147483648", "-s", "a", "b"], "");
+        assert_eq!(rc, 0);
         let (_, _, err) = run(&sc, &["-o", "out", "-w", "0", "a", "b"], "");
+        assert_eq!(std::fs::metadata(sc.path("out")).unwrap().len(), 0);
         assert_eq!(
             err,
             format!("{expected}sdiff: subsidiary program 'diff' failed (exit status 2)\n")
