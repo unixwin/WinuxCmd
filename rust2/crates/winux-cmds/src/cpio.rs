@@ -49,7 +49,7 @@
 //!   unless inodes are renumbered: NTFS file ids are not archive identities.
 //! * owners are numeric (no passwd database: `-tv` prints what `-tvn`
 //!   prints, and `-R` names resolve through LookupAccountNameW with the
-//!   stat/id RID formula); extraction never changes ownership.
+//!   stat/id RID formula). Only explicit -R identities are applied on extraction.
 //! * modes map to the read-only attribute; devices and FIFOs cannot be
 //!   created ("Cannot mknod");
 //!   `-M`/`--rsh-command`/`--force-local` are accepted no-ops (no tape
@@ -652,6 +652,8 @@ struct Opts {
     link: bool,
     name_end: u8,
     no_chown: bool,
+    owner_sid: Option<Vec<u8>>,
+    group_sid: Option<Vec<u8>>,
     set_owner: Option<u64>,
     set_group: Option<u64>,
     sparse: bool,
@@ -695,6 +697,8 @@ impl Default for Opts {
             link: false,
             name_end: b'\n',
             no_chown: false,
+            owner_sid: None,
+            group_sid: None,
             set_owner: None,
             set_group: None,
             sparse: false,
@@ -801,13 +805,17 @@ fn account_id(name: &str) -> Option<(u64, Vec<u8>)> {
     Some((sid_to_id(&sid)?, sid))
 }
 
+#[derive(Default)]
+struct OwnerSpec {
+    uid: Option<u64>,
+    gid: Option<u64>,
+    owner: Option<Vec<u8>>,
+    group: Option<Vec<u8>>,
+}
+
 /// gnulib parse_with_separator() behind cpio's -R: (uid, gid) on success,
 /// else the userspec message.
-fn parse_with_separator(
-    ctx: &Ctx,
-    spec: &str,
-    sep: Option<usize>,
-) -> Result<(Option<u64>, Option<u64>), String> {
+fn parse_with_separator(ctx: &Ctx, spec: &str, sep: Option<usize>) -> Result<OwnerSpec, String> {
     let (u, g) = match sep {
         None => ((!spec.is_empty()).then_some(spec), None),
         Some(i) => {
@@ -816,17 +824,25 @@ fn parse_with_separator(
             ((!u.is_empty()).then_some(u), (!g.is_empty()).then_some(g))
         }
     };
+    let mut result = OwnerSpec::default();
     let mut uid = None;
     let mut gid = None;
     if let Some(u) = u {
         match account_id(u) {
             Some((id, sid)) => {
                 uid = Some(id);
+                result.owner = Some(sid.clone());
                 if g.is_none() && sep.is_some() {
                     // The login group: Windows accounts have no pw_gid; the
                     // primary group of a local/domain account is RID 513.
                     let is_nt = sid.len() >= 12 && sid[1] >= 5 && sid[2..8] == [0, 0, 0, 0, 0, 5];
                     gid = Some(if is_nt { 0x30000 + 513 } else { id });
+                    let mut primary = sid.clone();
+                    if is_nt {
+                        let last = primary.len() - 4;
+                        primary[last..].copy_from_slice(&513u32.to_le_bytes());
+                    }
+                    result.group = Some(primary);
                 }
             }
             None => {
@@ -848,7 +864,10 @@ fn parse_with_separator(
     }
     if let Some(g) = g {
         match account_id(g) {
-            Some((id, _)) => gid = Some(id),
+            Some((id, sid)) => {
+                gid = Some(id);
+                result.group = Some(sid);
+            }
             None => match parse_id_number(g) {
                 Some(n) => gid = Some(n),
                 None => {
@@ -861,12 +880,14 @@ fn parse_with_separator(
             },
         }
     }
-    Ok((uid, gid))
+    result.uid = uid;
+    result.gid = gid;
+    Ok(result)
 }
 
 /// gnulib parse_user_spec(): ':' first; without one, a failed whole-word
 /// lookup retries with '.' as the separator.
-fn parse_user_spec(ctx: &Ctx, spec: &str) -> Result<(Option<u64>, Option<u64>), String> {
+fn parse_user_spec(ctx: &Ctx, spec: &str) -> Result<OwnerSpec, String> {
     let colon = spec.find(':');
     let first = parse_with_separator(ctx, spec, colon);
     if colon.is_none() && first.is_err() {
@@ -1039,12 +1060,14 @@ fn apply_option(ctx: &Ctx, o: &mut Opts, key: Key, arg: Option<String>) -> Resul
                 )));
             }
             match parse_user_spec(ctx, &arg) {
-                Ok((u, g)) => {
-                    if u.is_some() {
-                        o.set_owner = u;
+                Ok(spec) => {
+                    if spec.uid.is_some() {
+                        o.set_owner = spec.uid;
+                        o.owner_sid = spec.owner;
                     }
-                    if g.is_some() {
-                        o.set_group = g;
+                    if spec.gid.is_some() {
+                        o.set_group = spec.gid;
+                        o.group_sid = spec.group;
                     }
                 }
                 Err(e) => return Err(OptStop::Usage(format!("{arg}: {e}"))),
@@ -3082,7 +3105,7 @@ impl Cpio {
             rd.skip_padding(fmt, h.filesize)?;
             return Ok(());
         }
-        self.set_perms(ctx, h, target, false);
+        self.set_perms(io.stderr, ctx, h, target, false)?;
         if fmt == Fmt::Crc && crc != h.chksum {
             self.checksum_error(io.stderr, ctx, &h.name, crc, h.chksum)?;
         }
@@ -3094,8 +3117,40 @@ impl Cpio {
     }
 
     /// set_perms(): mode -> read-only attribute, -m -> the stored mtime.
-    fn set_perms(&self, ctx: &Ctx, h: &Hdr, target: &str, is_dir: bool) {
+    fn set_perms(
+        &mut self,
+        err: &mut dyn Write,
+        ctx: &Ctx,
+        h: &Hdr,
+        target: &str,
+        is_dir: bool,
+    ) -> std::io::Result<()> {
         let path = fsutil::resolve(ctx, target);
+        // Never derive a SID from untrusted archive metadata. Only -R
+        // supplies identities, and the final component must not be followed.
+        if self.o.set_owner.is_some() || self.o.set_group.is_some() {
+            let missing = self.o.set_owner.is_some() != self.o.owner_sid.is_some()
+                || self.o.set_group.is_some() != self.o.group_sid.is_some();
+            let status = if missing {
+                Err(1332)
+            } else {
+                crate::chown::set_owner_group_link(
+                    &path,
+                    self.o.owner_sid.as_deref(),
+                    self.o.group_sid.as_deref(),
+                )
+            };
+            if let Err(code) = status {
+                let msg = tr!(
+                    ctx,
+                    "command.cpio.error.chown",
+                    "Cannot chown {name}: {reason}",
+                    name = target,
+                    reason = fs_win::win32_reason(code)
+                );
+                self.error(err, &msg)?;
+            }
+        }
         if self.o.retain_time {
             let ft = fs_win::FileTime::from_epoch(h.mtime as i64, 0);
             let _ = fs_win::set_file_times(ctx, target, None, Some(ft), Some(ft), is_dir, false);
@@ -3107,6 +3162,7 @@ impl Cpio {
                 let _ = fs::set_permissions(&path, p);
             }
         }
+        Ok(())
     }
 
     fn create_defered_links(
@@ -3185,7 +3241,7 @@ impl Cpio {
                     .open(&path);
             }
             match made {
-                Ok(_) => self.set_perms(ctx, &d, &d_target, false),
+                Ok(_) => self.set_perms(err, ctx, &d, &d_target, false)?,
                 Err(e) => self.open_error(err, ctx, &d.name, fsutil::reason(&e))?,
             }
         }
@@ -3240,7 +3296,7 @@ impl Cpio {
                 return say(err, &msg);
             }
         }
-        self.set_perms(ctx, h, target, true);
+        self.set_perms(err, ctx, h, target, true)?;
         Ok(())
     }
 
@@ -3547,7 +3603,7 @@ impl Cpio {
                         mtime,
                         ..Hdr::default()
                     };
-                    self.set_perms(ctx, &h, &out_name, false);
+                    self.set_perms(io.stderr, ctx, &h, &out_name, false)?;
                     if self.o.reset_time {
                         let _ = fs_win::set_file_times(
                             ctx,
@@ -4205,6 +4261,17 @@ mod tests {
             "cpio: a.txt: checksum error (0x20e, should be 0x21e)\na.txt\n1 block\n"
         );
         assert!(!sb.path("a.txt").exists());
+    }
+
+    #[test]
+    fn unmapped_numeric_override_does_not_silently_succeed() {
+        let sb = ScratchCtx::new("cpio-unmapped-owner");
+        fs::write(sb.path("x"), b"x").unwrap();
+        let (_, archive, _) = run(&sb, &["-o", "--quiet"], b"x\n");
+        fs::remove_file(sb.path("x")).unwrap();
+        let (rc, _, err) = run(&sb, &["-i", "-R", "+123:+456", "--quiet"], &archive);
+        assert_eq!(rc, 2);
+        assert!(err.contains("Cannot chown x"));
     }
 
     #[test]
