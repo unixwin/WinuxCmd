@@ -504,23 +504,27 @@ fn report_read_error(ctx: &Ctx, stderr: &mut dyn Write, name: &str, reason: &str
 fn parse_stdin(entries: &mut Vec<DbEntry>, io: &mut Io, ctx: &Ctx) -> bool {
     // Rust maps a missing Windows stdin handle to EOF. Consult the host
     // before reading so this remains distinct from a valid empty pipe.
-    if ctx.host.stdin_meta().kind == winux_core::StdinKind::Unknown {
-        let reason = fs_win::win32_reason(fs_win::ERROR_INVALID_HANDLE);
-        report_read_error(ctx, &mut *io.stderr, "-", reason);
-        let _ = writeln!(io.stderr, "dircolors: -: {reason}");
-        return false;
-    }
-    match parse_db_stream(&mut *io.stdin, "-", false, entries, &mut *io.stderr, ctx) {
-        DbEnd::Eof(ok) => ok,
-        DbEnd::ReadError(e) => {
-            let reason = read_reason(&e);
-            report_read_error(ctx, &mut *io.stderr, "-", reason);
-            if e.raw_os_error() == Some(fs_win::ERROR_INVALID_HANDLE as i32) {
-                let _ = writeln!(io.stderr, "dircolors: -: {reason}");
+    let kind = ctx.host.stdin_meta().kind;
+    let reason = fs_win::win32_reason(fs_win::ERROR_INVALID_HANDLE);
+    if kind != winux_core::StdinKind::Unknown {
+        match parse_db_stream(&mut *io.stdin, "-", false, entries, &mut *io.stderr, ctx) {
+            DbEnd::Eof(ok) => return ok,
+            DbEnd::ReadError(e) => {
+                // Wine maps a closed Unix fd 0 to a disk-class placeholder.
+                // ReadFile on that placeholder reports ERROR_INVALID_FUNCTION.
+                let closed = e.raw_os_error() == Some(fs_win::ERROR_INVALID_HANDLE as i32)
+                    || (cfg!(windows) && kind == winux_core::StdinKind::Disk
+                        && e.raw_os_error() == Some(1));
+                if !closed {
+                    report_read_error(ctx, &mut *io.stderr, "-", read_reason(&e));
+                    return false;
+                }
             }
-            false
         }
     }
+    report_read_error(ctx, &mut *io.stderr, "-", reason);
+    let _ = writeln!(io.stderr, "dircolors: -: {reason}");
+    false
 }
 
 fn parse_db_stream(
