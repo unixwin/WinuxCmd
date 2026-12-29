@@ -49,7 +49,7 @@ TEST(ptx, ptx_file_input) {
   EXPECT_EQ(r.exit_code, 0);
 }
 
-TEST(ptx, ptx_context_does_not_cross_line_boundaries) {
+TEST(ptx, ptx_default_context_crosses_an_unpunctuated_newline) {
   TempDir tmp;
   tmp.write("a.txt", "alpha one\nbeta two\n");
 
@@ -59,8 +59,12 @@ TEST(ptx, ptx_context_does_not_cross_line_boundaries) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_TRUE(r.stdout_text.find("alpha one beta") == std::string::npos);
-  EXPECT_TRUE(r.stdout_text.find("beta two alpha") == std::string::npos);
+  // GNU ptx 9.4 and 9.7 treat this newline as a space within the sentence.
+  EXPECT_EQ_TEXT(r.stdout_text,
+                 std::string(43, ' ') + "alpha one beta two\n" +
+                     std::string(31, ' ') + "alpha one   beta two\n" +
+                     std::string(35, ' ') + "alpha   one beta two\n" +
+                     std::string(26, ' ') + "alpha one beta   two\n");
 }
 
 TEST(ptx, ptx_auto_reference) {
