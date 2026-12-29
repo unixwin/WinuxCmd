@@ -2065,7 +2065,7 @@ struct Ln {
 }
 
 #[cfg(windows)]
-struct EnglishKeys<'a> {
+struct LocaleKeys<'a> {
     weights: Vec<Vec<u8>>,
     comparison: std::borrow::Cow<'a, [u8]>,
 }
@@ -2106,11 +2106,11 @@ fn english_comparison(buf: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     out
 }
 
-// An explicit en_US UTF-8 locale selects Windows NLS for whole lines.
+// An explicit en_US or zh_CN UTF-8 locale selects Windows NLS for whole lines.
 // Build keys up front without changing the process locale. A record's
 // ordering must not depend on the other inputs to a merge.
 #[cfg(windows)]
-fn english_keys<'a>(cfg: &Cfg, ctx: &Ctx, buf: &'a [u8], lines: &[Ln]) -> Option<EnglishKeys<'a>> {
+fn locale_keys_for_lines<'a>(cfg: &Cfg, ctx: &Ctx, buf: &'a [u8], lines: &[Ln]) -> Option<LocaleKeys<'a>> {
     // --debug advertises byte comparison. Explicit keys and specialized
     // ordering modes retain their existing comparators.
     if cfg.debug {
@@ -2130,7 +2130,9 @@ fn english_keys<'a>(cfg: &Cfg, ctx: &Ctx, buf: &'a [u8], lines: &[Ln]) -> Option
         .iter()
         .find_map(|name| ctx.env.get(name).filter(|s| !s.is_empty()))?;
     let locale = locale.to_str()?;
-    if !(locale.eq_ignore_ascii_case("en_US.UTF-8") || locale.eq_ignore_ascii_case("en_US.utf8")) {
+    let chinese = locale.eq_ignore_ascii_case("zh_CN.UTF-8")
+        || locale.eq_ignore_ascii_case("zh_CN.utf8");
+    if !(chinese || locale.eq_ignore_ascii_case("en_US.UTF-8") || locale.eq_ignore_ascii_case("en_US.utf8")) {
         return None;
     }
     let comparison = english_comparison(buf);
@@ -2150,7 +2152,7 @@ fn english_keys<'a>(cfg: &Cfg, ctx: &Ctx, buf: &'a [u8], lines: &[Ln]) -> Option
                     }
                 }
                 if !field.is_empty() {
-                    append_english_field(&mut key, &mut case, field, cfg)?;
+                    append_locale_field(&mut key, &mut case, field, cfg, chinese)?;
                 }
             }
             // -f compares all folded fields before breaking ties by case.
@@ -2162,18 +2164,19 @@ fn english_keys<'a>(cfg: &Cfg, ctx: &Ctx, buf: &'a [u8], lines: &[Ln]) -> Option
             Some(key)
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(EnglishKeys {
+    Some(LocaleKeys {
         weights,
         comparison,
     })
 }
 
 #[cfg(windows)]
-fn append_english_field(
+fn append_locale_field(
     key: &mut Vec<u8>,
     case: &mut Vec<u8>,
     bytes: &[u8],
     cfg: &Cfg,
+    chinese: bool,
 ) -> Option<()> {
     // Undefined bytes carry no letter weight, but their number and
     // position still participate in the comparison.
@@ -2189,6 +2192,26 @@ fn append_english_field(
             &clean
         }
     };
+    // glibc zh_CN puts the pinyin section after digits and before Latin.
+    // Ignore leading punctuation when finding the primary script. Keep NLS
+    // pinyin weights within that section and the existing Latin accent,
+    // punctuation and case tie breakers for the remaining records.
+    const EN_US: &[u16] = &[101, 110, 45, 85, 83, 0];
+    const ZH_CN: &[u16] = &[122, 104, 45, 67, 78, 0];
+    let mut locale = EN_US;
+    if chinese {
+        let first = text.chars().find(|c| c.is_alphanumeric());
+        key.push(match first {
+            None => 2,
+            Some(c) if c.is_numeric() && c.is_ascii() => 3,
+            Some(c) if matches!(c as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff
+                | 0xf900..=0xfaff | 0x20000..=0x323af) => {
+                locale = ZH_CN;
+                4
+            }
+            _ => 5,
+        });
+    }
     let wide: Vec<u16> = text.encode_utf16().collect();
     // Ignore punctuation at the primary level, then distinguish it
     // so that -u does not collapse distinct records like "a" and "_a".
@@ -2210,14 +2233,14 @@ fn append_english_field(
         .position(|&c| matches!(c, 0x24 | 0xa2..=0xa5 | 0x20a0..=0x20cf))
     {
         if i != 0 {
-            append_sort_key(key, &rest[..i], primary)?;
+            append_sort_key(locale, key, &rest[..i], primary)?;
         }
         key.push(3);
         key.extend_from_slice(&rest[i].to_be_bytes());
         rest = &rest[i + 1..];
     }
     if !rest.is_empty() {
-        append_sort_key(key, rest, primary)?;
+        append_sort_key(locale, key, rest, primary)?;
     }
 
     // Compare separator positions before their NLS spellings. Malformed
@@ -2247,15 +2270,15 @@ fn append_english_field(
     } else {
         key.push(1);
     }
-    append_sort_key(key, &wide, SORT_STRINGSORT | fold)?;
+    append_sort_key(locale, key, &wide, SORT_STRINGSORT | fold)?;
     if fold != 0 && !cfg.stable && !cfg.unique {
-        append_sort_key(case, &wide, SORT_STRINGSORT)?;
+        append_sort_key(locale, case, &wide, SORT_STRINGSORT)?;
     }
     Some(())
 }
 
 #[cfg(windows)]
-fn append_sort_key(key: &mut Vec<u8>, wide: &[u16], flags: u32) -> Option<()> {
+fn append_sort_key(locale: &[u16], key: &mut Vec<u8>, wide: &[u16], flags: u32) -> Option<()> {
     #[link(name = "kernel32")]
     extern "system" {
         fn LCMapStringEx(
@@ -2270,14 +2293,13 @@ fn append_sort_key(key: &mut Vec<u8>, wide: &[u16], flags: u32) -> Option<()> {
             handle: isize,
         ) -> i32;
     }
-    const EN_US: &[u16] = &[101, 110, 45, 85, 83, 0];
     const LCMAP_SORTKEY: u32 = 0x400;
     let len = i32::try_from(wide.len()).ok()?;
     // SAFETY: the locale is NUL terminated and src has len UTF-16 units.
     // LCMAP_SORTKEY uses byte counts for both the result and destination.
     let map = |dst: &mut [u8]| unsafe {
         LCMapStringEx(
-            EN_US.as_ptr(),
+            locale.as_ptr(),
             LCMAP_SORTKEY | flags,
             wide.as_ptr(),
             len,
@@ -2392,7 +2414,7 @@ fn linguistic_compare(locale: &[u16], a: &[u8], b: &[u8], fold: bool) -> i32 {
 struct Cmp<'a> {
     lines: &'a [Ln],
     #[cfg(windows)]
-    locale_keys: Option<EnglishKeys<'a>>,
+    locale_keys: Option<LocaleKeys<'a>>,
     locale: Option<Vec<u16>>,
     buf: &'a [u8],
     keys: &'a [KeyField],
@@ -3681,7 +3703,7 @@ fn run_sort(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     #[cfg(windows)]
-    let locale_keys = english_keys(cfg, ctx, &buf, &lines);
+    let locale_keys = locale_keys_for_lines(cfg, ctx, &buf, &lines);
     let cmp = Cmp {
         lines: &lines,
         // Preserve GNU separator and undefined-byte weights on whole-line en_US ties.
@@ -3914,7 +3936,7 @@ fn run_check(cfg: &Cfg, io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
     #[cfg(windows)]
-    let locale_keys = english_keys(cfg, ctx, &buf, &lines);
+    let locale_keys = locale_keys_for_lines(cfg, ctx, &buf, &lines);
     let cmp = Cmp {
         lines: &lines,
         // Preserve GNU separator and undefined-byte weights on whole-line en_US ties.
@@ -4173,6 +4195,18 @@ mod tests {
         assert_eq!(super::sort_cmd(&args, &mut io.split(), &sc.ctx()).unwrap(), 0);
         assert!(io.out().starts_with("Äpfel00\n"));
         assert!(io.out().ends_with("Äpfel63\nzebra\n"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn chinese_mixed_scripts_and_punctuation() {
+        let mut sc = ScratchCtx::new("sort-zh-mixed");
+        sc.env.set("LC_ALL", "zh_CN.UTF-8");
+        for args in [vec![], vec![OsString::from("-f")]] {
+            let mut io = MemIo::new("apple\nBanana\nbanana\nÄpfel\nárvore\n中文行\n日本語\nzebra\n10\n2\n_under\n");
+            assert_eq!(super::sort_cmd(&args, &mut io.split(), &sc.ctx()).unwrap(), 0);
+            assert_eq!(io.out(), "10\n2\n日本語\n中文行\nÄpfel\napple\nárvore\nbanana\nBanana\n_under\nzebra\n");
+        }
     }
 
     #[cfg(windows)]
