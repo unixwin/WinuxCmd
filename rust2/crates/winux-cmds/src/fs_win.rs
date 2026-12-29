@@ -1599,6 +1599,39 @@ pub mod imp {
         mode
     }
 
+    // Some filesystems preserve named streams but discard the null-SID
+    // ACE. Keep the mode on the file, so renames and unlink/recreate work
+    // across separate invocations. This is metadata, never authorization.
+    fn mode_stream(path: &Path) -> Option<std::ffi::OsString> {
+        use std::os::windows::ffi::OsStrExt;
+        if path.file_name()?.encode_wide().any(|c| c == b':' as u16)
+            || !std::fs::symlink_metadata(path).ok()?.is_file()
+        {
+            return None;
+        }
+        let mut name = path.as_os_str().to_owned();
+        name.push(":WinuxCmd.install.mode");
+        Some(name)
+    }
+
+    pub fn write_install_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+        let name = mode_stream(path).ok_or(std::io::ErrorKind::InvalidInput)?;
+        std::fs::write(name, mode.to_le_bytes())
+    }
+
+    pub fn read_install_mode(path: &Path) -> Option<u32> {
+        use std::io::Read;
+        let mut file = std::fs::File::open(mode_stream(path)?).ok()?;
+        if file.metadata().ok()?.len() != 4 {
+            return None;
+        }
+        let mut data = [0; 4];
+        file.read_exact(&mut data).ok()?;
+        let mode = u32::from_le_bytes(data);
+        let readonly = std::fs::metadata(path).ok()?.permissions().readonly();
+        (mode <= 0o7777 && readonly == (mode & 0o200 == 0)).then_some(mode)
+    }
+
     /// Read back the creation mode from the marker ACE.
     /// Path-level variant (the caller has already resolved the spelling).
     pub fn acl_mode_path(path: &Path) -> Option<u32> {
@@ -1798,7 +1831,7 @@ pub mod imp {
             ("0".to_string(), String::new()),
         );
         if status != 0 {
-            return (fallback.0, fallback.1, None);
+            return (fallback.0, fallback.1, read_install_mode(Path::new(&extended)));
         }
         let o = if owner.is_null() {
             ("0".to_string(), String::new())
@@ -1818,7 +1851,7 @@ pub mod imp {
         if !sd.is_null() {
             unsafe { LocalFree(sd) };
         }
-        (o, g, mode)
+        (o, g, mode.or_else(|| read_install_mode(Path::new(&extended))))
     }
 
     fn sid_to_id(sid: *mut c_void) -> Option<String> {

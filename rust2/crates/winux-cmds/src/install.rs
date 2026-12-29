@@ -210,13 +210,16 @@ fn apply_mode_state(ctx: &Ctx, path: &str, mode: u32) -> bool {
         if crate::modemap::apply_mode_dir(&resolved, mode).is_err() {
             return false;
         }
-        let is_dir=resolved.is_dir();
-        if fs_win::apply_acl_mode_path(&resolved, mode, is_dir).is_ok() && !is_dir {
-            // A DACL change may recompute the volume's read-only attribute.
-            // Reconcile only if the ACL marker did not survive the write.
-            if fs_win::acl_mode_path(&resolved).is_none() {
-                return crate::modemap::apply_mode_dir(&resolved,mode).is_ok();
+        let is_dir = resolved.is_dir();
+        let _ = fs_win::apply_acl_mode_path(&resolved, mode, is_dir);
+        #[cfg(windows)]
+        if !is_dir && fs_win::acl_mode_path(&resolved).is_none() {
+            // Write the stream before restoring read-only. On FAT both
+            // markers can be unavailable, leaving only the attribute.
+            if crate::modemap::apply_mode_dir(&resolved, 0o600).is_ok() {
+                let _ = fs_win::write_install_mode(&resolved, mode);
             }
+            return crate::modemap::apply_mode_dir(&resolved, mode).is_ok();
         }
         true
     }
@@ -1096,10 +1099,6 @@ mod tests {
         assert_eq!(rc, 0);
         assert!(out.contains("copy offload: yes"));
         assert_eq!(err.matches("ignoring --context").count(), 1);
-        #[cfg(windows)]
-        if !crate::modemap::creation_dacl_round_trip(&sc.dir) {
-            return;
-        }
         for mode in ["644", "444", "400"] {
             let args = ["--debug", "-C", "-m", mode, "src", "dst"];
             let (rc, out, err) = run_in(&sc, &args, "");
@@ -1136,6 +1135,31 @@ mod tests {
         assert_eq!(rc2, 0, "err={err2}");
         assert_eq!(fs::read(sc.path("b.txt")).unwrap(), b"updated");
         assert_eq!(fs::read(sc.path("b.txt.~1~")).unwrap(), b"same");
+    }
+
+    #[test]
+    fn dash_is_a_name_and_redirected_input_preserves_control_bytes() {
+        let sc = ScratchCtx::new("install-dash");
+        assert_eq!(run_in(&sc, &["-", "out"], "pipe").0, 1);
+        fs::write(sc.path("-"), b"literal").unwrap();
+        assert_eq!(run_in(&sc, &["-", "out"], "pipe").0, 0);
+        assert_eq!(fs::read(sc.path("out")).unwrap(), b"literal");
+        assert_eq!(run_in(&sc, &["/dev/stdin", "out"], "a\x04\x1ab").0, 0);
+        assert_eq!(fs::read(sc.path("out")).unwrap(), b"a\x04\x1ab");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stream_fallback_survives_rename_and_rejects_stale_attributes() {
+        let sc = ScratchCtx::new("install-stream");
+        let path = sc.path("plain");
+        fs::write(&path, b"data").unwrap();
+        crate::fs_win::write_install_mode(&path, 0o750).unwrap();
+        fs::rename(&path, sc.path("renamed")).unwrap();
+        let path = sc.path("renamed");
+        assert_eq!(installed_mode(&path), Some(0o750));
+        crate::modemap::apply_mode_dir(&path, 0o400).unwrap();
+        assert_eq!(crate::fs_win::read_install_mode(&path), None);
     }
 
     #[test]

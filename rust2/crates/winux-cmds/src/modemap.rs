@@ -433,6 +433,10 @@ pub fn current_mode(path: &Path) -> u32 {
     if let Some(m) = crate::fs_win::acl_mode_path(path) {
         return m;
     }
+    #[cfg(windows)]
+    if let Some(mode) = crate::fs_win::read_install_mode(path) {
+        return mode;
+    }
     match std::fs::symlink_metadata(path) {
         Ok(md) => {
             let is_dir = md.is_dir();
