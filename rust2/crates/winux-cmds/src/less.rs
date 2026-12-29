@@ -113,7 +113,57 @@ const OPTS: &[OptSpec] = &[
         takes_value: false,
     },
     OptSpec {
-        short: None,
+        short: Some('s'),
+        long: "squeeze-blank-lines",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('J'),
+        long: "status-column",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('L'),
+        long: "no-lessopen",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('m'),
+        long: "long-prompt",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('d'),
+        long: "dumb",
+        takes_value: false,
+    },
+    OptSpec {
+        short: Some('x'),
+        long: "tabs",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('p'),
+        long: "pattern",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('P'),
+        long: "prompt",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('j'),
+        long: "jump-target",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('y'),
+        long: "max-forw-scroll",
+        takes_value: true,
+    },
+    OptSpec {
+        short: Some('X'),
         long: "no-init",
         takes_value: false,
     },
@@ -533,7 +583,19 @@ pub const HELP: &str = concat!(
     "",
 );
 
+#[derive(Default)]
+struct DisplayOptions {
+    tabs: Vec<usize>,
+    pattern: Option<String>,
+    prompt: Option<String>,
+    jump: Option<usize>,
+    squeeze: bool,
+    status_column: bool,
+    long_prompt: bool,
+}
+
 struct Config {
+    display: DisplayOptions,
     quit_at_eof: bool,
     quit_first_eof: bool,
     quit_one_screen: bool,
@@ -682,6 +744,7 @@ struct LessScan {
     window: Option<i64>,
     line_num_width: Option<i64>,
     rscroll: Option<String>,
+    display: DisplayOptions,
     files: Vec<String>,
 }
 
@@ -700,8 +763,8 @@ enum GnuLetter {
 fn gnu_letter(c: char) -> GnuLetter {
     match c {
         // TRIPLE (with their case flips) and BOOL entries.
-        'a' | 'A' | 'B' | 'c' | 'C' | 'd' | 'J' | 'L' | 'm' | 'M' | 's' | 'u' | 'U'
-        | 'w' | 'W' | 'X' | '~' => GnuLetter::Silent,
+        'a' | 'A' | 'B' | 'c' | 'C' | 'd' | 'J' | 'L' | 'm' | 'M' | 's' | 'u' | 'U' | 'w' | 'W'
+        | 'X' | '~' => GnuLetter::Silent,
         'b' => GnuLetter::Number("-b (--buffers)"),
         'h' => GnuLetter::Number("-h (--max-back-scroll)"),
         'y' => GnuLetter::Number("-y (--max-forw-scroll)"),
@@ -749,6 +812,7 @@ struct Scanner<'a, 'e> {
     window: Option<i64>,
     line_num_width: Option<i64>,
     rscroll: Option<String>,
+    display: DisplayOptions,
     files: Vec<String>,
 }
 
@@ -763,6 +827,13 @@ impl<'a, 'e> Scanner<'a, 'e> {
                 let (kind, desc) = match spec.long {
                     "window" => (OptKind::Number { neg_ok: true }, "-z (--window)"),
                     "line-num-width" => (OptKind::Number { neg_ok: false }, "--line-num-width"),
+                    "tabs" => (OptKind::Str, "-x (--tabs)"),
+                    "pattern" => (OptKind::Str, "-p (--pattern)"),
+                    "prompt" => (OptKind::Str, "-P (--prompt)"),
+                    "jump-target" => (OptKind::Str, "-j (--jump-target)"),
+                    "max-forw-scroll" => {
+                        (OptKind::Number { neg_ok: false }, "-y (--max-forw-scroll)")
+                    }
                     "rscroll" => (OptKind::Str, "--rscroll"),
                     _ if spec.takes_value => (OptKind::Str, ""),
                     _ => (OptKind::Flag, ""),
@@ -798,6 +869,7 @@ impl<'a, 'e> Scanner<'a, 'e> {
             window: None,
             line_num_width: None,
             rscroll: None,
+            display: DisplayOptions::default(),
             files: Vec::new(),
         }
     }
@@ -986,8 +1058,23 @@ impl<'a, 'e> Scanner<'a, 'e> {
     }
 
     fn apply_string(&mut self, def: OptDef, value: &str) {
-        if def.long == "rscroll" {
-            self.rscroll = Some(value.to_string());
+        match def.long {
+            "rscroll" => self.rscroll = Some(value.to_owned()),
+            "prompt" => self.display.prompt = Some(value.to_owned()),
+            "pattern" => self.display.pattern = Some(value.to_owned()),
+            "jump-target" => {
+                self.display.jump = value.parse::<usize>().ok().map(|n| n.saturating_sub(1))
+            }
+            "tabs" => {
+                let mut stops = Vec::new();
+                for stop in value.split(',').filter_map(|v| v.parse::<usize>().ok()) {
+                    if stop > stops.last().copied().unwrap_or(0) && stop <= 65536 {
+                        stops.push(stop);
+                    }
+                }
+                self.display.tabs = stops;
+            }
+            _ => {}
         }
     }
 
@@ -1096,13 +1183,13 @@ impl<'a, 'e> Scanner<'a, 'e> {
                 i += 1;
             } else {
                 i += 1; // consume '-'
-                // A '+' right after the dash is GNU's reset prefix
-                // ("-+X"): it recomputes the reset state for this
-                // word, and a word that is only "-+" is silently
-                // done. The reset path scans with first = false:
-                // the letter after '+' is not "immediately after
-                // a '-'", so 'h' there is GNU's numeric
-                // --max-back-scroll, not the port's help (item 15).
+                        // A '+' right after the dash is GNU's reset prefix
+                        // ("-+X"): it recomputes the reset state for this
+                        // word, and a word that is only "-+" is silently
+                        // done. The reset path scans with first = false:
+                        // the letter after '+' is not "immediately after
+                        // a '-'", so 'h' there is GNU's numeric
+                        // --max-back-scroll, not the port's help (item 15).
                 self.set_default = i < chars.len() && chars[i] == '+';
                 if self.set_default {
                     i += 1;
@@ -1391,7 +1478,13 @@ impl<'a, 'e> Scanner<'a, 'e> {
                     }
                     OptKind::Str => {
                         *i += 1;
-                        continue;
+                        if *i == chars.len() {
+                            self.pending = Some(Pending::Real(idx));
+                        } else {
+                            let value = read_word(chars, i);
+                            self.apply_string(def, &value);
+                        }
+                        return Flow::Continue;
                     }
                 }
             }
@@ -1493,6 +1586,7 @@ impl<'a, 'e> Scanner<'a, 'e> {
             window: self.window,
             line_num_width: self.line_num_width,
             rscroll: self.rscroll,
+            display: self.display,
             files: self.files,
         }
     }
@@ -1523,6 +1617,12 @@ fn read_file_content(
         return Ok(buf);
     }
     let resolved = fsutil::resolve(ctx, filename);
+    #[cfg(unix)]
+    let resolved = if filename == "/dev/null" {
+        std::path::PathBuf::from(filename)
+    } else {
+        resolved
+    };
     let not_regular = || {
         tr!(
             ctx,
@@ -1560,8 +1660,7 @@ fn read_file_content(
         }
         Err(_) => {}
     }
-    let mut f = File::open(&resolved)
-        .map_err(|e| format!("{filename}: {}", fsutil::reason(&e)))?;
+    let mut f = File::open(&resolved).map_err(|e| format!("{filename}: {}", fsutil::reason(&e)))?;
     f.read_to_end(&mut buf)
         .map_err(|_| tr!(ctx, "common.error.read_file", "error reading from file"))?;
     Ok(buf)
@@ -1596,7 +1695,7 @@ fn is_bare_device_path(resolved: &std::path::Path) -> bool {
 /// not open an empty last line, and an empty document has no lines. A CR
 /// before the LF is dropped for display (the predecessor's
 /// `split_text_lines`), while the non-tty face still passes raw bytes.
-fn split_lines(content: &[u8]) -> Vec<Vec<u8>> {
+fn split_lines(content: &[u8], squeeze: bool) -> Vec<Vec<u8>> {
     let mut lines = Vec::new();
     let mut start = 0usize;
     while start < content.len() {
@@ -1619,6 +1718,9 @@ fn split_lines(content: &[u8]) -> Vec<Vec<u8>> {
             }
         }
     }
+    if squeeze {
+        lines.dedup_by(|a, b| a.is_empty() && b.is_empty());
+    }
     lines
 }
 
@@ -1638,6 +1740,9 @@ fn render_line(cfg: &Config, line_index: usize, line: &[u8], width: usize) -> Ve
                 0
             },
     );
+    if cfg.display.status_column {
+        rendered.push(b' ');
+    }
     if cfg.show_line_numbers {
         let num = (line_index + 1).to_string();
         for _ in num.len()..cfg.line_num_width {
@@ -1646,7 +1751,30 @@ fn render_line(cfg: &Config, line_index: usize, line: &[u8], width: usize) -> Ve
         rendered.extend_from_slice(num.as_bytes());
         rendered.push(b' ');
     }
-    rendered.extend_from_slice(line);
+    let stops = &cfg.display.tabs;
+    if let Some(&last) = stops.last() {
+        let interval = last - stops.iter().rev().nth(1).copied().unwrap_or(0);
+        let mut col = 0;
+        for part in line.split_inclusive(|b| *b == b'\t') {
+            if let Some(text) = part.strip_suffix(b"\t") {
+                rendered.extend_from_slice(text);
+                col += String::from_utf8_lossy(text)
+                    .chars()
+                    .map(char_display_width)
+                    .sum::<usize>();
+                let next = stops
+                    .get(stops.partition_point(|&stop| stop <= col))
+                    .copied()
+                    .unwrap_or_else(|| col + interval - (col - last) % interval);
+                rendered.resize(rendered.len() + next - col, b' ');
+                col = next;
+            } else {
+                rendered.extend_from_slice(part);
+            }
+        }
+    } else {
+        rendered.extend_from_slice(line);
+    }
     if cfg.chop_long_lines && width > 0 && rendered.len() > width {
         rendered.truncate(width);
         if let Some(marker) = cfg.rscroll.as_bytes().first() {
@@ -2190,7 +2318,7 @@ fn run_pager(
     io: &mut Io,
 ) -> PagerExit {
     let mut snapshot = std::borrow::Cow::Borrowed(content);
-    let mut lines = split_lines(&snapshot);
+    let mut lines = split_lines(&snapshot, cfg.display.squeeze);
     let (mut width, height) = size.resolve(ctx.env);
     let visible_rows = height.max(2) - 1; // GNU keeps one shell line
     let page_size = if cfg.window_size == 0 {
@@ -2233,6 +2361,18 @@ fn run_pager(
     // drawn, so a follow-mode reload between the key press and the
     // draw cannot leave it describing a stale snapshot.
     let mut status_request = false;
+    if let Some(pattern) = &cfg.display.pattern {
+        if let Some(search) = compile_search(cfg, pattern.as_bytes(), true) {
+            if let Some(line) = lines
+                .iter()
+                .position(|l| find_in_line(l, &search.needle, search.icase))
+            {
+                top_line = line.saturating_sub(cfg.display.jump.unwrap_or(0));
+                last_match = Some(MatchLocation { line });
+            }
+            last_search = Some(search);
+        }
+    }
     let mut first_draw = true;
 
     loop {
@@ -2245,7 +2385,7 @@ fn run_pager(
                 let mut fresh = Vec::new();
                 if f.read_to_end(&mut fresh).is_ok() && fresh.as_slice() != snapshot.as_ref() {
                     snapshot = std::borrow::Cow::Owned(fresh);
-                    lines = split_lines(&snapshot);
+                    lines = split_lines(&snapshot, cfg.display.squeeze);
                     rows = layout_rows(cfg, &lines, width);
                 }
             }
@@ -2343,6 +2483,14 @@ fn run_pager(
             if prompt.is_empty() {
                 prompt.push(b':');
             }
+        }
+        if cfg.display.long_prompt && !snapshot.is_empty() && !at_eof {
+            let percent =
+                byte_offset_after_line(&snapshot, bottom).saturating_mul(100) / snapshot.len();
+            prompt.extend_from_slice(format!(" {percent}%").as_bytes());
+        }
+        if let Some(custom) = &cfg.display.prompt {
+            prompt = custom.replace("%f", disp).into_bytes();
         }
         if let Some(msg) = status_msg.take() {
             prompt.extend_from_slice(b"  ");
@@ -2530,7 +2678,10 @@ fn run_pager(
                 if let Some(search) = compile_search(cfg, &pat, forward) {
                     match find_match(&lines, &search.needle, search.icase, top_line, forward) {
                         Some(m) => {
-                            top_line = top_for_match(&rows, m.line, max_top, page_size);
+                            top_line = cfg.display.jump.map_or_else(
+                                || top_for_match(&rows, m.line, max_top, page_size),
+                                |n| m.line.saturating_sub(n).min(max_top),
+                            );
                             last_match = Some(m);
                         }
                         None => {
@@ -2555,7 +2706,10 @@ fn run_pager(
                     let anchor = last_match.map(|m| m.line).unwrap_or(top_line);
                     match find_match(&lines, &search.needle, search.icase, anchor, forward) {
                         Some(m) => {
-                            top_line = top_for_match(&rows, m.line, max_top, page_size);
+                            top_line = cfg.display.jump.map_or_else(
+                                || top_for_match(&rows, m.line, max_top, page_size),
+                                |n| m.line.saturating_sub(n).min(max_top),
+                            );
                             last_match = Some(m);
                         }
                         None => {
@@ -2681,6 +2835,12 @@ fn less_with_console(
     }
 
     let cfg = Config {
+        display: DisplayOptions {
+            squeeze: scan.flags.contains(&"squeeze-blank-lines"),
+            status_column: scan.flags.contains(&"status-column"),
+            long_prompt: scan.flags.contains(&"long-prompt"),
+            ..scan.display
+        },
         quit_at_eof: scan.quit_at_eof,
         quit_first_eof: scan.quit_first_eof,
         quit_one_screen: scan.flags.contains(&"quit-if-one-screen"),
@@ -2863,6 +3023,38 @@ mod tests {
     }
 
     #[test]
+    fn display_options_are_applied_only_to_the_pager() {
+        let sc = ScratchCtx::new("less_display");
+        fs::write(sc.path("a"), b"a\tb\tc\n\n\nlast\n").unwrap();
+        let mut io = MemIo::new("");
+        let args = osv(&["-FsX", "--tabs=3,7", "a"]);
+        let rc = less_with_console(
+            &args,
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 24),
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(io.out(), "a  b   c\n\nlast\n");
+        let mut io = MemIo::new("");
+        less_cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(io.out(), "a\tb\tc\n\n\nlast\n");
+        let mut io = MemIo::new("q");
+        let args = osv(&["-p", "last", "-P", "reading %f", "a"]);
+        less_with_console(
+            &args,
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 2),
+        )
+        .unwrap();
+        assert!(io.out().starts_with("last\nreading a"), "{}", io.out());
+    }
+
+    #[test]
     fn tty_one_screen_with_line_numbers_and_chop() {
         let sc = ScratchCtx::new("less_tty");
         fs::write(sc.path("a.txt"), b"first\nsecond\n").unwrap();
@@ -2909,10 +3101,7 @@ mod tests {
         // Both spellings at once: `-N` decides (numbers on), the same
         // deterministic reading as GNU's `-n -N` (last wins) in the order
         // the flags are documented.
-        assert_eq!(
-            rendered(&["-n", "-N"]),
-            "      1 first\n      2 second\n"
-        );
+        assert_eq!(rendered(&["-n", "-N"]), "      1 first\n      2 second\n");
     }
 
     #[test]
@@ -3352,11 +3541,7 @@ mod tests {
         // The mark jump redraws with row20 at the top and the bare
         // filename prompt after it (item 14: no line counter any more).
         let out = io.out();
-        assert!(
-            out.ends_with("row20\nrow21\nrow22\nn.txt"),
-            "{:?}",
-            out
-        );
+        assert!(out.ends_with("row20\nrow21\nrow22\nn.txt"), "{:?}", out);
     }
 
     /// R3(c): an invalid `-z` value warns with GNU's wording and keeps going
@@ -3405,12 +3590,7 @@ mod tests {
         // the NEXT token as its value, so f.txt is eaten and the (empty)
         // stdin is what gets shown.
         let mut io = MemIo::new("");
-        let rc = less_cmd(
-            &osv(&["--window=", "f.txt"]),
-            &mut io.split(),
-            &sc.ctx(),
-        )
-        .unwrap();
+        let rc = less_cmd(&osv(&["--window=", "f.txt"]), &mut io.split(), &sc.ctx()).unwrap();
         assert_eq!(rc, 0);
         assert_eq!(io.out(), "");
         assert_eq!(io.err(), "Number is required after -z (--window)\n");
@@ -3465,8 +3645,14 @@ mod tests {
         let sc = ScratchCtx::new("less_unknown");
         fs::write(sc.path("f.txt"), b"alpha\nbeta\n").unwrap();
         for (argv, msg) in [
-            (&["--bogus"][..], "There is no --bogus option (\"less --help\" for help)\n"),
-            (&["-Y"][..], "There is no -Y option (\"less --help\" for help)\n"),
+            (
+                &["--bogus"][..],
+                "There is no --bogus option (\"less --help\" for help)\n",
+            ),
+            (
+                &["-Y"][..],
+                "There is no -Y option (\"less --help\" for help)\n",
+            ),
         ] {
             let mut args = osv(argv);
             args.push(OsString::from("f.txt"));
@@ -3490,8 +3676,14 @@ mod tests {
             (&["-z"][..], "Value is required after -z (--window)\n"),
             (&["--window"][..], "Value is required after -z (--window)\n"),
             (&["--rscroll"][..], "Value is required after --rscroll\n"),
-            (&["--line-num-width"][..], "Value is required after --line-num-width\n"),
-            (&["f.txt", "-z"][..], "Value is required after -z (--window)\n"),
+            (
+                &["--line-num-width"][..],
+                "Value is required after --line-num-width\n",
+            ),
+            (
+                &["f.txt", "-z"][..],
+                "Value is required after -z (--window)\n",
+            ),
         ] {
             let mut io = MemIo::new("");
             let rc = less_cmd(&osv(argv), &mut io.split(), &sc.ctx()).unwrap();
@@ -3503,7 +3695,10 @@ mod tests {
         let rc = less_cmd(&osv(&["--help=1"]), &mut io.split(), &sc.ctx()).unwrap();
         assert_eq!(rc, 0);
         assert_eq!(io.out(), "");
-        assert_eq!(io.err(), "The --help=1 option should not be followed by =\n");
+        assert_eq!(
+            io.err(),
+            "The --help=1 option should not be followed by =\n"
+        );
     }
 
     /// Item 11: the LESS environment variable is scanned as option text
@@ -3524,12 +3719,18 @@ mod tests {
         let (rc, out, err) = run("--bogus");
         assert_eq!(rc, 0);
         assert_eq!(out, "alpha\nbeta\n");
-        assert_eq!(err, "There is no --bogus option (\"less --help\" for help)\n");
+        assert_eq!(
+            err,
+            "There is no --bogus option (\"less --help\" for help)\n"
+        );
 
         let (rc, out, err) = run("-z abc");
         assert_eq!(rc, 0);
         assert_eq!(out, "alpha\nbeta\n");
-        assert_eq!(err, "Number is required after -z\nNumber is required after -b\n");
+        assert_eq!(
+            err,
+            "Number is required after -z\nNumber is required after -b\n"
+        );
 
         // f.txt is eaten as the pending -z value; stdin (empty) is shown.
         let (rc, out, err) = run("-z");
@@ -3549,13 +3750,26 @@ mod tests {
         fs::create_dir(sc.path("adir")).unwrap();
 
         let mut io = MemIo::new("");
-        let rc = less_cmd(&osv(&["good.txt", "missing.txt"]), &mut io.split(), &sc.ctx()).unwrap();
+        let rc = less_cmd(
+            &osv(&["good.txt", "missing.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+        )
+        .unwrap();
         assert_eq!(rc, 0);
-        assert_eq!(io.out(), "alpha\nbeta\nmissing.txt: No such file or directory\n");
+        assert_eq!(
+            io.out(),
+            "alpha\nbeta\nmissing.txt: No such file or directory\n"
+        );
         assert_eq!(io.err(), "");
 
         let mut io = MemIo::new("");
-        let rc = less_cmd(&osv(&["missing.txt", "good.txt"]), &mut io.split(), &sc.ctx()).unwrap();
+        let rc = less_cmd(
+            &osv(&["missing.txt", "good.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+        )
+        .unwrap();
         assert_eq!(rc, 0);
         assert_eq!(io.out(), "alpha\nbeta\n");
         assert_eq!(io.err(), "missing.txt: No such file or directory\n");
@@ -3756,7 +3970,12 @@ mod tests {
 
         // A satisfied pending option before `--` is unaffected.
         let mut io = MemIo::new("");
-        let rc = less_cmd(&osv(&["-z", "5", "--", "f.txt"]), &mut io.split(), &sc.ctx()).unwrap();
+        let rc = less_cmd(
+            &osv(&["-z", "5", "--", "f.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+        )
+        .unwrap();
         assert_eq!(rc, 0);
         assert_eq!(io.out(), "alpha\nbeta\n");
         assert_eq!(io.err(), "");
@@ -3815,7 +4034,10 @@ mod tests {
         let rc = less_cmd(&osv(&["-Nh", "f.txt"]), &mut io.split(), &sc.ctx()).unwrap();
         assert_eq!(rc, 0);
         assert_eq!(io.out(), "");
-        assert_eq!(io.err(), "Number is required after -h (--max-back-scroll)\n");
+        assert_eq!(
+            io.err(),
+            "Number is required after -h (--max-back-scroll)\n"
+        );
 
         // First-letter `-h` keeps the port's help face (item 15).
         let mut io = MemIo::new("");
@@ -3833,25 +4055,16 @@ mod tests {
     fn fresh_unsupported_short_options_warn_and_keep_operands() {
         let sc = ScratchCtx::new("less_fresh_unsupported");
         fs::write(sc.path("f.txt"), b"alpha\nbeta\n").unwrap();
-        for (argv, err) in [
-            (
-                &["-p", "f.txt"][..],
-                "There is no -p option (\"less --help\" for help)\n",
-            ),
-            (
-                &["-X", "f.txt"][..],
-                "There is no -X option (\"less --help\" for help)\n",
-            ),
-            (
-                &["-Np", "f.txt"][..],
-                "There is no -p option (\"less --help\" for help)\n",
-            ),
+        for argv in [
+            &["-X", "f.txt"][..],
+            &["-Np", "alpha", "f.txt"],
+            &["-palpha", "f.txt"],
         ] {
             let mut io = MemIo::new("");
             let rc = less_cmd(&osv(argv), &mut io.split(), &sc.ctx()).unwrap();
             assert_eq!(rc, 0, "{argv:?}");
             assert_eq!(io.out(), "alpha\nbeta\n", "{argv:?}");
-            assert_eq!(io.err(), err, "{argv:?}");
+            assert_eq!(io.err(), "", "{argv:?}");
         }
         // `-b` warns too; its would-be value `5` then stands as an
         // operand in its own right (and is reported missing), while the
@@ -3988,7 +4201,8 @@ mod tests {
         )
         .unwrap();
         assert!(
-            io.out().contains("many.txt lines 32-60/60 byte 411/411 (END)"),
+            io.out()
+                .contains("many.txt lines 32-60/60 byte 411/411 (END)"),
             "{:?}",
             io.out()
         );
@@ -4078,10 +4292,7 @@ mod tests {
             ConsoleSize::new(80, 24),
         )
         .unwrap();
-        assert_eq!(
-            io.err(),
-            "Line number width must not be larger than 16\n"
-        );
+        assert_eq!(io.err(), "Line number width must not be larger than 16\n");
         assert_eq!(io.out().split('\n').next(), Some("      1 line1"));
 
         // render_line with numbering off must not reserve the width.
@@ -4098,6 +4309,7 @@ mod tests {
             file_size: false,
             line_num_width: usize::MAX,
             rscroll: ">".to_string(),
+            display: super::DisplayOptions::default(),
             force: false,
             default_stdin: false,
             files: vec![],
@@ -4303,10 +4515,7 @@ mod tests {
             scroll_out(&["-+z5", "many.txt"]),
             scroll_out(&["-z5", "many.txt"])
         );
-        assert_ne!(
-            scroll_out(&["-z5", "many.txt"]),
-            scroll_out(&["many.txt"])
-        );
+        assert_ne!(scroll_out(&["-z5", "many.txt"]), scroll_out(&["many.txt"]));
     }
 
     /// REWORK-2 (item 4): a rescanned string option left dangling
@@ -4418,8 +4627,7 @@ mod tests {
                 if !self.done {
                     let pos = self.keys.position() as usize;
                     if self.keys.get_ref().get(pos) == Some(&b'=') {
-                        let body: String =
-                            (1..=10).map(|i| format!("line{i}\n")).collect();
+                        let body: String = (1..=10).map(|i| format!("line{i}\n")).collect();
                         fs::write(&self.path, body.as_bytes()).unwrap();
                         self.done = true;
                     }
