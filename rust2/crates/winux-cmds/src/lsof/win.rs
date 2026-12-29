@@ -125,6 +125,31 @@ const JOB_SOCKETS_ONLY: u32 = 1;
 /// JOB_HANDLE: file metadata (size, links, index, volume, position).
 const JOB_META: u32 = 2;
 const JOB_PEER: u32 = 4;
+const JOB_PROTOCOL: u32 = 8;
+
+#[derive(Clone, Copy)]
+struct PathStat {
+    info: ByHandleFileInformation,
+    protocol: u32,
+}
+
+// SAFETY: h must stay open for the query. The SDK structure is 116
+// bytes, DWORD aligned, with Protocol after two USHORT fields.
+unsafe fn remote_protocol(h: Handle) -> u32 {
+    const FILE_REMOTE_PROTOCOL_INFO: i32 = 13;
+    let mut info = [0u32; 29];
+    if GetFileInformationByHandleEx(
+        h,
+        FILE_REMOTE_PROTOCOL_INFO,
+        info.as_mut_ptr().cast(),
+        std::mem::size_of_val(&info) as u32,
+    ) != 0
+    {
+        info[1]
+    } else {
+        0
+    }
+}
 
 /// OBJECT_NAME_INFORMATION output: a UNICODE_STRING and up to 64 KiB.
 const NAME_WORDS: usize = (0x10000 + 64) / 8;
@@ -160,6 +185,7 @@ extern "system" {
     fn WaitForMultipleObjects(count: u32, handles: *const Handle, all: i32, ms: u32) -> u32;
     fn GetFileType(h: Handle) -> u32;
     fn GetFileInformationByHandle(h: Handle, info: *mut ByHandleFileInformation) -> i32;
+    fn GetFileInformationByHandleEx(h: Handle, class: i32, info: *mut c_void, size: u32) -> i32;
     fn GetFileAttributesW(name: *const u16) -> u32;
     fn GetVolumePathNameW(name: *const u16, out: *mut u16, len: u32) -> i32;
     fn VirtualQueryEx(
@@ -372,6 +398,7 @@ struct JobResult {
     peer_ok: bool,
     peer_pid: u32,
     stat_ok: bool,
+    protocol: u32,
     nlink: u32,
     serial: u32,
     so_type: i32,
@@ -522,6 +549,9 @@ unsafe fn handle_job(s: &Shared, job: Job, res: &mut JobResult) {
     }
     let mut iosb = [0usize; 2];
     if res.ftype == FILE_TYPE_DISK && !res.afd {
+        if job.flags & JOB_PROTOCOL != 0 {
+            res.protocol = remote_protocol(h);
+        }
         let mut std_info = FileStandardInfo::default();
         if sys::NtQueryInformationFile(
             h,
@@ -571,7 +601,7 @@ unsafe fn handle_job(s: &Shared, job: Job, res: &mut JobResult) {
 }
 
 /// SAFETY: the path buffer must be NUL-terminated.
-unsafe fn stat_job(path: &[u16], res: &mut JobResult) {
+unsafe fn stat_job(path: &[u16], query_protocol: bool, res: &mut JobResult) {
     let h = sys::CreateFileW(
         path.as_ptr(),
         FILE_READ_ATTRIBUTES,
@@ -583,6 +613,9 @@ unsafe fn stat_job(path: &[u16], res: &mut JobResult) {
     );
     if invalid(h) {
         return;
+    }
+    if query_protocol {
+        res.protocol = remote_protocol(h);
     }
     res.stat_ok = GetFileInformationByHandle(h, &mut res.stat) != 0;
     sys::CloseHandle(h);
@@ -603,7 +636,7 @@ unsafe extern "system" fn worker_main(param: *mut c_void) -> u32 {
         if job.kind == JOB_HANDLE {
             handle_job(s, job, res);
         } else if job.kind == JOB_STAT {
-            stat_job(&*s.path.get(), res);
+            stat_job(&*s.path.get(), job.flags & JOB_PROTOCOL != 0, res);
         }
         SetEvent(s.done);
     }
@@ -760,7 +793,12 @@ impl Worker {
 
     /// stat(2) of a path; None when the deadline passed, Some(None) when
     /// the path could not be opened.
-    fn stat(&mut self, path: &str, timeout_ms: u32) -> Option<Option<ByHandleFileInformation>> {
+    fn stat(
+        &mut self,
+        path: &str,
+        timeout_ms: u32,
+        query_protocol: bool,
+    ) -> Option<Option<PathStat>> {
         if self.inner.is_none() {
             self.inner = WorkerInner::spawn();
         }
@@ -774,10 +812,14 @@ impl Worker {
         }
         let job = Job {
             kind: JOB_STAT,
+            flags: if query_protocol { JOB_PROTOCOL } else { 0 },
             ..Job::default()
         };
         let (res, _) = self.run(job, timeout_ms)?;
-        Some(res.stat_ok.then_some(res.stat))
+        Some(res.stat_ok.then_some(PathStat {
+            info: res.stat,
+            protocol: res.protocol,
+        }))
     }
 }
 
@@ -1187,17 +1229,11 @@ fn stat_root(key: &str) -> String {
 
 #[derive(Default)]
 struct StatCache {
-    map: HashMap<String, Option<ByHandleFileInformation>>,
+    map: HashMap<String, Option<PathStat>>,
     dead: Vec<String>,
 }
 
-fn path_file(
-    fd: Fd,
-    name: String,
-    dir: bool,
-    network: bool,
-    info: Option<ByHandleFileInformation>,
-) -> LFile {
+fn path_file(fd: Fd, name: String, dir: bool, network: bool, info: Option<PathStat>) -> LFile {
     let mut f = LFile {
         fd,
         ftype: if dir { "DIR" } else { "REG" }.to_string(),
@@ -1205,7 +1241,9 @@ fn path_file(
         network,
         ..LFile::default()
     };
-    if let Some(i) = info {
+    if let Some(stat) = info {
+        f.remote_protocol = stat.protocol;
+        let i = stat.info;
         if i.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
             f.ftype = "DIR".to_string();
         }
@@ -1343,7 +1381,7 @@ impl<'a> Live<'a> {
         path: &str,
         g: &Gather,
         cache: &mut StatCache,
-    ) -> Option<ByHandleFileInformation> {
+    ) -> Option<PathStat> {
         if g.avoid_stat {
             return None;
         }
@@ -1368,11 +1406,14 @@ impl<'a> Live<'a> {
             // path stays alive for the entire synchronous call.
             unsafe {
                 let mut res: JobResult = std::mem::zeroed();
-                stat_job(&wide, &mut res);
-                Some(res.stat_ok.then_some(res.stat))
+                stat_job(&wide, g.query_protocol, &mut res);
+                Some(res.stat_ok.then_some(PathStat {
+                    info: res.stat,
+                    protocol: res.protocol,
+                }))
             }
         } else {
-            w.stat(&path, g.stat_timeout_ms)
+            w.stat(&path, g.stat_timeout_ms, g.query_protocol)
         };
         if TRACE.load(AtomicOrdering::Relaxed) {
             tick(&T_STAT, ts);
@@ -1420,6 +1461,7 @@ impl<'a> Live<'a> {
             .to_string();
             f.name = name;
             f.network = network;
+            f.remote_protocol = res.protocol;
             if res.std_ok {
                 f.size = Some(res.size);
                 f.nlink = Some(u64::from(res.nlink));
@@ -1662,6 +1704,9 @@ impl Collector for Live<'_> {
         }
         if !g.avoid_stat {
             flags |= JOB_META;
+            if g.query_protocol {
+                flags |= JOB_PROTOCOL;
+            }
         }
         // SAFETY: a pseudo handle; never closed.
         let current = unsafe { sys::GetCurrentProcess() };
