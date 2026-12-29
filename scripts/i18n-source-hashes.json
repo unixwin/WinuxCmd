@@ -3146,6 +3146,7 @@
     "command.tee.description": "ef8c2baf33fef20f",
     "command.tee.error.ambiguous_argument": "d21f04802d1d21cf",
     "command.tee.error.invalid_argument": "ce6eedeface1bfb1",
+    "command.tee.error.is_directory": "95c77c97a2ecb484",
     "command.tee.error.open_failed": "b06ae7016a8e6a27",
     "command.tee.error.read_error": "8bdca83389a61ae6",
     "command.tee.error.valid_argument_item": "e53a9cf81df3cee7",
