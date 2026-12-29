@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Key-phase protocol shared by less and more. Document reads are unframed.
+//! NUL prefixes a one-byte tag. U/D/P/N/H/E navigate, S carries the
+//! viewport, L/R move by character, l/r by word, X/x delete forward,
+//! B deletes a word backward, I toggles overwrite and 0x81..=0x98
+//! identify F1..F24. Unbound tags never become document commands.
 use winux_core::{ConsoleSize, Io};
 
 pub(crate) enum Event {

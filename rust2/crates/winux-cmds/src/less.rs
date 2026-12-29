@@ -2238,13 +2238,14 @@ fn read_pager_command_key(io: &mut Io, resize: &mut Option<ConsoleSize>) -> Opti
                 b'E' => return Some(b'G'),
                 b'L' => return Some(b'['),
                 b'R' => return Some(b']'),
+                0x81 => return Some(b'h'), // F1. F2..F24 have no default action.
                 _ => continue,
             },
         }
     }
 }
 
-// Prompts and mark names accept text only. Keep a pending resize for
+// Mark names accept text only. Keep a pending resize for
 // the next draw, without leaking its payload into the text.
 fn read_text_key(io: &mut Io, resize: &mut Option<ConsoleSize>) -> Option<u8> {
     loop {
@@ -2333,62 +2334,105 @@ fn pop_prompt_char(io: &mut Io, out: &mut Vec<u8>, pending_utf8: &mut Vec<u8>) {
     let _ = io.stdout.write_all(b"\x08 \x08");
 }
 
-/// Read a line of bytes for a prompt (search pattern), stopping at CR/LF;
-/// `None` at end of stream before any delimiter, or when ESC aborts.
-///
-/// The pager owns its prompt echo (GNU less does the same): the host feeds
-/// keys with console echo off, so the prompt character and every typed
-/// character are written to stdout here as complete UTF-8 sequences arrive
-/// (#2150, #2153). Backspace/DEL erase one UTF-8 character and its display
-/// width; NUL-prefixed navigation keys are consumed without leaking.
+// The text to the left stays in the existing byte buffer so ordinary
+// typing and Backspace keep their incremental echo. The suffix is a
+// stack of complete characters, nearest first when popped.
+fn move_prompt_chars(from: &mut Vec<char>, to: &mut Vec<char>, word: bool) {
+    if word {
+        while from.last().is_some_and(|c| c.is_whitespace()) {
+            to.push(from.pop().unwrap());
+        }
+        while from.last().is_some_and(|c| !c.is_whitespace()) {
+            to.push(from.pop().unwrap());
+        }
+    } else if let Some(ch) = from.pop() {
+        to.push(ch);
+    }
+}
+
+fn redraw_suffix(io: &mut Io, right: &[char]) {
+    let suffix: String = right.iter().rev().collect();
+    let _ = io.stdout.write_all(suffix.as_bytes());
+    let _ = io.stdout.write_all(b"\x1b[K");
+    let cells: usize = right.iter().copied().map(char_display_width).sum();
+    if cells > 0 {
+        let _ = write!(io.stdout, "\x1b[{cells}D");
+    }
+}
+
 fn read_prompt_bytes(io: &mut Io, prompt: u8, resize: &mut Option<ConsoleSize>) -> Option<Vec<u8>> {
     let _ = io.stdout.write_all(&[prompt]);
     let mut out = Vec::new();
+    let mut right = Vec::new();
     let mut pending_utf8 = Vec::new();
+    let mut overwrite = false;
     let mut got_any = false;
-    while let Some(byte) = read_text_key(io, resize) {
-        got_any = true;
-        match byte {
-            b'\n' | b'\r' => break,
-            0x03 | 0x1b => return None,
-            0x08 | 0x7f => pop_prompt_char(io, &mut out, &mut pending_utf8),
-            byte => push_prompt_byte(io, &mut out, &mut pending_utf8, byte),
+    loop {
+        match read_event(io) {
+            None if !got_any || prompt == b':' => return None,
+            None | Some(Event::Byte(b'\n' | b'\r')) => break,
+            Some(Event::Byte(0x03 | 0x1b)) => return None,
+            Some(Event::Resize(size)) => *resize = Some(size),
+            Some(Event::Nav(tag)) => {
+                if !pending_utf8.is_empty() {
+                    continue;
+                }
+                let Ok(text) = std::str::from_utf8(&out) else {
+                    continue;
+                };
+                let mut left: Vec<char> = text.chars().collect();
+                match tag {
+                    b'L' | b'l' => move_prompt_chars(&mut left, &mut right, tag == b'l'),
+                    b'R' | b'r' => move_prompt_chars(&mut right, &mut left, tag == b'r'),
+                    b'H' => right.extend(left.drain(..).rev()),
+                    b'E' => left.extend(right.drain(..).rev()),
+                    b'X' | b'x' => move_prompt_chars(&mut right, &mut Vec::new(), tag == b'x'),
+                    b'B' => move_prompt_chars(&mut left, &mut Vec::new(), true),
+                    b'I' => {
+                        overwrite = !overwrite;
+                        continue;
+                    }
+                    _ => continue,
+                }
+                out = left.into_iter().collect::<String>().into_bytes();
+                let _ = io.stdout.write_all(&[b'\r', prompt]);
+                let _ = io.stdout.write_all(&out);
+                redraw_suffix(io, &right);
+            }
+            Some(Event::Byte(byte)) => {
+                got_any = true;
+                if matches!(byte, 0x08 | 0x7f) {
+                    pop_prompt_char(io, &mut out, &mut pending_utf8);
+                } else {
+                    push_prompt_byte(io, &mut out, &mut pending_utf8, byte);
+                    if !pending_utf8.is_empty() {
+                        continue;
+                    }
+                    if overwrite && !right.is_empty() {
+                        right.pop();
+                        redraw_suffix(io, &right);
+                        continue;
+                    }
+                }
+                if !right.is_empty() {
+                    redraw_suffix(io, &right);
+                }
+            }
         }
     }
     if !pending_utf8.is_empty() {
         let _ = io.stdout.write_all(&pending_utf8);
     }
-    got_any.then_some(out)
+    out.extend(right.into_iter().rev().collect::<String>().bytes());
+    Some(out)
 }
 
-/// The colon prompt's command: `n`/`p` take the leading number just read.
-/// Echoes like the search prompt (#2150, #2153): `:` itself, then each
-/// complete UTF-8 character; backspace erases one character.
 fn read_colon_command(
     io: &mut Io,
     number: usize,
     resize: &mut Option<ConsoleSize>,
 ) -> Option<PagerExit> {
-    let _ = io.stdout.write_all(b":");
-    let mut text = Vec::new();
-    let mut pending_utf8 = Vec::new();
-    loop {
-        let b = read_text_key(io, resize)?;
-        if b == b'\n' || b == b'\r' {
-            if !pending_utf8.is_empty() {
-                let _ = io.stdout.write_all(&pending_utf8);
-            }
-            break;
-        }
-        if b == 0x03 || b == 0x1b {
-            return None;
-        }
-        if b == 0x08 || b == 0x7f {
-            pop_prompt_char(io, &mut text, &mut pending_utf8);
-            continue;
-        }
-        push_prompt_byte(io, &mut text, &mut pending_utf8, b);
-    }
+    let text = read_prompt_bytes(io, b':', resize)?;
     let count = if number == 0 { 1 } else { number };
     match text.as_slice() {
         b"n" => Some(PagerExit::NextFile(count)),
@@ -2467,6 +2511,32 @@ fn eq_status_text(
         out.push_str(&format!(" {}%", byte_through_bottom * 100 / size));
     }
     out
+}
+
+// Keep help navigation separate from the document and its marks. Calling
+// run_pager recursively on F1 would allow unbounded nesting.
+fn show_help(io: &mut Io, mut page: usize, resize: &mut Option<ConsoleSize>) {
+    let lines: Vec<_> = HELP.lines().collect();
+    let mut top = 0usize;
+    loop {
+        let _ = io.stdout.write_all(b"\r\x1b[K");
+        for line in lines.iter().skip(top).take(page) {
+            let _ = writeln!(io.stdout, "{line}");
+        }
+        let _ = io.stdout.write_all(b":");
+        match read_pager_command_key(io, resize) {
+            Some(b' ' | b'f') if top + page < lines.len() => top += page,
+            Some(b'b') => top = top.saturating_sub(page),
+            Some(b'g') => top = 0,
+            Some(b'G') => top = lines.len().saturating_sub(page),
+            Some(0x0c) => {
+                if let Some(size) = resize.as_ref() {
+                    page = size.height - 1;
+                }
+            }
+            _ => break,
+        }
+    }
 }
 
 fn run_pager(
@@ -2805,6 +2875,7 @@ fn run_pager(
 
         match ch {
             b'q' | b'Q' | 0x03 | 0x1b => return PagerExit::Quit,
+            b'h' | b'H' => show_help(io, page_size, &mut resize),
             b'[' | b']' => {
                 let delta = if cfg.display.shift == 0 {
                     (width / 2).max(1)
@@ -3342,6 +3413,44 @@ mod tests {
         let rc2 = less_cmd(&osv(&["f.txt"]), &mut io2.split(), &sc.ctx()).unwrap();
         assert_eq!(rc2, 0);
         assert_eq!(io2.out(), "hello\n");
+    }
+
+    #[test]
+    fn prompt_editing_keeps_scalars_and_command_keys_separate() {
+        for (keys, expected) in [
+            ("a😀b\0L\0L\0X\r", "ab"),
+            ("ab\0H\0I界\0I!\0Ec\r", "界!bc"),
+            ("one two\0l\0x\r", "one "),
+            ("one two\0H\0r\0X\r", "onetwo"),
+            ("one two\0B\r", "one "),
+            ("abc\0H\0R\x08\r", "bc"),
+            ("abc\0N\0P\r", "abc"),
+        ] {
+            let mut io = MemIo::new(keys);
+            let result = super::read_prompt_bytes(&mut io.split(), b'/', &mut None).unwrap();
+            assert_eq!(result, expected.as_bytes(), "{keys:?}");
+            assert!(!io.out().contains('\u{fffd}'));
+        }
+        let mut io = MemIo::new("xn\0H\0X\r");
+        assert!(matches!(
+            super::read_colon_command(&mut io.split(), 2, &mut None),
+            Some(super::PagerExit::NextFile(2))
+        ));
+        let mut io = MemIo::new("");
+        io.input
+            .get_mut()
+            .extend([0, 0x82, 0, 0x98, 0, 0x81, b'q', b'j']);
+        let mut stream = io.split();
+        assert_eq!(
+            super::read_pager_command_key(&mut stream, &mut None),
+            Some(b'h')
+        );
+        super::show_help(&mut stream, 3, &mut None);
+        assert_eq!(
+            super::read_pager_command_key(&mut stream, &mut None),
+            Some(b'j')
+        );
+        assert!(io.out().contains(HELP.lines().next().unwrap()));
     }
 
     #[test]
