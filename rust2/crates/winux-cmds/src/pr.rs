@@ -886,8 +886,24 @@ fn parse(args: &[OsString], io: &mut Io<'_>, ctx: &Ctx) -> Result<Parsed, u32> {
     let mut i = 0usize;
     let mut no_more = false;
 
-    // Every diagnostic path goes through this: GNU's error() prints the
-    // body, usage() appends the try-help line, and the status is 1.
+    // Usage errors include a hint. Numeric conversions via xdectoimax
+    // terminate directly, before usage() can append that hint.
+    let option_error = |io: &mut Io, opt: Opt, body: &str| {
+        if matches!(
+            opt,
+            Opt::Length
+                | Opt::Columns
+                | Opt::FirstLineNumber
+                | Opt::Indent
+                | Opt::Width
+                | Opt::PageWidth
+        ) {
+            let _ = writeln!(io.stderr, "pr: {body}");
+        } else {
+            let _ = usage_error(ctx, io, "pr", body);
+        }
+        1u32
+    };
     macro_rules! fail {
         ($body:expr) => {{
             let _ = usage_error(ctx, io, "pr", &$body);
@@ -962,7 +978,7 @@ fn parse(args: &[OsString], io: &mut Io<'_>, ctx: &Ctx) -> Result<Parsed, u32> {
                 }
             };
             if let Err(body) = apply_opt(ctx, &mut cfg, &mut state, opt, value.as_deref()) {
-                fail!(body);
+                return Err(option_error(io, opt, &body));
             }
             // getopt hands help/version to main(), which exits immediately:
             // nothing later in argv is validated.
@@ -1057,7 +1073,7 @@ fn parse(args: &[OsString], io: &mut Io<'_>, ctx: &Ctx) -> Result<Parsed, u32> {
                     }
                 };
                 if let Err(body) = apply_opt(ctx, &mut cfg, &mut state, opt, value.as_deref()) {
-                    fail!(body);
+                    return Err(option_error(io, opt, &body));
                 }
                 match opt {
                     Opt::Help => return Ok(Parsed::Help),
@@ -2865,14 +2881,11 @@ mod tests {
         assert_eq!(rc, 1);
         assert_eq!(
             err,
-            "pr: '-l PAGE_LENGTH' invalid number of lines: '0': Numerical result out of range\nTry 'pr --help' for more information.\n"
+            "pr: '-l PAGE_LENGTH' invalid number of lines: '0': Numerical result out of range\n"
         );
         let (rc, _, err) = run(&["-l", "abc", "f3"], "");
         assert_eq!(rc, 1);
-        assert_eq!(
-            err,
-            "pr: '-l PAGE_LENGTH' invalid number of lines: 'abc'\nTry 'pr --help' for more information.\n"
-        );
+        assert_eq!(err, "pr: '-l PAGE_LENGTH' invalid number of lines: 'abc'\n");
     }
 
     /// A page width that leaves no room for a column is fatal up front.
