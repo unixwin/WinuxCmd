@@ -387,5 +387,23 @@ REGISTER_COMMAND(
 
     /* options */
     FILE_OPTIONS) {
+  // stdin mode (ABI v2 streaming): GNU file reads fd 0 for the "-"
+  // operand and the /dev/stdin alias family. The bridge's plain
+  // run_command hands the command an empty stdin buffer — the
+  // kRust2StdinCommands forwarding list was emptied when every stdin
+  // reader moved to picking its entry in its own shim (tac, cat,
+  // strings, basenc did; this shim had not) — so route exactly those
+  // shapes through the streaming entry. The v2 pull is lazy: fd 0 is
+  // read only when the command actually consumes a stdin operand, so
+  // naming an alias without -s does not slurp stdin spuriously.
+  const bool reads_stdin = std::ranges::any_of(
+      ctx.positionals, [](std::string_view a) {
+        return a == "-" || a == "/dev/stdin" || a == "/dev/fd/0" ||
+               a == "/proc/self/fd/0";
+      });
+  if (reads_stdin) {
+    return winux::rust2::run_command_with_stdin_streaming("file",
+                                                          ctx.raw_args);
+  }
   return winux::rust2::run_command("file", ctx.raw_args);
 }
