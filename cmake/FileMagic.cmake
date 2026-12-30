@@ -24,6 +24,7 @@ function(winux_file_magic)
     set(prefix "${root}/installed/${triplet}")
     execute_process(COMMAND "${root}/vcpkg.exe" install "libmagic[core]:${triplet}"
         --host-triplet=x64-windows-static --disable-metrics
+        --overlay-ports=${CMAKE_SOURCE_DIR}/cmake/vcpkg-overlay
         WORKING_DIRECTORY "${root}" COMMAND_ERROR_IS_FATAL ANY)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     set(db "${prefix}/share/libmagic/misc/magic.mgc")
