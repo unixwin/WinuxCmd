@@ -1,9 +1,9 @@
-# This revision packages file 5.45 with MSVC and TRE portability patches.
+# This revision packages file 5.48 with MSVC and TRE portability patches.
 # Use a private classic-mode tree so other vcpkg manifests stay untouched.
 function(winux_file_magic)
     FetchContent_Declare(winux_magic_ports
-        URL https://codeload.github.com/microsoft/vcpkg/tar.gz/05dd7ebf7227a5fc08ed02119aab5e6c176aaee6
-        URL_HASH SHA256=e9a6fc363dfda4d04f136021042569290033523fcb67b1dae8bcb1bcc5f2118f
+        URL https://codeload.github.com/microsoft/vcpkg/tar.gz/9eec002df1cd109f8f104cd966a763daf9751489
+        URL_HASH SHA256=0e41e3fc97abf18bd84f52e711eff88ba88726aa316c4f0f41d5bbd7d7b4690e
         SOURCE_SUBDIR unused)
     FetchContent_MakeAvailable(winux_magic_ports)
     set(root "${winux_magic_ports_SOURCE_DIR}")
@@ -24,6 +24,7 @@ function(winux_file_magic)
     set(prefix "${root}/installed/${triplet}")
     execute_process(COMMAND "${root}/vcpkg.exe" install "libmagic[core]:${triplet}"
         --host-triplet=x64-windows-static --disable-metrics
+        --overlay-ports=${CMAKE_SOURCE_DIR}/cmake/vcpkg-overlay
         WORKING_DIRECTORY "${root}" COMMAND_ERROR_IS_FATAL ANY)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     set(db "${prefix}/share/libmagic/misc/magic.mgc")

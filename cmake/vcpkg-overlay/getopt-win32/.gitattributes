@@ -1,0 +1,5 @@
+# This overlay port is kept byte-for-byte: the vendored upstream sources
+# under src/ must hash to the archived upstream tree (see portfile.cmake),
+# and the helper files mirror the pinned vcpkg snapshot port verbatim.
+# Do not let the repo-wide text normalization rewrite any of it.
+* -text
