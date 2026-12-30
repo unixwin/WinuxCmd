@@ -403,5 +403,15 @@ TEST(file, embedded_magic_and_parameter_limits) {
                           L"name=40", L"unknown"});
   auto r = probe.run();
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_EQ_TEXT(r.stdout_text, "application/wasm\n");
+  // [upstream libmagic 5.48] Magdir/webassembly 1.5 (2025-06-08)
+  // reordered the entry so three continuation lines precede the
+  // `!:mime application/wasm` annotation; the MIME type no longer
+  // attaches to the top-level match and upstream file 5.48 itself
+  // answers application/octet-stream for this input (verified against
+  // the official 5.45/5.48 builds: 5.45 says application/wasm, 5.48
+  // says application/octet-stream, in both description and MIME
+  // modes). The expectation pins the pinned libmagic's behavior;
+  // flip it back to application/wasm when upstream libmagic fixes
+  // the entry ordering.
+  EXPECT_EQ_TEXT(r.stdout_text, "application/octet-stream\n");
 }

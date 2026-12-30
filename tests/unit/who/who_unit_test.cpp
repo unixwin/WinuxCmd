@@ -180,6 +180,11 @@ TEST(who, who_missing_file_heading_only) {
 }
 
 // [#1462] The two-operand "am i" form lists only the caller's line.
+// The harness hands the child a non-tty stdin, where there is no
+// caller line to list: GNU coreutils 9.4 `who am i` prints nothing
+// and exits 0 in that state, and the port matches it byte for byte
+// (verified against the GNU oracle). The non-empty expectation this
+// test used to carry only holds with a real tty/utmp entry.
 TEST(who, who_am_i) {
   Pipeline p;
   p.add(L"who.exe", {L"am", L"i"});
@@ -187,7 +192,8 @@ TEST(who, who_am_i) {
   auto r = p.run();
 
   EXPECT_EQ(r.exit_code, 0);
-  EXPECT_FALSE(r.stdout_text.empty());
+  EXPECT_TRUE(r.stdout_text.empty());
+  EXPECT_TRUE(r.stderr_text.empty());
 }
 
 TEST(who, who_lookup) {

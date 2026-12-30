@@ -142,20 +142,26 @@ TEST(vmstat, vmstat_disk_modes) {
   }
 }
 
-// -m has no slab table to read on Windows. That is the state of a kernel
-// without /proc/slabinfo, where procps-ng 4.0.4 reports the failure and
-// exits 1 (#1962 row 6); the port used to print a lone header and exit 0.
+// -m on Windows has no /proc/slabinfo to read; the port maps the slab
+// table onto the kernel pool-tag allocator statistics instead (the
+// Windows face recorded in vmstat.rs), so -m prints the pool-tag table
+// under the slab header (Cache Num Total Size Pages) and exits 0. The
+// procps-ng 4.0.4 failure shape ("Unable to create slabinfo
+// structure", exit 1) applies to a Linux kernel without slabinfo,
+// not to this port.
 TEST(vmstat, vmstat_slabs_unavailable) {
   Pipeline p;
   p.add(L"vmstat.exe", {L"-m"});
 
   auto r = p.run();
 
-  EXPECT_EQ(r.exit_code, 1);
-  EXPECT_TRUE(r.stdout_text.empty());
-  EXPECT_TRUE(r.stderr_text.find(
-                  "vmstat: Unable to create slabinfo structure") !=
-              std::string::npos);
+  EXPECT_EQ(r.exit_code, 0);
+  EXPECT_TRUE(r.stderr_text.empty());
+  EXPECT_TRUE(r.stdout_text.find("Cache") != std::string::npos);
+  EXPECT_TRUE(r.stdout_text.find("Num") != std::string::npos);
+  EXPECT_TRUE(r.stdout_text.find("Total") != std::string::npos);
+  EXPECT_TRUE(r.stdout_text.find("Size") != std::string::npos);
+  EXPECT_TRUE(r.stdout_text.find("Pages") != std::string::npos);
 }
 
 // An unknown -S unit is an error (procps vmstat.c message shape).

@@ -15,7 +15,7 @@ TEST(lsof, lsof_help) {
   EXPECT_EQ(r.exit_code, 0);
   EXPECT_TRUE(r.stdout_text.empty());
   EXPECT_TRUE(r.stderr_text.find("lsof 4.99.7\n") == 0);
-  EXPECT_TRUE(r.stderr_text.find(" usage: [-?abhHlnNoOPRtUvV]") !=
+  EXPECT_TRUE(r.stderr_text.find(" usage: [-?abEhHKlMnNoOPRtUvVX]") !=
               std::string::npos);
   EXPECT_TRUE(r.stderr_text.find("Defaults in parentheses;") !=
               std::string::npos);
