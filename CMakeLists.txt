@@ -805,13 +805,15 @@ if(WINUXCMD_ENABLE_RUST2)
             # rustc strips #[link] directives from staticlib outputs, so the
             # Windows libs the command cores bind via extern blocks (WTS
             # sessions for who, NetUserGetGroups for groups, iphlpapi for
-            # lsof's GetExtendedTcpTable/GetExtendedUdpTable) must be linked
-            # by the consumer. Interface propagates to both winuxcmd.exe and
-            # the stream driver. synchronization: newer Rust std binds
-            # WaitOnAddress/WakeByAddress* through it (LNK2001
-            # __imp_WakeByAddressSingle with the windows-2025 image's
-            # default toolchain); harmless where std does not need it.
-            INTERFACE_LINK_LIBRARIES "advapi32;kernel32;ntdll;userenv;ws2_32;dbghelp;wtsapi32;netapi32;iphlpapi;pdh;synchronization")
+            # lsof's GetExtendedTcpTable/GetExtendedUdpTable, rpcrt4 for
+            # lsof's RPC endpoint-mapper inquiry in lsof/win.rs) must be
+            # linked by the consumer. Interface propagates to both
+            # winuxcmd.exe and the stream driver. synchronization: newer
+            # Rust std binds WaitOnAddress/WakeByAddress* through it
+            # (LNK2001 __imp_WakeByAddressSingle with the windows-2025
+            # image's default toolchain); harmless where std does not
+            # need it.
+            INTERFACE_LINK_LIBRARIES "advapi32;kernel32;ntdll;userenv;ws2_32;dbghelp;wtsapi32;netapi32;iphlpapi;pdh;synchronization;rpcrt4")
     add_dependencies(winuxcmd-commands winuxcmd-rust2)
     # cygpath uses the Windows Shell and COM special-folder APIs.
     target_link_libraries(winuxcmd-rust2-lib INTERFACE shell32 ole32)
