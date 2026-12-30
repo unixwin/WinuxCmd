@@ -74,7 +74,14 @@ REGISTER_COMMAND(cat, "cat",
       safeErrorPrintLn("cat: " + std::string(label) + ": Is a directory");
       return 1;
     }
-    return winux::rust2::run_command_with_stdin_streaming("cat", ctx.raw_args);
+    // #2376: the streaming entry (run_command_streaming), not the
+    // stdin-streaming-only one: cat copies stdin to stdout, so its output
+    // must go live to the real handle as produced (the tr/split opt-in,
+    // #2194). With captured stdout the run's bytes are drained only after
+    // the run ends, so an unbounded producer (`cat < /dev/zero | head`)
+    // never delivers a byte downstream and the capture buffer grows
+    // without limit. File operands keep the plain entry below.
+    return winux::rust2::run_command_streaming("cat", ctx.raw_args);
   }
   return winux::rust2::run_command("cat", ctx.raw_args);
 }
