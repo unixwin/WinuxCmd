@@ -6,6 +6,67 @@ repository release tags.
 
 ## [Unreleased]
 
+## [1.2.11] - 2026-12-30
+
+93 merged PRs since v1.2.10: 52 fixes, plus command-host test extractions,
+performance work, and i18n consolidation.
+
+### Highlights
+
+- `file` embeds libmagic 5.45 in the Rust command host and finishes its
+  inspection options (#2362); stdin classification, link selection, and MIME
+  output formats aligned (#2315).
+- `lsof`, `ps`, and `vmstat` Windows collectors integrated and completed:
+  native flags retained, task/endpoint/network selection, `-K` thread records,
+  `-E` socket peers, `-X` IP exclusion (#2321, #2343, #2351, #2361); vmstat
+  handles 32-bit counter wrap and procfs CPU splits (#2346, #2352, #2359).
+- An opt-in embedded zh-CN catalog is shared across the C++ and Rust command
+  hosts (#2284); 62 zh-CN keys were migrated in-PR and consolidated (#2360);
+  the i18n drift baseline no longer absorbs legacy records (#2258).
+
+### Command fixes (GNU coreutils 9.4 / util-linux parity)
+
+- less/pager: named files load when navigation reaches them (#2283); empty
+  search prompts reuse the last pattern (#2301); paging counts screen rows so
+  wrapped lines keep the first page (#2304); display and startup options are
+  applied from argv and LESS (#2311); piped `+G` input, resize, and Ctrl-Break
+  handled (#2326); Unicode prompts and keys preserved (#2316, #2325).
+- sort: explicit en_US UTF-8 whole-line ordering (#2295); LC_COLLATE honored
+  for Windows lexical comparisons (#2306); Chinese whole-line ordering for
+  mixed scripts (#2348); prefix caching for plain keys (#2285).
+- column: `-m/--table-maxout` width expansion (#2269) and
+  `-e/--table-header-repeat` per page (#2272); hidden title widths and wrap
+  ties match GNU (#2294); parent trees rendered and malformed input bytes
+  preserved (#2310).
+- cpio: GNU archive modes integrated (documented newc default kept) (#2319);
+  GNU binary output by default (#2347).
+- install: full destination modes compared, identical copies stay silent
+  (#2313); read-only fallback after ACLs (#2353); option-like suffixes kept
+  literal, `--strip` distinguished (#2355); full modes preserved when Windows
+  drops the ACL marker (#2358).
+- Others: cat diagnostics and ENOTDIR (#2292, #2299); split separator escaping
+  and round-robin streaming (#2286, #2307); sdiff width diagnostics and
+  external-diff modes (#2291, #2309); ptx grid, widths, and zero-width
+  rejection (#2281, #2312, #2336); patch checkout/symlink/debug options and
+  conditional blocks (#2314, #2330); dircolors escaped literals and GNU 9.4
+  shell selection (#2300, #2305); cygpath /proc/cygdrive round-trip and file
+  operand streaming (#2296, #2318); logger facility inheritance, streaming,
+  and RFC5424 timeQuality (#2298, #2320, #2354); shred fstat/truncation
+  failures reported instead of silently assumed (#2271, #2276); dd/pr/shuf/
+  stdbuf/tee/users/who/yes diagnostic parity (#2334–#2342); cksum digest
+  alignment validation (#2332); hexdump end offsets (#2345); stty duplicate
+  constant removed (#2322); console VT state restored on capture changes
+  (#2324).
+- wpm: staged mappings are resolved before installed files are replaced
+  (#2279); Kustomize release tags ordered correctly in outdated checks
+  (#2289); the user-PATH helper prunes dead %TEMP% entries (#2270).
+
+### Internal
+
+- Inline tests were extracted into per-command test files for less, sort,
+  hexdump, touch, patch, stty, xargs and others (behavior-preserving);
+  join borrows fields instead of copying (#2287).
+
 ## [1.2.10] - 2026-12-25
 
 ### Added
