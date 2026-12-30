@@ -3011,6 +3011,7 @@
     "command.shred.error.append": "52acb93621258998",
     "command.shred.error.close": "e13208bc6733d2e7",
     "command.shred.error.negative_size": "039bdeb1d2b85fdd",
+    "command.shred.error.source_eof": "1ebe21806a0b9cd4",
     "command.shred.error.sync": "0c6874d8b1cb6e22",
     "command.shred.error.truncate": "fb2710a273e7887f",
     "command.shred.help": "76825883388ae08b",

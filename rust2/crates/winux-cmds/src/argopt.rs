@@ -516,6 +516,36 @@ pub fn parse_with_family(
     on_value: Option<ValueHook>,
     family: TryHelpFamily,
 ) -> Result<Parsed, u32> {
+    parse_with_optional_long(
+        prog,
+        args,
+        opts,
+        io,
+        ctx,
+        usage_status,
+        on_option,
+        on_unknown_short,
+        on_value,
+        family,
+        &[],
+    )
+}
+
+/// As parse_with_family, but allow inline values on these long flags.
+/// Resolve abbreviations first. Never consume the next token for a bare flag.
+pub fn parse_with_optional_long(
+    prog: &str,
+    args: &[OsString],
+    opts: &[OptSpec],
+    io: &mut Io,
+    ctx: &Ctx,
+    usage_status: u32,
+    on_option: Option<OptHook>,
+    on_unknown_short: Option<UnknownShort>,
+    on_value: Option<ValueHook>,
+    family: TryHelpFamily,
+    optional: &[&str],
+) -> Result<Parsed, u32> {
     let mut out = Parsed::default();
     let mut i = 0usize;
     let mut no_more_options = false;
@@ -548,7 +578,7 @@ pub fn parse_with_family(
                     return Err(usage_status);
                 }
             };
-            if takes_value {
+            if takes_value || (inline_val.is_some() && optional.contains(&record_key.as_str())) {
                 let val = match inline_val {
                     Some(v) => v,
                     None => {

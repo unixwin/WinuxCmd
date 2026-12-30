@@ -3,6 +3,20 @@
  */
 #include "framework/winuxtest.h"
 
+TEST(shred, first_banner_terminates_option_processing_issue1974) {
+  Pipeline version;
+  version.add(L"shred.exe", {L"--version", L"--help", L"--bogus"});
+  auto v = version.run();
+  EXPECT_EQ(v.exit_code, 0);
+  EXPECT_EQ(v.stdout_text.find("shred (GNU coreutils) 9.4"), 0u);
+
+  Pipeline help;
+  help.add(L"shred.exe", {L"--help", L"--version", L"--bogus"});
+  auto h = help.run();
+  EXPECT_EQ(h.exit_code, 0);
+  EXPECT_EQ(h.stdout_text.find("Usage: shred "), 0u);
+}
+
 TEST(shred, shred_basic) {
   TempDir tmp;
   tmp.write("secret.txt", "sensitive data");
@@ -576,8 +590,8 @@ TEST(shred, shred_negative_passes_rejected_issue1348) {
 // ---------------------------------------------------------------------------
 namespace {
 
-auto run_shred_with_stdout(HANDLE stdout_handle, const std::wstring& args,
-                            const std::wstring& cwd) -> DWORD {
+auto run_shred_with_stdout(HANDLE stdout_handle, const std::wstring &args,
+                           const std::wstring &cwd) -> DWORD {
   const std::wstring exe = ProjectPaths::exe(L"shred.exe").wstring();
   std::wstring cmd_line = L"\"" + exe + L"\" " + args;
   STARTUPINFOW startup{};
@@ -600,7 +614,7 @@ auto run_shred_with_stdout(HANDLE stdout_handle, const std::wstring& args,
   return exit_code;
 }
 
-auto open_inheritable(const std::wstring& path, DWORD access) -> HANDLE {
+auto open_inheritable(const std::wstring &path, DWORD access) -> HANDLE {
   SECURITY_ATTRIBUTES attrs{};
   attrs.nLength = sizeof(attrs);
   attrs.bInheritHandle = TRUE;
@@ -625,6 +639,38 @@ TEST(shred, shred_dash_stdout_regular_file_issue917) {
   std::string content = tmp.read("out.bin");
   EXPECT_EQ(content.size(), 6u);
   EXPECT_NE(content, "abcdef");
+}
+
+TEST(shred, redirected_stdout_rounds_and_rewinds_issue1974) {
+  TempDir tmp;
+  tmp.write("out.bin", "abcdef");
+  HANDLE out = open_inheritable((tmp.path / L"out.bin").wstring(),
+                                GENERIC_READ | GENERIC_WRITE);
+  ASSERT_TRUE(out != INVALID_HANDLE_VALUE);
+  // Start at EOF so a missing rewind cannot pass by accident.
+  LARGE_INTEGER zero{};
+  EXPECT_TRUE(SetFilePointerEx(out, zero, nullptr, FILE_END) != FALSE);
+  DWORD rc = run_shred_with_stdout(out, L"-n 0 -z -", tmp.wpath());
+  CloseHandle(out);
+  EXPECT_EQ(rc, 0u);
+  wchar_t root[MAX_PATH]{};
+  ASSERT_TRUE(GetVolumePathNameW(tmp.wpath().c_str(), root, MAX_PATH));
+  DWORD sectors{}, bytes{}, free_clusters{}, clusters{};
+  ASSERT_TRUE(
+      GetDiskFreeSpaceW(root, &sectors, &bytes, &free_clusters, &clusters));
+  EXPECT_EQ(tmp.read("out.bin"), std::string(sectors * bytes, '\0'));
+}
+
+TEST(shred, append_only_stdout_is_preserved_issue1974) {
+  TempDir tmp;
+  tmp.write("out.bin", "abcdef");
+  HANDLE out = open_inheritable((tmp.path / L"out.bin").wstring(),
+                                GENERIC_READ | FILE_APPEND_DATA);
+  ASSERT_TRUE(out != INVALID_HANDLE_VALUE);
+  DWORD rc = run_shred_with_stdout(out, L"-u -n 0 -z -", tmp.wpath());
+  CloseHandle(out);
+  EXPECT_EQ(rc, 1u);
+  EXPECT_EQ(tmp.read("out.bin"), "abcdef");
 }
 
 TEST(shred, shred_dash_stdout_nul_device_issue917) {

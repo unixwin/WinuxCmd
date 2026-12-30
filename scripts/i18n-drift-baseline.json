@@ -135,6 +135,7 @@
         "command.patch.error.not_regular",
         "command.patch.help",
         "command.patch.prompt.checkout",
+        "command.shred.error.source_eof",
         "command.shred.error.truncate",
         "command.split.help",
         "command.stdbuf.error.failed_to_run",
