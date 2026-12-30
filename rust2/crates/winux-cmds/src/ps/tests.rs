@@ -616,10 +616,14 @@ fn help_is_the_upstream_six_section_help() {
     assert_eq!(rc, 0);
     assert!(out.starts_with("\nUsage:\n ps [options]\n"), "{out}");
     assert!(out.contains(" Try 'ps --help <simple|list|output|threads|misc|all>'\n"));
+    // The WinuxCmd Windows note rides the default, misc and all
+    // faces (help.rs WINDOWS) so the -W listing stays discoverable;
+    // the six upstream sections above it are upstream-verbatim.
+    assert!(out.contains("-W, --windows"), "{out}");
+    assert!(out.contains("Windows:"), "{out}");
     for section in ["all", "misc"] {
-        assert!(!run(&["--help", section]).1.contains("Windows:"));
+        assert!(run(&["--help", section]).1.contains("Windows:"));
     }
-    assert!(!out.contains("Windows:"));
     let (_, all, _) = run(&["--help", "all"]);
     for section in [
         "Basic options:",

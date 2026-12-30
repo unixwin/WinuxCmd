@@ -103,6 +103,12 @@ const DEFAULT_TAIL: &str = "\
 
 const MAN_TAIL: &str = "\nFor more details see ps(1).\n";
 
+/// WinuxCmd's Windows notes (the -W listing face of niubash#993 S5).
+const WINDOWS: &str = "\
+\nWindows:
+ -W, --windows        all Windows processes in the Cygwin listing face
+";
+
 /// The help text for one section (do_help).
 pub fn help_text(ctx: &Ctx, section: Section) -> String {
     let mut out = i18n::text(ctx, "command.ps.help.usage", HEAD);
@@ -121,6 +127,10 @@ pub fn help_text(ctx: &Ctx, section: Section) -> String {
     }
     if section == Section::Misc || all {
         out.push_str(&i18n::text(ctx, "command.ps.help.misc", MISC));
+    }
+    // Keep the opt-in WINPID face discoverable from bare --help too.
+    if matches!(section, Section::Default | Section::Misc) || all {
+        out.push_str(&i18n::text(ctx, "command.ps.help.windows", WINDOWS));
     }
     if section == Section::Default {
         out.push_str(&i18n::text(

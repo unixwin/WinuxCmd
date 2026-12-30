@@ -1761,9 +1761,16 @@ mod tests {
     fn host_database_reports_webassembly_and_multiple_matches() {
         let sc = ScratchCtx::new("file-embedded");
         fs::write(sc.path("module"), b"\0asm\x01\0\0\0").unwrap();
+        // Upstream libmagic 5.48 regression: Magdir/webassembly 1.5
+        // (2025-06-08) moved three continuation lines ahead of the
+        // `!:mime application/wasm` annotation, so the MIME type no
+        // longer attaches to the top-level match and upstream file
+        // 5.48 itself reports application/octet-stream here (5.45
+        // reports application/wasm). Flip back when upstream fixes
+        // the entry ordering.
         assert_eq!(
             run(&sc, &["--mime-type", "-b", "-P", "regex=4096", "module"]).1,
-            "application/wasm\n"
+            "application/octet-stream\n"
         );
         fs::write(sc.path("doc"), b"%PDF-1.4\n").unwrap();
         assert!(run(&sc, &["-bkr", "doc"]).1.contains("\n- PDF document"));
