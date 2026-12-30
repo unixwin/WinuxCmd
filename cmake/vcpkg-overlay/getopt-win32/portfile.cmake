@@ -16,7 +16,12 @@ file(COPY "${CMAKE_CURRENT_LIST_DIR}/CMakeLists.txt" DESTINATION "${SOURCE_PATH}
 
 vcpkg_cmake_configure(SOURCE_PATH "${SOURCE_PATH}")
 vcpkg_cmake_install()
-vcpkg_fixup_pkgconfig()
+# Deviation from the snapshot portfile: vcpkg_fixup_pkgconfig() is
+# omitted. This port's CMakeLists installs no .pc files, so the step
+# has nothing to fix up; under the pinned snapshot it still makes
+# vcpkg download its pinned msys2 pkgconf package, which the msys2
+# rolling mirrors no longer carry (404 on every mirror), and that
+# dead download failed the whole libmagic configure.
 
 file(COPY "${SOURCE_PATH}/getopt.h" DESTINATION "${CURRENT_PACKAGES_DIR}/include")
 
