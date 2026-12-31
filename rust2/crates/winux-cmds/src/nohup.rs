@@ -51,6 +51,7 @@
 
 use std::ffi::OsString;
 use std::io::Read as _;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 use std::process::Stdio;
 
@@ -209,7 +210,8 @@ fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta)
     // null device still return EOF, which is the unreadable-file face).
     let mut nul_in: Option<std::fs::File> = None;
     if ignoring_input {
-        match std::fs::OpenOptions::new().write(true).open("NUL") {
+        let null = if cfg!(unix) { "/dev/null" } else { "NUL" };
+        match std::fs::OpenOptions::new().write(true).open(null) {
             Ok(f) => nul_in = Some(f),
             Err(e) => {
                 let _ = writeln!(
@@ -374,7 +376,28 @@ fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta)
             // SIGHUP immunity's Windows analog (the C++ applet's
             // STARTUPINFO contract): leave the parent's console-ctrl
             // group so Ctrl+C/Ctrl+Break no longer reach the child.
+            #[cfg(windows)]
             cmd.creation_flags(0x00000200 /* CREATE_NEW_PROCESS_GROUP */);
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                const SIGHUP: i32 = 1;
+                const SIG_IGN: usize = 1;
+                const SIG_ERR: usize = usize::MAX;
+                unsafe extern "C" {
+                    fn signal(sig: i32, handler: usize) -> usize;
+                }
+                // SAFETY: signal is async-signal-safe. Only change the
+                // forked child. An ignored disposition survives exec.
+                unsafe {
+                    cmd.pre_exec(|| {
+                        if signal(SIGHUP, SIG_IGN) == SIG_ERR {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+            }
             match cmd.spawn() {
                 Ok(c) => c,
                 Err(_) => {

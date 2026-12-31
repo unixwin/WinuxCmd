@@ -40,6 +40,7 @@
 //! WinuxCmd reports "Exec format error" for such files instead.
 
 use std::io::Read as _;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 
 use winux_core::path::{is_drive_form, shell_tree_to_native};
@@ -50,8 +51,8 @@ use winux_core::{win32_env_get, Ctx};
 /// extension, image magic, shebang line).
 #[derive(Debug, PartialEq)]
 pub enum ChildLaunch {
-    /// A native image (MZ magic, which covers .exe/.com and extensionless
-    /// PE binaries): CreateProcess launches it directly.
+    /// A direct launch. On Windows this is a native PE image. Unix also
+    /// hands executable scripts directly to the OS for shebang handling.
     Image(String),
     /// A .cmd/.bat batch file: CreateProcess cannot launch one directly,
     /// so it routes through COMSPEC as `cmd /d /s /c "<script> <args...>"`.
@@ -581,8 +582,77 @@ fn resolve_bare(name: &str, ctx: &Ctx, depth: u32) -> ChildResolve {
 
 /// execvp-shaped entry point: resolve a spawner's command operand into a
 /// [`ChildLaunch`] (or the GNU execvp error analogs).
+#[cfg(not(unix))]
 pub fn resolve_child(name: &str, ctx: &Ctx) -> ChildResolve {
     resolve_chain(name, ctx, 0)
+}
+
+/// Unix searches the injected PATH relative to the child's cwd. Never feed
+/// Unix names through drive normalization, PATHEXT or the PE loader.
+#[cfg(unix)]
+pub fn resolve_child(name: &str, ctx: &Ctx) -> ChildResolve {
+    if name.is_empty() {
+        return ChildResolve::NotFound;
+    }
+    if name.contains('/') {
+        return unix_candidate(ctx, &ctx.cwd.join(name), true);
+    }
+    let path = ctx
+        .env
+        .get("PATH")
+        .unwrap_or_else(|| "/bin:/usr/bin".into());
+    let mut fallback = ChildResolve::NotFound;
+    for dir in std::env::split_paths(&path) {
+        match unix_candidate(ctx, &ctx.cwd.join(dir).join(name), false) {
+            ChildResolve::NotFound => continue,
+            ChildResolve::NotExecutable => fallback = ChildResolve::NotExecutable,
+            result => return result,
+        }
+    }
+    fallback
+}
+
+#[cfg(unix)]
+fn unix_candidate(ctx: &Ctx, path: &std::path::Path, explicit: bool) -> ChildResolve {
+    use std::os::unix::fs::PermissionsExt;
+
+    let meta = match path.metadata() {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return ChildResolve::NotExecutable;
+        }
+        Err(_) => return ChildResolve::NotFound,
+    };
+    // Skip non-executable PATH shadows. For an explicit path preserve
+    // the caller's more specific bad-format / missing-interpreter errors.
+    let executable = meta.permissions().mode() & 0o111 != 0;
+    if !meta.is_file() || (!explicit && !executable) {
+        return ChildResolve::NotExecutable;
+    }
+    let Some(path) = path.to_str() else {
+        return ChildResolve::NotExecutable;
+    };
+    // Most callers map a spawn failure to 126. Preserve the resolver's
+    // 127 for a missing interpreter, without rebuilding script argv or
+    // bypassing the kernel's execute permission check.
+    let head = read_head(path);
+    if head.starts_with(b"#!") {
+        let Some((interpreter, _)) = parse_shebang_line(&head) else {
+            return ChildResolve::BadFormat;
+        };
+        if let Ok(false) = ctx.cwd.join(interpreter).try_exists() {
+            return ChildResolve::NotFound;
+        }
+    } else if cfg!(target_os = "linux")
+        && (meta.len() == 0 || !head.is_empty())
+        && !head.starts_with(b"\x7fELF")
+    {
+        return ChildResolve::BadFormat;
+    }
+    if !executable {
+        return ChildResolve::NotExecutable;
+    }
+    ChildResolve::Found(ChildLaunch::Image(path.to_owned()))
 }
 
 /// glibc execvp's ENOEXEC retry (#1848): the operand is an existing regular
@@ -731,6 +801,7 @@ pub(crate) fn quote_windows_arg(arg: &str) -> String {
 /// The COMSPEC route (childproc.cppm plan_child_launch's batch shape):
 /// CreateProcess cannot launch a batch file directly, so it becomes
 /// `cmd /d /s /c "<script> <args...>"`.
+#[cfg(windows)]
 fn batch_command(script: &str, args: &[String], ctx: &Ctx) -> std::process::Command {
     let comspec = win32_env_get(ctx.env, "COMSPEC")
         .map(|v| v.to_string_lossy().into_owned())
@@ -745,6 +816,15 @@ fn batch_command(script: &str, args: &[String], ctx: &Ctx) -> std::process::Comm
     c.raw_arg("/d").raw_arg("/s").raw_arg("/c");
     c.raw_arg(format!("\"{inner}\""));
     c
+}
+
+// A .cmd or .bat suffix has no special meaning off Windows. This also
+// covers explicitly constructed Batch launches and script interpreters.
+#[cfg(not(windows))]
+fn batch_command(script: &str, args: &[String], _ctx: &Ctx) -> std::process::Command {
+    let mut cmd = std::process::Command::new(script);
+    cmd.args(args);
+    cmd
 }
 
 /// Builds the Command for a resolved launch — the shared tail of every
@@ -784,6 +864,8 @@ pub fn build_child_command(
             }
         }
     };
+    #[cfg(unix)]
+    cmd.env_clear();
     // GetEnvironmentStringsW carries "=C:" style pseudo-vars that
     // Command::envs rejects; skip them (the winuxcmd ABI does the same).
     cmd.envs(

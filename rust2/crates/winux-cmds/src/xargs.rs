@@ -107,13 +107,14 @@
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 use std::process::{Child, Stdio};
 
 use crate::argopt;
-use crate::childproc::{
-    build_child_command, quote_windows_arg, resolve_child, ChildLaunch, ChildResolve,
-};
+#[cfg(windows)]
+use crate::childproc::quote_windows_arg;
+use crate::childproc::{build_child_command, resolve_child, ChildLaunch, ChildResolve};
 use crate::fsutil;
 use winux_core::{CmdResult, Ctx, Io};
 
@@ -900,7 +901,7 @@ fn open_conin() -> Result<std::fs::File, &'static str> {
     std::fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open("CONIN$")
+        .open(if cfg!(unix) { "/dev/tty" } else { "CONIN$" })
         .map_err(|_| "No such device or address")
 }
 
@@ -1056,6 +1057,7 @@ fn is_cmd_image(path: &str) -> bool {
 /// cmd's own command-string escaping after /c (the 1.x body's
 /// build_command_line): every space, tab, `^ & | < > ( )` and `"` gains
 /// a `^` prefix so cmd passes the byte through literally.
+#[cfg(any(windows, test))]
 fn cmd_escape_arg(arg: &str) -> String {
     let mut out = String::with_capacity(arg.len());
     for c in arg.chars() {
@@ -1094,7 +1096,7 @@ fn launch_budget(launch: &ChildLaunch, ctx: &Ctx) -> (usize, usize) {
     match launch {
         ChildLaunch::Image(p) => {
             // cmd.exe parses its own command string under the 8191 cap
-            let limit = if is_cmd_image(p) {
+            let limit = if cfg!(windows) && is_cmd_image(p) {
                 CMD_EXE_MAX - 1
             } else {
                 WIN_CMDLINE_MAX - 1
@@ -1291,12 +1293,22 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
     }
 
     /// Records one reaped child (xargs.c wait_for_proc status handling).
-    fn child_done(&mut self, idx: usize, code: u32) -> Result<(), Stop> {
+    fn child_done(
+        &mut self,
+        idx: usize,
+        status: std::io::Result<std::process::ExitStatus>,
+    ) -> Result<(), Stop> {
         let r = self.running.remove(idx);
         if let Some(s) = r.slot {
             self.slots[s] = false;
         }
         let name = String::from_utf8_lossy(&r.name).into_owned();
+        let code = status
+            .as_ref()
+            .ok()
+            .and_then(|s| s.code())
+            .map(|c| c as u32)
+            .unwrap_or(0x8000_0000);
         if code == 0 {
             return Ok(());
         }
@@ -1304,7 +1316,14 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
             self.error(&format!("{name}: exited with status 255; aborting"));
             return Err(self.fatal(124));
         }
-        if let Some(sig) = child_death_signal(code) {
+        #[cfg(unix)]
+        let signal = {
+            use std::os::unix::process::ExitStatusExt;
+            status.ok().and_then(|s| s.signal())
+        };
+        #[cfg(not(unix))]
+        let signal = child_death_signal(code);
+        if let Some(sig) = signal {
             self.error(&format!("{name}: terminated by signal {sig}"));
             return Err(self.fatal(125));
         }
@@ -1317,14 +1336,9 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
         let mut i = 0usize;
         while i < self.running.len() {
             match self.running[i].child.try_wait() {
-                Ok(Some(st)) => {
-                    let code = st.code().map(|c| c as u32).unwrap_or(0x8000_0000);
-                    self.child_done(i, code)?;
-                }
+                Ok(Some(st)) => self.child_done(i, Ok(st))?,
                 Ok(None) => i += 1,
-                Err(_) => {
-                    self.child_done(i, 0x8000_0000)?;
-                }
+                Err(e) => self.child_done(i, Err(e))?,
             }
         }
         Ok(())
@@ -1338,13 +1352,10 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
         let idx = if self.running.len() == 1 {
             0
         } else {
-            wait_any(&self.running)
+            wait_any(&mut self.running)
         };
-        let code = match self.running[idx].child.wait() {
-            Ok(st) => st.code().map(|c| c as u32).unwrap_or(0x8000_0000),
-            Err(_) => 0x8000_0000,
-        };
-        self.child_done(idx, code)
+        let status = self.running[idx].child.wait();
+        self.child_done(idx, status)
     }
 
     fn wait_all(&mut self) -> Result<(), Stop> {
@@ -1426,6 +1437,9 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
             }
         };
         let args: Vec<String> = self.argv[1..].iter().map(|a| lossy_arg(a)).collect();
+        #[cfg(not(windows))]
+        let mut cmd = build_child_command(launch, &args, self.ctx);
+        #[cfg(windows)]
         let mut cmd = if matches!(launch, ChildLaunch::Image(p) if is_cmd_image(p)) {
             // cmd /c: everything after the first /c or /C is cmd's own
             // command string, so each later argument is caret-escaped
@@ -1806,6 +1820,7 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
 
 /// WaitForMultipleObjects over the running children (<= 64 handles),
 /// polling beyond the API limit. Returns the index of an exited child.
+#[cfg(windows)]
 fn wait_any(running: &[Running]) -> usize {
     use std::os::windows::io::AsRawHandle;
     #[link(name = "kernel32")]
@@ -1849,6 +1864,20 @@ fn wait_any(running: &[Running]) -> usize {
     }
 }
 
+/// Poll only our children. Child caches a completed status for wait_one's
+/// wait(), which also handles errors. Never spin forever on a failed probe.
+#[cfg(not(windows))]
+fn wait_any(running: &mut [Running]) -> usize {
+    loop {
+        for (i, r) in running.iter_mut().enumerate() {
+            if !matches!(r.child.try_wait(), Ok(None)) {
+                return i;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// The POSIX signal number behind a Windows-shaped child death, or `None` when
 /// `code` is an ordinary exit status.
 ///
@@ -1880,6 +1909,7 @@ fn wait_any(running: &[Running]) -> usize {
 /// scored Rust-vs-C++ on exactly this shape: both sides must answer 123. The
 /// signal fidelity Windows cannot express is lost uniformly instead of being
 /// guessed back for one ambiguous range.
+#[cfg(any(not(unix), test))]
 fn child_death_signal(code: u32) -> Option<u32> {
     if code < 0x8000_0000 {
         return None;
@@ -1888,6 +1918,7 @@ fn child_death_signal(code: u32) -> Option<u32> {
 }
 
 /// The POSIX signal class of an NTSTATUS-shaped exit code.
+#[cfg(any(not(unix), test))]
 fn ntstatus_signal(code: u32) -> u32 {
     match code {
         0xC000_0005 | 0xC000_00FD | 0xC000_0006 => 11,
@@ -2059,7 +2090,8 @@ pub(crate) fn run_with_tty(
             let (base, limit) = launch_budget(l, ctx);
             runner.win_base = base;
             runner.win_limit = limit;
-            runner.cmd_image = matches!(l, ChildLaunch::Image(p) if is_cmd_image(p));
+            runner.cmd_image =
+                cfg!(windows) && matches!(l, ChildLaunch::Image(p) if is_cmd_image(p));
         }
         runner.resolved = Some(r);
     }
