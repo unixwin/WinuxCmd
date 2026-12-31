@@ -238,6 +238,13 @@ pub fn resolve(ctx: &Ctx, operand: impl AsRef<Path>) -> PathBuf {
     if p.as_os_str().is_empty() {
         return PathBuf::new();
     }
+    // Linux can open /dev/null and names like NUL.txt directly. Keep the
+    // shell's mapping for absolute operands under an explicit shell root.
+    if cfg!(target_os = "linux")
+        && (p.is_relative() || winux_core::path::shell_root(ctx.env).is_none())
+    {
+        return winux_core::abs_path(ctx, p);
+    }
     if let Some(s) = p.to_str() {
         let mapped = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, s);
         // only a claimed spelling changes the resolution — and only when
@@ -751,6 +758,16 @@ mod tests {
         let ctx = sc.ctx();
         assert!(super::resolve(&ctx, "").as_os_str().is_empty());
         assert!(!super::resolve(&ctx, "").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_operands_keep_native_device_and_file_names() {
+        let sc = ScratchCtx::new("fsutil-linux");
+        let ctx = sc.ctx();
+        assert_eq!(super::resolve(&ctx, "/dev/null"), Path::new("/dev/null"));
+        assert_eq!(super::resolve(&ctx, "NUL.txt"), sc.path("NUL.txt"));
+        assert_eq!(super::resolve(&ctx, sc.path("NUL.txt")), sc.path("NUL.txt"));
     }
 
     /// The shared preserve-root guard, fed synthetic ctx/env and an
