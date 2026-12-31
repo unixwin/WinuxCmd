@@ -111,6 +111,16 @@ impl std::io::Read for SynthDeviceReader {
     }
 }
 
+// Linux already provides these devices, including the correct error timing
+// for /dev/full (open succeeds, write fails).
+fn emulated_device(operand: &str) -> Option<winux_core::path::SynthesizedDevice> {
+    if cfg!(target_os = "linux") {
+        None
+    } else {
+        winux_core::path::synthesized_device(operand)
+    }
+}
+
 /// The write half of the §5 device model: /dev/{zero,random,urandom}
 /// discard like NUL; /dev/full fails with ENOSPC (os error 28 formats as
 /// "No space left on device (os error 28)", matching GNU's reason).
@@ -119,7 +129,7 @@ pub fn open_write_operand(
     operand: &str,
     append: bool,
 ) -> io::Result<Box<dyn std::io::Write>> {
-    match winux_core::path::synthesized_device(operand) {
+    match emulated_device(operand) {
         Some(winux_core::path::SynthesizedDevice::Full) => Err(io::Error::from_raw_os_error(28)),
         Some(_) => std::fs::OpenOptions::new()
             .write(true)
@@ -150,7 +160,7 @@ pub fn failed_open_is_directory(ctx: &Ctx, operand: &str) -> bool {
 }
 
 pub fn open_read_operand(ctx: &Ctx, operand: &str) -> io::Result<Box<dyn std::io::Read>> {
-    if let Some(dev) = winux_core::path::synthesized_device(operand) {
+    if let Some(dev) = emulated_device(operand) {
         return Ok(Box::new(SynthDeviceReader::new(dev)));
     }
     let path = resolve(ctx, operand);
@@ -158,7 +168,14 @@ pub fn open_read_operand(ctx: &Ctx, operand: &str) -> io::Result<Box<dyn std::io
     if crate::fs_win::is_winux_fifo_path(&text) {
         return crate::fs_win::open_fifo_read(&text).map(|r| Box::new(r) as Box<dyn std::io::Read>);
     }
-    std::fs::File::open(path).map(|f| Box::new(f) as Box<dyn std::io::Read>)
+    let file = std::fs::File::open(path)?;
+    // Linux accepts O_RDONLY on directories. Classify the opened file here,
+    // before a generic read error bypasses the applet's directory diagnostic.
+    #[cfg(target_os = "linux")]
+    if file.metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(io::ErrorKind::IsADirectory.into());
+    }
+    Ok(Box::new(file))
 }
 
 /// `std::fs::read` for operands: the synthesized /dev/* devices
@@ -237,6 +254,13 @@ pub fn resolve(ctx: &Ctx, operand: impl AsRef<Path>) -> PathBuf {
     // open("") is ENOENT); the cwd join below used to resolve "" to ctx.cwd.
     if p.as_os_str().is_empty() {
         return PathBuf::new();
+    }
+    // Linux paths (including /dev/null and literal names like NUL.txt)
+    // need neither DOS device aliases nor NT verbatim prefixes. Preserve
+    // the shell tree mapping for hosts that explicitly supply a root.
+    #[cfg(target_os = "linux")]
+    if p.is_relative() || p.starts_with("/dev") || winux_core::path::shell_root(ctx.env).is_none() {
+        return winux_core::abs_path(ctx, p);
     }
     if let Some(s) = p.to_str() {
         let mapped = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, s);
@@ -751,6 +775,28 @@ mod tests {
         let ctx = sc.ctx();
         assert!(super::resolve(&ctx, "").as_os_str().is_empty());
         assert!(!super::resolve(&ctx, "").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_operands_keep_native_names_and_devices() {
+        let sc = ScratchCtx::new("native-operands");
+        let ctx = sc.ctx();
+        assert_eq!(super::resolve(&ctx, "/dev/null"), Path::new("/dev/null"));
+        assert_eq!(super::resolve(&ctx, "NUL.txt"), sc.path("NUL.txt"));
+        assert_eq!(super::resolve(&ctx, "a:b"), sc.path("a:b"));
+        assert!(super::emulated_device("/dev/zero").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_read_operand_rejects_directory_handles() {
+        let sc = ScratchCtx::new("directory-reader");
+        std::os::unix::fs::symlink(".", sc.path("dir-link")).unwrap();
+        for name in [".", "dir-link"] {
+            let result = super::open_read_operand(&sc.ctx(), name);
+            assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::IsADirectory));
+        }
     }
 
     /// The shared preserve-root guard, fed synthetic ctx/env and an
