@@ -845,6 +845,14 @@ mod tests {
     #[test]
     fn native_fifo_and_marker_lookalike() {
         let sc = ScratchCtx::new("test-native-fifo");
+        #[cfg(target_os = "linux")]
+        {
+            let mut io = MemIo::new("");
+            let rc =
+                crate::mkfifo::mkfifo_cmd(&["pipe".into()], &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rc, 0, "{}", io.err());
+        }
+        #[cfg(not(target_os = "linux"))]
         assert!(std::process::Command::new("mkfifo")
             .arg(sc.path("pipe"))
             .status()

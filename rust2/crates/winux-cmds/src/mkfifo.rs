@@ -345,7 +345,33 @@ pub(crate) mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub(crate) mod imp {
+    use std::ffi::{c_char, CString};
+    use std::os::unix::fs::MetadataExt;
+
+    pub fn attributes(path: &str) -> Option<u32> {
+        std::fs::symlink_metadata(path).ok().map(|m| m.mode())
+    }
+
+    pub fn create_fifo(native: &str, mode: u32) -> u32 {
+        // std::os::unix::fs::mkfifo is unstable. Linux mode_t is unsigned int.
+        unsafe extern "C" {
+            fn mkfifo(path: *const c_char, mode: u32) -> i32;
+        }
+        let Ok(path) = CString::new(native) else {
+            return 87;
+        };
+        // SAFETY: path is NUL-terminated and lives for the entire call.
+        if unsafe { mkfifo(path.as_ptr(), mode) } == 0 {
+            0
+        } else {
+            crate::fs_win::unix::error_code(std::io::Error::last_os_error())
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) mod imp {
     pub fn attributes(_path: &str) -> Option<u32> {
         None
@@ -503,6 +529,7 @@ pub fn mkfifo_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         );
     }
 
+    #[cfg(not(target_os = "linux"))]
     let readonly = has_mode && (mode_value & 0o222) == 0;
     let mut failed = false;
     for arg in &p.positionals {
@@ -532,6 +559,9 @@ pub fn mkfifo_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             failed = true;
             continue;
         }
+        #[cfg(target_os = "linux")]
+        let created = imp::create_fifo(&native, mode_value);
+        #[cfg(not(target_os = "linux"))]
         let created = imp::create_fifo(&native, readonly);
         if created != 0 {
             let _ = writeln!(
@@ -587,6 +617,17 @@ mod tests {
         assert_eq!(evaluate_mode("g=u"), Ok(0o666));
         // u-rw strips user bits
         assert_eq!(evaluate_mode("u-rw"), Ok(0o066));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_fifo_has_pipe_type_and_requested_read_only_mode() {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+        let (r, _, err, sc) = run(&["-m", "400", "pipe"]);
+        assert_eq!(r, 0, "{err}");
+        let m = std::fs::metadata(sc.path("pipe")).unwrap();
+        assert!(m.file_type().is_fifo());
+        assert_eq!(m.permissions().mode() & 0o777, 0o400);
     }
 
     #[cfg(windows)]

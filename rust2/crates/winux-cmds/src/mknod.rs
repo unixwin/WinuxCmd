@@ -332,8 +332,10 @@ pub fn mknod_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     if is_fifo {
-        let readonly = has_mode && (mode_value & 0o222) == 0;
-        let created = imp::create_fifo(&native, readonly);
+        #[cfg(target_os = "linux")]
+        let created = imp::create_fifo(&native, mode_value);
+        #[cfg(not(target_os = "linux"))]
+        let created = imp::create_fifo(&native, has_mode && (mode_value & 0o222) == 0);
         if created != 0 {
             // The create-failure wording follows quotef too (probed:
             // `mknod: nodir/x: No such file or directory` unquoted).
@@ -382,16 +384,23 @@ mod tests {
         (r, io.out(), io.err(), sc)
     }
 
+    fn assert_fifo(path: &std::path::Path) {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::FileTypeExt;
+            assert!(path.metadata().unwrap().file_type().is_fifo());
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(std::fs::read(path).unwrap(), crate::mkfifo::FIFO_MARKER);
+    }
+
     #[test]
     fn fifo_via_marker() {
         let (r, out, err, sc) = run(&["mp", "p"]);
         assert_eq!(r, 0);
         assert!(out.is_empty());
         assert!(err.is_empty());
-        assert_eq!(
-            std::fs::read(sc.path("mp")).unwrap(),
-            crate::mkfifo::FIFO_MARKER
-        );
+        assert_fifo(&sc.path("mp"));
     }
 
     #[test]
@@ -456,10 +465,7 @@ mod tests {
         // the operand-count checks precede the TYPE validation.
         let (r, _, err, sc) = run(&["q1", "pz"]);
         assert_eq!(r, 0, "{err}");
-        assert_eq!(
-            std::fs::read(sc.path("q1")).unwrap(),
-            crate::mkfifo::FIFO_MARKER
-        );
+        assert_fifo(&sc.path("q1"));
         let (r, _, err, sc) = run(&["q2", "pp"]);
         assert_eq!(r, 0, "{err}");
         assert!(sc.path("q2").exists());

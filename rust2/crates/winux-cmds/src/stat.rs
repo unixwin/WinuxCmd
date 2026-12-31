@@ -1168,6 +1168,9 @@ pub fn stat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             // type "fifo", S_IFIFO mode bits, st_size 0. The probe needs
             // the API-path spelling; `resolved` is the typed operand.
             let mut meta = meta;
+            #[cfg(unix)]
+            let fifo = stdin_fifo || meta.unix_mode & 0o170000 == 0o010000;
+            #[cfg(not(unix))]
             let fifo = stdin_fifo
                 || (!meta.character_device
                     && !meta.is_dir
@@ -1290,8 +1293,15 @@ mod tests {
         assert_eq!((r, out.as_str()), (0, "directory\n"));
         let (r, out, _) = run_sc(&sc, &["-c", "%F", "dir/../reg"]);
         assert_eq!((r, out.as_str()), (0, "regular file\n"));
-        let (r, out, _) = run_sc(&sc, &["-c", "%F", "reg/.."]);
+        let (r, out, _err) = run_sc(&sc, &["-c", "%F", "reg/.."]);
+        #[cfg(not(unix))]
         assert_eq!((r, out.as_str()), (0, "directory\n"));
+        // Unix resolves components in order and reg is not a directory.
+        #[cfg(unix)]
+        {
+            assert_eq!((r, out.as_str()), (1, ""));
+            assert!(_err.contains("Not a directory"), "{_err}");
+        }
     }
 
     #[test]
@@ -1637,6 +1647,19 @@ mod tests {
         assert_eq!(err, b"stat: warning: unrecognized escape '\\z'\n");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_fifo_stat_needs_no_writer() {
+        let sc = setup("stat-fifo");
+        let mut io = MemIo::new("");
+        let args = ["pipe".into(), "p".into()];
+        let rc = crate::mknod::mknod_cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0, "{}", io.err());
+        let (rc, out, err) = run_sc(&sc, &["-c", "%F|%s", "pipe"]);
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(out, "fifo|0\n");
+    }
+
     #[test]
     fn symlink_lstat() {
         #[cfg(unix)]
@@ -1717,6 +1740,13 @@ mod tests {
         assert_eq!(out, "2020-01-01 22:04:05.000000000 -0500\n");
     }
 
+    fn posix_dir(sc: &ScratchCtx) -> String {
+        #[cfg(unix)]
+        return sc.dir.to_string_lossy().into_owned();
+        #[cfg(not(unix))]
+        sc.posix()
+    }
+
     #[test]
     fn posix_absolute_glob_operand_expands() {
         // #1973: a drive-dialect wildcard expands over the named
@@ -1724,7 +1754,7 @@ mod tests {
         let mut sc = setup("stat-posix-glob");
         std::fs::write(sc.path("m1.txt"), "x").unwrap();
         std::fs::write(sc.path("m2.txt"), "x").unwrap();
-        let pattern = format!("{}/m*.txt", sc.posix());
+        let pattern = format!("{}/m*.txt", posix_dir(&sc));
         let (r, out, _) = run_sc(&sc, &["-c", "%F", pattern.as_str()]);
         assert_eq!(r, 0);
         assert_eq!(out, "regular file\nregular file\n");
@@ -1733,7 +1763,7 @@ mod tests {
     #[test]
     fn unmatched_posix_glob_stays_literal() {
         let sc = setup("stat-posix-nomatch");
-        let pattern = format!("{}/zz*.txt", sc.posix());
+        let pattern = format!("{}/zz*.txt", posix_dir(&sc));
         let (r, out, err) = run_sc(&sc, &["-c", "%F", pattern.as_str()]);
         assert_eq!(r, 1);
         assert!(out.is_empty());
