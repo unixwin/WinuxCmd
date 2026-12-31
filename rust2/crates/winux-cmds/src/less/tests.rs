@@ -2269,3 +2269,67 @@ fn search_highlighting_skips_line_numbers() {
         "{page:?}"
     );
 }
+
+fn pager_run(body: &str, args: &[&str], keys: &str) -> Vec<String> {
+    let sc = ScratchCtx::new("less_hilite_review");
+    fs::write(sc.path("f.txt"), body).unwrap();
+    let mut argv: Vec<&str> = args.to_vec();
+    argv.push("f.txt");
+    let mut io = MemIo::new(keys);
+    less_with_console(
+        &osv(&argv),
+        &mut io.split(),
+        &sc.ctx(),
+        &tty(),
+        ConsoleSize::new(80, 7),
+    )
+    .unwrap();
+    last_page(&io.out())
+}
+
+/// A match inside an escape sequence is not highlighted, so the
+/// sequence stays intact.
+#[test]
+fn search_highlighting_keeps_escape_sequences_whole() {
+    let page = pager_run("\x1b[31mred\x1b[0m 31\n", &[], "/31\rq");
+    assert_eq!(page[0], "\x1b[31mred\x1b[0m \x1b[7m31\x1b[27m", "{page:?}");
+}
+
+/// A status-line row is already reverse video; an inner match must not
+/// end that early.
+#[test]
+fn status_line_row_stays_reversed_through_the_match() {
+    let page = pager_run("before HIT after\n", &["--status-line"], "/HIT\rq");
+    assert_eq!(page[0], "\x1b[7mbefore HIT after\x1b[0m", "{page:?}");
+}
+
+/// Pinned header rows are highlighted like body rows.
+#[test]
+fn search_highlights_pinned_header_rows() {
+    let body: String = std::iter::once("key head\n".to_string())
+        .chain((2..=30).map(|i| format!("line{i:02}\n")))
+        .chain(std::iter::once("key tail\n".to_string()))
+        .collect();
+    let page = pager_run(&body, &["--header=1"], "/key\rnq");
+    assert_eq!(page[0], "\x1b[7mkey\x1b[27m head", "{page:?}");
+    // The last match is near the end, so it sits on the bottom row.
+    assert_eq!(page[5], "\x1b[7mkey\x1b[27m tail", "{page:?}");
+}
+
+/// `-g` keeps the found string highlighted after scrolling.
+#[test]
+fn g_highlight_survives_scrolling() {
+    let page = search_run(&["-g"], "/row20\rkq");
+    assert_eq!(page[0], "row19 key19 key", "{page:?}");
+    assert_eq!(page[1], "\x1b[7mrow20\x1b[27m key20 key", "{page:?}");
+}
+
+/// The jump row counts from the top of the screen, header rows included.
+#[test]
+fn jump_target_accounts_for_header_rows() {
+    let page = search_run(&["-G", "--header=1", "-j3"], "/row20\rq");
+    assert_eq!(page[0], "row01 key01 key", "{page:?}");
+    assert_eq!(page[2], "row20 key20 key", "{page:?}");
+    let page = search_run(&["-G", "--header=1"], "/row20\rq");
+    assert_eq!(page[1], "row20 key20 key", "{page:?}");
+}

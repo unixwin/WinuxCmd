@@ -2092,6 +2092,8 @@ fn top_for_match(
 
 /// Wrap each occurrence of `needle` past the gutter in standout mode;
 /// with `first_only`, only the first one (the string a search found).
+/// Escape sequences in the line are copied whole: a match inside one
+/// (`31` in `ESC[31m`) would corrupt it.
 fn highlight_matches(
     rendered: &[u8],
     gutter: usize,
@@ -2112,7 +2114,11 @@ fn highlight_matches(
     out.extend_from_slice(&rendered[..gutter]);
     let mut i = gutter;
     while i < rendered.len() {
-        if hay[i..].starts_with(needle) {
+        if rendered[i] == 0x1B {
+            let len = escape_len(&rendered[i..]);
+            out.extend_from_slice(&rendered[i..i + len]);
+            i += len;
+        } else if hay[i..].starts_with(needle) {
             out.extend_from_slice(b"\x1b[7m");
             out.extend_from_slice(&rendered[i..i + needle.len()]);
             out.extend_from_slice(b"\x1b[27m");
@@ -2706,6 +2712,9 @@ fn run_pager(
     let mut eof_count = 0usize;
     let mut last_search: Option<SearchState> = None;
     let mut last_match: Option<MatchLocation> = None;
+    // The line `-g` highlights: the last search's hit, kept while
+    // scrolling clears `last_match` (the `n`/`N` anchor).
+    let mut hilite_line: Option<usize> = None;
     let mut marks: HashMap<u8, usize> = HashMap::new();
     let mut follow = false;
     // One-shot status message appended to the next prompt draw (today only
@@ -2726,6 +2735,7 @@ fn run_pager(
             {
                 top_line = line.saturating_sub(cfg.display.jump.unwrap_or(0));
                 last_match = Some(MatchLocation { line });
+                hilite_line = Some(line);
             }
             last_search = Some(search);
         }
@@ -2779,8 +2789,25 @@ fn run_pager(
             .header
             .min(page_size.saturating_sub(1))
             .min(top_line);
+        let hilite = |idx: usize, rendered: Vec<u8>| -> Vec<u8> {
+            match &last_search {
+                Some(search)
+                    if cfg.hilite == Hilite::All
+                        || (cfg.hilite == Hilite::Found && hilite_line == Some(idx)) =>
+                {
+                    highlight_matches(
+                        &rendered,
+                        gutter_len(cfg, idx),
+                        &search.needle,
+                        search.icase,
+                        cfg.hilite == Hilite::Found,
+                    )
+                }
+                _ => rendered,
+            }
+        };
         for (i, line) in lines.iter().take(pinned).enumerate() {
-            let header = render_shifted(cfg, i, line, width, horizontal);
+            let header = hilite(i, render_shifted(cfg, i, line, width, horizontal));
             let (_, end) = wrap_rows(&header, width, 1);
             io.stdout.write_all(&header[..end]).ok();
             io.stdout.write_all(b"\n").ok();
@@ -2792,20 +2819,16 @@ fn run_pager(
         while used < page_size && idx < lines.len() {
             let line = &lines[idx];
             let mut rendered = render_shifted(cfg, idx, line, width, horizontal);
-            if let Some(search) = &last_search {
-                let found_line = last_match.is_some_and(|m| m.line == idx);
-                if cfg.hilite == Hilite::All || (cfg.hilite == Hilite::Found && found_line) {
-                    rendered = highlight_matches(
-                        &rendered,
-                        gutter_len(cfg, idx),
-                        &search.needle,
-                        search.icase,
-                        cfg.hilite == Hilite::Found,
-                    );
-                }
-            }
             let fresh = unread == Some(idx);
-            if fresh || last_match.is_some_and(|m| m.line == idx) {
+            let marked = fresh || last_match.is_some_and(|m| m.line == idx);
+            // A match's closing ESC[27m would end a whole-line reverse
+            // early, and the line is already in standout anyway.
+            let line_reversed =
+                marked && (cfg.display.status_line || fresh) && !cfg.display.use_color;
+            if !line_reversed {
+                rendered = hilite(idx, rendered);
+            }
+            if marked {
                 if cfg.display.status_column {
                     rendered[0] = b'*';
                 }
@@ -3121,14 +3144,17 @@ fn run_pager(
                     );
                     match found {
                         Some(m) => {
+                            // Pinned header rows take the top of the
+                            // page; the jump row counts from the screen top.
                             top_line = top_for_match(
                                 &rows,
                                 m.line,
-                                cfg.display.jump.unwrap_or(0),
+                                cfg.display.jump.unwrap_or(0).saturating_sub(header),
                                 max_top,
-                                page_size,
+                                page_size - header,
                             );
                             last_match = Some(m);
+                            hilite_line = Some(m.line);
                         }
                         None => {
                             status_msg = Some(tr!(
@@ -3151,14 +3177,17 @@ fn run_pager(
                     let anchor = last_match.map(|m| m.line).unwrap_or(top_line);
                     match find_match(&lines, &search.needle, search.icase, anchor, forward, false) {
                         Some(m) => {
+                            // Pinned header rows take the top of the
+                            // page; the jump row counts from the screen top.
                             top_line = top_for_match(
                                 &rows,
                                 m.line,
-                                cfg.display.jump.unwrap_or(0),
+                                cfg.display.jump.unwrap_or(0).saturating_sub(header),
                                 max_top,
-                                page_size,
+                                page_size - header,
                             );
                             last_match = Some(m);
+                            hilite_line = Some(m.line);
                         }
                         None => {
                             status_msg = Some(tr!(
