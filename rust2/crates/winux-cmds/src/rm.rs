@@ -964,6 +964,11 @@ fn nonexistent_code(code: u32) -> bool {
 /// what unlink(2)/rmdir(2) accept (unlink.rs's pre-clear, mirroring the
 /// 1.x clear_readonly).
 fn clear_readonly(api: &PathBuf) {
+    // Unix unlink uses parent permissions. Changing inode permissions
+    // here would also make a surviving hard link writable.
+    if cfg!(unix) {
+        return;
+    }
     let Ok(md) = std::fs::symlink_metadata(api) else {
         return;
     };

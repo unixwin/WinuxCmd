@@ -18,8 +18,8 @@
 //!   ERROR_PRIVILEGE_NOT_HELD -> "Operation not permitted" outside
 //!   Developer Mode, the documented 1.x behavior).
 //!
-//! Non-Windows builds get stubs so the workspace still compiles; the gate
-//! runs on Windows only.
+//! Linux implements path metadata. Other non-Windows operations below
+//! still include stubs.
 
 use std::ffi::c_void;
 use std::path::Path;
@@ -1923,6 +1923,56 @@ pub mod imp {
 pub mod imp {
     use super::*;
 
+    // Keep the existing FileMeta / Win32 error contract at the applet boundary.
+    #[cfg(target_os = "linux")]
+    pub fn file_meta(ctx: &Ctx, operand: &str, lstat: bool) -> Result<FileMeta, u32> {
+        use std::io::ErrorKind;
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+        let path = api_path(ctx, operand);
+        let m = if lstat {
+            std::fs::symlink_metadata(path)
+        } else {
+            std::fs::metadata(path)
+        }
+        .map_err(|err| match err.kind() {
+            ErrorKind::NotFound => 2u32,
+            ErrorKind::PermissionDenied => 5,
+            ErrorKind::NotADirectory => 267,
+            ErrorKind::InvalidFilename => 206,
+            _ if err.raw_os_error() == Some(40) => 1921, // Linux ELOOP
+            _ => 1,
+        })?;
+
+        // The consumers interpret FILETIME ticks as signed. Avoid overflow
+        // for filesystem dates outside that representation.
+        fn timestamp(sec: i64, nsec: i64) -> FileTime {
+            let ticks = (i128::from(sec) + 11_644_473_600) * 10_000_000 + i128::from(nsec) / 100;
+            FileTime::from_u64(ticks.clamp(0, i128::from(i64::MAX)) as u64)
+        }
+
+        Ok(FileMeta {
+            is_symlink: m.is_symlink(),
+            is_dir: m.is_dir(),
+            size: m.len(),
+            links: m.nlink(),
+            volume_serial: m.dev() as u32,
+            index: m.ino(),
+            atime: timestamp(m.atime(), m.atime_nsec()),
+            mtime: timestamp(m.mtime(), m.mtime_nsec()),
+            ctime: timestamp(m.ctime(), m.ctime_nsec()),
+            btime: m
+                .created()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| timestamp(d.as_secs() as i64, i64::from(d.subsec_nanos())))
+                .unwrap_or_else(|| FileTime::from_epoch(0, 0)),
+            read_only: m.permissions().readonly(),
+            character_device: m.file_type().is_char_device(),
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
     pub fn file_meta(_ctx: &Ctx, _operand: &str, _lstat: bool) -> Result<FileMeta, u32> {
         Err(2)
     }
