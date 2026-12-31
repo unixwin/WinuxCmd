@@ -438,7 +438,23 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+mod imp {
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+
+    pub fn file_handle(path: &Path) -> Option<(u64, u64)> {
+        std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    }
+
+    pub fn link_handle(path: &Path) -> Option<(u64, u64)> {
+        std::fs::symlink_metadata(path)
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 mod imp {
     use std::path::Path;
 
@@ -587,7 +603,28 @@ fn glob_match(pat: &str, name: &str) -> bool {
 }
 
 /// Compute one entry's contribution.
-fn entry_size(cfg: &DuConfig, path: &Path, is_dir: bool) -> u64 {
+#[cfg(unix)]
+fn entry_size(cfg: &DuConfig, path: &Path, is_dir: bool, follow: bool) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    if cfg.inodes {
+        return 1;
+    }
+    // Retain the applet's zero own-size convention for directories.
+    if is_dir {
+        return 0;
+    }
+    let Ok(m) = crate::fs_win::unix::metadata(path, follow) else {
+        return 0;
+    };
+    if cfg.apparent {
+        m.len()
+    } else {
+        m.blocks().saturating_mul(512)
+    }
+}
+
+#[cfg(not(unix))]
+fn entry_size(cfg: &DuConfig, path: &Path, is_dir: bool, _follow: bool) -> u64 {
     if cfg.inodes {
         return if is_dir { 1 } else { 1 };
     }
@@ -660,7 +697,19 @@ fn display_size(cfg: &DuConfig, v: u64) -> String {
 }
 
 /// Selected timestamp (seconds since the Unix epoch) for one entry.
-fn entry_time(cfg: &DuConfig, path: &Path) -> Option<i64> {
+#[cfg(unix)]
+fn entry_time(cfg: &DuConfig, path: &Path, follow: bool) -> Option<i64> {
+    use std::os::unix::fs::MetadataExt;
+    let m = crate::fs_win::unix::metadata(path, follow).ok()?;
+    Some(match cfg.time_mode {
+        TimeMode::Modification => m.mtime(),
+        TimeMode::Access => m.atime(),
+        TimeMode::Status => m.ctime(),
+    })
+}
+
+#[cfg(not(unix))]
+fn entry_time(cfg: &DuConfig, path: &Path, _follow: bool) -> Option<i64> {
     let text = path.to_string_lossy();
     let data = imp::attributes_data(&text)?;
     let ft = match cfg.time_mode {
@@ -767,10 +816,10 @@ fn walk(
         let mut total = if cfg.inodes {
             1
         } else {
-            entry_size(cfg, walk_path, true)
+            entry_size(cfg, walk_path, true, follow)
         };
         let mut latest = if cfg.show_time {
-            entry_time(cfg, walk_path)
+            entry_time(cfg, walk_path, follow)
         } else {
             None
         };
@@ -870,17 +919,11 @@ fn walk(
                 }
                 let size = if !counted {
                     0
-                } else if cfg.inodes {
-                    1
-                } else if cfg.apparent {
-                    imp::attributes_data(&child.to_string_lossy())
-                        .map(|d| d.size)
-                        .unwrap_or(0)
                 } else {
-                    imp::allocated(&child)
+                    entry_size(cfg, &child, false, !link_entry)
                 };
                 let child_time = if cfg.show_time {
-                    entry_time(cfg, &child)
+                    entry_time(cfg, &child, !link_entry)
                 } else {
                     None
                 };
@@ -908,17 +951,9 @@ fn walk(
     }
 
     // a file operand
-    let size = if cfg.inodes {
-        1
-    } else if cfg.apparent {
-        imp::attributes_data(&path.to_string_lossy())
-            .map(|d| d.size)
-            .unwrap_or(0)
-    } else {
-        imp::allocated(path)
-    };
+    let size = entry_size(cfg, path, false, follow);
     let time = if cfg.show_time {
-        entry_time(cfg, path)
+        entry_time(cfg, path, follow)
     } else {
         None
     };
@@ -2227,6 +2262,17 @@ mod files0_from_tests {
         assert!(err.contains("du: bad.nul:2: invalid zero-length file name"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn unix_file_and_link_sizes_respect_dereference_policy() {
+        let sc = ScratchCtx::new("du-unix-link");
+        std::fs::write(sc.path("f"), b"12345").unwrap();
+        std::fs::hard_link(sc.path("f"), sc.path("alias")).unwrap();
+        std::os::unix::fs::symlink("f", sc.path("link")).unwrap();
+        assert_eq!(run(&sc, &["-b", "f", "alias", "link"]).1, "5\tf\n1\tlink\n");
+        assert_eq!(run(&sc, &["-Lb", "link", "f"]).1, "5\tlink\n");
+    }
+
     #[test]
     fn repeated_operands_dedupe_across_one_process() {
         // Probed GNU 9.4 (probe-du-dedupe.sh): one process-wide
@@ -2468,6 +2514,8 @@ mod files0_from_tests {
         let sc = ScratchCtx::new("du-1670-lx");
         std::fs::create_dir_all(sc.path("dir/sub")).unwrap();
         std::fs::write(sc.path("dir/f.txt"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("dir", sc.path("dirlink")).unwrap();
         #[cfg(windows)]
         if !create_lx_symlink(&sc.path("dirlink"), "dir") {
             eprintln!("SKIP: LX reparse ioctl unavailable");
@@ -2491,6 +2539,8 @@ mod files0_from_tests {
         let sc = ScratchCtx::new("du-1670-p");
         std::fs::create_dir_all(sc.path("dir/sub")).unwrap();
         std::fs::write(sc.path("dir/f.txt"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("dir", sc.path("dirlink")).unwrap();
         #[cfg(windows)]
         if !create_lx_symlink(&sc.path("dirlink"), "dir") {
             eprintln!("SKIP: LX reparse ioctl unavailable");
@@ -2510,6 +2560,8 @@ mod files0_from_tests {
         let sc = ScratchCtx::new("du-1670-junction");
         std::fs::create_dir_all(sc.path("dir/sub")).unwrap();
         std::fs::write(sc.path("dir/f.txt"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("dir", sc.path("dirlink")).unwrap();
         #[cfg(windows)]
         if !create_junction(&sc.path("dirlink"), &sc.path("dir")) {
             eprintln!("SKIP: mklink /J failed");
@@ -2531,6 +2583,8 @@ mod files0_from_tests {
         let sc = ScratchCtx::new("du-1670-l");
         std::fs::create_dir_all(sc.path("dir/sub")).unwrap();
         std::fs::write(sc.path("dir/f.txt"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("dir", sc.path("dirlink")).unwrap();
         #[cfg(windows)]
         if !create_lx_symlink(&sc.path("dirlink"), "dir") {
             eprintln!("SKIP: LX reparse ioctl unavailable");
