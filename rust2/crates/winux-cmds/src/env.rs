@@ -1076,7 +1076,7 @@ fn is_rooted(name: &str) -> bool {
 
 /// `(image, argv)` for one resolved launch, keeping the caller's argv[0]
 /// spelling (or `-a`'s operand) exactly as GNU execvp passes argv.
-fn exec_argv(launch: &ChildLaunch, argv0: &str, args: &[String], env: &AssembledEnv) -> Launched {
+fn exec_argv(launch: &ChildLaunch<String>, argv0: &str, args: &[String], env: &AssembledEnv) -> Launched {
     match launch {
         ChildLaunch::Image(path) => {
             let mut argv = vec![argv0.to_string()];

@@ -116,14 +116,21 @@ impl DirIter {
             .collect()
     }
 }
+pub enum WalkError {
+    Directory(u32),
+    Child(std::ffi::OsString, u32),
+}
 impl Iterator for DirIter {
-    type Item = Result<FindData, u32>;
+    type Item = Result<FindData, WalkError>;
     fn next(&mut self) -> Option<Self::Item> {
         Some(
             self.entries
                 .next()?
-                .map_err(err)
-                .and_then(|entry| row(&entry.path(), &entry.file_name())),
+                .map_err(|e| WalkError::Directory(err(e)))
+                .and_then(|entry| {
+                    let name = entry.file_name();
+                    row(&entry.path(), &name).map_err(|e| WalkError::Child(name, e))
+                }),
         )
     }
 }

@@ -45,10 +45,10 @@ mod fsdata;
 pub mod parse;
 pub mod printf;
 pub mod rx;
-#[cfg(windows)]
-pub mod winfs;
 #[cfg(unix)]
 pub mod unixfs;
+#[cfg(windows)]
+pub mod winfs;
 #[cfg(unix)]
 pub use unixfs as winfs;
 
@@ -686,19 +686,41 @@ fn walk_root(run: &mut Run, opts: &Options, expr: &mut Node, r: &str) {
                     stack.push(f);
                 }
             }
-            Some(Err(code)) => {
-                let f = stack.pop().unwrap();
+            Some(Err(error)) => {
+                let parent = &stack.last().unwrap().entry.path;
+                #[cfg(windows)]
+                let (code, path, terminal) = (error, parent.clone(), true);
+                #[cfg(unix)]
+                let (code, path, terminal) = match error {
+                    winfs::WalkError::Directory(code) => (code, parent.clone(), true),
+                    winfs::WalkError::Child(name, code) => {
+                        use std::os::unix::ffi::OsStrExt;
+                        let name = name
+                            .to_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| name.as_bytes().escape_ascii().to_string());
+                        (
+                            code,
+                            format!("{}/{name}", parent.trim_end_matches('/')),
+                            false,
+                        )
+                    }
+                };
                 let msg = format!(
                     "{}\n",
                     tr!(
                         run.ctx,
                         "command.find.error.walk",
                         "find: '{path}': {reason}",
-                        path = f.entry.path,
+                        path = path,
                         reason = winfs::reason(code)
                     )
                 );
                 run.error(&msg);
+                if !terminal {
+                    continue;
+                }
+                let f = stack.pop().unwrap();
                 if opts.post_order && f.entry.depth >= opts.mindepth {
                     expr.eval(run, &f.entry);
                 }

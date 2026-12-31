@@ -46,14 +46,20 @@ use std::os::windows::process::CommandExt as _;
 use winux_core::path::{is_drive_form, shell_tree_to_native};
 use winux_core::{win32_env_get, Ctx};
 
+// Windows classifies textual PE/batch/shebang chains; Unix executes native path bytes.
+#[cfg(windows)]
+pub type ImagePath = String;
+#[cfg(unix)]
+pub type ImagePath = std::path::PathBuf;
+
 /// What a spawner must hand the OS to launch the resolved child — the
 /// executable formats the chain recognizes, in resolution order (batch
 /// extension, image magic, shebang line).
 #[derive(Debug, PartialEq)]
-pub enum ChildLaunch {
+pub enum ChildLaunch<P = ImagePath> {
     /// A native image (MZ magic, which covers .exe/.com and extensionless
     /// PE binaries): CreateProcess launches it directly.
-    Image(String),
+    Image(P),
     /// A .cmd/.bat batch file: CreateProcess cannot launch one directly,
     /// so it routes through COMSPEC as `cmd /d /s /c "<script> <args...>"`.
     Batch(String),
@@ -87,8 +93,8 @@ pub enum ChildLaunch {
 ///   MZ image, or `#!` script — and an existing file with neither magic
 ///   is [`ChildResolve::BadFormat`].
 #[derive(Debug, PartialEq)]
-pub enum ChildResolve {
-    Found(ChildLaunch),
+pub enum ChildResolve<P = ImagePath> {
+    Found(ChildLaunch<P>),
     NotFound,
     NotExecutable,
     NotADirectory,
@@ -308,7 +314,7 @@ fn parse_shebang_line(head: &[u8]) -> Option<(String, Option<String>)> {
 /// interpreter before any magic read; MZ magic is a native image; `#!`
 /// resolves the interpreter line recursively; anything else is the
 /// ENOEXEC analog.
-fn classify_file(path: &str, ctx: &Ctx, depth: u32) -> ChildResolve {
+fn classify_file(path: &str, ctx: &Ctx, depth: u32) -> ChildResolve<String> {
     let ext = lowercase_extension(path);
     if is_batch_extension(&ext) {
         return ChildResolve::Found(ChildLaunch::Batch(path.to_string()));
@@ -329,7 +335,12 @@ fn classify_file(path: &str, ctx: &Ctx, depth: u32) -> ChildResolve {
 /// ENOENT (callers report 127 "No such file or directory" against the
 /// script operand), an unrunnable interpreter ENOEXEC, a directory
 /// EACCES.
-fn resolve_shebang_script(script: &str, head: &[u8], ctx: &Ctx, depth: u32) -> ChildResolve {
+fn resolve_shebang_script(
+    script: &str,
+    head: &[u8],
+    ctx: &Ctx,
+    depth: u32,
+) -> ChildResolve<String> {
     let Some((interpreter, arg)) = parse_shebang_line(head) else {
         return ChildResolve::BadFormat;
     };
@@ -384,7 +395,7 @@ fn is_posix_rooted(name: &str) -> bool {
 /// has no analog: it predates the mapper). shell_tree_to_native folds the
 /// `.exe` leaf the way `/usr/bin/seq` resolves; PATHEXT completes the
 /// rest. Reports directory hits through `fallback` like scan_candidates.
-fn scan_namespace(name: &str, ctx: &Ctx, fallback: &mut ChildResolve) -> Option<String> {
+fn scan_namespace(name: &str, ctx: &Ctx, fallback: &mut ChildResolve<String>) -> Option<String> {
     if !is_posix_rooted(name) {
         return None;
     }
@@ -419,7 +430,7 @@ fn scan_candidates(
     base: &str,
     explicit_extension: bool,
     ctx: &Ctx,
-    fallback: &mut ChildResolve,
+    fallback: &mut ChildResolve<String>,
 ) -> Option<String> {
     let mut names = vec![base.to_string()];
     if !explicit_extension {
@@ -444,7 +455,7 @@ fn scan_candidates(
 
 /// Full resolution chain. `depth` counts shebang levels only; the
 /// namespace passes are namespace translations, not new script levels.
-fn resolve_chain(name: &str, ctx: &Ctx, depth: u32) -> ChildResolve {
+fn resolve_chain(name: &str, ctx: &Ctx, depth: u32) -> ChildResolve<String> {
     if name.is_empty() {
         return ChildResolve::NotFound;
     }
@@ -503,7 +514,7 @@ fn resolve_chain(name: &str, ctx: &Ctx, depth: u32) -> ChildResolve {
 /// with a shadowing text file named `cmd` still resolves cmd.exe (gate
 /// case tm02: GNU rc 3, probed). Every found candidate is classified
 /// (#1587), so an extensionless `#!` shim now launches.
-fn resolve_bare(name: &str, ctx: &Ctx, depth: u32) -> ChildResolve {
+fn resolve_bare(name: &str, ctx: &Ctx, depth: u32) -> ChildResolve<String> {
     let mut entries = match win32_env_get(ctx.env, "PATH") {
         Some(v) => normalize_path_entries(&v.to_string_lossy()),
         None => {
@@ -854,7 +865,7 @@ mod tests {
         assert_eq!(
             super::resolve_child(img.to_str().unwrap(), &ctx),
             super::ChildResolve::Found(super::ChildLaunch::Image(
-                img.to_string_lossy().into_owned()
+                img.to_string_lossy().into_owned().into()
             ))
         );
         let bat = sc.path("run.bat");
@@ -1147,7 +1158,7 @@ mod tests {
         assert_eq!(
             super::resolve_child("cmd", &ctx),
             super::ChildResolve::Found(super::ChildLaunch::Image(
-                cmd.to_string_lossy().into_owned()
+                cmd.to_string_lossy().into_owned().into()
             ))
         );
     }

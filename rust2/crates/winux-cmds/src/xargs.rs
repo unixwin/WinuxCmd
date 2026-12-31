@@ -103,7 +103,7 @@
 //! console prints GNU's child diagnostic and counts as a failed child
 //! (GNU 4.9 additionally trips an assertion in the forked child and
 //! reports signal 6); input bytes that are not UTF-8 reach the child
-//! through lossy conversion (CreateProcessW takes UTF-16).
+//! through lossy conversion on Windows (CreateProcessW takes UTF-16).
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -737,10 +737,21 @@ fn parse_args(ctx: &Ctx, args: &[OsString], out: &mut dyn Write, err: &mut dyn W
         }
         i += 1;
     }
-    o.command = argv[i.min(argv.len())..]
-        .iter()
-        .map(|s| s.as_bytes().to_vec())
-        .collect();
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        o.command = args[i.min(args.len())..]
+            .iter()
+            .map(|a| a.as_bytes().to_vec())
+            .collect();
+    }
+    #[cfg(windows)]
+    {
+        o.command = argv[i.min(argv.len())..]
+            .iter()
+            .map(|s| s.as_bytes().to_vec())
+            .collect();
+    }
     Parsed::Run(o)
 }
 
@@ -1046,6 +1057,23 @@ fn lossy_arg(arg: &[u8]) -> String {
     String::from_utf8_lossy(&arg[..end]).into_owned()
 }
 
+#[cfg(unix)]
+fn native_arg(arg: &[u8]) -> &std::ffi::OsStr {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::OsStr::from_bytes(arg.split(|&b| b == 0).next().unwrap_or_default())
+}
+
+fn resolve_arg(arg: &[u8], ctx: &Ctx) -> ChildResolve {
+    #[cfg(unix)]
+    {
+        resolve_child(native_arg(arg), ctx)
+    }
+    #[cfg(windows)]
+    {
+        resolve_child(&lossy_arg(arg), ctx)
+    }
+}
+
 /// The resolved image is cmd.exe under any spelling (full paths
 /// included): its leaf is `cmd` or `cmd.exe`, case-insensitive. This is
 /// the 1.x body's `is_cmd_shell` check widened to the resolved path.
@@ -1091,7 +1119,7 @@ fn is_batch(path: &str) -> bool {
 }
 
 /// (base cost, limit) of the Windows command line for a resolved launch.
-fn launch_budget(launch: &ChildLaunch, ctx: &Ctx) -> (usize, usize) {
+fn launch_budget(launch: &ChildLaunch<String>, ctx: &Ctx) -> (usize, usize) {
     match launch {
         ChildLaunch::Image(p) => {
             // cmd.exe parses its own command string under the 8191 cap
@@ -1184,7 +1212,7 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
     }
 
     fn arg_win_cost(&self, arg: &[u8]) -> usize {
-        if self.in_process_echo || self.argv.is_empty() {
+        if !cfg!(windows) || self.in_process_echo || self.argv.is_empty() {
             return 0;
         }
         let s = lossy_arg(arg);
@@ -1207,7 +1235,8 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
         let len = arg.len() + 1;
         let wcost = self.arg_win_cost(arg);
         let gnu_over = self.argv_chars + len > self.o.arg_max;
-        let win_over = !self.in_process_echo
+        let win_over = cfg!(windows)
+            && !self.in_process_echo
             && !self.argv.is_empty()
             && self.win_base + self.win_chars + wcost > self.win_limit;
         if gnu_over || win_over {
@@ -1413,7 +1442,7 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
         }
         let name = String::from_utf8_lossy(&self.argv[0]).into_owned();
         if self.resolved.is_none() {
-            self.resolved = Some(resolve_child(&lossy_arg(&self.argv[0]), self.ctx));
+            self.resolved = Some(resolve_arg(&self.argv[0], self.ctx));
         }
         let launch = match self.resolved.as_ref() {
             Some(ChildResolve::Found(l)) => l,
@@ -1434,7 +1463,10 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
                 return Err(self.fatal(126));
             }
         };
+        #[cfg(windows)]
         let args: Vec<String> = self.argv[1..].iter().map(|a| lossy_arg(a)).collect();
+        #[cfg(unix)]
+        let args: Vec<_> = self.argv[1..].iter().map(|a| native_arg(a)).collect();
         #[cfg(unix)]
         let mut cmd = build_child_command(launch, &args, self.ctx);
         #[cfg(windows)]
@@ -2079,7 +2111,8 @@ pub(crate) fn run_with_tty(
     if !runner.in_process_echo {
         // resolve once for the command-line budget; diagnostics wait for
         // the first exec, like execvp (-r with no input never reports).
-        let r = resolve_child(&lossy_arg(&runner.o.command[0]), ctx);
+        let r = resolve_arg(&runner.o.command[0], ctx);
+        #[cfg(windows)]
         if let ChildResolve::Found(l) = &r {
             let (base, limit) = launch_budget(l, ctx);
             runner.win_base = base;

@@ -193,6 +193,7 @@ fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta)
     }
 
     let command = command_args[0].to_string_lossy().into_owned();
+    #[cfg(windows)]
     let cmd_args: Vec<String> = command_args[1..]
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
@@ -356,7 +357,13 @@ fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta)
     // PATHEXT completion, COMSPEC batch routing, #1587 shebang launch).
     // Diagnostics follow GNU nohup.c's execvp failure path in the C
     // locale (probed WSL coreutils 9.4), the same shapes timeout reports.
-    let mut child = match resolve_child(&command, ctx) {
+    #[cfg(windows)]
+    let resolution = resolve_child(&command, ctx);
+    #[cfg(unix)]
+    let resolution = resolve_child(&command_args[0], ctx);
+    #[cfg(unix)]
+    let cmd_args = &command_args[1..];
+    let mut child = match resolution {
         ChildResolve::Found(launch) => {
             let mut cmd = build_child_command(&launch, &cmd_args, ctx);
             if let Some(f) = &nul_in {

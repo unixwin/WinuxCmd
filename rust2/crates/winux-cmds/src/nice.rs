@@ -288,6 +288,7 @@ pub fn nice_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         writeln!(io.stdout, "{}", current_niceness())?;
         return Ok(0);
     };
+    #[cfg(windows)]
     let cmd_args: Vec<String> = p.positionals[1..]
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
@@ -297,7 +298,13 @@ pub fn nice_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // The shared childproc chain (extracted from timeout, #1587) now
     // classifies the launch; nice needs the pre-spawn Command form so the
     // CREATE_SUSPENDED flag can be applied first.
-    let cmd = match resolve_child(&command, ctx) {
+    #[cfg(windows)]
+    let resolution = resolve_child(&command, ctx);
+    #[cfg(unix)]
+    let resolution = resolve_child(&p.positionals[0], ctx);
+    #[cfg(unix)]
+    let cmd_args = &p.positionals[1..];
+    let cmd = match resolution {
         ChildResolve::Found(launch) => build_child_command(&launch, &cmd_args, ctx),
         ChildResolve::NotFound => {
             let _ = writeln!(

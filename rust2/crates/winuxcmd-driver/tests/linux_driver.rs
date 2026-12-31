@@ -207,3 +207,106 @@ fn find_walks_and_acts_on_native_entries() {
     assert!(!r.status.success());
     assert_eq!(std::fs::read(sc.dir.join("x�")).unwrap(), b"keep");
 }
+
+#[test]
+fn native_children_preserve_path_and_argument_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    let sc = ScratchCtx::new("native-bytes");
+    let first = sc.dir.join(OsStr::from_bytes(b"first-\xff"));
+    let fallback = sc.dir.join("fallback");
+    let program = OsStr::from_bytes(b"tool-\xfe");
+    for (dir, body) in [
+        (&first, "#!/bin/sh\nprintf 'first:%s' \"$1\"\n"),
+        (&fallback, "#!/bin/sh\nprintf 'wrong'\n"),
+    ] {
+        std::fs::create_dir(dir).unwrap();
+        let script = dir.join(program);
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let path = std::env::join_paths([first, fallback]).unwrap();
+    for app in ["nice", "nohup", "xargs"] {
+        let r = driver(&sc.dir)
+            .env("PATH", &path)
+            .arg(app)
+            .arg(program)
+            .arg(OsStr::from_bytes(b"x\xff"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{app}: {:?}", r.stderr);
+        assert_eq!(r.stdout, b"first:x\xff", "{app}");
+    }
+}
+
+#[test]
+fn xargs_external_argv_preserves_nul_delimited_bytes() {
+    let sc = ScratchCtx::new("xargs-bytes");
+    let r = run(
+        &sc.dir,
+        &["xargs", "-0", "/usr/bin/printf", "<%s>"],
+        b"x\xff\0x\xef\xbf\xbd\0",
+    );
+    assert!(r.status.success());
+    assert_eq!(r.stdout, b"<x\xff><x\xef\xbf\xbd>");
+}
+
+#[test]
+fn find_runs_relative_shebang_scripts_after_chdir() {
+    use std::os::unix::fs::PermissionsExt;
+    let sc = ScratchCtx::new("find-relative-script");
+    let dir = sc.dir.join("sub");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("input"), b"ok\n").unwrap();
+    let script = dir.join("read-input");
+    std::fs::write(&script, b"#!/bin/sh\ncat -- \"$1\"\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (action, executable) in [("-exec", "./sub/read-input"), ("-execdir", "./read-input")] {
+        for end in [";", "+"] {
+            let r = run(
+                &sc.dir,
+                &[
+                    "find", "sub", "-name", "input", action, executable, "{}", end,
+                ],
+                b"",
+            );
+            assert!(r.status.success(), "{action} {end}: {:?}", r.stderr);
+            assert_eq!(r.stdout, b"ok\n", "{action} {end}");
+            assert!(r.stderr.is_empty());
+        }
+    }
+}
+
+#[test]
+fn find_rejects_only_the_bad_entry_and_visits_its_siblings() {
+    use std::os::unix::ffi::OsStrExt;
+    let sc = ScratchCtx::new("find-siblings");
+    let mut want = Vec::new();
+    for i in 0..12 {
+        let valid = format!("valid-{i}");
+        std::fs::write(sc.dir.join(&valid), b"").unwrap();
+        want.push(format!("./{valid}"));
+        let invalid = [format!("bad-{i}-").as_bytes(), b"\xff"].concat();
+        std::fs::write(sc.dir.join(std::ffi::OsStr::from_bytes(&invalid)), b"").unwrap();
+    }
+    let r = run(
+        &sc.dir,
+        &["find", ".", "-depth", "-type", "f", "-print"],
+        b"",
+    );
+    assert_eq!(r.status.code(), Some(1));
+    let diagnostics = String::from_utf8(r.stderr).unwrap();
+    for i in 0..12 {
+        assert!(
+            diagnostics.contains(&format!("'./bad-{i}-\\xff'")),
+            "{diagnostics}"
+        );
+    }
+    let out = String::from_utf8(r.stdout).unwrap();
+    let mut got: Vec<_> = out.lines().collect();
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
+}
