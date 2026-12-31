@@ -364,23 +364,32 @@ fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta)
     #[cfg(unix)]
     let cmd_args = &command_args[1..];
     // Protect the parent stderr relay from SIGHUP until the child exits and
-    // the pipe drains; restore the previous disposition when this call returns.
+    // the pipe drains; restore the full previous sigaction (mask + flags).
     #[cfg(unix)]
-    struct SighupGuard(Option<libc::sighandler_t>);
+    struct SighupGuard(Option<libc::sigaction>);
     #[cfg(unix)]
     impl Drop for SighupGuard {
         fn drop(&mut self) {
             if let Some(prev) = self.0.take() {
                 unsafe {
-                    libc::signal(libc::SIGHUP, prev);
+                    libc::sigaction(libc::SIGHUP, &prev, std::ptr::null_mut());
                 }
             }
         }
     }
     #[cfg(unix)]
     let _sighup_guard = if pump_stderr_to_stdout {
-        let prev = unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
-        SighupGuard((prev != libc::SIG_ERR).then_some(prev))
+        unsafe {
+            let mut ign: libc::sigaction = std::mem::zeroed();
+            ign.sa_sigaction = libc::SIG_IGN;
+            libc::sigemptyset(&mut ign.sa_mask);
+            let mut prev: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(libc::SIGHUP, &ign, &mut prev) == 0 {
+                SighupGuard(Some(prev))
+            } else {
+                SighupGuard(None)
+            }
+        }
     } else {
         SighupGuard(None)
     };

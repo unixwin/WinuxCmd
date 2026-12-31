@@ -318,3 +318,15 @@ fn env_preserves_requested_child_order() {
     assert!(r.status.success(), "{:?}", r.stderr);
     assert_eq!(r.stdout, b"B=2\nA=1\n");
 }
+
+#[test]
+fn env_restores_default_sigpipe_in_child() {
+    let sc = ScratchCtx::new("env-sigpipe");
+    let r = run(
+        &sc.dir,
+        &["env", "/bin/sh", "-c", "kill -PIPE $$; echo survived"],
+        b"",
+    );
+    assert_eq!(r.status.code(), Some(141));
+    assert!(r.stdout.is_empty());
+}

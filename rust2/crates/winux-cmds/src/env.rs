@@ -1109,8 +1109,9 @@ fn spawn_ordered_unix(
         CString::new(cwd.as_os_str().as_bytes()).map_err(|_| (125, "No such file or directory"))?;
     let env_c: Vec<CString> = entries
         .iter()
-        .filter_map(|(k, v)| CString::new(format!("{k}={v}")).ok())
-        .collect();
+        .map(|(k, v)| CString::new(format!("{k}={v}")))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| (126, "Invalid argument"))?;
 
     let mut argv_ptrs: Vec<*const libc::c_char> = argv_bytes.iter().map(|s| s.as_ptr()).collect();
     argv_ptrs.push(std::ptr::null());
@@ -1143,6 +1144,8 @@ fn spawn_ordered_unix(
                 );
                 libc::_exit(125);
             }
+            // Restore default SIGPIPE disposition for the child; parent keeps its own.
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
             libc::execve(program.as_ptr(), argv_ptrs.as_ptr(), env_ptrs.as_ptr());
             let err = *libc::__errno_location();
             libc::write(
@@ -1155,31 +1158,49 @@ fn spawn_ordered_unix(
     }
 
     unsafe { libc::close(fds[1]) };
-    let mut err: libc::c_int = 0;
-    let n = unsafe {
-        libc::read(
-            fds[0],
-            &mut err as *mut libc::c_int as *mut libc::c_void,
-            std::mem::size_of::<libc::c_int>(),
-        )
-    };
+    let mut err_buf = [0u8; std::mem::size_of::<libc::c_int>()];
+    let mut got = 0usize;
+    let mut pipe_err = false;
+    while got < err_buf.len() {
+        let n = unsafe {
+            libc::read(
+                fds[0],
+                err_buf[got..].as_mut_ptr() as *mut libc::c_void,
+                err_buf.len() - got,
+            )
+        };
+        if n > 0 {
+            got += n as usize;
+        } else if n == 0 {
+            break;
+        } else if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            continue;
+        } else {
+            pipe_err = true;
+            break;
+        }
+    }
     unsafe { libc::close(fds[0]) };
 
     let mut status: libc::c_int = 0;
-    loop {
-        let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
-        if waited < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+    let waited = loop {
+        let w = unsafe { libc::waitpid(pid, &mut status, 0) };
+        if w < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
             continue;
         }
-        break;
-    }
+        break w;
+    };
 
-    if n == std::mem::size_of::<libc::c_int>() as isize {
+    if got == err_buf.len() {
+        let err = libc::c_int::from_ne_bytes(err_buf);
         return Err(if err == libc::ENOENT {
             (127, "No such file or directory")
         } else {
             (126, "Permission denied")
         });
+    }
+    if pipe_err || waited != pid {
+        return Err((126, "Permission denied"));
     }
     if libc::WIFEXITED(status) {
         Ok(libc::WEXITSTATUS(status) as u32)
