@@ -13,7 +13,7 @@
 //! wildcards in intermediate segments (`d[12]\*.txt`), which recurse
 //! per directory level.
 
-use std::path::Path;
+use std::path::{is_separator, PathBuf};
 
 use crate::fs_win;
 use winux_core::Ctx;
@@ -105,6 +105,9 @@ fn wildcard_match(pat: &str, name: &str) -> bool {
 /// Split a pattern into its root prefix (drive `C:`, a leading
 /// separator, or a UNC `\\server\share`) and the remaining segments.
 fn split_glob_root(pattern: &str) -> (&str, &str) {
+    if cfg!(unix) {
+        return pattern.split_at(usize::from(pattern.starts_with('/')));
+    }
     let b = pattern.as_bytes();
     if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
         if b.len() >= 3 && (b[2] == b'/' || b[2] == b'\\') {
@@ -132,7 +135,7 @@ fn split_glob_root(pattern: &str) -> (&str, &str) {
 fn join_display(disp: &str, name: &str) -> String {
     if disp.is_empty() {
         name.to_string()
-    } else if disp.ends_with(['/', '\\']) {
+    } else if disp.ends_with(is_separator) {
         // A root prefix already carries its separator ("C:\", "//server/share/");
         // appending another '/' spelled matched names "C:\/Users/..." (shred
         // had to collapse that boundary locally). Join directly like 1.x's
@@ -140,6 +143,16 @@ fn join_display(disp: &str, name: &str) -> String {
         format!("{disp}{name}")
     } else {
         format!("{disp}/{name}")
+    }
+}
+
+// Resolve both the literal-first check and directory traversal in the
+// same namespace as the applet that will open the matches.
+fn glob_path(ctx: &Ctx, operand: &str) -> PathBuf {
+    if cfg!(unix) {
+        crate::fsutil::resolve(ctx, operand)
+    } else {
+        PathBuf::from(fs_win::api_path(ctx, operand))
     }
 }
 
@@ -154,7 +167,7 @@ fn expand_segment(ctx: &Ctx, disp: &str, segs: &[&str], out: &mut Vec<String>) {
     if !contains_wildcard(seg) {
         let child = join_display(disp, seg);
         if last {
-            if Path::new(&fs_win::api_path(ctx, &child)).exists() {
+            if glob_path(ctx, &child).exists() {
                 out.push(child);
             }
         } else {
@@ -165,7 +178,7 @@ fn expand_segment(ctx: &Ctx, disp: &str, segs: &[&str], out: &mut Vec<String>) {
     let fsdir = if disp.is_empty() {
         ctx.cwd.clone()
     } else {
-        std::path::PathBuf::from(fs_win::api_path(ctx, disp))
+        glob_path(ctx, disp)
     };
     let Ok(entries) = std::fs::read_dir(&fsdir) else {
         return;
@@ -191,7 +204,7 @@ fn expand_segment(ctx: &Ctx, disp: &str, segs: &[&str], out: &mut Vec<String>) {
 /// useful). A literal existing path with no '[' is NOT globbed (the
 /// 1.x literal-first rule).
 ///
-/// The operand is folded to the native dialect BEFORE the root split
+/// On Windows the operand is folded to the native dialect BEFORE the root split
 /// (1.x wildcard.cppm glob_expand's `normalize_api_operand_w`, #1230):
 /// [`split_glob_root`] only understands native roots ("C:\", "\\server",
 /// a leading separator), so a POSIX-spelled absolute pattern like
@@ -211,17 +224,16 @@ pub fn glob_expand_in(ctx: &Ctx, pattern: &str) -> Option<Vec<String>> {
     if !ctx.host.expand_wildcards() || !contains_wildcard(pattern) {
         return None;
     }
+    #[cfg(not(unix))]
     let pattern = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, pattern);
+    #[cfg(not(unix))]
     let pattern = pattern.as_str();
     let has_class = pattern.contains('[');
-    if !has_class && std::path::Path::new(&fs_win::api_path(ctx, pattern)).exists() {
+    if !has_class && glob_path(ctx, pattern).exists() {
         return None; // literal path wins
     }
     let (root, rest) = split_glob_root(pattern);
-    let segs: Vec<&str> = rest
-        .split(['/', '\\'])
-        .filter(|s| !s.is_empty())
-        .collect();
+    let segs: Vec<&str> = rest.split(is_separator).filter(|s| !s.is_empty()).collect();
     if segs.is_empty() {
         return None;
     }
@@ -237,6 +249,7 @@ pub fn glob_expand_in(ctx: &Ctx, pattern: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use winux_core::test_support::ScratchCtx;
 
     fn names(v: &[String]) -> Vec<String> {
@@ -246,6 +259,23 @@ mod tests {
             .collect();
         out.sort();
         out
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_globs_keep_colons_and_backslashes() {
+        let sc = ScratchCtx::new("glob-native");
+        let ctx = sc.ctx();
+        std::fs::write(sc.path("log\u{f03a}one"), "other").unwrap();
+        std::fs::create_dir(sc.path("a:dir")).unwrap();
+        for (pattern, name) in [
+            ("log:*", "log:one"),
+            ("a:dir/*", "a:dir/one"),
+            (r"part\*", r"part\one"),
+        ] {
+            std::fs::write(sc.path(name), "data").unwrap();
+            assert_eq!(glob_expand_in(&ctx, pattern), Some(vec![name.to_owned()]));
+        }
     }
 
     /// #1973: a POSIX-style absolute pattern ("/c/...") must expand. The

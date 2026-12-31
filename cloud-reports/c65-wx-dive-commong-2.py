@@ -115,12 +115,12 @@ work = OUT / "fixtures"
 work.mkdir()
 
 
-def probe(name, *args, stdin=b""):
+def probe(name, *args, stdin=b"", timeout=5):
     if name not in built:
         return
     exe = OUT / "target/debug" / ("wx_" + name)
     proc = subprocess.run(
-        [exe, *args], cwd=work, input=stdin, capture_output=True, timeout=5,
+        [exe, *args], cwd=work, input=stdin, capture_output=True, timeout=timeout,
         env={"LC_ALL": "C", "WX": "yes", "TERM": "vt100", b"RAW": b"\xff"},
     )
     print(name, repr(args), proc.returncode, repr(proc.stdout), repr(proc.stderr), flush=True)
@@ -157,5 +157,21 @@ for filename in ("plain", "log:one", "NUL.txt", "/dev/null", "x:one"):
     probe("hexdump", "-C", filename)
     probe("hmac256", "test", filename)
     probe("join", filename, "right")
+
+# A different file exists under the spelling used to encode a colon on NTFS.
+(work / "log\uf03aone").write_bytes(b"other\r\n")
+(work / "NUL").write_bytes(b"key\n")
+for name in ("egrep", "fgrep"):
+    probe(name, "key", "log:one")
+    probe(name, "--devices=skip", "key", "NUL")
+probe("dos2unix", "-O", "log:*")
+probe("file", "log:*")
+probe("hexdump", "-C", "log:*")
+probe("file", "-m", "db", "NUL")
+os.mkfifo(work / "stream")
+try:
+    probe("file", "-b", "stream", timeout=1)
+except subprocess.TimeoutExpired:
+    print("file -b stream timed out after 1 second")
 
 record("file.host", ["cargo", "build", "--offline", "--bin", "wx_file", "--features", "host-zlib"])
