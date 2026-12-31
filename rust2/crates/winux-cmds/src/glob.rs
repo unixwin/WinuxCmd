@@ -13,9 +13,8 @@
 //! wildcards in intermediate segments (`d[12]\*.txt`), which recurse
 //! per directory level.
 
-use std::path::Path;
+use std::path::PathBuf;
 
-use crate::fs_win;
 use winux_core::Ctx;
 
 pub fn contains_wildcard(s: &str) -> bool {
@@ -105,6 +104,9 @@ fn wildcard_match(pat: &str, name: &str) -> bool {
 /// Split a pattern into its root prefix (drive `C:`, a leading
 /// separator, or a UNC `\\server\share`) and the remaining segments.
 fn split_glob_root(pattern: &str) -> (&str, &str) {
+    if cfg!(unix) {
+        return pattern.split_at(usize::from(pattern.starts_with('/')));
+    }
     let b = pattern.as_bytes();
     if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
         if b.len() >= 3 && (b[2] == b'/' || b[2] == b'\\') {
@@ -132,7 +134,7 @@ fn split_glob_root(pattern: &str) -> (&str, &str) {
 fn join_display(disp: &str, name: &str) -> String {
     if disp.is_empty() {
         name.to_string()
-    } else if disp.ends_with(['/', '\\']) {
+    } else if disp.ends_with(std::path::is_separator) {
         // A root prefix already carries its separator ("C:\", "//server/share/");
         // appending another '/' spelled matched names "C:\/Users/..." (shred
         // had to collapse that boundary locally). Join directly like 1.x's
@@ -154,7 +156,7 @@ fn expand_segment(ctx: &Ctx, disp: &str, segs: &[&str], out: &mut Vec<String>) {
     if !contains_wildcard(seg) {
         let child = join_display(disp, seg);
         if last {
-            if Path::new(&fs_win::api_path(ctx, &child)).exists() {
+            if lookup_path(ctx, &child).exists() {
                 out.push(child);
             }
         } else {
@@ -165,7 +167,7 @@ fn expand_segment(ctx: &Ctx, disp: &str, segs: &[&str], out: &mut Vec<String>) {
     let fsdir = if disp.is_empty() {
         ctx.cwd.clone()
     } else {
-        std::path::PathBuf::from(fs_win::api_path(ctx, disp))
+        lookup_path(ctx, disp)
     };
     let Ok(entries) = std::fs::read_dir(&fsdir) else {
         return;
@@ -181,6 +183,14 @@ fn expand_segment(ctx: &Ctx, disp: &str, segs: &[&str], out: &mut Vec<String>) {
         } else {
             expand_segment(ctx, &child, &segs[1..], out);
         }
+    }
+}
+
+fn lookup_path(ctx: &Ctx, operand: &str) -> PathBuf {
+    if cfg!(unix) {
+        crate::fsutil::resolve(ctx, operand)
+    } else {
+        crate::fs_win::api_path(ctx, operand).into()
     }
 }
 
@@ -211,15 +221,18 @@ pub fn glob_expand_in(ctx: &Ctx, pattern: &str) -> Option<Vec<String>> {
     if !ctx.host.expand_wildcards() || !contains_wildcard(pattern) {
         return None;
     }
+    // A colon or backslash can be part of an ordinary Unix filename.
+    #[cfg(not(unix))]
     let pattern = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, pattern);
+    #[cfg(not(unix))]
     let pattern = pattern.as_str();
     let has_class = pattern.contains('[');
-    if !has_class && std::path::Path::new(&fs_win::api_path(ctx, pattern)).exists() {
+    if !has_class && lookup_path(ctx, pattern).exists() {
         return None; // literal path wins
     }
     let (root, rest) = split_glob_root(pattern);
     let segs: Vec<&str> = rest
-        .split(['/', '\\'])
+        .split(std::path::is_separator)
         .filter(|s| !s.is_empty())
         .collect();
     if segs.is_empty() {
@@ -237,6 +250,8 @@ pub fn glob_expand_in(ctx: &Ctx, pattern: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fs_win;
+    use std::path::Path;
     use winux_core::test_support::ScratchCtx;
 
     fn names(v: &[String]) -> Vec<String> {

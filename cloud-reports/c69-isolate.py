@@ -46,12 +46,15 @@ fn main() {
 
 
 def record(log, cmd, cwd):
-    result = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    result = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, timeout=90,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     log.write_bytes(result.stdout)
     lines = result.stdout.decode(errors="replace").splitlines()
     status = next((s for s in lines if s.startswith(("test result:", "error:", "error["))
                    or "fatal error:" in s), "")
     print(log.parent.name, log.name, result.returncode, status, flush=True)
+    with (out / "status.tsv").open("a") as f:
+        print(log.parent.name, log.name, result.returncode, status, sep="\t", file=f)
     return result.returncode == 0
 
 
@@ -80,6 +83,14 @@ def paths(app, work):
         else:
             record(work / "null.log", [work / "app", "/dev/null"], here)
     record(work / "colon.log", [work / "app", *args], here)
+    if app in ("cat", "head", "sort", "tail", "uniq", "ls", "dir", "vdir"):
+        (here / "data:dir").mkdir()
+        (here / "data:dir/in.txt").write_text("ok\n")
+        record(work / "glob.log", ["env", "WINUX_SHELL_GLOB=native", work / "app",
+                                  "data:dir/*.txt"], here)
+    if app in ("fmt", "fold", "paste", "b2sum", "md5sum", "sha1sum"):
+        (here / "dir").mkdir()
+        record(work / "directory.log", [work / "app", "dir/.."], here)
 
 
 for app in applets:
@@ -87,12 +98,15 @@ for app in applets:
     work.mkdir()
     record(work / "cpp.log", ["g++", "-std=c++23", "-fmodules-ts", "-Isrc", "-c",
                               f"src/commands/{app}.cpp", "-o", work / "wrapper.o"], root)
+    record(work / "cpp-test.log", ["g++", "-std=c++23", "-fmodules-ts", "-Isrc", "-Itests",
+                                   "-Itests/framework", "-c", f"tests/unit/{app}/{app}_unit_test.cpp",
+                                   "-o", work / "test.o"], root)
     row = next(s for s in lib.splitlines() if s.startswith(f'    ("{app}",'))
     module = row.split()[1].split("::")[0]
     modules = [module, "fs_win"] + deps[module].split()
     if module not in ("dir", "ls"):
         modules += ["argopt", "fsutil"]
-    if "ls" in modules and "fsutil" not in modules and "crate::fsutil::" in (src / "ls.rs").read_text():
+    elif "crate::fsutil::" in (src / "ls.rs").read_text():
         modules.append("fsutil")
     for name in modules + ["wincon"]:
         (work / f"{name}.rs").symlink_to(src / f"{name}.rs")
@@ -104,6 +118,9 @@ for app in applets:
         paths(app, work)
     if record(work / "test-build.log", rust + ["--test", "isolated.rs", "-o", "unit"], work):
         record(work / "tests.log", ["./unit", module + "::", "--test-threads=1"], work)
+        if app == "cat":
+            record(work / "shared.log", ["./unit", "fsutil::", "fs_win::", "glob::",
+                                         "--test-threads=1"], work)
     # The real library root declares wincon unconditionally. Measure its
     # incremental link cost separately from the Linux dependency closure.
     (work / "console.rs").write_text("pub mod wincon;\n" + code + host)
