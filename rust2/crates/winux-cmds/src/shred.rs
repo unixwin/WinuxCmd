@@ -980,7 +980,7 @@ fn shred_with_truncate(
                 let _ = writeln!(
                     io.stderr,
                     "shred: {}: {}",
-                    fsutil::quoteaf(&random_source),
+                    fsutil::quotef(&random_source),
                     fsutil::reason(&e)
                 );
                 return Ok(1);
