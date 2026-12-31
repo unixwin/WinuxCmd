@@ -423,6 +423,12 @@ pub(crate) fn is_preserve_root_operand(ctx: &Ctx, operand: &str, resolved: &Path
 /// --no-preserve-root. Recorded divergence; namespace roots are exempt.
 pub(crate) fn is_native_root_operand(ctx: &Ctx, operand: &str, resolved: &Path) -> bool {
     let native = normalize_native(resolved);
+    // A configured Unix namespace can itself be "/". Never exempt the
+    // actual filesystem root, even when the shell names it explicitly.
+    #[cfg(unix)]
+    if native == Path::new("/") {
+        return true;
+    }
     // The namespace exemption applies ONLY to a CONFIGURED shell root (the
     // injected sandbox is what "/" means to the running shell). The
     // cwd-volume fallback must never exempt the real volume root — that
@@ -651,21 +657,26 @@ fn valid_unc_component(s: &OsStr) -> bool {
 /// Shell-namespace half: the configured root (`__RUBASH_SHELL_ROOT` and
 /// its aliases, via winux_core::path::shell_root) is what POSIX `/` means
 /// to the shell; without one, the cwd's own volume root is the fallback.
-/// Both sides are normalized lexically and compared ASCII
-/// case-insensitively — this is what catches `.`, `./`, `././`, `..` and
-/// native/case aliases of the namespace root.
+/// Both sides are normalized lexically. Only Windows folds case and
+/// treats backslashes as separators.
 fn namespace_root_matches(ctx: &Ctx, native: &Path) -> bool {
     let Some(root) = namespace_root(ctx) else {
         return false;
     };
+    if cfg!(unix) {
+        return !root.as_os_str().is_empty() && root == native;
+    }
     let want = path_key(&root);
     !want.is_empty() && want.eq_ignore_ascii_case(&path_key(native))
 }
 
 fn namespace_root(ctx: &Ctx) -> Option<PathBuf> {
     if let Some(root) = winux_core::path::shell_root(ctx.env) {
-        let native = winux_core::path::nativeize_base(&root);
-        let p = Path::new(&native);
+        // nativeize_base turns an absolute Unix path into a relative
+        // backslash name, losing the identity of the sandbox root.
+        #[cfg(not(unix))]
+        let root = winux_core::path::nativeize_base(&root);
+        let p = Path::new(&root);
         let anchored = if p.is_absolute() {
             p.to_path_buf()
         } else {
@@ -757,6 +768,24 @@ mod tests {
     /// explicit resolved path — never resolve() or touch real paths.
     fn guard(ctx: &Ctx, operand: &str, resolved: &str) -> bool {
         is_preserve_root_operand(ctx, operand, Path::new(resolved))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_namespace_preserves_paths_and_never_exempts_slash() {
+        let mut env = MapEnv::new();
+        env.set("__RUBASH_SHELL_ROOT", "/sandbox/Root");
+        let ctx = Ctx::new(PathBuf::from("/sandbox/Root"), &env);
+        assert!(guard(&ctx, ".", "/sandbox/Root/."));
+        assert!(guard(&ctx, "..", "/sandbox/Root/sub/.."));
+        assert!(!guard(&ctx, ".", "/sandbox/root"));
+        assert!(!guard(&ctx, ".", r"/sandbox\Root"));
+        assert!(!super::is_native_root_operand(&ctx, ".", &ctx.cwd));
+
+        let mut env = MapEnv::new();
+        env.set("__RUBASH_SHELL_ROOT", "/");
+        let ctx = Ctx::new(PathBuf::from("/"), &env);
+        assert!(super::is_native_root_operand(&ctx, ".", &ctx.cwd));
     }
 
     #[test]
