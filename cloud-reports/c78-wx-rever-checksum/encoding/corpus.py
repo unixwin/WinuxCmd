@@ -39,6 +39,8 @@ def common(app):
         "mixed": b"A\x80\n\x00\xff\t\xc0\xaf\rZ", "high": HIGH,
         "all": ALL, "descending": ALL[::-1], "repeat": b"\xff" * 64 + b"\x80",
     }
+    for n in range(0x81, 0xff):
+        samples[f"{n:02x}"] = bytes([n])
     for label, data in samples.items():
         yield Probe(app, "pipe-" + label, opts, data)
     for length in (15, 16, 17, 55, 56, 63, 64, 65, 111, 112, 127, 129, 4097):
@@ -89,6 +91,11 @@ def checks(app):
         ("alias", manifest(app, b"\xff", HIGH, tagged=tag), {BAD: b"wrong", REPLACEMENT: HIGH}),
     ):
         yield Probe(app, "check-" + label, ("-c",), line, files)
+    alias_line = manifest(app, b"\xff", HIGH, tagged=tag)
+    yield Probe(app, "check-alias-status", ("-c", "--status"), alias_line,
+                {BAD: b"wrong", REPLACEMENT: HIGH})
+    valid_line = manifest(app, REPLACEMENT.encode(), HIGH, tagged=tag)
+    yield Probe(app, "check-utf8-control", ("-c",), valid_line, {BAD: b"wrong", REPLACEMENT: HIGH})
     yield Probe(app, "list-bs", ("-c", BS), files={BS: good, "f": HIGH})
     yield Probe(app, "check-status", ("-c", "--status"), good, {"f": b"\xff"})
     yield Probe(app, "check-quiet", ("-c", "--quiet"), good, {"f": HIGH})
@@ -140,7 +147,7 @@ def encodings():
         ("z85", b"HelloWorld"),
     ):
         mode = ("--" + codec,)
-        yield Probe("basenc", codec + "-encode", mode, ALL)
+        yield Probe("basenc", codec + "-encode", mode + ("-w0",), ALL)
         yield Probe("basenc", codec + "-decode", mode + ("-d",), data)
         yield Probe("basenc", codec + "-ignore", mode + ("-di",), data[:1] + HIGH + data[1:])
         yield Probe("basenc", codec + "-path", mode + ("-w5", BS), files={BS: HIGH})
@@ -158,6 +165,7 @@ def dumps():
     for opt in ("-C", "-b", "-c", "-d", "-o", "-x", "-v"):
         yield Probe("hexdump", "format" + opt, (opt,), HIGH + b"\xff")
     yield Probe("hexdump", "count", ("-C", "-s3", "-n17"), HIGH)
+    yield Probe("hexdump", "count-file", ("-C", "-s3", "-n17", "f"), files={"f": HIGH})
     yield Probe("hexdump", "custom", ("-e", '1/1 "%02x "'), HIGH)
     for opt in ("-p", "-b", "-u", "-a", "-d", "-i", "-g1", "-c7", "-l17", "-s3"):
         yield Probe("xxd", "format" + opt, (opt,), HIGH + b"\xff")
