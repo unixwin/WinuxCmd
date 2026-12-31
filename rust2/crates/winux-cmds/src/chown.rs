@@ -422,7 +422,7 @@ pub(crate) fn lookup_sid_name(sid: &[u8]) -> Option<String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) fn lookup_sid_name(_sid: &[u8]) -> Option<String> {
     None
 }
@@ -466,7 +466,7 @@ pub(crate) fn get_owner_group(path: &Path) -> Result<(Option<Vec<u8>>, Option<Ve
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) fn get_owner_group(_path: &Path) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), u32> {
     Err(1)
 }
@@ -508,7 +508,7 @@ pub(crate) fn set_owner_group(
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) fn set_owner_group(
     _path: &Path,
     _owner: Option<&[u8]>,
@@ -568,10 +568,8 @@ pub(crate) fn get_owner_group_link(path: &Path) -> Result<(Option<Vec<u8>>, Opti
     }
 }
 
-#[cfg(not(windows))]
-pub(crate) fn get_owner_group_link(
-    path: &Path,
-) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), u32> {
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(crate) fn get_owner_group_link(path: &Path) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), u32> {
     get_owner_group(path)
 }
 
@@ -624,13 +622,97 @@ pub(crate) fn set_owner_group_link(
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) fn set_owner_group_link(
     path: &Path,
     owner: Option<&[u8]>,
     group: Option<&[u8]>,
 ) -> Result<(), u32> {
     set_owner_group(path, owner, group)
+}
+
+// Linux --reference prototype shared with chgrp. Keep IDs opaque to the
+// existing SID-based callers. Only metadata supplies these IDs, never
+// account names or the numeric operand parser.
+#[cfg(target_os = "linux")]
+pub(crate) use linux_ownership::{
+    get_owner_group, get_owner_group_link, lookup_sid_name, set_owner_group, set_owner_group_link,
+};
+
+#[cfg(target_os = "linux")]
+mod linux_ownership {
+    use std::fs;
+    use std::os::unix::fs::{chown, lchown, MetadataExt};
+    use std::path::Path;
+
+    type Ids = (Option<Vec<u8>>, Option<Vec<u8>>);
+
+    // chgrp consumes the existing Win32 error categories.
+    fn error(e: std::io::Error) -> u32 {
+        match e.kind() {
+            std::io::ErrorKind::NotFound => 2,
+            std::io::ErrorKind::PermissionDenied => 5,
+            _ => 1,
+        }
+    }
+
+    fn ids(md: fs::Metadata) -> Ids {
+        let bytes = |id: u32| Some(id.to_ne_bytes().to_vec());
+        (bytes(md.uid()), bytes(md.gid()))
+    }
+
+    fn id(bytes: &[u8]) -> Result<u32, u32> {
+        let value = u32::from_ne_bytes(bytes.try_into().map_err(|_| 1u32)?);
+        // -1 means "leave unchanged" to chown, never an explicit ID.
+        if value == u32::MAX {
+            return Err(1);
+        }
+        Ok(value)
+    }
+
+    pub(crate) fn lookup_sid_name(bytes: &[u8]) -> Option<String> {
+        id(bytes).ok().map(|n| n.to_string())
+    }
+
+    pub(crate) fn get_owner_group(path: &Path) -> Result<Ids, u32> {
+        fs::metadata(path).map(ids).map_err(error)
+    }
+
+    pub(crate) fn get_owner_group_link(path: &Path) -> Result<Ids, u32> {
+        fs::symlink_metadata(path).map(ids).map_err(error)
+    }
+
+    pub(crate) fn set_owner_group(
+        path: &Path,
+        owner: Option<&[u8]>,
+        group: Option<&[u8]>,
+    ) -> Result<(), u32> {
+        chown(path, owner.map(id).transpose()?, group.map(id).transpose()?).map_err(error)
+    }
+
+    pub(crate) fn set_owner_group_link(
+        path: &Path,
+        owner: Option<&[u8]>,
+        group: Option<&[u8]>,
+    ) -> Result<(), u32> {
+        lchown(path, owner.map(id).transpose()?, group.map(id).transpose()?).map_err(error)
+    }
+
+    #[test]
+    fn reference_ids_round_trip_without_following_a_dangling_link() {
+        let sc = winux_core::test_support::ScratchCtx::new("linux-owner");
+        let path = sc.path("link");
+        std::os::unix::fs::symlink("missing", &path).unwrap();
+        assert_eq!(get_owner_group(&path), Err(2));
+        let (uid, gid) = get_owner_group_link(&path).unwrap();
+        let md = fs::symlink_metadata(&path).unwrap();
+        assert_eq!(id(uid.as_deref().unwrap()), Ok(md.uid()));
+        assert_eq!(id(gid.as_deref().unwrap()), Ok(md.gid()));
+        set_owner_group_link(&path, uid.as_deref(), gid.as_deref()).unwrap();
+        assert!(!sc.path("missing").exists());
+        assert!(id(&[]).is_err());
+        assert!(id(&u32::MAX.to_ne_bytes()).is_err());
+    }
 }
 
 fn format_win32_err(rc: u32) -> &'static str {
