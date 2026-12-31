@@ -21,8 +21,8 @@
 //! * getconf: GetSystemInfo page size / processor count,
 //!   GlobalMemoryStatus for PHYS_PAGES / AVPHYS_PAGES.
 //!
-//! Non-Windows builds get lossy env-var fallbacks so the workspace still
-//! compiles; the gate runs on Windows only.
+//! GNU/Linux queries CPU and page counts through libc. Other non-Windows
+//! system and identity values are still placeholders.
 
 #[allow(clippy::upper_case_acronyms)]
 pub type DWORD = u32;
@@ -206,6 +206,8 @@ pub mod imp {
         unsafe { GetNativeSystemInfo(&mut info) };
         info.num_processors
     }
+
+    pub use self::num_processors as online_processors;
 
     pub fn available_processors() -> Option<u32> {
         let mut process_mask = 0usize;
@@ -529,25 +531,65 @@ pub mod imp {
         "unknown"
     }
 
-    pub fn num_processors() -> u32 {
-        std::thread::available_parallelism()
-            .map(|n| n.get() as u32)
-            .unwrap_or(1)
-    }
-
     pub fn available_processors() -> Option<u32> {
         std::thread::available_parallelism()
             .ok()
             .map(|n| n.get() as u32)
     }
 
-    pub fn page_size() -> u32 {
-        4096
+    // Affinity and CPU quotas constrain available_parallelism(), but must
+    // not shrink nproc --all or either of getconf's system-wide counts.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    mod system {
+        use std::ffi::{c_int, c_long};
+
+        // glibc <sys/sysinfo.h> and <unistd.h>. These queries take no
+        // arguments and have no caller-side safety preconditions.
+        extern "C" {
+            fn get_nprocs_conf() -> c_int;
+            fn get_nprocs() -> c_int;
+            fn getpagesize() -> c_int;
+            fn get_phys_pages() -> c_long;
+            fn get_avphys_pages() -> c_long;
+        }
+
+        pub fn num_processors() -> u32 {
+            unsafe { get_nprocs_conf() }.max(1) as u32
+        }
+
+        pub fn online_processors() -> u32 {
+            unsafe { get_nprocs() }.max(1) as u32
+        }
+
+        pub fn page_size() -> u32 {
+            unsafe { getpagesize() as u32 }
+        }
+
+        pub fn phys_pages() -> (u64, u64) {
+            // Map a failed query to the existing unknown value, never u64::MAX.
+            let (total, available) = unsafe { (get_phys_pages(), get_avphys_pages()) };
+            (total.max(0) as u64, available.max(0) as u64)
+        }
     }
 
-    pub fn phys_pages() -> (u64, u64) {
-        (0, 0)
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    mod system {
+        pub fn num_processors() -> u32 {
+            super::available_processors().unwrap_or(1)
+        }
+
+        pub use self::num_processors as online_processors;
+
+        pub fn page_size() -> u32 {
+            4096
+        }
+
+        pub fn phys_pages() -> (u64, u64) {
+            (0, 0)
+        }
     }
+
+    pub use system::{num_processors, online_processors, page_size, phys_pages};
 
     pub fn user_name() -> Option<String> {
         std::env::var("USERNAME").ok()

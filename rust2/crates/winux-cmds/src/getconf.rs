@@ -48,9 +48,10 @@ fn lookup(name: &str) -> Option<String> {
     match lowered.as_str() {
         "arg_max" | "_arg_max" => Some("32767".to_string()),
         "path_max" | "_posix_path_max" | "name_max" | "_posix_name_max" => Some("260".to_string()),
-        "nprocessors_onln" | "_nprocessors_onln" | "nprocessors_conf" | "_nprocessors_conf" => {
-            Some(winsys::imp::num_processors().to_string())
+        "nprocessors_onln" | "_nprocessors_onln" => {
+            Some(winsys::imp::online_processors().to_string())
         }
+        "nprocessors_conf" | "_nprocessors_conf" => Some(winsys::imp::num_processors().to_string()),
         "page_size" | "pagesize" => Some(winsys::imp::page_size().to_string()),
         "phys_pages" | "_phys_pages" => {
             let (total, _) = winsys::imp::phys_pages();
@@ -153,7 +154,6 @@ pub fn getconf_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let out = &mut *io.stdout;
         let page = winsys::imp::page_size();
         let (phys, avphys) = winsys::imp::phys_pages();
-        let ncpu = winsys::imp::num_processors();
         for (name, value) in [
             ("ARG_MAX", "32767".to_string()),
             ("NAME_MAX", "260".to_string()),
@@ -161,8 +161,14 @@ pub fn getconf_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             ("_POSIX_NAME_MAX", "260".to_string()),
             ("_POSIX_PATH_MAX", "260".to_string()),
             ("PAGESIZE", page.to_string()),
-            ("NPROCESSORS_CONF", ncpu.to_string()),
-            ("NPROCESSORS_ONLN", ncpu.to_string()),
+            (
+                "NPROCESSORS_CONF",
+                winsys::imp::num_processors().to_string(),
+            ),
+            (
+                "NPROCESSORS_ONLN",
+                winsys::imp::online_processors().to_string(),
+            ),
             ("PHYS_PAGES", phys.to_string()),
             ("AVPHYS_PAGES", avphys.to_string()),
         ] {
