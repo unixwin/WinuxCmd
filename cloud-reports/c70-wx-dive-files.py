@@ -1,12 +1,16 @@
-"""Run from the checkout root with an unused output directory as argument."""
+"""Probe Linux builds from a WinuxCmd checkout or source archive.
+
+Pass a fresh output directory. Failures of individual builds and tests are
+expected evidence. The script reports their return codes and keeps the logs.
+"""
 
 import json
 import os
 import stat
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 # Only the named Rust module and its dependencies. A dotted name includes
 # one dependency submodule without pulling its parent command into the probe.
@@ -78,13 +82,17 @@ def probe(name):
         if (src / parent).is_dir():
             (work / parent).symlink_to(src / parent)
     (work / "probe.rs").write_text("\n".join(lines) + MAIN.replace("ENTRY", entry))
-    rust = ["rustc", "--edition=2021", "probe.rs",
-            "--extern", f"winux_core={libs}/libwinux_core.rlib",
-            "--extern", f"winux_regex={libs}/libwinux_regex.rlib"]
+    rust = [
+        "rustc", "--edition=2021", "probe.rs",
+        "--extern", f"winux_core={libs}/libwinux_core.rlib",
+        "--extern", f"winux_regex={libs}/libwinux_regex.rlib",
+    ]
+    cxx = ["g++", "-std=c++23", "-I", root / "src", "-c"]
+    unit = root / "tests/unit" / cpp / f"{cpp}_unit_test.cpp"
     results = []
     for step, cmd in [
-        ("cpp", ["g++", "-std=c++23", "-I", root / "src", "-c",
-                 root / "src/commands" / f"{cpp}.cpp", "-o", "wrapper.o"]),
+        ("cpp", [*cxx, root / "src/commands" / f"{cpp}.cpp", "-o", "wrapper.o"]),
+        ("unit", [*cxx, "-I", root / "tests", unit, "-o", "unit.o"]),
         ("bin", [*rust, "-o", "app"]),
         ("test", [*rust, "--test", "-o", "suite"]),
         ("run", ["./suite", "--test-threads=1", f"{mod}::"]),
@@ -92,18 +100,28 @@ def probe(name):
         if step == "run" and not (work / "suite").exists():
             continue
         with (work / f"{step}.log").open("w") as log:
-            rc = subprocess.run(cmd, cwd=work, stdout=log, stderr=subprocess.STDOUT).returncode
+            proc = subprocess.run(cmd, cwd=work, stdout=log, stderr=subprocess.STDOUT)
+            rc = proc.returncode
         results.append(f"{step}={rc}")
     if (work / "app").exists():
         fixture = work / "fixture"
         fixture.mkdir()
         (fixture / "a").write_bytes(b"hello world\n")
         os.mkfifo(fixture / "pipe")
-        r = subprocess.run([work / "app", *SMOKE[name]], cwd=fixture, timeout=10,
-                           input=b"a\n" if name == "cpio" else b"", capture_output=True)
+        r = subprocess.run(
+            [work / "app", *SMOKE[name]], cwd=fixture, timeout=10,
+            input=b"a\n" if name == "cpio" else b"", capture_output=True,
+        )
         files = {f.name: stat.filemode(f.lstat().st_mode) for f in sorted(fixture.iterdir())}
-        record = dict(rc=r.returncode, stdout=repr(r.stdout[:60]), length=len(r.stdout),
-                      stderr=repr(r.stderr), files=files)
+        record = dict(
+            rc=r.returncode, stdout=repr(r.stdout[:60]), length=len(r.stdout),
+            stderr=repr(r.stderr), files=files,
+        )
+        if name == "cpio":
+            record["has_payload"] = b"hello world\n" in r.stdout
+        if name == "ln":
+            dst = fixture / "b"
+            record["same_inode"] = dst.exists() and dst.samefile(fixture / "a")
         (work / "smoke.json").write_text(json.dumps(record) + "\n")
         results.append(f"smoke={r.returncode}")
     print(name, *results, flush=True)
@@ -116,8 +134,10 @@ if __name__ == "__main__":
     output.mkdir()
     os.environ["TMPDIR"] = str(output)
     libs = output / "target/debug"
-    subprocess.run(["cargo", "build", "--offline", "--locked", "-p", "winux-core",
-                    "-p", "winux-regex", "--target-dir", libs.parent],
-                   cwd=root / "rust2", check=True)
+    subprocess.run(
+        ["cargo", "build", "--offline", "--locked", "-p", "winux-core",
+         "-p", "winux-regex", "--target-dir", libs.parent],
+        cwd=root / "rust2", check=True,
+    )
     with ThreadPoolExecutor(max_workers=3) as pool:
         list(pool.map(probe, DEPS))
