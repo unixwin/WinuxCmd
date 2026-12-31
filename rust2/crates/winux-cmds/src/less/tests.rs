@@ -2168,3 +2168,34 @@ fn cut_colored_line_resets_rendition() {
     assert!(out.contains("\x1b[0m\n"), "{out:?}");
     assert!(out.ends_with("c.txt"), "{out:?}");
 }
+
+/// GNU replaces the status prompt with the command prompt: `/`, `?`,
+/// `:` and a count start on an erased bottom row, never glued to the
+/// filename prompt.
+#[test]
+fn command_prompts_replace_the_status_prompt() {
+    let sc = ScratchCtx::new("less_prompt_erase");
+    let body: String = (1..=30).map(|i| format!("row{i:02}\n")).collect();
+    fs::write(sc.path("p.txt"), body).unwrap();
+    let run = |keys: &str| {
+        let mut io = MemIo::new(keys);
+        less_with_console(
+            &osv(&["p.txt"]),
+            &mut io.split(),
+            &sc.ctx(),
+            &tty(),
+            ConsoleSize::new(80, 6),
+        )
+        .unwrap();
+        io.out()
+    };
+    let out = run("/row\rq");
+    assert!(out.contains("p.txt\r\x1b[K/row"), "{out:?}");
+    let out = run("?row\rq");
+    assert!(out.contains("p.txt\r\x1b[K?row"), "{out:?}");
+    let out = run(":x\rq");
+    assert!(out.contains("p.txt\r\x1b[K:x"), "{out:?}");
+    // A count echoes behind ":" as it is typed, then the jump redraws.
+    let out = run("12gq");
+    assert!(out.contains("p.txt\r\x1b[K:12\r\x1b[Krow12"), "{out:?}");
+}

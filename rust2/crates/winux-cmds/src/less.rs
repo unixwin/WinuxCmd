@@ -2347,7 +2347,11 @@ fn redraw_suffix(io: &mut Io, right: &[char]) {
 }
 
 fn read_prompt_bytes(io: &mut Io, prompt: u8, resize: &mut Option<ConsoleSize>) -> Option<Vec<u8>> {
+    // GNU replaces the status prompt with the command prompt: the
+    // input line starts in column 0 of an erased bottom row.
+    let _ = io.stdout.write_all(b"\r\x1b[K");
     let _ = io.stdout.write_all(&[prompt]);
+    let _ = io.stdout.flush();
     let mut out = Vec::new();
     let mut right = Vec::new();
     let mut pending_utf8 = Vec::new();
@@ -2825,9 +2829,14 @@ fn run_pager(
         if ch.is_ascii_digit() {
             let mut digits = String::new();
             digits.push(ch as char);
+            // GNU echoes a count on the erased bottom row behind ":".
+            let _ = write!(io.stdout, "\r\x1b[K:{}", ch as char);
+            let _ = io.stdout.flush();
             while let Some(b) = read_pager_command_key(io, &mut resize) {
                 if b.is_ascii_digit() {
                     digits.push(b as char);
+                    let _ = io.stdout.write_all(&[b]);
+                    let _ = io.stdout.flush();
                 } else {
                     ch = b;
                     break;
