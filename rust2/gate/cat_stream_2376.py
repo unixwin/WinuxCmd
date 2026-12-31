@@ -46,24 +46,26 @@ def read_exact(stream, n, timeout):
     return box.get('data')
 
 
-def flow_before_eof(prefix, args, label):
-    """Cases A/B: output must arrive while stdin is still open."""
+def flow_before_eof(prefix, args, label,
+                    expect1=b'hello\n', expect2=b'world\n'):
+    """Cases A/B/D: output must arrive while stdin is still open."""
     p = subprocess.Popen(prefix + ['cat'] + args,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE)
     try:
         p.stdin.write(b'hello\n')
         p.stdin.flush()
-        got = read_exact(p.stdout, 6, TIMEOUT)
-        if got != b'hello\n':
+        got = read_exact(p.stdout, len(expect1), TIMEOUT)
+        if got != expect1:
             raise ValueError(
-                f'no streamed output before EOF (got {got!r}); '
+                f'no streamed output before EOF (got {got!r}, want {expect1!r}); '
                 'stdout is buffered until the run ends')
         p.stdin.write(b'world\n')
         p.stdin.flush()
-        got = read_exact(p.stdout, 6, TIMEOUT)
-        if got != b'world\n':
-            raise ValueError(f'second chunk did not stream (got {got!r})')
+        got = read_exact(p.stdout, len(expect2), TIMEOUT)
+        if got != expect2:
+            raise ValueError(
+                f'second chunk did not stream (got {got!r}, want {expect2!r})')
         p.stdin.close()
         rc = p.wait(timeout=TIMEOUT)
         err = p.stderr.read()
@@ -129,6 +131,10 @@ def main():
         ('B /dev/stdin', lambda: flow_before_eof(prefix, ['/dev/stdin'],
                                                 'B /dev/stdin')),
         ('C early-close', lambda: early_close_termination(prefix)),
+        ('D -n', lambda: flow_before_eof(
+            prefix, ['-n'], 'D -n',
+            expect1=b'     1\thello\n',
+            expect2=b'     2\tworld\n')),
     ]:
         print(subprocess.list2cmdline(prefix + ['cat']), label, end=' ',
               flush=True)
