@@ -73,7 +73,15 @@ fn find(ctx: &Ctx, must_exist: bool) -> Option<PathBuf> {
 
 /// GNU `histfile_name`: `LESSHISTFILE` names the file, `-` or
 /// `/dev/null` disables it. Writing prefers a file that already exists.
+/// Secure mode (`LESSSECURE`) disables it unless `LESSSECURE_ALLOW`
+/// lists `history` (GNU `secure_allow(SF_HISTORY)`).
 fn history_path(ctx: &Ctx, must_exist: bool) -> Option<PathBuf> {
+    if env(ctx, "LESSSECURE").is_some()
+        && !env(ctx, "LESSSECURE_ALLOW")
+            .is_some_and(|allow| allow.split(',').any(|f| f.trim() == "history"))
+    {
+        return None;
+    }
     if let Some(name) = env(ctx, "LESSHISTFILE") {
         if name == "-" || name == "/dev/null" {
             return None;
@@ -230,11 +238,16 @@ impl SearchHistory {
         let mut temp = path.clone().into_os_string();
         temp.push(format!(".{}.tmp", std::process::id()));
         let temp = PathBuf::from(temp);
-        let written = std::fs::OpenOptions::new()
+        // A temporary file this save did not create is never removed.
+        let Ok(mut file) = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temp)
-            .and_then(|mut f| std::io::Write::write_all(&mut f, &out));
+        else {
+            return;
+        };
+        let written = std::io::Write::write_all(&mut file, &out);
+        drop(file);
         if written.is_ok() && std::fs::rename(&temp, path).is_ok() {
             for entry in &mut self.entries {
                 entry.modified = false;

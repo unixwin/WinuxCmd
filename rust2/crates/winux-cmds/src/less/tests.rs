@@ -2356,3 +2356,17 @@ fn history_size_bounds_the_session_too() {
         ".less-history-file:\n.search\n\"key02\n\"key03\n"
     );
 }
+
+/// Secure mode keeps no history unless LESSSECURE_ALLOW lists it.
+#[test]
+fn secure_mode_keeps_no_history() {
+    let mut sc = ScratchCtx::new("less_hist_secure");
+    let file = sc.path("hist");
+    sc.env.set("LESSHISTFILE", file.to_str().unwrap());
+    sc.env.set("LESSSECURE", "1");
+    history_run(&sc, &[], "/key20\rq");
+    assert!(!file.exists());
+    sc.env.set("LESSSECURE_ALLOW", "shell, history");
+    history_run(&sc, &[], "/key20\rq");
+    assert!(file.is_file());
+}
