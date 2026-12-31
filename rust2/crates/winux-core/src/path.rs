@@ -572,7 +572,10 @@ pub fn join_tail(tail: &str, base: String) -> String {
 
 /// native_path.cppm:227 has_prefix_ci.
 fn has_prefix_ci(value: &str, prefix: &str) -> bool {
-    value.len() >= prefix.len() && value[..prefix.len()].eq_ignore_ascii_case(prefix)
+    value.len() >= prefix.len()
+        && value
+            .get(..prefix.len())
+            .map_or(false, |head| head.eq_ignore_ascii_case(prefix))
 }
 
 /// native_path.cppm:257/:262 — the machine-level temporary namespace.
@@ -1427,6 +1430,23 @@ mod tests {
         assert_eq!(shell_tree_display(&e, r"E:\elsewhere", true), None);
         // include_home=false declines the /home alias
         assert_eq!(shell_tree_display(&e, r"C:\Users\u1", false), None);
+    }
+
+    // ---- multibyte characters in command lines / paths (#2381) ----
+
+    #[test]
+    fn display_and_prefix_checks_respect_char_boundaries() {
+        let e = env(&[("HOME", r"C:\Users\probeuser")]);
+        // A prefix length that lands inside a multi-byte character must not
+        // slice the string: base `C:\Users` is 8 bytes, and 中 starts at 7.
+        assert!(!has_prefix_ci(r"C:\User中\x", r"C:\Users"));
+        assert!(has_prefix_ci(r"C:\Users\中", r"C:\Users"));
+        assert_eq!(shell_tree_display(&e, r"C:\User中\x", true), None);
+        assert_eq!(
+            shell_tree_display(&e, r"C:\Users\中\x", true).as_deref(),
+            Some("/home/中/x")
+        );
+        assert_eq!(shell_display_path(&e, r"C:\User中\x"), "/c/User中/x");
     }
 
     // ---- the unified boundary ----
