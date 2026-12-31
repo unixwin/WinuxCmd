@@ -238,6 +238,11 @@ pub fn resolve(ctx: &Ctx, operand: impl AsRef<Path>) -> PathBuf {
     if p.as_os_str().is_empty() {
         return PathBuf::new();
     }
+    // Match fs_win::api_path. Linux absolute paths already name the
+    // native object and must not be mapped through a Windows shell root.
+    if cfg!(target_os = "linux") {
+        return ctx.cwd.join(p);
+    }
     if let Some(s) = p.to_str() {
         let mapped = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, s);
         // only a claimed spelling changes the resolution — and only when

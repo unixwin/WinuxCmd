@@ -18,7 +18,7 @@
 //!   ERROR_PRIVILEGE_NOT_HELD -> "Operation not permitted" outside
 //!   Developer Mode, the documented 1.x behavior).
 //!
-//! Linux implements path metadata. Other non-Windows operations below
+//! Linux implements path metadata and link creation. Other non-Windows operations below
 //! still include stubs.
 
 use std::ffi::c_void;
@@ -1923,10 +1923,23 @@ pub mod imp {
 pub mod imp {
     use super::*;
 
-    // Keep the existing FileMeta / Win32 error contract at the applet boundary.
+    // These applets still expect Win32 codes, not raw errno values.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn linux_error(err: std::io::Error) -> u32 {
+        use std::io::ErrorKind;
+        match err.kind() {
+            ErrorKind::NotFound => 2,
+            ErrorKind::PermissionDenied => 5,
+            ErrorKind::AlreadyExists => 80,
+            ErrorKind::NotADirectory => 267,
+            ErrorKind::InvalidFilename => 206,
+            _ if err.raw_os_error() == Some(40) => 1921, // Linux ELOOP
+            _ => 1,
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub fn file_meta(ctx: &Ctx, operand: &str, lstat: bool) -> Result<FileMeta, u32> {
-        use std::io::ErrorKind;
         use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
         let path = api_path(ctx, operand);
@@ -1935,14 +1948,7 @@ pub mod imp {
         } else {
             std::fs::metadata(path)
         }
-        .map_err(|err| match err.kind() {
-            ErrorKind::NotFound => 2u32,
-            ErrorKind::PermissionDenied => 5,
-            ErrorKind::NotADirectory => 267,
-            ErrorKind::InvalidFilename => 206,
-            _ if err.raw_os_error() == Some(40) => 1921, // Linux ELOOP
-            _ => 1,
-        })?;
+        .map_err(linux_error)?;
 
         // The consumers interpret FILETIME ticks as signed. Avoid overflow
         // for filesystem dates outside that representation.
@@ -2014,6 +2020,11 @@ pub mod imp {
     pub fn create_file(_ctx: &Ctx, _operand: &str) -> Result<(), u32> {
         Err(1)
     }
+    #[cfg(target_os = "linux")]
+    pub fn hard_link(ctx: &Ctx, existing: &str, link: &str) -> Result<(), u32> {
+        std::fs::hard_link(api_path(ctx, existing), api_path(ctx, link)).map_err(linux_error)
+    }
+    #[cfg(not(target_os = "linux"))]
     pub fn hard_link(_ctx: &Ctx, _e: &str, _l: &str) -> Result<(), u32> {
         Err(1)
     }
@@ -2040,6 +2051,12 @@ pub mod imp {
     pub fn create_junction(_ctx: &Ctx, _t: &str, _l: &str) -> Result<(), u32> {
         Err(1)
     }
+    #[cfg(target_os = "linux")]
+    pub fn create_symlink(ctx: &Ctx, target: &str, link: &str, _dir: bool) -> Result<(), u32> {
+        // Keep a relative target relative to the link's parent.
+        std::os::unix::fs::symlink(target, api_path(ctx, link)).map_err(linux_error)
+    }
+    #[cfg(not(target_os = "linux"))]
     pub fn create_symlink(_ctx: &Ctx, _t: &str, _l: &str, _d: bool) -> Result<(), u32> {
         Err(1)
     }
@@ -2077,6 +2094,9 @@ pub mod imp {
         // like GNU (the cwd join below used to absolutize "" onto ctx.cwd).
         if operand.is_empty() {
             return String::new();
+        }
+        if cfg!(target_os = "linux") {
+            return ctx.cwd.join(operand).to_string_lossy().into_owned();
         }
         let mapped = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, operand);
         if Path::new(&mapped).is_absolute() {
