@@ -2449,6 +2449,10 @@ impl Cpio {
             for w in warnings {
                 say(io.stderr, &w)?;
             }
+            // Do not read a Unix FIFO, socket or block device as a file.
+            #[cfg(unix)]
+            let kind = kind(u64::from(meta.unix_mode));
+            #[cfg(not(unix))]
             let kind = if meta.is_symlink {
                 CP_IFLNK
             } else if meta.is_dir {
@@ -3519,6 +3523,10 @@ impl Cpio {
                 }
             }
             let mtime = meta.mtime.to_epoch().0.max(0) as u64;
+            #[cfg(unix)]
+            let special = kind(u64::from(meta.unix_mode)) != CP_IFREG;
+            #[cfg(not(unix))]
+            let special = meta.character_device;
             if meta.is_symlink {
                 let Some(link_text) = fs_win::read_symlink_target(&fs_win::api_path(ctx, &src))
                 else {
@@ -3559,7 +3567,7 @@ impl Cpio {
                     ..Hdr::default()
                 };
                 self.create_dir(io.stderr, ctx, &h, &out_name, existing_dir)?;
-            } else if meta.character_device {
+            } else if special {
                 let msg = tr!(
                     ctx,
                     "command.cpio.error.cannot_mknod",
@@ -4079,6 +4087,23 @@ mod tests {
         let (rc, ascii, _) = run(&sb, &["-o", "--quiet", "-H", "newc"], b"");
         assert_eq!(rc, 0);
         assert_eq!(&ascii[..6], b"070701");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_out_fifo_writes_a_header_without_waiting_for_a_writer() {
+        let sb = ScratchCtx::new("cpio-fifo");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(sb.path("pipe"))
+            .status()
+            .unwrap()
+            .success());
+        let (rc, archive, err) = run(&sb, &["-o", "-H", "newc"], b"pipe\n");
+        assert_eq!(rc, 0, "{err}");
+        let (rc, list, err) = run(&sb, &["-tv"], &archive);
+        assert_eq!(rc, 0, "{err}");
+        assert!(list.starts_with(b"p"));
+        assert!(list.ends_with(b" pipe\n"));
     }
 
     #[test]

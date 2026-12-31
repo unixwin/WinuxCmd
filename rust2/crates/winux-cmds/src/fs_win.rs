@@ -18,8 +18,8 @@
 //!   ERROR_PRIVILEGE_NOT_HELD -> "Operation not permitted" outside
 //!   Developer Mode, the documented 1.x behavior).
 //!
-//! Non-Windows builds get stubs so the workspace still compiles; the gate
-//! runs on Windows only.
+//! Unix has native metadata, hard links and timestamp updates. Other
+//! Windows-specific operations still have non-Windows stubs.
 
 use std::ffi::c_void;
 use std::path::Path;
@@ -150,6 +150,9 @@ pub struct FileMeta {
     pub btime: FileTime,
     pub read_only: bool,
     pub character_device: bool,
+    // Keep special files distinguishable from regular archive inputs.
+    #[cfg(unix)]
+    pub(crate) unix_mode: u32,
 }
 
 /// `fstat(0)` shape for `stat -` (#1653): GNU's FIFO / character-special /
@@ -1919,10 +1922,17 @@ pub mod imp {
     }
 }
 
+#[cfg(unix)]
+pub(crate) mod unix;
+
 #[cfg(not(windows))]
 pub mod imp {
     use super::*;
 
+    #[cfg(unix)]
+    pub use super::unix::{file_meta, hard_link, set_file_times};
+
+    #[cfg(not(unix))]
     pub fn file_meta(_ctx: &Ctx, _operand: &str, _lstat: bool) -> Result<FileMeta, u32> {
         Err(2)
     }
@@ -1947,6 +1957,7 @@ pub mod imp {
     pub fn stdin_meta() -> Result<StdinMeta, u32> {
         Err(ERROR_INVALID_HANDLE)
     }
+    #[cfg(not(unix))]
     pub fn set_file_times(
         _ctx: &Ctx,
         _operand: &str,
@@ -1964,6 +1975,7 @@ pub mod imp {
     pub fn create_file(_ctx: &Ctx, _operand: &str) -> Result<(), u32> {
         Err(1)
     }
+    #[cfg(not(unix))]
     pub fn hard_link(_ctx: &Ctx, _e: &str, _l: &str) -> Result<(), u32> {
         Err(1)
     }
