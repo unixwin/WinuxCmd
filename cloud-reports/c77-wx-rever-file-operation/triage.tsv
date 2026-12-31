@@ -1,0 +1,662 @@
+id	verdict	scope	finding	witness	differences	9.7_vs_9.1
+cp.bare	MATCH	-	-	-	-	-
+mv.bare	MATCH	-	-	-	-	-
+rm.bare	MATCH	-	-	-	-	-
+ln.bare	MATCH	-	-	-	-	-
+install.bare	MATCH	-	-	-	-	-
+mkdir.bare	MATCH	-	-	-	-	-
+rmdir.bare	MATCH	-	-	-	-	-
+touch.bare	MATCH	-	-	-	-	-
+stat.bare	MATCH	-	-	-	-	-
+readlink.bare	MATCH	-	-	-	-	-
+realpath.bare	MATCH	-	-	-	-	-
+shred.bare	MATCH	-	-	-	-	-
+truncate.bare	MATCH	-	-	-	-	-
+cp.one	MATCH	-	-	-	-	-
+cp.missing	MATCH	-	-	-	-	-
+cp.empty	PRODUCT	host	source lookup	cp.empty	exit,stderr,names	-
+cp.high	PRODUCT	host	source lookup	cp.empty	exit,stderr,names	-
+cp.ff	PRODUCT	host	source lookup	cp.empty	exit,stderr,names	-
+cp.nested	PRODUCT	host	source lookup	cp.empty	exit,stderr,names	-
+cp.target	PRODUCT	host	source lookup	cp.empty	exit,stderr,names	-
+cp.basename	PRODUCT	host	source lookup	cp.empty	exit,stderr,names	-
+cp.backup	PRODUCT	host	source lookup	cp.empty	exit,stderr,names,data	-
+cp.overwrite	PRODUCT	host	source lookup	cp.empty	exit,stderr,data	-
+cp.same	PRODUCT	host	same file	cp.same	stderr	-
+cp.verbose	PRODUCT	host	source lookup	cp.empty	exit,stdout,stderr,names	-
+cp.two	PRODUCT	host	directory lookup	cp.short-target	exit,stderr,names	-
+cp.mode-000	PRODUCT	host	source lookup	cp.empty	exit,stderr,names	-
+cp.mode-002	PRODUCT	host	source lookup	cp.empty	exit,stderr,names	-
+cp.mode-022	PRODUCT	host	source lookup	cp.empty	exit,stderr,names	-
+cp.mode-027	PRODUCT	host	source lookup	cp.empty	exit,stderr,names	-
+cp.mode-077	PRODUCT	host	source lookup	cp.empty	exit,stderr,names	-
+mv.one	MATCH	-	-	-	-	-
+mv.missing	MATCH	-	-	-	-	-
+mv.empty	PRODUCT	host	source lookup	mv.empty	exit,stderr,names	-
+mv.high	PRODUCT	host	source lookup	mv.empty	exit,stderr,names	-
+mv.ff	PRODUCT	host	source lookup	mv.empty	exit,stderr,names	-
+mv.nested	PRODUCT	host	source lookup	mv.empty	exit,stderr,names	-
+mv.target	PRODUCT	host	source lookup	mv.empty	exit,stderr,names	-
+mv.basename	PRODUCT	host	source lookup	mv.empty	exit,stderr,names	-
+mv.backup	PRODUCT	host	source lookup	mv.empty	exit,stderr,names,data	-
+mv.overwrite	PRODUCT	host	source lookup	mv.empty	exit,stderr,names,data,mode	-
+mv.same	PRODUCT	host	same file	mv.same	stderr	-
+mv.verbose	PRODUCT	host	source lookup	mv.empty	exit,stdout,stderr,names	-
+mv.two	PRODUCT	host	directory lookup	mv.short-target	exit,stderr,names	-
+mv.mode-000	PRODUCT	host	source lookup	mv.empty	exit,stderr,names	-
+mv.mode-002	PRODUCT	host	source lookup	mv.empty	exit,stderr,names	-
+mv.mode-022	PRODUCT	host	source lookup	mv.empty	exit,stderr,names	-
+mv.mode-027	PRODUCT	host	source lookup	mv.empty	exit,stderr,names	-
+mv.mode-077	PRODUCT	host	source lookup	mv.empty	exit,stderr,names	-
+install.one	MATCH	-	-	-	-	-
+install.missing	MATCH	-	-	-	-	-
+install.empty	MATCH	-	-	-	-	-
+install.high	MATCH	-	-	-	-	-
+install.ff	MATCH	-	-	-	-	-
+install.nested	MATCH	-	-	-	-	-
+install.target	MATCH	-	-	-	-	-
+install.basename	PRODUCT	applet	basename	install.short-base	names	-
+install.backup	MATCH	-	-	-	-	-
+install.overwrite	MATCH	-	-	-	-	-
+install.same	MATCH	-	-	-	-	-
+install.verbose	MATCH	-	-	-	-	-
+install.two	MATCH	-	-	-	-	-
+install.mode-000	MATCH	-	-	-	-	-
+install.mode-002	MATCH	-	-	-	-	-
+install.mode-022	MATCH	-	-	-	-	-
+install.mode-027	MATCH	-	-	-	-	-
+install.mode-077	MATCH	-	-	-	-	-
+cp.symlink	PRODUCT	host	source lookup	cp.empty	exit,stderr,names	-
+cp.no-replace	PRODUCT	host	source lookup	cp.empty	exit,stderr	-
+cp.update	VERSION-SUSPECT	version	update option	cp.parser-fail	stderr	stderr
+cp.update-skip	PRODUCT	host	source lookup	cp.empty	exit,stderr	exit,stderr
+cp.target-dir	PRODUCT	host	missing target reason	cp.target-dir	stderr	-
+mv.symlink	PRODUCT	host	source lookup	mv.empty	exit,stderr,names	-
+mv.no-replace	PRODUCT	host	source lookup	mv.empty	exit,stderr	-
+mv.update	VERSION-SUSPECT	version	update option	mv.parser-fail	stderr	stderr
+mv.update-skip	PRODUCT	host	source lookup	mv.empty	exit,stderr	exit,stderr
+mv.target-dir	MATCH	-	-	-	-	-
+cp.recursive	PRODUCT	host	source lookup	cp.empty	exit,stderr,names	-
+cp.preserve	PRODUCT	host	source lookup	cp.empty	exit,stderr,names	-
+cp.parents	PRODUCT	host	parents destination	cp.short-parents	exit,stderr,names	-
+mv.directory	PRODUCT	host	source lookup	mv.empty	exit,stderr,names	-
+rm.file	PRODUCT	host	lookup	rm.file	exit,stderr,names	-
+rm.bytes	PRODUCT	host	lookup	rm.file	exit,stderr,names	-
+rm.verbose	PRODUCT	host	lookup	rm.file	exit,stdout,stderr,names	-
+rm.force	PRODUCT	host	force no-op	rm.short-force	names	-
+rm.missing	MATCH	-	-	-	-	-
+rm.force-missing	MATCH	-	-	-	-	-
+rm.dir	PRODUCT	host	directory reason	rm.dir	stderr	-
+rm.empty-dir	PRODUCT	host	lookup	rm.file	exit,stderr,names	-
+rm.tree	PRODUCT	host	lookup	rm.file	exit,stderr,names	-
+rm.link	PRODUCT	host	lookup	rm.file	exit,stderr,names	-
+rm.backslash	PRODUCT	host	lookup	rm.file	exit,stderr,names	-
+rm.space	PRODUCT	host	lookup	rm.file	exit,stderr,names	-
+rm.dash	PRODUCT	host	lookup	rm.file	exit,stderr,names	-
+rm.slash	PRODUCT	host	trailing slash reason	rm.slash	stderr	-
+rm.nested	PRODUCT	host	lookup	rm.file	exit,stderr,names	-
+rm.ask-6e	PRODUCT	host	prompt	rm.short-ask	exit,stderr	-
+rm.ask-79	PRODUCT	host	prompt	rm.short-ask	exit,stderr,names	-
+rm.ask-ff	PRODUCT	host	prompt	rm.short-ask	exit,stderr	-
+ln.missing	MATCH	-	-	-	-	-
+ln.hard	PRODUCT	host	hard link	ln.hard	exit,stderr,names,links	-
+ln.dir	MATCH	-	-	-	-	-
+ln.hard-high	PRODUCT	host	hard link	ln.hard	exit,stderr,names,links	-
+ln.hard-target	PRODUCT	host	hard link	ln.hard	exit,stderr,names,links	-
+ln.one	PRODUCT	host	generated destination	ln.one	stderr	-
+ln.collision	MATCH	-	-	-	-	-
+ln.replace	PRODUCT	host	replace	ln.short-force	exit,stderr,data,links	-
+ln.in-dir	PRODUCT	host	generated destination	ln.one	exit,stderr,names,links	-
+ln.symbolic-plain	PRODUCT	host	symbolic link	ln.symbolic-plain	exit,stderr,names	-
+ln.symbolic-backslash	PRODUCT	host	symbolic link	ln.symbolic-plain	exit,stderr,names	-
+ln.symbolic-end	PRODUCT	host	symbolic link	ln.symbolic-plain	exit,stderr,names	-
+ln.symbolic-double	PRODUCT	host	symbolic link	ln.symbolic-plain	exit,stderr,names	-
+ln.symbolic-mixed	PRODUCT	host	symbolic link	ln.symbolic-plain	exit,stderr,names	-
+ln.symbolic-drive	PRODUCT	host	symbolic link	ln.symbolic-plain	exit,stderr,names	-
+ln.symbolic-ff	PRODUCT	host	symbolic link	ln.symbolic-plain	exit,stderr,names	-
+ln.symbolic-high	PRODUCT	host	symbolic link	ln.symbolic-plain	exit,stderr,names	-
+ln.symbolic-dot	PRODUCT	host	symbolic link	ln.symbolic-plain	exit,stderr,names	-
+ln.sym-verbose	PRODUCT	host	symbolic link	ln.symbolic-plain	exit,stdout,stderr,names	-
+ln.sym-dest	PRODUCT	host	symbolic link	ln.symbolic-plain	exit,stderr,names	-
+ln.sym-dir	PRODUCT	host	symbolic destination	ln.short-dir	exit,stderr,names	-
+install.mode-00	MATCH	-	-	-	-	-
+install.dir-00	MATCH	-	-	-	-	-
+mkdir.mode-00	PRODUCT	applet	mode without owner write	mkdir.short-mode	mode	-
+install.mode-01	MATCH	-	-	-	-	-
+install.dir-01	MATCH	-	-	-	-	-
+mkdir.mode-01	PRODUCT	applet	mode without owner write	mkdir.short-mode	mode	-
+install.mode-02	MATCH	-	-	-	-	-
+install.dir-02	MATCH	-	-	-	-	-
+mkdir.mode-02	PRODUCT	applet	mode without owner write	mkdir.short-mode	mode	-
+install.mode-03	MATCH	-	-	-	-	-
+install.dir-03	MATCH	-	-	-	-	-
+mkdir.mode-03	PRODUCT	applet	mode without owner write	mkdir.short-mode	mode	-
+install.mode-04	MATCH	-	-	-	-	-
+install.dir-04	MATCH	-	-	-	-	-
+mkdir.mode-04	PRODUCT	applet	owner writable mode	mkdir.short-owner	mode	-
+install.mode-05	MATCH	-	-	-	-	-
+install.dir-05	MATCH	-	-	-	-	-
+mkdir.mode-05	PRODUCT	applet	owner writable mode	mkdir.short-owner	mode	-
+install.mode-06	MATCH	-	-	-	-	-
+install.dir-06	MATCH	-	-	-	-	-
+mkdir.mode-06	PRODUCT	applet	owner writable mode	mkdir.short-owner	mode	-
+install.mode-07	MATCH	-	-	-	-	-
+install.dir-07	MATCH	-	-	-	-	-
+mkdir.mode-07	PRODUCT	applet	owner writable mode	mkdir.short-owner	mode	-
+install.mode-08	MATCH	-	-	-	-	-
+install.dir-08	MATCH	-	-	-	-	-
+mkdir.mode-08	PRODUCT	applet	owner writable mode	mkdir.short-owner	mode	-
+install.mode-09	MATCH	-	-	-	-	-
+install.dir-09	MATCH	-	-	-	-	-
+mkdir.mode-09	PRODUCT	applet	owner writable mode	mkdir.short-owner	mode	-
+install.mode-10	MATCH	-	-	-	-	-
+install.dir-10	MATCH	-	-	-	-	-
+mkdir.mode-10	PRODUCT	applet	owner writable mode	mkdir.short-owner	mode	-
+install.mode-11	MATCH	-	-	-	-	-
+install.dir-11	MATCH	-	-	-	-	-
+mkdir.mode-11	MATCH	-	-	-	-	-
+install.mode-12	MATCH	-	-	-	-	-
+install.dir-12	MATCH	-	-	-	-	-
+mkdir.mode-12	PRODUCT	applet	owner writable mode	mkdir.short-owner	mode	-
+install.mode-13	MATCH	-	-	-	-	-
+install.dir-13	MATCH	-	-	-	-	-
+mkdir.mode-13	PRODUCT	applet	owner writable mode	mkdir.short-owner	mode	-
+install.mode-14	MATCH	-	-	-	-	-
+install.dir-14	MATCH	-	-	-	-	-
+mkdir.mode-14	PRODUCT	applet	owner writable mode	mkdir.short-owner	mode	-
+install.mode-15	MATCH	-	-	-	-	-
+install.dir-15	MATCH	-	-	-	-	-
+mkdir.mode-15	PRODUCT	applet	owner writable mode	mkdir.short-owner	mode	-
+install.mode-16	MATCH	-	-	-	-	-
+install.dir-16	MATCH	-	-	-	-	-
+mkdir.mode-16	PRODUCT	applet	owner writable mode	mkdir.short-owner	mode	-
+install.mode-17	MATCH	-	-	-	-	-
+install.dir-17	MATCH	-	-	-	-	-
+mkdir.mode-17	MATCH	-	-	-	-	-
+install.parents-000	PRODUCT	applet	parent mode -D	install.short-parent	mode	-
+install.d-mask-000	PRODUCT	applet	parent mode -d	install.d-mask-000	mode	-
+mkdir.default-000	MATCH	-	-	-	-	-
+mkdir.parents-000	MATCH	-	-	-	-	-
+mkdir.leaf-000	PRODUCT	applet	parents leaf mode	mkdir.leaf-022	mode	-
+touch.create-000	PRODUCT	host	create	touch.create-022	exit,stderr,names	-
+truncate.create-000	MATCH	-	-	-	-	-
+dd.create-000	MATCH	-	-	-	-	-
+install.parents-002	PRODUCT	applet	parent mode -D	install.short-parent	mode	-
+install.d-mask-002	PRODUCT	applet	parent mode -d	install.d-mask-000	mode	-
+mkdir.default-002	MATCH	-	-	-	-	-
+mkdir.parents-002	MATCH	-	-	-	-	-
+mkdir.leaf-002	PRODUCT	applet	parents leaf mode	mkdir.leaf-022	mode	-
+touch.create-002	PRODUCT	host	create	touch.create-022	exit,stderr,names	-
+truncate.create-002	MATCH	-	-	-	-	-
+dd.create-002	MATCH	-	-	-	-	-
+install.parents-022	MATCH	-	-	-	-	-
+install.d-mask-022	MATCH	-	-	-	-	-
+mkdir.default-022	MATCH	-	-	-	-	-
+mkdir.parents-022	MATCH	-	-	-	-	-
+mkdir.leaf-022	PRODUCT	applet	parents leaf mode	mkdir.leaf-022	mode	-
+touch.create-022	PRODUCT	host	create	touch.create-022	exit,stderr,names	-
+truncate.create-022	MATCH	-	-	-	-	-
+dd.create-022	MATCH	-	-	-	-	-
+install.parents-027	PRODUCT	applet	parent mode -D	install.short-parent	mode	-
+install.d-mask-027	PRODUCT	applet	parent mode -d	install.d-mask-000	mode	-
+mkdir.default-027	MATCH	-	-	-	-	-
+mkdir.parents-027	MATCH	-	-	-	-	-
+mkdir.leaf-027	MATCH	-	-	-	-	-
+touch.create-027	PRODUCT	host	create	touch.create-022	exit,stderr,names	-
+truncate.create-027	MATCH	-	-	-	-	-
+dd.create-027	MATCH	-	-	-	-	-
+install.parents-077	PRODUCT	applet	parent mode -D	install.short-parent	mode	-
+install.d-mask-077	PRODUCT	applet	parent mode -d	install.d-mask-000	mode	-
+mkdir.default-077	MATCH	-	-	-	-	-
+mkdir.parents-077	MATCH	-	-	-	-	-
+mkdir.leaf-077	PRODUCT	applet	parents leaf mode	mkdir.leaf-022	mode	-
+touch.create-077	PRODUCT	host	create	touch.create-022	exit,stderr,names	-
+truncate.create-077	MATCH	-	-	-	-	-
+dd.create-077	MATCH	-	-	-	-	-
+install.dir-bs	PRODUCT	applet	extra directory	install.dir-bs	names	-
+install.create-bs	PRODUCT	applet	parent collision	install.name-conflict	exit,stderr,names	-
+install.compare	MATCH	-	-	-	-	-
+install.preserve	PRODUCT	host	preserve mtime	install.short-preserve	preserved_mtime	-
+install.invalid	MATCH	-	-	-	-	-
+mkdir.plain	MATCH	-	-	-	-	-
+mkdir.p-plain	MATCH	-	-	-	-	-
+rmdir.plain	MATCH	-	-	-	-	-
+rmdir.p-plain	MATCH	-	-	-	-	-
+mkdir.space	MATCH	-	-	-	-	-
+mkdir.p-space	MATCH	-	-	-	-	-
+rmdir.space	MATCH	-	-	-	-	-
+rmdir.p-space	MATCH	-	-	-	-	-
+mkdir.double	MATCH	-	-	-	-	-
+mkdir.p-double	MATCH	-	-	-	-	-
+rmdir.double	MATCH	-	-	-	-	-
+rmdir.p-double	PRODUCT	applet	wrong parent	rmdir.p-backslash	exit,stderr	-
+mkdir.backslash	MATCH	-	-	-	-	-
+mkdir.p-backslash	MATCH	-	-	-	-	-
+rmdir.backslash	MATCH	-	-	-	-	-
+rmdir.p-backslash	PRODUCT	applet	wrong parent	rmdir.p-backslash	exit,stderr	-
+mkdir.end	MATCH	-	-	-	-	-
+mkdir.p-end	MATCH	-	-	-	-	-
+rmdir.end	MATCH	-	-	-	-	-
+rmdir.p-end	MATCH	-	-	-	-	-
+mkdir.mixed	MATCH	-	-	-	-	-
+mkdir.p-mixed	MATCH	-	-	-	-	-
+rmdir.mixed	MATCH	-	-	-	-	-
+rmdir.p-mixed	PRODUCT	applet	wrong parent	rmdir.p-backslash	exit,stderr,names	-
+mkdir.utf8	PRODUCT	applet	verbose C quoting	mkdir.utf8	stdout	-
+mkdir.p-utf8	MATCH	-	-	-	-	-
+rmdir.utf8	PRODUCT	applet	verbose C quoting	rmdir.utf8	stdout	-
+rmdir.p-utf8	MATCH	-	-	-	-	-
+mkdir.ff	PRODUCT	applet	lossy name	mkdir.ff-only	stdout,names	-
+mkdir.p-ff	PRODUCT	applet	lossy name	mkdir.ff-only	names	-
+rmdir.ff	PRODUCT	applet	lossy name	rmdir.ff-only	exit,stdout,stderr,names	-
+rmdir.p-ff	PRODUCT	applet	lossy name	rmdir.ff-only	exit,stderr,names	-
+mkdir.high	PRODUCT	applet	expanded name too long	mkdir.length-86	exit,stdout,stderr,names	-
+mkdir.p-high	PRODUCT	applet	expanded name too long	mkdir.length-86	exit,stderr,names	-
+rmdir.high	PRODUCT	applet	expanded name too long	rmdir.length-86	exit,stdout,stderr,names	-
+rmdir.p-high	PRODUCT	applet	expanded name too long	rmdir.length-86	exit,stderr,names	-
+mkdir.invalid	MATCH	-	-	-	-	-
+mkdir.exists	MATCH	-	-	-	-	-
+mkdir.p-exists	MATCH	-	-	-	-	-
+mkdir.through-file	MATCH	-	-	-	-	-
+mkdir.multi	MATCH	-	-	-	-	-
+rmdir.plain-dir	MATCH	-	-	-	-	-
+rmdir.missing	MATCH	-	-	-	-	-
+rmdir.through-file	MATCH	-	-	-	-	-
+rmdir.file	MATCH	-	-	-	-	-
+rmdir.link	MATCH	-	-	-	-	-
+rmdir.nonempty	MATCH	-	-	-	-	-
+rmdir.ignore	MATCH	-	-	-	-	-
+rmdir.parents	MATCH	-	-	-	-	-
+rmdir.sibling	MATCH	-	-	-	-	-
+touch.backslash	PRODUCT	host	create	touch.create-022	exit,stderr,names	-
+touch.existing	PRODUCT	host	existing	touch.short-existing	exit,stderr	-
+touch.missing	MATCH	-	-	-	-	-
+touch.missing-link	PRODUCT	host	missing link	touch.missing-link	stderr	-
+touch.bad	MATCH	-	-	-	-	-
+touch.reference	PRODUCT	host	reference	touch.short-ref	exit,stderr,names	-
+touch.link	PRODUCT	host	time update	touch.short-epoch	exit,stderr,atime,mtime	-
+touch.epoch	PRODUCT	host	time update	touch.short-epoch	exit,stderr,atime,mtime	-
+touch.utc	PRODUCT	host	local time	touch.short-utc	exit,stderr,atime,mtime	-
+touch.atime	PRODUCT	host	time update	touch.short-epoch	exit,stderr,atime	-
+touch.mtime	PRODUCT	host	time update	touch.short-epoch	exit,stderr,mtime	-
+touch.no-create	PRODUCT	host	silent no-op	touch.short-fixed	atime,mtime	-
+stat.name	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+stat.size	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+stat.mode	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+stat.symbol	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+stat.type	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+stat.hex	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+stat.time	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+stat.links	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+stat.width	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+stat.quoted	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+stat.escape	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+stat.missing	MATCH	-	-	-	-	-
+stat.dir	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+stat.backslash	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+stat.link	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+stat.follow	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+stat.ff	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+stat.quiet-format	PRODUCT	host	metadata	stat.short	exit,stderr	-
+readlink.raw-plain	MATCH	-	-	-	-	-
+readlink.zero-plain	MATCH	-	-	-	-	-
+readlink.no-lf-plain	MATCH	-	-	-	-	-
+readlink.raw-nested	MATCH	-	-	-	-	-
+readlink.zero-nested	MATCH	-	-	-	-	-
+readlink.no-lf-nested	MATCH	-	-	-	-	-
+readlink.raw-dot	MATCH	-	-	-	-	-
+readlink.zero-dot	MATCH	-	-	-	-	-
+readlink.no-lf-dot	MATCH	-	-	-	-	-
+readlink.raw-space	MATCH	-	-	-	-	-
+readlink.zero-space	MATCH	-	-	-	-	-
+readlink.no-lf-space	MATCH	-	-	-	-	-
+readlink.raw-utf8	MATCH	-	-	-	-	-
+readlink.zero-utf8	MATCH	-	-	-	-	-
+readlink.no-lf-utf8	MATCH	-	-	-	-	-
+readlink.raw-backslash	PRODUCT	applet	stored separator	readlink.raw-solo	stdout	-
+readlink.zero-backslash	PRODUCT	applet	stored separator	readlink.raw-solo	stdout	-
+readlink.no-lf-backslash	PRODUCT	applet	stored separator	readlink.raw-solo	stdout	-
+readlink.raw-double	PRODUCT	applet	stored separator	readlink.raw-solo	stdout	-
+readlink.zero-double	PRODUCT	applet	stored separator	readlink.raw-solo	stdout	-
+readlink.no-lf-double	PRODUCT	applet	stored separator	readlink.raw-solo	stdout	-
+readlink.raw-end	PRODUCT	applet	stored separator	readlink.raw-solo	stdout	-
+readlink.zero-end	PRODUCT	applet	stored separator	readlink.raw-solo	stdout	-
+readlink.no-lf-end	PRODUCT	applet	stored separator	readlink.raw-solo	stdout	-
+readlink.raw-solo	PRODUCT	applet	stored separator	readlink.raw-solo	stdout	-
+readlink.zero-solo	PRODUCT	applet	stored separator	readlink.raw-solo	stdout	-
+readlink.no-lf-solo	PRODUCT	applet	stored separator	readlink.raw-solo	stdout	-
+readlink.raw-drive	PRODUCT	applet	drive rewrite	readlink.short-drive	stdout	-
+readlink.zero-drive	PRODUCT	applet	drive rewrite	readlink.short-drive	stdout	-
+readlink.no-lf-drive	PRODUCT	applet	drive rewrite	readlink.short-drive	stdout	-
+readlink.raw-mixed	PRODUCT	applet	stored separator	readlink.raw-solo	stdout	-
+readlink.zero-mixed	PRODUCT	applet	stored separator	readlink.raw-solo	stdout	-
+readlink.no-lf-mixed	PRODUCT	applet	stored separator	readlink.raw-solo	stdout	-
+readlink.raw-high	PRODUCT	applet	stored byte	readlink.raw-ff	stdout	-
+readlink.zero-high	PRODUCT	applet	stored byte	readlink.raw-ff	stdout	-
+readlink.no-lf-high	PRODUCT	applet	stored byte	readlink.raw-ff	stdout	-
+readlink.raw-80	PRODUCT	applet	stored byte	readlink.raw-ff	stdout	-
+readlink.zero-80	PRODUCT	applet	stored byte	readlink.raw-ff	stdout	-
+readlink.no-lf-80	PRODUCT	applet	stored byte	readlink.raw-ff	stdout	-
+readlink.raw-ff	PRODUCT	applet	stored byte	readlink.raw-ff	stdout	-
+readlink.zero-ff	PRODUCT	applet	stored byte	readlink.raw-ff	stdout	-
+readlink.no-lf-ff	PRODUCT	applet	stored byte	readlink.raw-ff	stdout	-
+readlink.raw-broken	PRODUCT	applet	stored byte	readlink.raw-ff	stdout	-
+readlink.zero-broken	PRODUCT	applet	stored byte	readlink.raw-ff	stdout	-
+readlink.no-lf-broken	PRODUCT	applet	stored byte	readlink.raw-ff	stdout	-
+readlink.multi	PRODUCT	applet	both rewrites	readlink.multi	stdout	-
+readlink.regular	MATCH	-	-	-	-	-
+readlink.missing	MATCH	-	-	-	-	-
+readlink.ff-name	PRODUCT	applet	operand byte	readlink.ff-name	exit,stdout	-
+realpath.normal-plain	MATCH	-	-	-	-	-
+realpath.normal-dir	MATCH	-	-	-	-	-
+realpath.normal-missing	MATCH	-	-	-	-	-
+realpath.normal-parent	MATCH	-	-	-	-	-
+realpath.normal-regular-slash	PRODUCT	applet	directory check	realpath.normal-regular-slash	exit,stdout,stderr	-
+realpath.normal-dot	MATCH	-	-	-	-	-
+realpath.normal-backslash	PRODUCT	applet	canonical separator	realpath.short-slash	stdout	-
+realpath.normal-end	PRODUCT	applet	terminal backslash	realpath.normal-end	exit,stdout,stderr	-
+realpath.normal-ff	PRODUCT	applet	canonical name	realpath.short-ff	stdout	-
+realpath.normal-symlink	MATCH	-	-	-	-	-
+realpath.normal-dangling	PRODUCT	applet	doubled cwd	realpath.normal-dangling	stdout	-
+realpath.normal-link-bs	PRODUCT	applet	canonical separator	realpath.short-slash	stdout	-
+realpath.normal-link-high	PRODUCT	applet	canonical target	realpath.short-link	stdout	-
+realpath.exist-plain	MATCH	-	-	-	-	-
+realpath.exist-dir	MATCH	-	-	-	-	-
+realpath.exist-missing	MATCH	-	-	-	-	-
+realpath.exist-parent	MATCH	-	-	-	-	-
+realpath.exist-regular-slash	MATCH	-	-	-	-	-
+realpath.exist-dot	MATCH	-	-	-	-	-
+realpath.exist-backslash	PRODUCT	applet	canonical separator	realpath.short-slash	stdout	-
+realpath.exist-end	PRODUCT	applet	terminal backslash	realpath.normal-end	exit,stdout,stderr	-
+realpath.exist-ff	PRODUCT	applet	existing name	realpath.exist-ff	exit,stdout,stderr	-
+realpath.exist-symlink	MATCH	-	-	-	-	-
+realpath.exist-dangling	MATCH	-	-	-	-	-
+realpath.exist-link-bs	PRODUCT	applet	canonical separator	realpath.short-slash	stdout	-
+realpath.exist-link-high	PRODUCT	applet	canonical target	realpath.short-link	stdout	-
+realpath.lex-plain	MATCH	-	-	-	-	-
+realpath.lex-dir	MATCH	-	-	-	-	-
+realpath.lex-missing	MATCH	-	-	-	-	-
+realpath.lex-parent	MATCH	-	-	-	-	-
+realpath.lex-regular-slash	MATCH	-	-	-	-	-
+realpath.lex-dot	MATCH	-	-	-	-	-
+realpath.lex-backslash	PRODUCT	applet	canonical separator	realpath.short-slash	stdout	-
+realpath.lex-end	PRODUCT	applet	trimmed backslash	realpath.lex-end	stdout	-
+realpath.lex-ff	PRODUCT	applet	canonical name	realpath.short-ff	stdout	-
+realpath.lex-symlink	PRODUCT	applet	unresolved link	realpath.lex-dangling	stdout	-
+realpath.lex-dangling	PRODUCT	applet	unresolved link	realpath.lex-dangling	stdout	-
+realpath.lex-link-bs	PRODUCT	applet	unresolved link	realpath.lex-dangling	stdout	-
+realpath.lex-link-high	PRODUCT	applet	unresolved link	realpath.lex-dangling	stdout	-
+readlink.normal-plain	MATCH	-	-	-	-	-
+readlink.normal-dir	MATCH	-	-	-	-	-
+readlink.normal-missing	MATCH	-	-	-	-	-
+readlink.normal-parent	MATCH	-	-	-	-	-
+readlink.normal-regular-slash	PRODUCT	applet	directory check	readlink.normal-regular-slash	exit,stdout	-
+readlink.normal-dot	MATCH	-	-	-	-	-
+readlink.normal-backslash	PRODUCT	applet	canonical separator	readlink.short-slash	stdout	-
+readlink.normal-end	PRODUCT	applet	terminal backslash	readlink.normal-end	exit,stdout	-
+readlink.normal-ff	PRODUCT	applet	canonical name	readlink.short-ff	stdout	-
+readlink.normal-symlink	MATCH	-	-	-	-	-
+readlink.normal-dangling	PRODUCT	applet	doubled cwd	readlink.normal-dangling	stdout	-
+readlink.normal-link-bs	PRODUCT	applet	canonical separator	readlink.short-slash	stdout	-
+readlink.normal-link-high	PRODUCT	applet	canonical target	readlink.short-link	stdout	-
+readlink.exist-plain	MATCH	-	-	-	-	-
+readlink.exist-dir	MATCH	-	-	-	-	-
+readlink.exist-missing	MATCH	-	-	-	-	-
+readlink.exist-parent	MATCH	-	-	-	-	-
+readlink.exist-regular-slash	MATCH	-	-	-	-	-
+readlink.exist-dot	MATCH	-	-	-	-	-
+readlink.exist-backslash	PRODUCT	applet	canonical separator	readlink.short-slash	stdout	-
+readlink.exist-end	PRODUCT	applet	terminal backslash	readlink.normal-end	exit,stdout	-
+readlink.exist-ff	PRODUCT	applet	existing name	readlink.exist-ff	exit,stdout	-
+readlink.exist-symlink	MATCH	-	-	-	-	-
+readlink.exist-dangling	MATCH	-	-	-	-	-
+readlink.exist-link-bs	PRODUCT	applet	canonical separator	readlink.short-slash	stdout	-
+readlink.exist-link-high	PRODUCT	applet	canonical target	readlink.short-link	stdout	-
+readlink.lex-plain	MATCH	-	-	-	-	-
+readlink.lex-dir	MATCH	-	-	-	-	-
+readlink.lex-missing	MATCH	-	-	-	-	-
+readlink.lex-parent	MATCH	-	-	-	-	-
+readlink.lex-regular-slash	MATCH	-	-	-	-	-
+readlink.lex-dot	MATCH	-	-	-	-	-
+readlink.lex-backslash	PRODUCT	applet	canonical separator	readlink.short-slash	stdout	-
+readlink.lex-end	PRODUCT	applet	trimmed backslash	readlink.lex-end	stdout	-
+readlink.lex-ff	PRODUCT	applet	canonical name	readlink.short-ff	stdout	-
+readlink.lex-symlink	PRODUCT	applet	unresolved link	readlink.lex-dangling	stdout	-
+readlink.lex-dangling	PRODUCT	applet	unresolved link	readlink.lex-dangling	stdout	-
+readlink.lex-link-bs	PRODUCT	applet	unresolved link	readlink.lex-dangling	stdout	-
+readlink.lex-link-high	PRODUCT	applet	unresolved link	readlink.lex-dangling	stdout	-
+realpath.relative	PRODUCT	applet	canonical separator	realpath.short-slash	stdout	-
+realpath.rel-dir	MATCH	-	-	-	-	-
+realpath.strip	MATCH	-	-	-	-	-
+realpath.quiet	MATCH	-	-	-	-	-
+realpath.multi	MATCH	-	-	-	-	-
+realpath.empty	MATCH	-	-	-	-	-
+shred.zero-0	MATCH	-	-	-	-	-
+shred.keep-0	MATCH	-	-	-	-	-
+shred.remove-0	MATCH	-	-	-	-	-
+shred.zero-1	MATCH	-	-	-	-	-
+shred.keep-1	MATCH	-	-	-	-	-
+shred.remove-1	MATCH	-	-	-	-	-
+shred.zero-2	MATCH	-	-	-	-	-
+shred.keep-2	MATCH	-	-	-	-	-
+shred.remove-2	MATCH	-	-	-	-	-
+shred.zero-7	MATCH	-	-	-	-	-
+shred.keep-7	MATCH	-	-	-	-	-
+shred.remove-7	MATCH	-	-	-	-	-
+shred.zero-16	MATCH	-	-	-	-	-
+shred.keep-16	MATCH	-	-	-	-	-
+shred.remove-16	MATCH	-	-	-	-	-
+shred.zero-127	MATCH	-	-	-	-	-
+shred.keep-127	MATCH	-	-	-	-	-
+shred.remove-127	MATCH	-	-	-	-	-
+shred.zero-128	MATCH	-	-	-	-	-
+shred.keep-128	MATCH	-	-	-	-	-
+shred.remove-128	MATCH	-	-	-	-	-
+shred.zero-129	MATCH	-	-	-	-	-
+shred.keep-129	MATCH	-	-	-	-	-
+shred.remove-129	MATCH	-	-	-	-	-
+shred.zero-255	MATCH	-	-	-	-	-
+shred.keep-255	MATCH	-	-	-	-	-
+shred.remove-255	MATCH	-	-	-	-	-
+shred.zero-511	MATCH	-	-	-	-	-
+shred.keep-511	MATCH	-	-	-	-	-
+shred.remove-511	MATCH	-	-	-	-	-
+shred.zero-512	MATCH	-	-	-	-	-
+shred.keep-512	MATCH	-	-	-	-	-
+shred.remove-512	MATCH	-	-	-	-	-
+shred.zero-513	MATCH	-	-	-	-	-
+shred.keep-513	MATCH	-	-	-	-	-
+shred.remove-513	MATCH	-	-	-	-	-
+shred.target	MATCH	-	-	-	-	-
+shred.missing	MATCH	-	-	-	-	-
+shred.prefix	MATCH	-	-	-	-	-
+shred.link	MATCH	-	-	-	-	-
+truncate.size-0	MATCH	-	-	-	-	-
+truncate.size-1	MATCH	-	-	-	-	-
+truncate.size-2	MATCH	-	-	-	-	-
+truncate.size-127	MATCH	-	-	-	-	-
+truncate.size-128	MATCH	-	-	-	-	-
+truncate.size-129	MATCH	-	-	-	-	-
+truncate.size-135	MATCH	-	-	-	-	-
+truncate.size-256	MATCH	-	-	-	-	-
+truncate.size--1	MATCH	-	-	-	-	-
+truncate.size--128	MATCH	-	-	-	-	-
+truncate.size--200	MATCH	-	-	-	-	-
+truncate.size-+1	MATCH	-	-	-	-	-
+truncate.size-+16	MATCH	-	-	-	-	-
+truncate.size-<64	MATCH	-	-	-	-	-
+truncate.size->64	MATCH	-	-	-	-	-
+truncate.size-<256	MATCH	-	-	-	-	-
+truncate.size->256	MATCH	-	-	-	-	-
+truncate.size-/10	MATCH	-	-	-	-	-
+truncate.size-%10	MATCH	-	-	-	-	-
+truncate.size-1b	MATCH	-	-	-	-	-
+truncate.target	MATCH	-	-	-	-	-
+truncate.target-existing	MATCH	-	-	-	-	-
+truncate.link	MATCH	-	-	-	-	-
+truncate.reference	MATCH	-	-	-	-	-
+truncate.no-create	MATCH	-	-	-	-	-
+truncate.ff	MATCH	-	-	-	-	-
+truncate.both	MATCH	-	-	-	-	-
+truncate.missing	MATCH	-	-	-	-	-
+dd.stdin-80	MATCH	-	-	-	-	-
+dd.file-80	MATCH	-	-	-	-	-
+dd.output-80	MATCH	-	-	-	-	-
+dd.stdin-ff	MATCH	-	-	-	-	-
+dd.file-ff	MATCH	-	-	-	-	-
+dd.output-ff	MATCH	-	-	-	-	-
+dd.stdin-high	MATCH	-	-	-	-	-
+dd.file-high	MATCH	-	-	-	-	-
+dd.output-high	MATCH	-	-	-	-	-
+dd.stdin-all	MATCH	-	-	-	-	-
+dd.file-all	MATCH	-	-	-	-	-
+dd.output-all	MATCH	-	-	-	-	-
+dd.stdin-mixed	MATCH	-	-	-	-	-
+dd.file-mixed	MATCH	-	-	-	-	-
+dd.output-mixed	MATCH	-	-	-	-	-
+dd.stdin-empty	MATCH	-	-	-	-	-
+dd.file-empty	MATCH	-	-	-	-	-
+dd.output-empty	MATCH	-	-	-	-	-
+dd.block-1	MATCH	-	-	-	-	-
+dd.skip-1	MATCH	-	-	-	-	-
+dd.pad-1	MATCH	-	-	-	-	-
+dd.seek-1	MATCH	-	-	-	-	-
+dd.block-2	MATCH	-	-	-	-	-
+dd.skip-2	MATCH	-	-	-	-	-
+dd.pad-2	MATCH	-	-	-	-	-
+dd.seek-2	MATCH	-	-	-	-	-
+dd.block-3	MATCH	-	-	-	-	-
+dd.skip-3	MATCH	-	-	-	-	-
+dd.pad-3	MATCH	-	-	-	-	-
+dd.seek-3	MATCH	-	-	-	-	-
+dd.block-7	MATCH	-	-	-	-	-
+dd.skip-7	MATCH	-	-	-	-	-
+dd.pad-7	MATCH	-	-	-	-	-
+dd.seek-7	MATCH	-	-	-	-	-
+dd.block-16	MATCH	-	-	-	-	-
+dd.skip-16	MATCH	-	-	-	-	-
+dd.pad-16	MATCH	-	-	-	-	-
+dd.seek-16	MATCH	-	-	-	-	-
+dd.block-31	MATCH	-	-	-	-	-
+dd.skip-31	MATCH	-	-	-	-	-
+dd.pad-31	MATCH	-	-	-	-	-
+dd.seek-31	MATCH	-	-	-	-	-
+dd.block-63	MATCH	-	-	-	-	-
+dd.skip-63	MATCH	-	-	-	-	-
+dd.pad-63	MATCH	-	-	-	-	-
+dd.seek-63	MATCH	-	-	-	-	-
+dd.block-64	MATCH	-	-	-	-	-
+dd.skip-64	MATCH	-	-	-	-	-
+dd.pad-64	MATCH	-	-	-	-	-
+dd.seek-64	MATCH	-	-	-	-	-
+dd.block-127	MATCH	-	-	-	-	-
+dd.skip-127	MATCH	-	-	-	-	-
+dd.pad-127	MATCH	-	-	-	-	-
+dd.seek-127	MATCH	-	-	-	-	-
+dd.block-128	MATCH	-	-	-	-	-
+dd.skip-128	MATCH	-	-	-	-	-
+dd.pad-128	MATCH	-	-	-	-	-
+dd.seek-128	MATCH	-	-	-	-	-
+dd.block-129	MATCH	-	-	-	-	-
+dd.skip-129	MATCH	-	-	-	-	-
+dd.pad-129	MATCH	-	-	-	-	-
+dd.seek-129	MATCH	-	-	-	-	-
+dd.block-512	MATCH	-	-	-	-	-
+dd.skip-512	MATCH	-	-	-	-	-
+dd.pad-512	MATCH	-	-	-	-	-
+dd.seek-512	MATCH	-	-	-	-	-
+dd.conv-lcase	MATCH	-	-	-	-	-
+dd.conv-ucase	MATCH	-	-	-	-	-
+dd.conv-swab	MATCH	-	-	-	-	-
+dd.conv-ascii	PRODUCT	applet	record separator	dd.record-ff	stdout	-
+dd.conv-ebcdic	MATCH	-	-	-	-	-
+dd.conv-ibm	MATCH	-	-	-	-	-
+dd.conv-sparse	MATCH	-	-	-	-	-
+dd.conv-noerror	MATCH	-	-	-	-	-
+dd.conv-sync	MATCH	-	-	-	-	-
+dd.conv-block	MATCH	-	-	-	-	-
+dd.conv-unblock	MATCH	-	-	-	-	-
+dd.conv-swab,ucase	MATCH	-	-	-	-	-
+dd.target	MATCH	-	-	-	-	-
+dd.if-bs	MATCH	-	-	-	-	-
+dd.link	MATCH	-	-	-	-	-
+dd.both	MATCH	-	-	-	-	-
+dd.notrunc	MATCH	-	-	-	-	-
+dd.append	MATCH	-	-	-	-	-
+dd.missing	MATCH	-	-	-	-	-
+dd.zero-count	MATCH	-	-	-	-	-
+dd.fullblock	MATCH	-	-	-	-	-
+dd.count-bytes	MATCH	-	-	-	-	-
+dd.records	MATCH	-	-	-	-	-
+cp.parser-none	MATCH	-	-	-	-	stderr
+cp.parser-fail	VERSION-SUSPECT	version	update option	cp.parser-fail	stderr	stderr
+mv.parser-none	MATCH	-	-	-	-	stderr
+mv.parser-fail	VERSION-SUSPECT	version	update option	mv.parser-fail	stderr	stderr
+dd.record-space	PRODUCT	applet	record space	dd.record-space	stdout	-
+dd.stream-space	MATCH	-	-	-	-	-
+dd.record-ff	PRODUCT	applet	record separator	dd.record-ff	stdout	-
+dd.stream-ff	MATCH	-	-	-	-	-
+dd.record-letter	PRODUCT	applet	record separator	dd.record-ff	stdout	-
+dd.stream-letter	MATCH	-	-	-	-	-
+dd.record-nul	PRODUCT	applet	record separator	dd.record-ff	stdout	-
+dd.stream-nul	MATCH	-	-	-	-	-
+dd.record-out	PRODUCT	applet	file record separator	dd.record-out	data	-
+dd.record-tail	PRODUCT	applet	record space	dd.record-space	stdout	-
+dd.record-many	PRODUCT	applet	record separator	dd.record-ff	stdout	-
+dd.record-empty	MATCH	-	-	-	-	-
+dd.record-ascii-only	MATCH	-	-	-	-	-
+rmdir.sibling-bs	PRODUCT	applet	sibling removed	rmdir.sibling-bs	names	-
+install.target-bs-parent	MATCH	-	-	-	-	-
+install.bs-parent	PRODUCT	applet	extra directory	install.dir-bs	names	-
+mkdir.literal	MATCH	-	-	-	-	-
+mkdir.ff-only	PRODUCT	applet	lossy name	mkdir.ff-only	names	-
+rmdir.ff-only	PRODUCT	applet	lossy name	rmdir.ff-only	exit,stderr,names	-
+install.from-raw	PRODUCT	applet	filename from-raw	install.from-raw	exit,stderr,names	-
+install.into-raw	PRODUCT	applet	filename into-raw	install.into-raw	names	-
+truncate.raw-raw	PRODUCT	applet	operand byte	truncate.raw-raw	names,data	-
+shred.raw-raw	PRODUCT	applet	operand byte	shred.raw-raw	exit,stderr,data	-
+dd.from-raw	PRODUCT	applet	filename from-raw	dd.from-raw	exit,stdout,stderr	-
+dd.into-raw	PRODUCT	applet	filename into-raw	dd.into-raw	names	-
+install.from-pair	PRODUCT	applet	filename from-pair	install.from-pair	data	-
+install.into-pair	PRODUCT	applet	filename into-pair	install.into-pair	names,data,mode	-
+truncate.raw-pair	PRODUCT	applet	wrong file changed	truncate.raw-pair	data	-
+shred.raw-pair	PRODUCT	applet	wrong file changed	shred.raw-pair	data	-
+dd.from-pair	PRODUCT	applet	filename from-pair	dd.from-pair	stdout	-
+dd.into-pair	PRODUCT	applet	filename into-pair	dd.into-pair	names,data	-
+rmdir.pair	PRODUCT	applet	name collision	rmdir.pair	names	-
+readlink.pair	PRODUCT	applet	wrong name selected	readlink.pair	stdout	-
+mkdir.pair	PRODUCT	applet	name collision	mkdir.pair	exit,stderr,names	-
+realpath.pair	PRODUCT	applet	wrong name selected	realpath.pair	stdout	-
+readlink.short-ff	PRODUCT	applet	canonical name	readlink.short-ff	stdout	-
+readlink.short-slash	PRODUCT	applet	canonical separator	readlink.short-slash	stdout	-
+readlink.short-link	PRODUCT	applet	canonical target	readlink.short-link	stdout	-
+realpath.short-ff	PRODUCT	applet	canonical name	realpath.short-ff	stdout	-
+realpath.short-slash	PRODUCT	applet	canonical separator	realpath.short-slash	stdout	-
+realpath.short-link	PRODUCT	applet	canonical target	realpath.short-link	stdout	-
+install.short-preserve	PRODUCT	host	preserve mtime	install.short-preserve	preserved_mtime	-
+install.short-parent	PRODUCT	applet	parent mode -D	install.short-parent	mode	-
+install.short-base	PRODUCT	applet	basename	install.short-base	names	-
+touch.short-utc	PRODUCT	host	local time	touch.short-utc	exit,stderr,names	-
+touch.short-fixed	PRODUCT	host	silent no-op	touch.short-fixed	atime,mtime	-
+touch.short-ref	PRODUCT	host	reference	touch.short-ref	exit,stderr,names	-
+rm.short-force	PRODUCT	host	force no-op	rm.short-force	names	-
+stat.short	PRODUCT	host	metadata	stat.short	exit,stdout,stderr	-
+cp.short-target	PRODUCT	host	directory lookup	cp.short-target	exit,stderr,names	-
+mv.short-target	PRODUCT	host	directory lookup	mv.short-target	exit,stderr,names	-
+cp.short-parents	PRODUCT	host	parents destination	cp.short-parents	exit,stderr,names	-
+mkdir.short-mode	PRODUCT	applet	mode without owner write	mkdir.short-mode	mode	-
+mkdir.short-owner	PRODUCT	applet	owner writable mode	mkdir.short-owner	mode	-
+mkdir.length-85	PRODUCT	applet	lossy name	mkdir.ff-only	names	-
+rmdir.length-85	PRODUCT	applet	lossy name	rmdir.ff-only	exit,stderr,names	-
+mkdir.length-86	PRODUCT	applet	expanded name too long	mkdir.length-86	exit,stderr,names	-
+rmdir.length-86	PRODUCT	applet	expanded name too long	rmdir.length-86	exit,stderr,names	-
+install.name-conflict	PRODUCT	applet	parent collision	install.name-conflict	exit,stderr,names	-
+touch.short-existing	PRODUCT	host	existing	touch.short-existing	exit,stderr	-
+touch.short-epoch	PRODUCT	host	time update	touch.short-epoch	exit,stderr,atime,mtime	-
+rm.short-ask	PRODUCT	host	prompt	rm.short-ask	exit,stderr	-
+ln.short-force	PRODUCT	host	replace	ln.short-force	exit,stderr,links	-
+ln.short-dir	PRODUCT	host	symbolic destination	ln.short-dir	exit,stderr,names	-
+readlink.short-drive	PRODUCT	applet	drive rewrite	readlink.short-drive	stdout	-
+realpath.one-end	PRODUCT	applet	canonical separator	realpath.short-slash	stdout	-
+readlink.one-end	PRODUCT	applet	canonical separator	readlink.short-slash	stdout	-
+dd.record-80	PRODUCT	applet	record separator	dd.record-ff	stdout	-
