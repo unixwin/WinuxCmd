@@ -43,7 +43,7 @@ const OPTS: &[OptSpec] = &[OptSpec {
 
 // kernel32 surface for the priority mapping (same family as fs_win.rs;
 // no CRT fds are touched)
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 unsafe extern "system" {
     fn GetCurrentProcess() -> *mut core::ffi::c_void;
     fn GetPriorityClass(h_process: *mut core::ffi::c_void) -> u32;

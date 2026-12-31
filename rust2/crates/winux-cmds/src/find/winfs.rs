@@ -122,7 +122,7 @@ struct FileAttributeTagInfo {
     tag: DWORD,
 }
 
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn FindFirstFileExW(
         name: *const u16,
@@ -172,7 +172,7 @@ extern "system" {
     fn LocalFree(h: Handle) -> Handle;
 }
 
-#[link(name = "advapi32")]
+#[cfg_attr(windows, link(name = "advapi32"))]
 extern "system" {
     fn GetNamedSecurityInfoW(
         name: *const u16,

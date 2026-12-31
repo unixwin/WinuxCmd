@@ -1808,7 +1808,7 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
 /// polling beyond the API limit. Returns the index of an exited child.
 fn wait_any(running: &[Running]) -> usize {
     use std::os::windows::io::AsRawHandle;
-    #[link(name = "kernel32")]
+    #[cfg_attr(windows, link(name = "kernel32"))]
     extern "system" {
         fn WaitForMultipleObjects(
             n: u32,
@@ -1835,7 +1835,7 @@ fn wait_any(running: &[Running]) -> usize {
     loop {
         for (i, r) in running.iter().enumerate() {
             use std::os::windows::io::AsRawHandle as _;
-            #[link(name = "kernel32")]
+            #[cfg_attr(windows, link(name = "kernel32"))]
             extern "system" {
                 fn WaitForSingleObject(h: *mut core::ffi::c_void, ms: u32) -> u32;
             }

@@ -886,7 +886,7 @@ mod two_arg_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod fifo_marker_tests {
     use winux_core::test_support::{MemIo, ScratchCtx};
 
