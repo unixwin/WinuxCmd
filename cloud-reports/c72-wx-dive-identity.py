@@ -51,9 +51,10 @@ fn main() {
 def run(log, command):
     proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     log.write_bytes(proc.stdout)
-    if proc.returncode:
+    if proc.returncode and not log.name.endswith(".test.log"):
         lines = proc.stdout.decode(errors="replace").splitlines()
-        print(log.name, next((s for s in lines if "error" in s), lines[-2:]))
+        first = next((s for s in lines if "error" in s), lines[:1])
+        print(log.name, first)
     return proc.returncode == 0
 
 
@@ -96,7 +97,9 @@ def main():
         if run(target / f"{app}.test-build.log", rust + ["--test", "-o", binary]):
             log = target / f"{app}.test.log"
             run(log, [binary, f"{app}::tests::", "--test-threads=1"])
-            print(app, log.read_text().strip().splitlines()[-1], flush=True)
+            results = log.read_text().splitlines()
+            summary = next(line for line in results if line.startswith("test result:"))
+            print(app, summary, flush=True)
 
 
 if __name__ == "__main__":
