@@ -536,7 +536,9 @@ pub mod imp {
     }
 
     pub fn available_processors() -> Option<u32> {
-        std::thread::available_parallelism().map(|n| n.get() as u32)
+        std::thread::available_parallelism()
+            .ok()
+            .map(|n| n.get() as u32)
     }
 
     pub fn page_size() -> u32 {
