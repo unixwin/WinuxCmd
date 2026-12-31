@@ -903,7 +903,13 @@ impl EnvSource for AssembledEnv {
     fn get(&self, key: &str) -> Option<OsString> {
         self.entries
             .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .find(|(k, _)| {
+                if cfg!(windows) {
+                    k.eq_ignore_ascii_case(key)
+                } else {
+                    k == key
+                }
+            })
             .map(|(_, v)| OsString::from(v))
     }
     fn entries(&self) -> Vec<(OsString, OsString)> {
@@ -1041,8 +1047,23 @@ fn run_child(
     };
     let args: Vec<String> = cfg.command[1..].to_vec();
     let exec_argv0 = cfg.argv0.clone().unwrap_or_else(|| command.clone());
+    #[cfg(windows)]
     let launch_shape = exec_argv(&launch, &exec_argv0, &args, &assembled);
-    spawn_ordered(&launch_shape, entries, workdir.as_deref()).map_err(|(status, reason)| {
+    #[cfg(windows)]
+    let result = spawn_ordered(&launch_shape, entries, workdir.as_deref());
+    #[cfg(unix)]
+    let result = {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let mut cmd = crate::childproc::build_child_command(&launch, &args, &resolve_ctx);
+        cmd.arg0(exec_argv0);
+        cmd.status()
+            .map(|s| s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)) as u32)
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => (127, "No such file or directory"),
+                _ => (126, "Permission denied"),
+            })
+    };
+    result.map_err(|(status, reason)| {
         report_exec_error(ctx, io, &command, status, reason);
         status
     })
@@ -1287,17 +1308,6 @@ fn spawn_ordered(
         CloseHandle(pi.h_thread);
     }
     Ok(code)
-}
-
-#[cfg(not(windows))]
-fn spawn_ordered(
-    _launch: &Launched,
-    _entries: &[(String, String)],
-    _dir: Option<&str>,
-) -> Result<u32, (u32, &'static str)> {
-    // The gate and the product are Windows-only; a non-Windows build keeps
-    // the crate compiling with GNU's not-found status.
-    Err((127, "No such file or directory"))
 }
 
 // ---------------------------------------------------------------------------

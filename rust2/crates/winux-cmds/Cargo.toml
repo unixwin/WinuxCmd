@@ -11,3 +11,6 @@ winux-regex = { path = "../winux-regex" }
 
 [features]
 host-zlib = []
+
+[target."cfg(unix)".dependencies]
+libc = "0.2"

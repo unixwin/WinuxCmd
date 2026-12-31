@@ -16,7 +16,9 @@ use std::process::{Command, Stdio};
 use winux_core::{usage_error, CmdResult, Ctx, Io};
 
 use crate::argopt::{self, OptSpec};
-use crate::{childproc, fsutil, glob, gnuhelp};
+#[cfg(windows)]
+use crate::childproc;
+use crate::{fsutil, glob, gnuhelp};
 
 const OPTS: &[OptSpec] = &[
     OptSpec {
@@ -548,12 +550,12 @@ fn write_chunk(
     }
 
     if !cfg.filter_command.is_empty() {
-        let resolved_command =
-            childproc::resolve_shell_command_first_word(&cfg.filter_command, ctx);
-        let cmd_str = resolved_command.replace("$FILE", &filename);
         let mut cmd = {
             #[cfg(windows)]
             {
+                let resolved_command =
+                    childproc::resolve_shell_command_first_word(&cfg.filter_command, ctx);
+                let cmd_str = resolved_command.replace("$FILE", &filename);
                 let mut c = Command::new("cmd.exe");
                 c.raw_arg("/c").raw_arg(&cmd_str);
                 c
@@ -561,7 +563,8 @@ fn write_chunk(
             #[cfg(not(windows))]
             {
                 let mut c = Command::new("sh");
-                c.arg("-c").arg(&cmd_str);
+                // Let the shell expand FILE as data, not as shell source.
+                c.arg("-c").arg(&cfg.filter_command);
                 c
             }
         };

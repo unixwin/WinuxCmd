@@ -40,6 +40,7 @@
 //! WinuxCmd reports "Exec format error" for such files instead.
 
 use std::io::Read as _;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 
 use winux_core::path::{is_drive_form, shell_tree_to_native};
@@ -581,6 +582,7 @@ fn resolve_bare(name: &str, ctx: &Ctx, depth: u32) -> ChildResolve {
 
 /// execvp-shaped entry point: resolve a spawner's command operand into a
 /// [`ChildLaunch`] (or the GNU execvp error analogs).
+#[cfg(windows)]
 pub fn resolve_child(name: &str, ctx: &Ctx) -> ChildResolve {
     resolve_chain(name, ctx, 0)
 }
@@ -731,6 +733,7 @@ pub(crate) fn quote_windows_arg(arg: &str) -> String {
 /// The COMSPEC route (childproc.cppm plan_child_launch's batch shape):
 /// CreateProcess cannot launch a batch file directly, so it becomes
 /// `cmd /d /s /c "<script> <args...>"`.
+#[cfg(windows)]
 fn batch_command(script: &str, args: &[String], ctx: &Ctx) -> std::process::Command {
     let comspec = win32_env_get(ctx.env, "COMSPEC")
         .map(|v| v.to_string_lossy().into_owned())
@@ -752,6 +755,7 @@ fn batch_command(script: &str, args: &[String], ctx: &Ctx) -> std::process::Comm
 /// Exposed for spawners that must configure process-creation flags
 /// before spawn (nice's CREATE_SUSPENDED, #1359); [`spawn_child`] is
 /// build + spawn.
+#[cfg(windows)]
 pub fn build_child_command(
     launch: &ChildLaunch,
     args: &[String],
@@ -807,6 +811,11 @@ pub fn spawn_child(
 ) -> std::io::Result<std::process::Child> {
     build_child_command(launch, args, ctx).spawn()
 }
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+pub use unix::{build_child_command, resolve_child};
 
 #[cfg(test)]
 mod tests {

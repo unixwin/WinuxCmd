@@ -286,6 +286,9 @@ impl Prim {
             Prim::Writable => {
                 e.device || winfs::writable(&e.native, e.kind() == Kind::Dir, e.st().attrs)
             }
+            #[cfg(unix)]
+            Prim::Executable => winfs::executable(&e.native),
+            #[cfg(windows)]
             Prim::Executable => match e.kind() {
                 Kind::Dir => winfs::readable(&e.native, true),
                 Kind::Reg => {

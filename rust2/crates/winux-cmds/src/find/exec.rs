@@ -49,7 +49,7 @@ pub struct ExecSpec {
     pub multi: bool,
     pending: Vec<String>,
     pending_len: usize,
-    pending_dir: Option<PathBuf>,
+    pending_dir: Option<ExecDir>,
 }
 
 impl ExecSpec {
@@ -76,7 +76,26 @@ impl ExecSpec {
     pub fn eval(&mut self, run: &mut Run, e: &Entry) -> bool {
         let (path, dir) = if self.kind.in_dir() {
             let base = base_name(&e.path);
-            (format!("./{base}"), Some(exec_dir(run.ctx, e)))
+            #[cfg(windows)]
+            let directory = exec_dir(run.ctx, e);
+            #[cfg(unix)]
+            let directory = match exec_dir(run.ctx, e) {
+                Ok(directory) => directory,
+                Err(err) => {
+                    run.error(&format!(
+                        "{}\n",
+                        tr!(
+                            run.ctx,
+                            "command.find.error.read_directory",
+                            "find: '{path}': {reason}",
+                            path = e.path,
+                            reason = crate::fsutil::reason(&err)
+                        )
+                    ));
+                    return false;
+                }
+            };
+            (format!("./{base}"), Some(directory))
         } else {
             (e.path.clone(), None)
         };
@@ -118,6 +137,54 @@ impl ExecSpec {
 
 /// The directory -execdir runs in: the entry's parent (for a starting
 /// point, the dirname of the operand as given).
+#[cfg(windows)]
+type ExecDir = PathBuf;
+
+#[cfg(unix)]
+#[derive(Debug)]
+struct ExecDir {
+    dir: std::fs::File,
+    id: (u64, u64),
+}
+#[cfg(unix)]
+impl PartialEq for ExecDir {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+#[cfg(unix)]
+fn exec_dir(ctx: &Ctx, e: &Entry) -> std::io::Result<ExecDir> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let parent = if e.depth == 0 {
+        let operand = e.path.trim_end_matches('/');
+        if operand.is_empty() {
+            PathBuf::from("/")
+        } else {
+            match operand.rsplit_once('/') {
+                Some(("", _)) => PathBuf::from("/"),
+                Some((p, _)) => ctx.cwd.join(p),
+                None => ctx.cwd.clone(),
+            }
+        }
+    } else {
+        super::winfs::path(&e.native)
+            .parent()
+            .expect("anchored child")
+            .to_owned()
+    };
+    let dir = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open(parent)?;
+    let m = dir.metadata()?;
+    Ok(ExecDir {
+        dir,
+        id: (m.dev(), m.ino()),
+    })
+}
+
+#[cfg(windows)]
 fn exec_dir(ctx: &Ctx, e: &Entry) -> PathBuf {
     let strip = |w: &[u16]| -> PathBuf {
         let s = String::from_utf16_lossy(w);
@@ -191,8 +258,10 @@ fn confirm(run: &mut Run, cmd: &str, path: &str) -> bool {
 
 /// Spawn and wait; `None` when the child could not be started (the
 /// diagnostic is printed GNU-style).
-fn launch(run: &mut Run, args: &[String], dir: Option<PathBuf>, close_stdin: bool) -> Option<i32> {
+fn launch(run: &mut Run, args: &[String], dir: Option<ExecDir>, close_stdin: bool) -> Option<i32> {
     let _ = run.out.flush();
+    #[cfg(unix)]
+    let dir = dir.as_ref().map(|d| super::winfs::fd_path(&d.dir));
     let child_ctx = Ctx::with_host(
         dir.unwrap_or_else(|| run.ctx.cwd.clone()),
         run.ctx.env,

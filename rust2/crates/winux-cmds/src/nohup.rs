@@ -51,6 +51,7 @@
 
 use std::ffi::OsString;
 use std::io::Read as _;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 use std::process::Stdio;
 
@@ -209,7 +210,7 @@ fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta)
     // null device still return EOF, which is the unreadable-file face).
     let mut nul_in: Option<std::fs::File> = None;
     if ignoring_input {
-        match std::fs::OpenOptions::new().write(true).open("NUL") {
+        match std::fs::OpenOptions::new().write(true).open(if cfg!(windows) { "NUL" } else { "/dev/null" }) {
             Ok(f) => nul_in = Some(f),
             Err(e) => {
                 let _ = writeln!(
@@ -374,6 +375,21 @@ fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta)
             // SIGHUP immunity's Windows analog (the C++ applet's
             // STARTUPINFO contract): leave the parent's console-ctrl
             // group so Ctrl+C/Ctrl+Break no longer reach the child.
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                // Set the disposition only in the child, immediately before exec.
+                unsafe {
+                    cmd.pre_exec(|| {
+                        if libc::signal(libc::SIGHUP, libc::SIG_IGN) == libc::SIG_ERR {
+                            Err(std::io::Error::last_os_error())
+                        } else {
+                            Ok(())
+                        }
+                    });
+                }
+            }
+            #[cfg(windows)]
             cmd.creation_flags(0x00000200 /* CREATE_NEW_PROCESS_GROUP */);
             match cmd.spawn() {
                 Ok(c) => c,

@@ -278,6 +278,8 @@ enum Mode {
 struct Volume {
     /// mount root: `C:\` or `\\srv\share`
     root: String,
+    #[cfg(unix)]
+    source: String,
     fstype: String,
     total: u64,
     free: u64,
@@ -285,6 +287,7 @@ struct Volume {
     remote: bool,
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn GetLogicalDriveStringsW(n_buffer_length: u32, lp_buffer: *mut u16) -> u32;
@@ -314,16 +317,19 @@ extern "system" {
 
 const DRIVE_REMOTE: u32 = 4;
 
+#[cfg(windows)]
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(windows)]
 fn utf16_str(buf: &[u16]) -> String {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..end])
 }
 
 /// Raw volume query: free/total bytes plus the file-system label.
+#[cfg(windows)]
 fn query_volume(root: &str) -> Option<Volume> {
     let wide_name = wide(root);
     let mut avail: u64 = 0;
@@ -365,6 +371,7 @@ fn query_volume(root: &str) -> Option<Volume> {
 /// tens of seconds, so DRIVE_REMOTE queries run on a worker thread with a
 /// bounded wait; on timeout the volume is skipped (GNU df drops mounts it
 /// cannot stat).
+#[cfg(windows)]
 fn volume_stats(root: &str) -> Option<Volume> {
     let remote = unsafe { GetDriveTypeW(wide(root).as_ptr()) } == DRIVE_REMOTE;
     if !remote {
@@ -381,6 +388,7 @@ fn volume_stats(root: &str) -> Option<Volume> {
 }
 
 /// Enumerate drive roots via GetLogicalDriveStringsW ("C:\\\0D:\\\0\0").
+#[cfg(windows)]
 fn local_volumes() -> Vec<Volume> {
     let mut buf = [0u16; 1024];
     let n = unsafe { GetLogicalDriveStringsW(buf.len() as u32, buf.as_mut_ptr()) } as usize;
@@ -405,6 +413,7 @@ fn local_volumes() -> Vec<Volume> {
 
 /// Mount root for an absolute path: GetVolumePathNameW first (handles
 /// NTFS junction mounts), then the drive root / `\\server\share` prefix.
+#[cfg(windows)]
 fn mount_of(abs: &str) -> Option<String> {
     let mut buf = [0u16; 1024];
     let ok = unsafe { GetVolumePathNameW(wide(abs).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
@@ -437,6 +446,11 @@ fn mount_of(abs: &str) -> Option<String> {
     }
     None
 }
+
+#[cfg(unix)]
+pub(crate) mod unix;
+#[cfg(unix)]
+use unix::{local_volumes, mount_of, volume_stats};
 
 // -------------------------------------------------------------- math
 
@@ -1286,7 +1300,10 @@ pub fn df_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             return;
         }
         rows.push(Row {
+            #[cfg(windows)]
             source: v.root.clone(),
+            #[cfg(unix)]
+            source: v.source.clone(),
             fstype: v.fstype.clone(),
             size: v.total,
             used: v.total.saturating_sub(v.free),
@@ -1302,6 +1319,7 @@ pub fn df_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             push_volume(&v, "-".to_string());
         }
     } else {
+        #[cfg(windows)]
         let canon_cwd = winux_core::strip_verbatim(
             std::fs::canonicalize(&ctx.cwd).unwrap_or_else(|_| ctx.cwd.clone()),
         )
@@ -1328,6 +1346,9 @@ pub fn df_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 _ => name,
             };
             let path = Path::new(&name);
+            #[cfg(unix)]
+            let path_abs = ctx.cwd.join(path);
+            #[cfg(windows)]
             let path_abs = if path.is_absolute() {
                 path.to_string_lossy().into_owned()
             } else {

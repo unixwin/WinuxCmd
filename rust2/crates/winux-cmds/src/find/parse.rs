@@ -1625,6 +1625,25 @@ impl<'x, 'e> P<'x, 'e> {
                 } else {
                     self.args[start..end].to_vec()
                 };
+                // A child running in a visited directory must never resolve
+                // its executable through a cwd-relative PATH component.
+                #[cfg(unix)]
+                if kind.in_dir()
+                    && (argv[0].contains("{}")
+                        || self
+                            .ctx
+                            .env
+                            .get("PATH")
+                            .is_some_and(|p| std::env::split_paths(&p).any(|d| !d.is_absolute())))
+                {
+                    return Err(fail(tr!(
+                        self.ctx,
+                        "command.find.error.exec_spawn",
+                        "find: '{command}': {reason}",
+                        command = a,
+                        reason = super::winfs::reason(libc::EACCES as u32)
+                    )));
+                }
                 self.i = end + 1;
                 self.push_prim(
                     Prim::Exec(Box::new(ExecSpec::new(kind, argv, multi))),

@@ -38,6 +38,10 @@ pub enum Kind {
     Lnk,
     Chr,
     Fifo,
+    #[cfg(unix)]
+    Block,
+    #[cfg(unix)]
+    Socket,
 }
 
 impl Kind {
@@ -49,6 +53,10 @@ impl Kind {
             Kind::Lnk => b'l',
             Kind::Chr => b'c',
             Kind::Fifo => b'p',
+            #[cfg(unix)]
+            Kind::Block => b'b',
+            #[cfg(unix)]
+            Kind::Socket => b's',
         }
     }
 }
@@ -74,6 +82,7 @@ pub fn exec_ext(name: &[u8]) -> bool {
 /// C++ find treats junctions the same, `is_directory_reparse_point`),
 /// device attributes are character devices, a SYSTEM 7-byte file holding
 /// the WinuxCmd fifo marker is a fifo.
+#[cfg(windows)]
 pub fn classify(attrs: u32, tag: u32, size: u64, native: &[u16]) -> Kind {
     if attrs & winfs::FILE_ATTRIBUTE_REPARSE_POINT != 0 && winfs::is_link_tag(tag) {
         Kind::Lnk
@@ -90,6 +99,19 @@ pub fn classify(attrs: u32, tag: u32, size: u64, native: &[u16]) -> Kind {
         }
     } else {
         Kind::Reg
+    }
+}
+
+#[cfg(unix)]
+pub fn classify(mode: u32, _: u32, _: u64, _: &[u16]) -> Kind {
+    match mode & libc::S_IFMT {
+        libc::S_IFDIR => Kind::Dir,
+        libc::S_IFLNK => Kind::Lnk,
+        libc::S_IFCHR => Kind::Chr,
+        libc::S_IFIFO => Kind::Fifo,
+        libc::S_IFBLK => Kind::Block,
+        libc::S_IFSOCK => Kind::Socket,
+        _ => Kind::Reg,
     }
 }
 
@@ -243,6 +265,18 @@ impl Entry {
     }
 
     /// Raw symlink target text (lstat-level), `None` for non-links.
+    #[cfg(unix)]
+    pub fn link_target(&self) -> Option<&str> {
+        self.link
+            .get_or_init(|| {
+                std::fs::read_link(winfs::path(&self.native))
+                    .ok()
+                    .and_then(|p| p.into_os_string().into_string().ok())
+            })
+            .as_deref()
+    }
+
+    #[cfg(windows)]
     pub fn link_target(&self) -> Option<&str> {
         if self.lbasic.kind != Kind::Lnk {
             return None;
@@ -271,6 +305,12 @@ impl Entry {
     }
 
     /// GNU st_size: a symlink's size is its target length.
+    #[cfg(unix)]
+    pub fn size(&self) -> u64 {
+        self.st().size
+    }
+
+    #[cfg(windows)]
     pub fn size(&self) -> u64 {
         let st = self.st();
         match st.kind {
@@ -295,6 +335,14 @@ impl Entry {
     /// creation time (MinGW's st_ctime and the 1.x C++ find both map C
     /// here; Windows exposes no portable change time that survives
     /// SetFileTime).
+    #[cfg(unix)]
+    pub fn ctime(&self) -> Ts {
+        self.full()
+            .map(|h| Ts::from_ticks(h.ctime))
+            .unwrap_or_default()
+    }
+
+    #[cfg(windows)]
     pub fn ctime(&self) -> Ts {
         self.btime()
     }
@@ -302,6 +350,12 @@ impl Entry {
     /// Windows mode model (1.x C++ permission_mode): links 0777,
     /// directories 0755, executables 0755, other files 0644, devices 0666;
     /// the read-only attribute clears the write bits.
+    #[cfg(unix)]
+    pub fn mode(&self) -> u32 {
+        self.st().attrs & 0o7777
+    }
+
+    #[cfg(windows)]
     pub fn mode(&self) -> u32 {
         let st = self.st();
         let ro = st.attrs & winfs::FILE_ATTRIBUTE_READONLY != 0;
@@ -340,7 +394,16 @@ impl Entry {
             return None;
         }
         self.sids
-            .get_or_init(|| winfs::owner_group(&self.native))
+            .get_or_init(|| {
+                #[cfg(windows)]
+                {
+                    winfs::owner_group(&self.native)
+                }
+                #[cfg(unix)]
+                {
+                    winfs::owner_group(&self.native, self.use_followed())
+                }
+            })
             .as_ref()
     }
 

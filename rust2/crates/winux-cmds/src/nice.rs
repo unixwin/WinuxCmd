@@ -43,6 +43,7 @@ const OPTS: &[OptSpec] = &[OptSpec {
 
 // kernel32 surface for the priority mapping (same family as fs_win.rs;
 // no CRT fds are touched)
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetCurrentProcess() -> *mut core::ffi::c_void;
@@ -91,8 +92,15 @@ fn priority_class_for_niceness(niceness: i32) -> u32 {
 
 /// current niceness of THIS process (the gate's dispatcher runs at
 /// NORMAL, so this prints 0 like GNU's getpriority(2) default)
+#[cfg(windows)]
 fn current_niceness() -> i32 {
     unsafe { niceness_from_priority_class(GetPriorityClass(GetCurrentProcess())) }
+}
+
+#[cfg(unix)]
+fn current_niceness() -> i32 {
+    // PRIO_PROCESS + zero selects the caller.
+    unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) }
 }
 
 /// xstrtol-shaped adjustment parse (nice.c:164-174): leading whitespace
@@ -122,6 +130,7 @@ fn parse_adjustment(raw: &str) -> Option<i32> {
 
 /// Resume a suspended child's main thread via the toolhelp thread
 /// snapshot (std exposes no thread handle for the child).
+#[cfg(windows)]
 fn resume_child_main_thread(pid: u32) -> bool {
     #[repr(C)]
     struct THREADENTRY32 {
@@ -288,7 +297,7 @@ pub fn nice_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // The shared childproc chain (extracted from timeout, #1587) now
     // classifies the launch; nice needs the pre-spawn Command form so the
     // CREATE_SUSPENDED flag can be applied first.
-    let mut cmd = match resolve_child(&command, ctx) {
+    let cmd = match resolve_child(&command, ctx) {
         ChildResolve::Found(launch) => build_child_command(&launch, &cmd_args, ctx),
         ChildResolve::NotFound => {
             let _ = writeln!(
@@ -330,6 +339,75 @@ pub fn nice_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             return Ok(126);
         }
     };
+    run_adjusted(cmd, adjustment, &command, io, ctx)
+}
+
+#[cfg(unix)]
+fn run_adjusted(
+    mut cmd: std::process::Command,
+    adjustment: i32,
+    command: &str,
+    io: &mut Io,
+    ctx: &Ctx,
+) -> CmdResult {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    let target = (current_niceness() + adjustment).clamp(-20, 19);
+    let warning = format!(
+        "nice: {}\n",
+        tr!(
+            ctx,
+            "command.nice.error.cannot_set_niceness",
+            "cannot set niceness: Permission denied"
+        )
+    );
+    // Child stdio is inherited. Only async-signal-safe operations here.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::setpriority(libc::PRIO_PROCESS, 0, target) == -1 {
+                libc::write(2, warning.as_ptr().cast(), warning.len());
+            }
+            Ok(())
+        });
+    }
+    match cmd.status() {
+        Ok(s) => Ok(s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)) as u32),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            writeln!(
+                io.stderr,
+                "nice: {}",
+                tr!(
+                    ctx,
+                    "command.nice.error.no_such_file",
+                    "'{command}': No such file or directory",
+                    command = command
+                )
+            )?;
+            Ok(127)
+        }
+        Err(_) => {
+            writeln!(
+                io.stderr,
+                "nice: {}",
+                tr!(
+                    ctx,
+                    "command.nice.error.permission_denied",
+                    "'{command}': Permission denied",
+                    command = command
+                )
+            )?;
+            Ok(126)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn run_adjusted(
+    mut cmd: std::process::Command,
+    adjustment: i32,
+    command: &str,
+    io: &mut Io,
+    ctx: &Ctx,
+) -> CmdResult {
     // CREATE_SUSPENDED so the priority class is observable before the
     // child runs any code (#1359)
     const CREATE_SUSPENDED: u32 = 0x4;
@@ -477,12 +555,17 @@ mod tests {
         // inherit the class (actions/runner-images#7663), so normalize the
         // own process class first to keep that premise true on CI too
         // (#1610).
+        #[cfg(windows)]
         unsafe {
             SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
         }
+        #[cfg(windows)]
+        let expected = 0;
+        #[cfg(unix)]
+        let expected = current_niceness();
         let (r, out, err) = run(&[]);
         assert_eq!(r, 0);
-        assert_eq!(out, "0\n");
+        assert_eq!(out, format!("{expected}\n"));
         assert!(err.is_empty());
     }
 
