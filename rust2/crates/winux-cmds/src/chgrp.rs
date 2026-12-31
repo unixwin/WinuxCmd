@@ -173,6 +173,11 @@ fn parse_group_spec(spec: &str) -> Result<GroupTarget, String> {
     let digits = spec.strip_prefix('+').unwrap_or(spec);
     if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
         // probed G-case 8/10: `+1` accepted; beyond the gid range invalid
+        if cfg!(target_os = "linux") {
+            return crate::chown::numeric_id(digits)
+                .map(|id| GroupTarget::Sid(id, digits.to_string()))
+                .ok_or_else(|| spec.to_string());
+        }
         if digits.parse::<u32>().is_ok() {
             return Ok(GroupTarget::Numeric(spec.to_string()));
         }
@@ -789,7 +794,9 @@ fn apply_group_on(
                 }
                 Err(code) => {
                     if !silent {
-                        let reason = if code == 5 {
+                        let reason = if cfg!(target_os = "linux") {
+                            crate::chown::format_win32_err(code)
+                        } else if code == 5 {
                             "Operation not permitted"
                         } else {
                             "Unknown error"

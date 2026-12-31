@@ -631,9 +631,9 @@ pub(crate) fn set_owner_group_link(
     set_owner_group(path, owner, group)
 }
 
-// Linux --reference prototype shared with chgrp. Keep IDs opaque to the
-// existing SID-based callers. Only metadata supplies these IDs, never
-// account names or the numeric operand parser.
+// Linux prototype shared with chgrp. Keep numeric and reference IDs
+// opaque to the SID-based callers. Named accounts still need separate
+// user and group lookup on Linux.
 #[cfg(target_os = "linux")]
 pub(crate) use linux_ownership::{
     get_owner_group, get_owner_group_link, lookup_sid_name, set_owner_group, set_owner_group_link,
@@ -652,6 +652,7 @@ mod linux_ownership {
         match e.kind() {
             std::io::ErrorKind::NotFound => 2,
             std::io::ErrorKind::PermissionDenied => 5,
+            std::io::ErrorKind::InvalidInput => 87, // ERROR_INVALID_PARAMETER
             _ => 1,
         }
     }
@@ -712,10 +713,17 @@ mod linux_ownership {
         assert!(!sc.path("missing").exists());
         assert!(id(&[]).is_err());
         assert!(id(&u32::MAX.to_ne_bytes()).is_err());
+        assert_eq!(super::numeric_id(&md.uid().to_string()), uid);
+        assert!(super::numeric_id(&u32::MAX.to_string()).is_none());
+        assert!(super::numeric_id("4294967296").is_none());
     }
 }
 
-fn format_win32_err(rc: u32) -> &'static str {
+pub(crate) fn format_win32_err(rc: u32) -> &'static str {
+    #[cfg(target_os = "linux")]
+    if rc != 5 {
+        return crate::fs_win::win32_reason(rc);
+    }
     #[cfg(windows)]
     if rc == ffi::ERROR_ACCESS_DENIED || rc == ffi::ERROR_PRIVILEGE_NOT_HELD {
         return "Operation not permitted";
@@ -745,13 +753,23 @@ fn is_numeric(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
 }
 
-/// Resolve one spec part. Numeric -> Numeric (kept for display); anything
-/// else must resolve via the account database, else None.
+/// Encode a Linux numeric operand exactly like a metadata ID. Reject
+/// the kernel's "leave unchanged" sentinel before any filesystem work.
+pub(crate) fn numeric_id(digits: &str) -> Option<Vec<u8>> {
+    let id = digits.parse::<u32>().ok()?;
+    (id != u32::MAX).then(|| id.to_ne_bytes().to_vec())
+}
+
+/// Numeric operands are display-only on Windows. Linux uses the same
+/// comparison and setter path as an ID obtained from --reference.
 fn resolve_part(name: &str) -> Option<Part> {
     if name.is_empty() {
         return Some(Part::Absent);
     }
     if is_numeric(name) {
+        if cfg!(target_os = "linux") {
+            return numeric_id(name).map(|id| Part::Sid(id, name.to_string()));
+        }
         return Some(Part::Numeric(name.to_string()));
     }
     // Display the account spelling as input (GNU prints getpwnam's
@@ -1172,7 +1190,7 @@ impl ChState<'_, '_, '_, '_> {
                             file = winux_core::quoteaf(name)
                         )
                     };
-                    let _ = writeln!(self.io.stderr, "chown: {msg}: Operation not permitted");
+                    let _ = writeln!(self.io.stderr, "chown: {msg}: {}", format_win32_err(rc));
                 }
                 self.failed = true;
             }
