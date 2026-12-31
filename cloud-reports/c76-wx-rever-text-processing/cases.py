@@ -219,3 +219,7 @@ def probes():
     yield case("tsort", "byte-cycle", data=b"\x80 \xff \xff \x80")
     yield case("tsort", "byte-chain", data=b"\x80 b b \xff")
     yield case("tsort", "chain-control", data=b"a b b c")
+    for app in ("join", "comm"):
+        for tag, path in [("plain", "f"), ("slash", "\\"), ("middle", r"d\no"),
+                          ("start", r"\f")]:
+            yield case(app, "one-" + tag, [path])
