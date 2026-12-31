@@ -589,12 +589,16 @@ impl<'r, 'a, 'e> Runner<'r, 'a, 'e> {
 }
 
 fn is_char_device(display: &str) -> bool {
-    winux_core::path::is_character_device(display)
+    // Unix device detection uses the metadata in grepfile, never a DOS name.
+    !cfg!(unix) && winux_core::path::is_character_device(display)
 }
 
 /// Resolve an operand like the 1.x operand boundary: the #1283 carrier
 /// colon spelling, drive-relative forms, then fsutil::resolve.
 fn resolve_operand(ctx: &Ctx, operand: &str) -> PathBuf {
+    if cfg!(unix) {
+        return crate::fsutil::resolve(ctx, operand);
+    }
     let carrier = operand.replace(':', "\u{F03A}");
     let carrier_path = ctx.cwd.join(&carrier);
     if carrier != operand
@@ -635,6 +639,9 @@ fn resolve_operand(ctx: &Ctx, operand: &str) -> PathBuf {
 /// ("NUL.txt" opens NUL); the 1.x operand boundary kept the literal
 /// spelling alive (#1332/#1333).
 fn open_operand(path: &Path) -> std::io::Result<std::fs::File> {
+    if cfg!(unix) {
+        return std::fs::File::open(path);
+    }
     let text = path.to_string_lossy();
     let last = text.rsplit(['\\', '/']).next().unwrap_or("");
     let dot_space_tail = last.ends_with('.') || last.ends_with(' ');

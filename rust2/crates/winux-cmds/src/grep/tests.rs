@@ -318,6 +318,21 @@ fn pattern_sources() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn unix_files_are_not_drive_paths_or_dos_devices() {
+    let sc = ScratchCtx::new("grep-native");
+    std::fs::write(sc.path("log\u{f03a}one"), "other\n").unwrap();
+    for name in ["log:one", "x:one", "NUL"] {
+        std::fs::write(sc.path(name), "match\n").unwrap();
+        let mut m = MemIo::new("");
+        let args = os(&["--devices=skip", "match", name]);
+        let rc = grep_cmd(&args, &mut m.split(), &sc.ctx()).unwrap();
+        assert_eq!(rc, 0, "{name}: {}", m.err());
+        assert_eq!(m.out(), "match\n");
+    }
+}
+
 #[test]
 fn include_exclude_order_last_match_wins() {
     // GNU grep 3.11: --include/--exclude are one ordered exclude list. The
