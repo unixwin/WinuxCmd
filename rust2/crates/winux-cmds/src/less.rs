@@ -199,6 +199,11 @@ const OPTS: &[OptSpec] = &[
         takes_value: false,
     },
     OptSpec {
+        short: Some('M'),
+        long: "LONG-PROMPT",
+        takes_value: false,
+    },
+    OptSpec {
         short: Some('d'),
         long: "dumb",
         takes_value: false,
@@ -659,10 +664,12 @@ struct DisplayOptions {
     tabs: Vec<usize>,
     pattern: Option<String>,
     prompt: Option<String>,
+    prompt_medium: Option<String>,
+    prompt_long: Option<String>,
     jump: Option<usize>,
     squeeze: bool,
     status_column: bool,
-    long_prompt: bool,
+    prompt_style: PromptStyle,
     log: Option<(String, bool)>,
     tag: Option<String>,
     tag_file: Option<String>,
@@ -1062,6 +1069,10 @@ impl<'a, 'e> Scanner<'a, 'e> {
                     self.ignore_case = false;
                     self.ignore_case_all = false;
                 }
+                "long-prompt" | "LONG-PROMPT" => {
+                    self.flags
+                        .retain(|f| *f != "long-prompt" && *f != "LONG-PROMPT");
+                }
                 long => {
                     self.flags.retain(|f| *f != long);
                 }
@@ -1110,6 +1121,20 @@ impl<'a, 'e> Scanner<'a, 'e> {
             "IGNORE-CASE" => {
                 self.ignore_case_all = true;
                 self.ignore_case = false;
+                false
+            }
+            // TRIPLE pair (opttbl.c &pr_type): -m medium, -M long; the
+            // later spelling replaces the earlier one.
+            "long-prompt" | "LONG-PROMPT" => {
+                let other = if def.long == "long-prompt" {
+                    "LONG-PROMPT"
+                } else {
+                    "long-prompt"
+                };
+                self.flags.retain(|f| *f != other);
+                if !self.flags.contains(&def.long) {
+                    self.flags.push(def.long);
+                }
                 false
             }
             long => {
@@ -1165,7 +1190,17 @@ impl<'a, 'e> Scanner<'a, 'e> {
                     .unwrap_or_default()
             }
             "rscroll" => self.rscroll = Some(value.to_owned()),
-            "prompt" => self.display.prompt = Some(value.to_owned()),
+            // GNU's -P: a leading s, m or M names the style the rest
+            // replaces; = (equals message), h (help) and w (waiting)
+            // are prompts this pager does not draw. Anything else
+            // replaces the short prompt.
+            "prompt" => match value.chars().next() {
+                Some('s') => self.display.prompt = Some(value[1..].to_owned()),
+                Some('m') => self.display.prompt_medium = Some(value[1..].to_owned()),
+                Some('M') => self.display.prompt_long = Some(value[1..].to_owned()),
+                Some('=' | 'h' | 'w') => {}
+                _ => self.display.prompt = Some(value.to_owned()),
+            },
             "pattern" => self.display.pattern = Some(value.to_owned()),
             "jump-target" => {
                 self.display.jump = value.parse::<usize>().ok().map(|n| n.saturating_sub(1))
@@ -2450,6 +2485,147 @@ fn byte_offset_after_line(content: &[u8], idx: usize) -> usize {
     content.len()
 }
 
+/// GNU's three prompt styles (opttbl.c `pr_type`): short by default,
+/// `-m` medium, `-M` long.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum PromptStyle {
+    #[default]
+    Short,
+    Medium,
+    Long,
+}
+
+/// What a prompt template can show: prompt.c's `cond()` and
+/// `protochar()` inputs, as far as this pager knows them.
+struct PromptFacts<'a> {
+    /// First prompt for this file (`?n`).
+    new_file: bool,
+    /// The file name, empty for standard input (`?f`, `%f`).
+    name: &'a str,
+    index: usize,
+    count: usize,
+    next: Option<&'a str>,
+    at_eof: bool,
+    /// 1-based top and bottom line numbers, `None` when line numbers
+    /// are off (`-n`) or the file is empty.
+    lines: Option<(usize, usize)>,
+    total_lines: usize,
+    byte_bottom: usize,
+    size: usize,
+    column: usize,
+}
+
+/// Expand a GNU prompt template (prompt.c `pr_expand`): `%x` inserts a
+/// value, `?x` starts a conditional whose text runs to `:` (else) or `.`
+/// (end), `\` quotes the next character, and `%t` trims trailing blanks.
+/// `b`, `d`, `l`, `p` and `P` take a second "where" letter (`t`/`b`/`B`
+/// ...); this pager only knows the top and bottom lines.
+fn expand_prompt(proto: &str, f: &PromptFacts) -> String {
+    let chars: Vec<char> = proto.chars().collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+    // Index of the `:` or `.` that ends the conditional starting at `i`.
+    let skip_cond = |mut i: usize| -> usize {
+        let mut level = 1usize;
+        while i + 1 < chars.len() {
+            i += 1;
+            match chars[i] {
+                '?' => level += 1,
+                ':' if level == 1 => return i,
+                '.' => {
+                    level -= 1;
+                    if level == 0 {
+                        return i;
+                    }
+                }
+                '\\' if i + 1 < chars.len() => i += 1,
+                _ => {}
+            }
+        }
+        chars.len()
+    };
+    let takes_where = |c: char| matches!(c, 'b' | 'd' | 'l' | 'p' | 'P');
+    let line_at = |w: char| {
+        f.lines
+            .map(|(top, bottom)| if w == 't' { top } else { bottom })
+    };
+    while i < chars.len() {
+        match chars[i] {
+            '?' if i + 1 < chars.len() => {
+                let c = chars[i + 1];
+                let mut end = i + 1;
+                if takes_where(c) && end + 1 < chars.len() {
+                    end += 1;
+                }
+                let truth = match c {
+                    'a' => !out.is_empty(),
+                    'b' | 's' | 'B' => true,
+                    'c' => f.column > 0,
+                    'e' => f.at_eof,
+                    'f' | 'g' => !f.name.is_empty(),
+                    'l' | 'L' => f.lines.is_some(),
+                    'm' => f.count > 1,
+                    'n' => f.new_file,
+                    'p' => f.size > 0,
+                    'P' => f.lines.is_some() && f.total_lines > 0,
+                    'x' => f.next.is_some(),
+                    _ => false,
+                };
+                i = if truth { end } else { skip_cond(end) };
+            }
+            ':' => i = skip_cond(i),
+            '.' => {}
+            '\\' if i + 1 < chars.len() => {
+                i += 1;
+                out.push(chars[i]);
+            }
+            '%' if i + 1 < chars.len() => {
+                i += 1;
+                let c = chars[i];
+                let w = if takes_where(c) && i + 1 < chars.len() {
+                    i += 1;
+                    chars[i]
+                } else {
+                    ' '
+                };
+                match c {
+                    'b' => out.push_str(&f.byte_bottom.to_string()),
+                    'B' | 's' => out.push_str(&f.size.to_string()),
+                    'c' => out.push_str(&f.column.to_string()),
+                    'f' => out.push_str(f.name),
+                    'g' => out.push_str(f.name.rsplit(['/', '\\']).next().unwrap_or(f.name)),
+                    'i' => out.push_str(&f.index.to_string()),
+                    'l' => match line_at(w) {
+                        Some(n) => out.push_str(&n.to_string()),
+                        None => out.push('?'),
+                    },
+                    'L' => out.push_str(&f.total_lines.to_string()),
+                    'm' => out.push_str(&f.count.to_string()),
+                    'p' if f.size > 0 => {
+                        out.push_str(&(f.byte_bottom.saturating_mul(100) / f.size).to_string())
+                    }
+                    'P' => match line_at(w) {
+                        Some(n) if f.total_lines > 0 => {
+                            out.push_str(&(n.saturating_mul(100) / f.total_lines).to_string())
+                        }
+                        _ => out.push('?'),
+                    },
+                    't' => {
+                        let trimmed = out.trim_end_matches(' ').len();
+                        out.truncate(trimmed);
+                    }
+                    'T' => out.push_str("file"),
+                    'x' => out.push_str(f.next.unwrap_or("")),
+                    _ => out.push('?'),
+                }
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    out
+}
+
 /// GNU 710's equals message — what `=` and Ctrl-G print (prompt.c's
 /// `e_proto`, expanded with the values this pager knows): the file
 /// name (unless the input is stdin), the position in the file list,
@@ -2632,6 +2808,7 @@ fn run_pager(
     }
     let mut unread = None;
     let mut first_draw = true;
+    let mut new_file = true;
 
     loop {
         if let Some(size) = resize.take() {
@@ -2735,58 +2912,57 @@ fn run_pager(
         // and without this the pager could never reach EOF on it.
         let at_eof = idx >= lines.len() && (!partial || top_line == bottom);
 
-        // Prompt (#1999 item 14, GNU 710 shape): the bare filename,
-        // then only the suffixes GNU shows — the position in the file
-        // list, the end-of-file marker, and at EOF the next file's
-        // name. The predecessor's `:name lines a-b/c <key hints>`
-        // prompt has no GNU counterpart; GNU's default prompt carries
-        // no line counter and no hints.
+        // Prompt: GNU's prompt templates (prompt.c s_proto, m_proto,
+        // M_proto), or a `-P` replacement for the active style. Each
+        // template is one I18N string, so its words stay translatable
+        // together with the ?/% syntax around them. An empty expansion
+        // (piped input after the first screen) shows GNU's bare ":".
         let disp = if name == "-" { "" } else { name };
-        let mut prompt = Vec::new();
-        prompt.extend_from_slice(disp.as_bytes());
-        if file_count > 1 {
-            prompt.extend_from_slice(
-                format!(" (file {} of {})", file_index + 1, file_count).as_bytes(),
-            );
-        }
-        if at_eof {
-            prompt.extend_from_slice(tr!(ctx, "command.less.pager.eof", " (END)").as_bytes());
-            if let Some(next) = next_name {
-                prompt.extend_from_slice(
-                    tr!(
-                        ctx,
-                        "command.less.pager.next",
-                        " - Next: {file}",
-                        file = next
-                    )
-                    .as_bytes(),
-                );
-            }
-        }
+        let proto = match cfg.display.prompt_style {
+            PromptStyle::Short => cfg.display.prompt.clone().unwrap_or_else(|| {
+                tr!(
+                    ctx,
+                    "command.less.prompt.short",
+                    "?n?f%f .?m(%T %i of %m) ..?e(END) ?x- Next\\: %x..%t"
+                )
+            }),
+            PromptStyle::Medium => cfg.display.prompt_medium.clone().unwrap_or_else(|| {
+                tr!(
+                    ctx,
+                    "command.less.prompt.medium",
+                    "?n?f%f .?m(%T %i of %m) ..?e(END) ?x- Next\\: %x.:?pB%pB\\%:byte %bB?s/%s...%t"
+                )
+            }),
+            PromptStyle::Long => cfg.display.prompt_long.clone().unwrap_or_else(|| {
+                tr!(
+                    ctx,
+                    "command.less.prompt.long",
+                    "?f%f .?n?m(%T %i of %m) ..?ltlines %lt-%lb?L/%L. :byte %bB?s/%s. .?e(END) ?x- Next\\: %x.:?pB%pB\\%..?c (column %c).%t"
+                )
+            }),
+        };
+        let facts = PromptFacts {
+            new_file,
+            name: disp,
+            index: file_index + 1,
+            count: file_count,
+            next: next_name,
+            at_eof,
+            lines: (!cfg.suppress_line_numbers && !lines.is_empty())
+                .then_some((top_line + 1, bottom + 1)),
+            total_lines: lines.len(),
+            byte_bottom: byte_offset_after_line(&snapshot, bottom),
+            size: snapshot.len(),
+            column: horizontal,
+        };
+        new_file = false;
+        let mut prompt = expand_prompt(&proto, &facts).into_bytes();
         if cfg.file_size {
             prompt.extend_from_slice(tr!(ctx, "command.less.pager.bytes", "  bytes ").as_bytes());
             prompt.extend_from_slice(format!("{}/{}", snapshot.len(), snapshot.len()).as_bytes());
         }
-        // Without a name (piped input) GNU's short prompt has no
-        // leading filename to separate from, and falls back to a bare
-        // ":" — never a blank last row.
-        if disp.is_empty() {
-            let trimmed = prompt
-                .iter()
-                .position(|&b| b != b' ')
-                .unwrap_or(prompt.len());
-            prompt.drain(..trimmed);
-            if prompt.is_empty() {
-                prompt.push(b':');
-            }
-        }
-        if cfg.display.long_prompt && !snapshot.is_empty() && !at_eof {
-            let percent =
-                byte_offset_after_line(&snapshot, bottom).saturating_mul(100) / snapshot.len();
-            prompt.extend_from_slice(format!(" {percent}%").as_bytes());
-        }
-        if let Some(custom) = &cfg.display.prompt {
-            prompt = custom.replace("%f", disp).into_bytes();
+        if prompt.is_empty() {
+            prompt.push(b':');
         }
         if let Some(msg) = status_msg.take() {
             prompt.extend_from_slice(b"  ");
@@ -3208,7 +3384,13 @@ fn less_with_console(
             hilite_unread: scan.flags.contains(&"hilite-unread"),
             status_line: scan.flags.contains(&"status-line"),
             use_color: scan.flags.contains(&"use-color"),
-            long_prompt: scan.flags.contains(&"long-prompt"),
+            prompt_style: if scan.flags.contains(&"LONG-PROMPT") {
+                PromptStyle::Long
+            } else if scan.flags.contains(&"long-prompt") {
+                PromptStyle::Medium
+            } else {
+                PromptStyle::Short
+            },
             ..display
         },
         quit_at_eof: scan.quit_at_eof,

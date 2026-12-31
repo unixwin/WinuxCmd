@@ -1,6 +1,6 @@
 use super::{
-    less_cmd, less_with_console, max_top_for, top_back, top_for_match, top_forward, wrap_rows,
-    ConsoleSize, HELP, VERSION,
+    expand_prompt, less_cmd, less_with_console, max_top_for, top_back, top_for_match, top_forward,
+    wrap_rows, ConsoleSize, PromptFacts, HELP, VERSION,
 };
 use std::ffi::OsString;
 use std::fs;
@@ -775,10 +775,11 @@ fn pager_marks_round_trip() {
         ConsoleSize::new(80, 4),
     )
     .unwrap();
-    // The mark jump redraws with row20 at the top and the bare
-    // filename prompt after it (item 14: no line counter any more).
+    // The mark jump redraws with row20 at the top. GNU's short prompt
+    // names the file only on its first screen (`?n`), so later
+    // prompts are the bare ":".
     let out = io.out();
-    assert!(out.ends_with("row20\nrow21\nrow22\nn.txt"), "{:?}", out);
+    assert!(out.ends_with("row20\nrow21\nrow22\n:"), "{:?}", out);
 }
 
 /// R3(c): an invalid `-z` value warns with GNU's wording and keeps going
@@ -1175,9 +1176,9 @@ fn command_mode_special_navigation_keys_move() {
     .unwrap();
     let out = io.out();
     assert!(out.contains("row10"), "End should reach last line: {out:?}");
-    // Home redraws from row1; the draw ends with the bare prompt.
+    // Home redraws from row1; a later screen's short prompt is ":".
     assert!(
-        out.ends_with("row1\nrow2\nrow3\nn.txt"),
+        out.ends_with("row1\nrow2\nrow3\n:"),
         "Home should return to top: {out:?}"
     );
 }
@@ -2167,4 +2168,130 @@ fn cut_colored_line_resets_rendition() {
     let out = io.out();
     assert!(out.contains("\x1b[0m\n"), "{out:?}");
     assert!(out.ends_with("c.txt"), "{out:?}");
+}
+
+const SHORT: &str = "?n?f%f .?m(%T %i of %m) ..?e(END) ?x- Next\\: %x..%t";
+const MEDIUM: &str =
+    "?n?f%f .?m(%T %i of %m) ..?e(END) ?x- Next\\: %x.:?pB%pB\\%:byte %bB?s/%s...%t";
+const LONG: &str = "?f%f .?n?m(%T %i of %m) ..?ltlines %lt-%lb?L/%L. :byte %bB?s/%s. .?e(END) ?x- Next\\: %x.:?pB%pB\\%..?c (column %c).%t";
+
+fn facts(new_file: bool, at_eof: bool) -> PromptFacts<'static> {
+    PromptFacts {
+        new_file,
+        name: "s.txt",
+        index: 1,
+        count: 1,
+        next: None,
+        at_eof,
+        lines: Some((1, 9)),
+        total_lines: 30,
+        byte_bottom: 144,
+        size: 480,
+        column: 0,
+    }
+}
+
+/// GNU's three templates, expanded the way prompt.c does.
+#[test]
+fn prompt_templates_expand_like_gnu() {
+    assert_eq!(expand_prompt(SHORT, &facts(true, false)), "s.txt");
+    assert_eq!(expand_prompt(SHORT, &facts(false, false)), "");
+    assert_eq!(expand_prompt(SHORT, &facts(false, true)), "(END)");
+    assert_eq!(expand_prompt(MEDIUM, &facts(true, false)), "s.txt 30%");
+    assert_eq!(expand_prompt(MEDIUM, &facts(false, false)), "30%");
+    assert_eq!(expand_prompt(MEDIUM, &facts(false, true)), "(END)");
+    assert_eq!(
+        expand_prompt(LONG, &facts(false, false)),
+        "s.txt lines 1-9/30 30%"
+    );
+    assert_eq!(
+        expand_prompt(LONG, &facts(false, true)),
+        "s.txt lines 1-9/30 (END)"
+    );
+    // -n drops the line range; the long prompt falls back to bytes.
+    let no_lines = PromptFacts {
+        lines: None,
+        ..facts(false, false)
+    };
+    assert_eq!(expand_prompt(LONG, &no_lines), "s.txt byte 144/480 30%");
+    // Several files, a next file, and a horizontal shift.
+    let multi = PromptFacts {
+        count: 2,
+        next: Some("b.txt"),
+        column: 8,
+        ..facts(true, true)
+    };
+    assert_eq!(
+        expand_prompt(SHORT, &multi),
+        "s.txt (file 1 of 2) (END) - Next: b.txt"
+    );
+    assert_eq!(
+        expand_prompt(LONG, &multi),
+        "s.txt (file 1 of 2) lines 1-9/30 (END) - Next: b.txt (column 8)"
+    );
+    // Standard input has no name.
+    let stdin = PromptFacts {
+        name: "",
+        ..facts(true, false)
+    };
+    assert_eq!(expand_prompt(LONG, &stdin), "lines 1-9/30 30%");
+}
+
+fn prompt_run(args: &[&str], keys: &str) -> Vec<String> {
+    let sc = ScratchCtx::new("less_prompt_style");
+    let body: String = (1..=30)
+        .map(|i| format!("row{i:02} key{i:02} key\n"))
+        .collect();
+    fs::write(sc.path("s.txt"), body).unwrap();
+    let mut argv: Vec<&str> = args.to_vec();
+    argv.push("s.txt");
+    let mut io = MemIo::new(keys);
+    less_with_console(
+        &osv(&argv),
+        &mut io.split(),
+        &sc.ctx(),
+        &tty(),
+        ConsoleSize::new(80, 10),
+    )
+    .unwrap();
+    // The bottom row of every screen drawn: the text before each erase,
+    // and the tail after the last one.
+    let out = io.out();
+    out.split("\r\x1b[K")
+        .map(|chunk| chunk.rsplit('\n').next().unwrap_or("").to_string())
+        .collect()
+}
+
+/// `-m` and `-M` select GNU's medium and long prompts; the later of the
+/// two wins and `-+m` resets to short.
+#[test]
+fn m_options_select_the_prompt_style() {
+    assert_eq!(prompt_run(&[], " q"), ["s.txt", ":"]);
+    assert_eq!(prompt_run(&["-m"], " Gq"), ["s.txt 30%", "60%", "(END)"]);
+    assert_eq!(
+        prompt_run(&["-M"], " q"),
+        ["s.txt lines 1-9/30 30%", "s.txt lines 10-18/30 60%"]
+    );
+    assert_eq!(prompt_run(&["-m", "-M"], "q"), ["s.txt lines 1-9/30 30%"]);
+    assert_eq!(prompt_run(&["-M", "-m"], "q"), ["s.txt 30%"]);
+    assert_eq!(prompt_run(&["-M", "-+m"], "q"), ["s.txt"]);
+    assert_eq!(
+        prompt_run(&["--LONG-PROMPT"], "q"),
+        ["s.txt lines 1-9/30 30%"]
+    );
+}
+
+/// `-P` replaces the style its first letter names (s, m, M), or the
+/// short prompt; the full template syntax applies.
+#[test]
+fn p_option_replaces_the_named_prompt() {
+    assert_eq!(prompt_run(&["-P", "at %lt"], "q"), ["at 1"]);
+    assert_eq!(prompt_run(&["-P", "sshort %f"], "q"), ["short s.txt"]);
+    assert_eq!(prompt_run(&["-m", "-P", "mmid %pB"], "q"), ["mid 30"]);
+    assert_eq!(
+        prompt_run(&["-M", "-P", "Mlong?e end:%lb."], "q"),
+        ["long9"]
+    );
+    // A medium replacement leaves the short prompt alone.
+    assert_eq!(prompt_run(&["-Pmmid"], "q"), ["s.txt"]);
 }
