@@ -753,6 +753,38 @@ mod tests {
         assert!(!super::resolve(&ctx, "").exists());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_literal_operands() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let sc = ScratchCtx::new("linux-literals");
+        let ctx = sc.ctx();
+        for name in ["NUL.txt", "a:b", "nul", "a:b/c", "/mnt/c/file"] {
+            assert_eq!(super::resolve(&ctx, name), sc.dir.join(name));
+        }
+        let raw = std::ffi::OsStr::from_bytes(b"raw-\xff");
+        assert_eq!(super::resolve(&ctx, raw), sc.dir.join(raw));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_null_device_is_absolute() {
+        let sc = ScratchCtx::new("linux-null");
+        assert_eq!(
+            super::resolve(&sc.ctx(), "/dev/null"),
+            Path::new("/dev/null")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_explicit_shell_namespace_keeps_its_dialect() {
+        let mut sc = ScratchCtx::new("linux-shell");
+        sc.env.set("__RUBASH_SHELL_ROOT", r"T:\sandbox");
+        assert_eq!(super::resolve(&sc.ctx(), "a:b"), sc.path("a\u{f03a}b"));
+    }
+
     /// The shared preserve-root guard, fed synthetic ctx/env and an
     /// explicit resolved path — never resolve() or touch real paths.
     fn guard(ctx: &Ctx, operand: &str, resolved: &str) -> bool {

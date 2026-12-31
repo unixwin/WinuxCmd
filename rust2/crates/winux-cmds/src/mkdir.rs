@@ -470,6 +470,19 @@ mod tests {
         assert!(sc.path("n1").is_dir() && sc.path("n2").is_dir());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_literal_directory_names() {
+        let sc = ScratchCtx::new("mkdir-linux");
+        for args in [&["a:b"][..], &["-p", "tree/x:y"], &["-p", "d:/sub"]] {
+            let mut io = MemIo::new("");
+            let argv = winux_core::test_support::os(args);
+            let rc = super::mkdir_cmd(&argv, &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(rc, 0);
+            assert!(sc.path(args.last().unwrap()).is_dir());
+        }
+    }
+
     // ===== -m persistence: owner-write bit -> NTFS read-only attribute =====
 
     #[cfg(windows)]
