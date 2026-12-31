@@ -433,6 +433,19 @@ pub fn cmp_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
+    // Linux accepts a directory in File::open. Keep the identity shortcut
+    // above, then reject it before a read can escape as an injected IO error.
+    #[cfg(target_os = "linux")]
+    for (name, file) in [(&file1, &f1), (&file2, &f2)] {
+        if let Some(f) = file {
+            if f.metadata().is_ok_and(|m| m.is_dir()) {
+                let reason = fsutil::reason(&std::io::ErrorKind::IsADirectory.into());
+                writeln!(io.stderr, "cmp: {name}: {reason}")?;
+                return Ok(2);
+            }
+        }
+    }
+
     let rem1 = regular_remaining_after_skip(ctx, &file1, cfg.skip1);
     let rem2 = regular_remaining_after_skip(ctx, &file2, cfg.skip2);
     let max_bytes = cfg.max_bytes.unwrap_or(u64::MAX);
@@ -597,6 +610,20 @@ mod tests {
         let mut io = MemIo::new("");
         let rc = cmp_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
         (rc, io.out(), io.err())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn directory_input_preserves_the_identity_shortcut() {
+        let sc = ScratchCtx::new("cmp-dir");
+        fs::write(sc.path("other"), b"x").unwrap();
+        assert_eq!(run(&sc, &[".", "."]).0, 0);
+        for args in [[".", "other"], ["other", "."]] {
+            let (rc, out, err) = run(&sc, &args);
+            assert_eq!(rc, 2);
+            assert!(out.is_empty());
+            assert!(!err.is_empty());
+        }
     }
 
     #[test]

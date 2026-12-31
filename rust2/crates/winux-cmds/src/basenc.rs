@@ -83,6 +83,52 @@ from any other non-alphabet bytes in the encoded stream.
 
 "#;
 
+// Linux opens directories successfully and returns EISDIR on the first read.
+// Route that case through the same operand diagnostics as a failed Windows
+// open. Preserve the existing error propagation for other read failures.
+fn read_named_input(
+    ctx: &Ctx,
+    name: &str,
+    shown: &str,
+    io: &mut Io,
+    input: &mut Vec<u8>,
+) -> CmdResult {
+    let error = match crate::fsutil::open_read_operand(ctx, shown) {
+        Ok(mut file) => match std::io::copy(&mut file, input) {
+            Ok(_) => return Ok(0),
+            Err(e) if e.kind() == std::io::ErrorKind::IsADirectory => e,
+            Err(e) => return Err(e.into()),
+        },
+        Err(e) => e,
+    };
+    let directory =
+        error.kind() == std::io::ErrorKind::IsADirectory || resolve(ctx, shown).is_dir();
+    let reason = if directory {
+        "Is a directory".to_string()
+    } else {
+        crate::fsutil::gnu_open_reason(ctx, shown, &error, false)
+    };
+    if name == "basenc" {
+        let _ = writeln!(
+            io.stderr,
+            "basenc: cannot open '{shown}' for reading: {reason}"
+        );
+    } else if directory {
+        let _ = writeln!(
+            io.stderr,
+            "{name}: {}",
+            family::read_error(ctx, name, &reason)
+        );
+    } else {
+        let _ = writeln!(
+            io.stderr,
+            "{name}: {}",
+            family::open_failed(ctx, name, &crate::fsutil::quotef(shown), &reason)
+        );
+    }
+    Ok(1)
+}
+
 fn run(name: &str, codec: &b64core::Codec, args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let p = match argopt::parse(name, args, OPTS, io, ctx, 1) {
         Ok(p) => p,
@@ -162,39 +208,8 @@ fn run(name: &str, codec: &b64core::Codec, args: &[OsString], io: &mut Io, ctx: 
             if shown == "-" {
                 std::io::copy(&mut io.stdin, &mut input)?;
             } else {
-                match crate::fsutil::open_read_operand(ctx, &shown) {
-                    Ok(mut f) => {
-                        std::io::copy(&mut f, &mut input)?;
-                    }
-                    Err(e) => {
-                        // GNU basenc opens the operand then reads it: a
-                        // directory dies at read (`base64: read error: Is a
-                        // directory`, no operand in the message), while an
-                        // invalid-name operand (literal `*.txt`, trailing
-                        // `/`, the empty name) dies at open with ENOENT —
-                        // all probed byte-identical on WSL 9.4 + MSYS.
-                        // Windows-native opens fail with EACCES /
-                        // ERROR_INVALID_NAME instead, so recover GNU's
-                        // shapes via metadata + the shared helper.
-                        if std::fs::metadata(resolve(ctx, &shown))
-                            .map(|m| m.is_dir())
-                            .unwrap_or(false)
-                        {
-                            let _ = writeln!(
-                                io.stderr,
-                                "{name}: {}",
-                                family::read_error(ctx, name, "Is a directory")
-                            );
-                            return Ok(1);
-                        }
-                        let reason = crate::fsutil::gnu_open_reason(ctx, &shown, &e, false);
-                        let _ = writeln!(
-                            io.stderr,
-                            "{name}: {}",
-                            family::open_failed(ctx, name, &crate::fsutil::quotef(&shown), &reason)
-                        );
-                        return Ok(1);
-                    }
+                if read_named_input(ctx, name, &shown, io, &mut input)? != 0 {
+                    return Ok(1);
                 }
             }
         }
@@ -765,26 +780,11 @@ pub fn basenc_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         None | Some("-") => {
             std::io::copy(&mut io.stdin, &mut input)?;
         }
-        Some(shown) => match crate::fsutil::open_read_operand(ctx, shown) {
-            Ok(mut f) => {
-                std::io::copy(&mut f, &mut input)?;
-            }
-            Err(e) => {
-                let reason = if std::fs::metadata(resolve(ctx, shown))
-                    .map(|m| m.is_dir())
-                    .unwrap_or(false)
-                {
-                    "Is a directory".to_string()
-                } else {
-                    crate::fsutil::gnu_open_reason(ctx, shown, &e, false)
-                };
-                let _ = writeln!(
-                    io.stderr,
-                    "basenc: cannot open '{shown}' for reading: {reason}"
-                );
+        Some(shown) => {
+            if read_named_input(ctx, "basenc", shown, io, &mut input)? != 0 {
                 return Ok(1);
             }
-        },
+        }
     }
 
     let out = &mut *io.stdout;
@@ -947,6 +947,23 @@ mod tests {
         let (r, out, _) = run64(&["-d"], "Zg==");
         assert_eq!(r, 0);
         assert_eq!(out, "f");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn directory_input_is_an_operand_error() {
+        let sc = ScratchCtx::new("basenc-dir");
+        for (cmd, args) in [
+            (super::base32_cmd as winux_core::CmdFn, vec![".".into()]),
+            (super::base64_cmd, vec![".".into()]),
+            (super::basenc_cmd, vec!["--base16".into(), ".".into()]),
+        ] {
+            let mut io = MemIo::new("");
+            let status = cmd(&args, &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(status, 1);
+            assert!(io.output.is_empty());
+            assert!(!io.errout.is_empty());
+        }
     }
 
     #[test]
