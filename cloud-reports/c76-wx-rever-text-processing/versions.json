@@ -1,0 +1,123 @@
+{
+  "base": "5a7517d465a38e69ffebc8f767a9e2c5c2b32f2f",
+  "bsdextrautils_deb": {
+    "package": "bsdextrautils\t2.41.5-0+deb13u1",
+    "sha256": "bf9888552d2f5dac61a3d434252af30a7619bfad1152d2a3c73bcf4b3be74526"
+  },
+  "coreutils_deb": {
+    "package": "coreutils\t9.1-1",
+    "sha256": "61038f857e346e8500adf53a2a0a20859f4d3a3b51570cc876b153a2d51a3091"
+  },
+  "driver_sha256": "4e4b1f42f488e5ebccbf856277e722a3a85227b23f5ccdab1cfde73bbe8febd2",
+  "gnu91": {
+    "comm": {
+      "sha256": "5ba2fd25a7ec1ef5a4fb82eabf6be796d1afba42c795fbf59727582d4d77d6a2",
+      "version": "comm (GNU coreutils) 9.1"
+    },
+    "cut": {
+      "sha256": "fd54b387a71e9c2f774997d0fe7aff65416a85cb9b39f921fa13ee98f3eca809",
+      "version": "cut (GNU coreutils) 9.1"
+    },
+    "fmt": {
+      "sha256": "62cc5a8540901930b70ea6ee6419af7e5522f23bb6c08e92ac5121fca4a5628c",
+      "version": "fmt (GNU coreutils) 9.1"
+    },
+    "fold": {
+      "sha256": "4526d6b5c40966b56b1de203f998beec4e00adf5e6105b8e064b2ac783a20abd",
+      "version": "fold (GNU coreutils) 9.1"
+    },
+    "join": {
+      "sha256": "8233e9e237d24c436cfe97af5ba2c95ac0b44742f9c4a3f9bdbad9e3d8868ddd",
+      "version": "join (GNU coreutils) 9.1"
+    },
+    "nl": {
+      "sha256": "8ec52ee2fb32e3e5c088b2d92d2e933256548be3376c1c752f0d6b0e994bae20",
+      "version": "nl (GNU coreutils) 9.1"
+    },
+    "pr": {
+      "sha256": "d5b05f2fdd58a5908ffd23b9d827258cf3ed894481923f536f2312b2229f1def",
+      "version": "pr (GNU coreutils) 9.1"
+    },
+    "ptx": {
+      "sha256": "2bf52c99c98b6569ade8c0a2ce08750334d4d5a512d6dafdc7c704cd7dba4663",
+      "version": "ptx (GNU coreutils) 9.1"
+    },
+    "tac": {
+      "sha256": "3e40de614ae3383f4339c08b2dac81ac33fd3b00a30d319b932fd5966c186dd1",
+      "version": "tac (GNU coreutils) 9.1"
+    },
+    "tsort": {
+      "sha256": "ec90bbcb3047e5972a7614a1a99f368c64504ef50f7dcdcd0e3631f0c9ced4b6",
+      "version": "tsort (GNU coreutils) 9.1"
+    }
+  },
+  "kernel": "Linux 6.18.64 x86_64",
+  "packages": [
+    "coreutils\t9.7-3",
+    "libsmartcols1:amd64\t2.41.5-0+deb13u1",
+    "util-linux\t2.41.5-0+deb13u1"
+  ],
+  "python": "3.12.14",
+  "raw_runs_sha256": [
+    "0a6293fec89850ba6e666e4edf5ee329aecbe46f22cdc116ecf8845e41887bfe",
+    "0a6293fec89850ba6e666e4edf5ee329aecbe46f22cdc116ecf8845e41887bfe"
+  ],
+  "reference": {
+    "col": {
+      "sha256": "1d64f2ea898e95b45efc669b3dd678ee877cee49c3ea1adcf372f91be6e9c759",
+      "version": "col from util-linux 2.41.5"
+    },
+    "column": {
+      "sha256": "3310b3cffe2d1d97f71fc3f6065ceed5fe64fd2e7ef59ff07bf12e05b6f33d97",
+      "version": "column from util-linux 2.41.5"
+    },
+    "comm": {
+      "sha256": "bf9159463e1ca1e6acd94bd1f1762527c2e9168893f7b9a1bb654e47fb9adce7",
+      "version": "comm (GNU coreutils) 9.7"
+    },
+    "cut": {
+      "sha256": "f7f5511ede2187fbb7646581470c84647d087fb87cb74836c0237b0943d3dbc2",
+      "version": "cut (GNU coreutils) 9.7"
+    },
+    "fmt": {
+      "sha256": "6978518e8576144fd4cd72ca67deb4c3c1752801624d1260e9fdcb08dd795619",
+      "version": "fmt (GNU coreutils) 9.7"
+    },
+    "fold": {
+      "sha256": "b5ea228497769a25492c62813394996b67279011d9de08dc0db1f707d0fe212a",
+      "version": "fold (GNU coreutils) 9.7"
+    },
+    "join": {
+      "sha256": "8886a23cb436df1dba87cfefcd46e1da9347cd39a3da20de1ed02322a5ce4aa3",
+      "version": "join (GNU coreutils) 9.7"
+    },
+    "nl": {
+      "sha256": "65b5cf1b0e28c06585b03d00db8d2732d0ec86bd42a59c0da6dfc7180817d20d",
+      "version": "nl (GNU coreutils) 9.7"
+    },
+    "pr": {
+      "sha256": "fabcf5f531e1312c15d7a29cdae8f4ec14eee504daf67de664cb5cee4e126a2d",
+      "version": "pr (GNU coreutils) 9.7"
+    },
+    "ptx": {
+      "sha256": "4ad329af0c827f032df7c57dc32f5852fa1eb4f81460da2abfbcc4c1198197e8",
+      "version": "ptx (GNU coreutils) 9.7"
+    },
+    "rev": {
+      "sha256": "55a85a6fbbabde90f932bbf5fea905bb6c621725fcad64c2d5cadda0a33e117b",
+      "version": "rev from util-linux 2.41.5"
+    },
+    "tac": {
+      "sha256": "995cb01180b93a1222cf4d42cdbcec004ec1a2401f87af409f78970bf12dba53",
+      "version": "tac (GNU coreutils) 9.7"
+    },
+    "tsort": {
+      "sha256": "5df9dff9e48edf16ebaec383961f686cfcaac47cc133dd447dcd27e37ad19be2",
+      "version": "tsort (GNU coreutils) 9.7"
+    }
+  },
+  "release": "Debian GNU/Linux 13 (trixie)",
+  "rust2_tree": "60127b5e0062c4346716020d7e5c13f625a354e5",
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+  "user_id": 1000
+}
