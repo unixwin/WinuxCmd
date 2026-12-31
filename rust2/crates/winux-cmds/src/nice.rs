@@ -33,6 +33,10 @@ use std::ffi::OsString;
 use crate::argopt::{self, OptSpec};
 use crate::childproc::{build_child_command, resolve_child, ChildResolve};
 use crate::gnuhelp;
+use crate::priority::{
+    niceness_from_priority_class, ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS,
+    HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, REALTIME_PRIORITY_CLASS,
+};
 use winux_core::{tr, CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[OptSpec {
@@ -52,25 +56,6 @@ unsafe extern "system" {
     fn WaitForSingleObject(h_handle: *mut core::ffi::c_void, ms: u32) -> u32;
     fn GetExitCodeProcess(h_process: *mut core::ffi::c_void, exit_code: *mut u32) -> i32;
     fn CloseHandle(h_object: *mut core::ffi::c_void) -> i32;
-}
-
-// priority classes
-const NORMAL_PRIORITY_CLASS: u32 = 0x20;
-const IDLE_PRIORITY_CLASS: u32 = 0x40;
-const HIGH_PRIORITY_CLASS: u32 = 0x80;
-const REALTIME_PRIORITY_CLASS: u32 = 0x100;
-const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
-const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x8000;
-
-pub(crate) fn niceness_from_priority_class(class: u32) -> i32 {
-    match class {
-        HIGH_PRIORITY_CLASS => -10,
-        ABOVE_NORMAL_PRIORITY_CLASS => -5,
-        BELOW_NORMAL_PRIORITY_CLASS => 10,
-        IDLE_PRIORITY_CLASS => 19,
-        REALTIME_PRIORITY_CLASS => -20,
-        _ => 0,
-    }
 }
 
 fn priority_class_for_niceness(niceness: i32) -> u32 {

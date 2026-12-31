@@ -20,6 +20,10 @@ use std::io::Write;
 
 use crate::argopt;
 use crate::gnuhelp;
+use crate::priority::{
+    niceness_from_priority_class, ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS,
+    HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, REALTIME_PRIORITY_CLASS,
+};
 use winux_core::{usage_error, CmdResult, Ctx, Io};
 
 const RENICE_HELP: &str = "\
@@ -38,24 +42,6 @@ Options:
  -h, --help            display this help
  -V, --version         display version
 ";
-
-const NORMAL_PRIORITY_CLASS: u32 = 0x20;
-const IDLE_PRIORITY_CLASS: u32 = 0x40;
-const HIGH_PRIORITY_CLASS: u32 = 0x80;
-const REALTIME_PRIORITY_CLASS: u32 = 0x100;
-const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
-const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x8000;
-
-fn niceness_from_priority_class(class: u32) -> i32 {
-    match class {
-        HIGH_PRIORITY_CLASS => -10,
-        ABOVE_NORMAL_PRIORITY_CLASS => -5,
-        BELOW_NORMAL_PRIORITY_CLASS => 10,
-        IDLE_PRIORITY_CLASS => 19,
-        REALTIME_PRIORITY_CLASS => -20,
-        _ => 0,
-    }
-}
 
 fn priority_class_for_niceness(n: i32) -> u32 {
     if n <= -15 {
@@ -282,10 +268,7 @@ pub fn renice_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 )?;
             }
             Err(e) => {
-                writeln!(
-                    io.stderr,
-                    "renice: failed to set priority for {pid}: {e}"
-                )?;
+                writeln!(io.stderr, "renice: failed to set priority for {pid}: {e}")?;
                 status = 1;
             }
         }

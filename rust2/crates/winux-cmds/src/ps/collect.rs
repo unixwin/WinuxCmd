@@ -14,7 +14,7 @@
 //!   pid. TPGID has no Windows source and stays -1.
 //! * STAT: from the thread states (winproc::process_state_char); zombies
 //!   are exited processes whose object is still referenced.
-//! * NI/PRI: the priority class through WinuxCmd's nice mapping (nice.rs);
+//! * NI/PRI: the priority class through WinuxCmd's nice mapping (priority.rs);
 //!   the realtime class is SCHED_RR with RTPRIO = base priority - 15.
 //! * UID/GID: the token user / primary group in the Cygwin id model;
 //!   inaccessible tokens are uid/gid -1 shown as "?".
@@ -22,6 +22,7 @@
 //!   private committed bytes; MAJFLT: hard faults; MINFLT: soft faults.
 
 use super::model::{comm_of_image, ProcRec, Snapshot, SysInfo, Task};
+use crate::priority::{niceness_from_priority_class, REALTIME_PRIORITY_CLASS};
 use crate::winproc::{self, ProcSnap};
 
 /// What the format/sort/selection needs beyond the base table.
@@ -33,14 +34,13 @@ pub struct Needs {
 
 fn priority_fields(class: Option<u32>, base_priority: i32) -> (i32, i32, i32, i32) {
     // (nice, priority, sched, rtprio)
-    const REALTIME_PRIORITY_CLASS: u32 = 0x100;
     match class {
         Some(REALTIME_PRIORITY_CLASS) => {
             let rt = (base_priority - 15).max(1);
             (0, -1 - rt, 2, rt)
         }
         Some(c) => {
-            let nice = crate::nice::niceness_from_priority_class(c);
+            let nice = niceness_from_priority_class(c);
             (nice, 20 + nice, 0, 0)
         }
         None => {

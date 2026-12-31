@@ -160,6 +160,7 @@ pub mod pgrep;
 pub mod pr;
 pub mod pldd;
 pub mod pkill;
+mod priority;
 pub mod procps_select;
 pub mod printf;
 pub mod regtool;
