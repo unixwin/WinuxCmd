@@ -2102,8 +2102,9 @@ fn api_path(ctx: &Ctx, operand: &str) -> String {
     }
     #[cfg(not(windows))]
     {
-        let _ = ctx;
-        operand.to_string()
+        crate::fsutil::resolve(ctx, operand)
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
@@ -3072,6 +3073,9 @@ fn allocated_blocks_string(ctx: &Ctx, path: &str, fd: &Fd, cfg: &SizeCfg) -> Str
 /// native absolute spelling for metadata probes that bypass the dialect
 /// boundary (dir size query).
 fn abs_probe_path(ctx: &Ctx, path: &str) -> String {
+    if cfg!(unix) {
+        return api_path(ctx, path);
+    }
     let p = std::path::Path::new(path);
     if p.is_absolute() {
         path.to_string()
@@ -3625,10 +3629,10 @@ fn join_path(dir: &str, name: &str) -> String {
     if dir.is_empty() {
         return name.to_string();
     }
-    if dir.ends_with('/') || dir.ends_with('\\') {
+    if dir.ends_with('/') || (cfg!(windows) && dir.ends_with('\\')) {
         format!("{dir}{name}")
     } else {
-        format!("{dir}\\{name}")
+        format!("{dir}{}{name}", std::path::MAIN_SEPARATOR)
     }
 }
 
@@ -4094,10 +4098,9 @@ fn owner_group_and_mode(ctx: &Ctx, path: &str, numeric: bool) -> (String, String
     #[cfg(not(windows))]
     {
         use std::os::unix::fs::MetadataExt;
-        let (u, g) = std::fs::metadata(path)
+        let (u, g) = std::fs::metadata(api_path(ctx, path))
             .map(|m| (m.uid(), m.gid()))
             .unwrap_or((0, 0));
-        let _ = ctx;
         (u.to_string(), g.to_string(), None)
     }
 }

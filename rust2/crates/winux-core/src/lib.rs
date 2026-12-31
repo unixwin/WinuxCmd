@@ -618,6 +618,10 @@ pub mod test_support {
         /// namespace maps through TMPDIR and would exercise that mapper
         /// instead of the drive dialect.
         pub fn posix(&self) -> String {
+            if cfg!(unix) {
+                // A Unix scratch path already has the requested spelling.
+                return self.dir.to_string_lossy().into_owned();
+            }
             let native = self.dir.to_string_lossy().replace('\\', "/");
             let b = native.as_bytes();
             assert!(

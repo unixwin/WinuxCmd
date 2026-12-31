@@ -119,7 +119,13 @@ pub fn open_write_operand(
     operand: &str,
     append: bool,
 ) -> io::Result<Box<dyn std::io::Write>> {
-    match winux_core::path::synthesized_device(operand) {
+    // Unix provides the actual /dev nodes, including write-time ENOSPC.
+    let device = if cfg!(unix) {
+        None
+    } else {
+        winux_core::path::synthesized_device(operand)
+    };
+    match device {
         Some(winux_core::path::SynthesizedDevice::Full) => Err(io::Error::from_raw_os_error(28)),
         Some(_) => std::fs::OpenOptions::new()
             .write(true)
@@ -144,12 +150,24 @@ pub fn open_write_operand(
 /// cannot gate on the error kind — the attribute decides, through
 /// the one operand boundary (fs_win::file_meta / api_path).
 pub fn failed_open_is_directory(ctx: &Ctx, operand: &str) -> bool {
+    if cfg!(unix) {
+        return resolve(ctx, operand).is_dir();
+    }
     crate::fs_win::file_meta(ctx, operand, true)
         .map(|m| m.is_dir)
         .unwrap_or(false)
 }
 
 pub fn open_read_operand(ctx: &Ctx, operand: &str) -> io::Result<Box<dyn std::io::Read>> {
+    if cfg!(unix) {
+        // Use the kernel's devices and FIFOs. On Linux open succeeds for a
+        // directory, but our callers classify directories on the open path.
+        let file = std::fs::File::open(resolve(ctx, operand))?;
+        if file.metadata()?.is_dir() {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+        return Ok(Box::new(file));
+    }
     if let Some(dev) = winux_core::path::synthesized_device(operand) {
         return Ok(Box::new(SynthDeviceReader::new(dev)));
     }
@@ -237,6 +255,11 @@ pub fn resolve(ctx: &Ctx, operand: impl AsRef<Path>) -> PathBuf {
     // open("") is ENOENT); the cwd join below used to resolve "" to ctx.cwd.
     if p.as_os_str().is_empty() {
         return PathBuf::new();
+    }
+    if cfg!(unix) {
+        // Path::join preserves absolute operands and native filename bytes.
+        // DOS devices, drive aliases and the NTFS colon encoding are Win32-only.
+        return ctx.cwd.join(p);
     }
     if let Some(s) = p.to_str() {
         let mapped = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, s);
