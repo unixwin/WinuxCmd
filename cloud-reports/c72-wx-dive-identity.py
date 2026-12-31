@@ -1,4 +1,4 @@
-"""Probe individual WinuxCmd identity modules from a checkout on Linux."""
+"""Record independent Linux builds, tests and local controls. Failures are data."""
 
 import json
 import os
@@ -27,7 +27,8 @@ MODULES = {
 # Read-only probes of the isolated commands. Record status and the two
 # streams separately, including empty output and trailing newlines.
 PROBES = {
-    "getconf": ["ARG_MAX", "PATH_MAX .", "PAGESIZE", "_PHYS_PAGES", "_NPROCESSORS_ONLN"],
+    "getconf": ["ARG_MAX", "PATH_MAX .", "PAGESIZE", "_PHYS_PAGES",
+                "_NPROCESSORS_ONLN", "_NPROCESSORS_CONF", "-a"],
     "groups": ["agent", "root"],
     "id": ["-u", "-Gn", "root"],
     "nproc": ["--all"],
@@ -56,6 +57,58 @@ def run(log, command):
         first = next((s for s in lines if "error" in s), lines[:1])
         print(log.name, first)
     return proc.returncode == 0
+
+
+def replay(target, app):
+    """Compare read-only strict/exit cases directly, without the Windows gate."""
+    if not os.access(Path("/usr/bin") / app, os.X_OK):
+        print(app, "skipping comparisons, system tool unavailable")
+        return
+    cases = Path("rust2/gate/cases") / f"{app}.tsv"
+    results = []
+    for row in cases.read_text().splitlines():
+        if not row or row.startswith("#"):
+            continue
+        name, mode, setup, env, stdin, *args = row.split("\t")
+        if mode not in ("strict", "exit") or setup or stdin:
+            continue
+        if app == "hostname" and args not in (["--help"], ["--version"]):
+            continue  # Never exercise a hostname setter on the host.
+        args = ["" if a == "@EMPTY@" else a for a in args]
+        environment = {"LC_ALL": "C.UTF-8"}
+        if env:
+            environment.update(pair.split("=", 1) for pair in env.split(","))
+        local, system = [
+            subprocess.run(
+                [app, *args], executable=directory / app, env=environment, cwd=target,
+                input=b"", capture_output=True, timeout=10,
+            )
+            for directory in (target, Path("/usr/bin"))
+        ]
+        status = local.returncode == system.returncode
+        output = local.stdout == system.stdout
+        match = status and (mode == "exit" or output)
+        results.append([name, mode, local.returncode, system.returncode, output, match])
+    (target / f"{app}.replay.json").write_text(json.dumps(results, indent=2) + "\n")
+    print(app, "local comparisons matched", sum(r[-1] for r in results), "of", len(results))
+
+
+def cpu_counts(target):
+    """Show which CPU counts change when only one CPU is available to the process."""
+    commands = [("nproc",), ("nproc", "--all"), ("getconf", "_NPROCESSORS_CONF"),
+                ("getconf", "_NPROCESSORS_ONLN")]
+    allowed = os.sched_getaffinity(0)
+    samples = []
+    try:
+        for cpus in (allowed, {min(allowed)}):
+            os.sched_setaffinity(0, cpus)
+            for app, *args in commands:
+                if (target / app).exists():
+                    value = subprocess.check_output([target / app, *args], text=True)
+                    samples.append([sorted(cpus), app, args, int(value)])
+    finally:
+        os.sched_setaffinity(0, allowed)
+    (target / "cpu.json").write_text(json.dumps(samples) + "\n")
 
 
 def main():
@@ -93,6 +146,7 @@ def main():
                 proc = subprocess.run([target / app, *args.split()], input=b"", capture_output=True)
                 probes.append([args, proc.returncode, proc.stdout.decode(), proc.stderr.decode()])
             (target / f"{app}.json").write_text(json.dumps(probes, indent=2) + "\n")
+            replay(target, app)
         binary = target / f"{app}.test"
         if run(target / f"{app}.test-build.log", rust + ["--test", "-o", binary]):
             log = target / f"{app}.test.log"
@@ -100,6 +154,8 @@ def main():
             results = log.read_text().splitlines()
             summary = next(line for line in results if line.startswith("test result:"))
             print(app, summary, flush=True)
+    if (target / "nproc").exists():
+        cpu_counts(target)
 
 
 if __name__ == "__main__":
