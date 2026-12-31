@@ -1052,21 +1052,142 @@ fn run_child(
     #[cfg(windows)]
     let result = spawn_ordered(&launch_shape, entries, workdir.as_deref());
     #[cfg(unix)]
-    let result = {
-        use std::os::unix::process::{CommandExt, ExitStatusExt};
-        let mut cmd = crate::childproc::build_child_command(&launch, &args, &resolve_ctx);
-        cmd.arg0(exec_argv0);
-        cmd.status()
-            .map(|s| s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)) as u32)
-            .map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => (127, "No such file or directory"),
-                _ => (126, "Permission denied"),
-            })
-    };
+    let result = spawn_ordered_unix(&launch, &exec_argv0, &args, entries, &resolve_ctx.cwd);
     result.map_err(|(status, reason)| {
         report_exec_error(ctx, io, &command, status, reason);
         status
     })
+}
+
+#[cfg(unix)]
+fn spawn_ordered_unix(
+    launch: &ChildLaunch<std::path::PathBuf>,
+    argv0: &str,
+    args: &[String],
+    entries: &[(String, String)],
+    cwd: &std::path::Path,
+) -> Result<u32, (u32, &'static str)> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let (program, argv_bytes): (CString, Vec<CString>) = match launch {
+        ChildLaunch::Image(path) => {
+            let prog = CString::new(path.as_os_str().as_bytes())
+                .map_err(|_| (127, "No such file or directory"))?;
+            let mut av = Vec::with_capacity(1 + args.len());
+            av.push(CString::new(argv0.as_bytes()).map_err(|_| (126, "Permission denied"))?);
+            for a in args {
+                av.push(CString::new(a.as_bytes()).map_err(|_| (126, "Permission denied"))?);
+            }
+            (prog, av)
+        }
+        ChildLaunch::Batch(path) => {
+            let prog =
+                CString::new(path.as_bytes()).map_err(|_| (127, "No such file or directory"))?;
+            let mut av = Vec::with_capacity(1 + args.len());
+            av.push(CString::new(argv0.as_bytes()).map_err(|_| (126, "Permission denied"))?);
+            for a in args {
+                av.push(CString::new(a.as_bytes()).map_err(|_| (126, "Permission denied"))?);
+            }
+            (prog, av)
+        }
+        ChildLaunch::Script { argv } => {
+            let first = argv.first().map_or("", String::as_str);
+            let prog =
+                CString::new(first.as_bytes()).map_err(|_| (127, "No such file or directory"))?;
+            let mut av = Vec::with_capacity(argv.len() + args.len());
+            for a in argv {
+                av.push(CString::new(a.as_bytes()).map_err(|_| (126, "Permission denied"))?);
+            }
+            for a in args {
+                av.push(CString::new(a.as_bytes()).map_err(|_| (126, "Permission denied"))?);
+            }
+            (prog, av)
+        }
+    };
+    let cwd_c =
+        CString::new(cwd.as_os_str().as_bytes()).map_err(|_| (125, "No such file or directory"))?;
+    let env_c: Vec<CString> = entries
+        .iter()
+        .filter_map(|(k, v)| CString::new(format!("{k}={v}")).ok())
+        .collect();
+
+    let mut argv_ptrs: Vec<*const libc::c_char> = argv_bytes.iter().map(|s| s.as_ptr()).collect();
+    argv_ptrs.push(std::ptr::null());
+    let mut env_ptrs: Vec<*const libc::c_char> = env_c.iter().map(|s| s.as_ptr()).collect();
+    env_ptrs.push(std::ptr::null());
+
+    // O_CLOEXEC pipe carries the raw errno back if chdir/execve fails in child.
+    let mut fds = [0 as libc::c_int; 2];
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Err((126, "Permission denied"));
+    }
+
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+        return Err((126, "Permission denied"));
+    }
+    if pid == 0 {
+        unsafe {
+            libc::close(fds[0]);
+            if libc::chdir(cwd_c.as_ptr()) != 0 {
+                let err = *libc::__errno_location();
+                libc::write(
+                    fds[1],
+                    &err as *const libc::c_int as *const libc::c_void,
+                    std::mem::size_of::<libc::c_int>(),
+                );
+                libc::_exit(125);
+            }
+            libc::execve(program.as_ptr(), argv_ptrs.as_ptr(), env_ptrs.as_ptr());
+            let err = *libc::__errno_location();
+            libc::write(
+                fds[1],
+                &err as *const libc::c_int as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>(),
+            );
+            libc::_exit(127);
+        }
+    }
+
+    unsafe { libc::close(fds[1]) };
+    let mut err: libc::c_int = 0;
+    let n = unsafe {
+        libc::read(
+            fds[0],
+            &mut err as *mut libc::c_int as *mut libc::c_void,
+            std::mem::size_of::<libc::c_int>(),
+        )
+    };
+    unsafe { libc::close(fds[0]) };
+
+    let mut status: libc::c_int = 0;
+    loop {
+        let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
+        if waited < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        break;
+    }
+
+    if n == std::mem::size_of::<libc::c_int>() as isize {
+        return Err(if err == libc::ENOENT {
+            (127, "No such file or directory")
+        } else {
+            (126, "Permission denied")
+        });
+    }
+    if libc::WIFEXITED(status) {
+        Ok(libc::WEXITSTATUS(status) as u32)
+    } else if libc::WIFSIGNALED(status) {
+        Ok((128 + libc::WTERMSIG(status)) as u32)
+    } else {
+        Ok(126)
+    }
 }
 
 fn is_rooted(name: &str) -> bool {

@@ -310,3 +310,11 @@ fn find_rejects_only_the_bad_entry_and_visits_its_siblings() {
     want.sort();
     assert_eq!(got, want);
 }
+
+#[test]
+fn env_preserves_requested_child_order() {
+    let sc = ScratchCtx::new("env-order");
+    let r = run(&sc.dir, &["env", "-i", "B=2", "A=1", "/usr/bin/env"], b"");
+    assert!(r.status.success(), "{:?}", r.stderr);
+    assert_eq!(r.stdout, b"B=2\nA=1\n");
+}

@@ -363,6 +363,28 @@ fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta)
     let resolution = resolve_child(&command_args[0], ctx);
     #[cfg(unix)]
     let cmd_args = &command_args[1..];
+    // Protect the parent stderr relay from SIGHUP until the child exits and
+    // the pipe drains; restore the previous disposition when this call returns.
+    #[cfg(unix)]
+    struct SighupGuard(Option<libc::sighandler_t>);
+    #[cfg(unix)]
+    impl Drop for SighupGuard {
+        fn drop(&mut self) {
+            if let Some(prev) = self.0.take() {
+                unsafe {
+                    libc::signal(libc::SIGHUP, prev);
+                }
+            }
+        }
+    }
+    #[cfg(unix)]
+    let _sighup_guard = if pump_stderr_to_stdout {
+        let prev = unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
+        SighupGuard((prev != libc::SIG_ERR).then_some(prev))
+    } else {
+        SighupGuard(None)
+    };
+
     let mut child = match resolution {
         ChildResolve::Found(launch) => {
             let mut cmd = build_child_command(&launch, &cmd_args, ctx);
