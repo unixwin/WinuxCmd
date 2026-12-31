@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 
 use crate::argopt;
-use winux_core::{usage_error, CmdResult, Ctx, Io};
+use winux_core::{usage_error, CmdError, CmdResult, Ctx, Io};
 
 #[derive(Clone, Copy, Default)]
 struct CatFlags {
@@ -219,9 +219,10 @@ fn process_reader(
                 out_buf.clear();
             }
         }
-    }
-    if !out_buf.is_empty() {
-        out.write_all(&out_buf).map_err(|e| (true, e))?;
+        if !out_buf.is_empty() {
+            out.write_all(&out_buf).map_err(|e| (true, e))?;
+            out_buf.clear();
+        }
     }
     Ok(())
 }
@@ -345,8 +346,7 @@ pub fn cat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 process_reader(&mut io.stdin, &mut *io.stdout, flags, &mut state)
             {
                 if is_write {
-                    let _ = writeln!(io.stderr, "cat: write error: {}", crate::fsutil::reason(&e));
-                    return Ok(1);
+                    return Err(CmdError::Io(e));
                 }
                 let _ = writeln!(io.stderr, "cat: {file}: {}", crate::fsutil::reason(&e));
                 exit_code = 1;
@@ -359,9 +359,7 @@ pub fn cat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     process_reader(&mut f, &mut *io.stdout, flags, &mut state)
                 {
                     if is_write {
-                        let _ =
-                            writeln!(io.stderr, "cat: write error: {}", crate::fsutil::reason(&e));
-                        return Ok(1);
+                        return Err(CmdError::Io(e));
                     }
                     let reason = crate::fsutil::reason(&e);
                     let _ = writeln!(io.stderr, "cat: {}: {reason}", diagnostic_operand(file));
@@ -386,16 +384,10 @@ pub fn cat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     if state.pending_cr {
-        if let Err(e) = io.stdout.write_all(b"\r") {
-            let _ = writeln!(io.stderr, "cat: write error: {}", crate::fsutil::reason(&e));
-            return Ok(1);
-        }
+        io.stdout.write_all(b"\r")?;
     }
 
-    if let Err(e) = io.stdout.flush() {
-        let _ = writeln!(io.stderr, "cat: write error: {}", crate::fsutil::reason(&e));
-        return Ok(1);
-    }
+    io.stdout.flush()?;
     Ok(exit_code)
 }
 
@@ -592,10 +584,63 @@ mod tests {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        let rc = cat_cmd(&[], &mut io, &sc.ctx()).unwrap();
-        assert_eq!(rc, 1);
-        let err = String::from_utf8_lossy(&stderr);
-        assert!(err.contains("cat: write error: No space left on device"), "err={err}");
+        match cat_cmd(&[], &mut io, &sc.ctx()) {
+            Err(CmdError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::StorageFull),
+            other => panic!("expected CmdError::Io(StorageFull), got {other:?}"),
+        }
+        assert!(
+            stderr.is_empty(),
+            "err={}",
+            String::from_utf8_lossy(&stderr)
+        );
+    }
+
+    #[test]
+    fn cat_number_streams_each_chunk_before_eof() {
+        struct TwoChunkReader(usize);
+        impl std::io::Read for TwoChunkReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.0 += 1;
+                match self.0 {
+                    1 => {
+                        let s = b"hello\n";
+                        buf[..s.len()].copy_from_slice(s);
+                        Ok(s.len())
+                    }
+                    2 => {
+                        let s = b"world\n";
+                        buf[..s.len()].copy_from_slice(s);
+                        Ok(s.len())
+                    }
+                    _ => Ok(0),
+                }
+            }
+        }
+        struct RecordingWriter(Vec<Vec<u8>>);
+        impl std::io::Write for RecordingWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.push(buf.to_vec());
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sc = ScratchCtx::new("cat-stream-n");
+        let mut stdin = TwoChunkReader(0);
+        let mut stdout = RecordingWriter(Vec::new());
+        let mut stderr = Vec::new();
+        let mut io = Io {
+            stdin: &mut stdin,
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        };
+        let rc = cat_cmd(&[OsString::from("-n")], &mut io, &sc.ctx()).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(stdout.0.len(), 2);
+        assert_eq!(stdout.0[0], b"     1\thello\n");
+        assert_eq!(stdout.0[1], b"     2\tworld\n");
+        assert!(stderr.is_empty());
     }
 
     #[test]
