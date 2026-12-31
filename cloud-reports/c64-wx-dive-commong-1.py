@@ -107,10 +107,10 @@ for name, filters in {
                [work / "tests", *filters, "--test-threads=1"], cwd=work)
 
 
-def invoke(app, args, cwd, stdin=b""):
+def invoke(app, args, cwd, stdin=b"", **env):
     run = subprocess.run(
         [OUT / app / "cmd", *args], input=stdin, cwd=cwd, capture_output=True,
-        env={"LC_ALL": "C", "TZ": "UTC0"}, timeout=10,
+        env={"LC_ALL": "C", "TZ": "UTC0", **env}, timeout=10,
     )
     return run.returncode, run.stdout, run.stderr
 
@@ -164,3 +164,11 @@ with (OUT / "runtime.log").open("w") as log:
     for app in ("base32", "base64", "basenc", "cmp", "cut", "dircolors"):
         args = [a.format("d5") for a in cases[app]]
         print(app, "directory", invoke(app, args, cwd), file=log)
+
+    # Supply a literal pattern directly to each command. dd opts in explicitly.
+    (cwd / "in:put").mkdir()
+    (cwd / "in:put/a.txt").write_bytes((cwd / "other").read_bytes())
+    for app in ("basenc", "cmp", "column", "d2u", "dd", "diff"):
+        args = [a.format("in:put/*.txt") for a in cases[app]]
+        result = invoke(app, args, cwd, WINUX_SHELL_GLOB="native")
+        print(app, "glob", result, file=log)
