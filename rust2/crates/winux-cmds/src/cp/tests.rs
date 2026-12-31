@@ -1294,3 +1294,22 @@ fn native_attribute_probes_keep_dangling_links_and_error_classes() {
     let long = format!("/dir/{}/../other/", "a".repeat(240));
     assert_eq!(winfs::extended_path(&long), long);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn source_probe_keeps_distinct_filesystem_errors() {
+    let sc = ScratchCtx::new("cp-source-errors");
+    fs::write(sc.path("file"), "x").unwrap();
+    std::os::unix::fs::symlink("loop", sc.path("loop")).unwrap();
+    for (src, reason) in [
+        ("absent", "No such file or directory"),
+        ("file/child", "Not a directory"),
+        ("file/", "Not a directory"),
+        ("loop", "Too many levels of symbolic links"),
+    ] {
+        let (rc, _, err) = run(&sc, &[src, "out"]);
+        assert_eq!(rc, 1);
+        assert_eq!(err, format!("cp: cannot stat '{src}': {reason}\n"));
+        assert!(!sc.path("out").exists());
+    }
+}

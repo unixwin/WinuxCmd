@@ -276,6 +276,7 @@ fn strip_all(opts: &opts::Options, list: &[String]) -> Vec<String> {
 
 /// One SOURCE operand (cp.c:1935 process_source_paths).
 fn process_source(c: &mut Copier, src: &str, dst: &str) {
+    #[cfg(not(unix))]
     if src.ends_with(['/', '\\']) {
         // stat("a/") on a regular file is ENOTDIR (GNU probes the spelling
         // as typed; --strip-trailing-slashes only applies in the
@@ -297,25 +298,36 @@ fn process_source(c: &mut Copier, src: &str, dst: &str) {
         }
     }
     let deref = c.deref_here(true);
-    // A dangling link still "exists" when the link itself is copied.
-    let exists = if deref {
-        c.meta(src, true).is_ok()
-    } else {
-        c.lexists(src)
+    // Unix stat/lstat already enforce a trailing slash. Keep their error
+    // class (ENOTDIR, ELOOP, EACCES, ...) through the initial source probe.
+    #[cfg(unix)]
+    let probe = c.meta(src, deref);
+    #[cfg(unix)]
+    let failure = probe.as_ref().err().map(|&e| winfs::reason(e));
+    #[cfg(not(unix))]
+    let failure = {
+        // A dangling link still "exists" when the link itself is copied.
+        let exists = if deref {
+            c.meta(src, true).is_ok()
+        } else {
+            c.lexists(src)
+        };
+        (!exists).then_some("No such file or directory")
     };
-    if !exists {
+    if let Some(reason) = failure {
         let m = tr!(
             c.ctx,
             "command.cp.error.cannot_stat",
             "cannot stat {src}: {reason}",
             src = opts::q(src),
-            reason = "No such file or directory"
+            reason = reason
         );
         c.fail(&m);
         return;
     }
-    let is_dir = c
-        .meta(src, deref)
+    #[cfg(not(unix))]
+    let probe = c.meta(src, deref);
+    let is_dir = probe
         .map(|m| m.is_dir() && !(m.is_link() && !deref))
         .unwrap_or(false);
     if is_dir {
