@@ -681,6 +681,20 @@ mod tests {
         assert!(!sc.dir.join("nohup.out").exists());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn unix_hangup_is_ignored_after_exec() {
+        let sc = ScratchCtx::new("nohup-unix");
+        let (rc, _, err) = run_meta(
+            &sc,
+            &real_env(),
+            &["/bin/sh", "-c", "kill -HUP $$; exit 7"],
+            &winux_core::StdioMeta::with_tty([true, false, false]),
+        );
+        assert_eq!(rc, 7, "{err}");
+        assert_eq!(err, "nohup: ignoring input\n");
+    }
+
     #[test]
     fn tty_stdin_alone_ignores_input() {
         let sc = ScratchCtx::new("nohup-ttyin");

@@ -590,6 +590,23 @@ mod tests {
         assert!(e.contains("nice: 'nosuchcmd123': No such file or directory"));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unix_priority_is_set_in_the_child_only() {
+        let before = current_niceness();
+        let expected = (before + 3).min(19).to_string();
+        // /proc/self/stat field 19 is the calling process's nice value.
+        let check = r#"expected=$1; read -r stat < /proc/self/stat; set -- $stat; test "${19}" = "$expected" || exit 1; exit 7"#;
+        let (rc, _, err) = run(&["-n", "3", "--", "/bin/sh", "-c", check, "sh", &expected]);
+        assert_eq!(rc, 7, "{err}");
+        assert!(err.is_empty());
+        assert_eq!(current_niceness(), before);
+        // A denied priority increase must still run the command.
+        let (rc, _, _) = run(&["-n", "-20", "--", "/bin/sh", "-c", "exit 8"]);
+        assert_eq!(rc, 8);
+        assert_eq!(current_niceness(), before);
+    }
+
     #[test]
     fn runs_child() {
         // no `true` exists on Windows: run the system command interpreter

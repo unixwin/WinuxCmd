@@ -1246,6 +1246,40 @@ mod tests {
         assert_eq!(status.code(), Some(7));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn unix_path_and_literal_argv() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut sc = scratch("unix-path");
+        sc.env.set("PATH", "shadow:my bin");
+        sc.env.set("SAMPLE", "injected");
+        write(&sc.path("shadow/tool.cmd"), b"not executable");
+        let script = sc.path("my bin/tool.cmd");
+        write(
+            &script,
+            br#"#!/bin/sh
+test -f 'my bin/tool.cmd' || exit 1
+printf '%s\n' "$SAMPLE" "$@"
+"#,
+        );
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let ctx = sc.ctx();
+        assert_eq!(
+            super::resolve_child("tool", &ctx),
+            super::ChildResolve::NotFound
+        );
+        let super::ChildResolve::Found(launch) = super::resolve_child("tool.cmd", &ctx) else {
+            panic!("executable after the PATH shadow should resolve");
+        };
+        let args = ["a b".into(), "".into(), "$x & | > ^".into()];
+        let out = super::build_child_command(&launch, &args, &ctx)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"injected\na b\n\n$x & | > ^\n");
+    }
+
     #[cfg(windows)]
     #[test]
     fn spawn_child_script_argv_order() {

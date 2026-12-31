@@ -684,6 +684,41 @@ fn child_exit_statuses() {
     assert_eq!(e, "xargs: cmd: terminated by signal 11\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn unix_wait_any_keeps_the_finished_status() {
+    use std::process::Command;
+    let start = |script: &str| Running {
+        child: Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap(),
+        name: b"sh".to_vec(),
+        slot: None,
+    };
+    // Keep the first child blocked on its pipe until wait() closes stdin.
+    let mut running = [start("read line; exit 0"), start("exit 7")];
+    let idx = wait_any(&mut running);
+    let first = running[0].child.wait().unwrap();
+    let second = running[1].child.wait().unwrap();
+    assert_eq!(idx, 1);
+    assert!(first.success());
+    assert_eq!(second.code(), Some(7));
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_parallel_statuses_distinguish_signal_from_exit() {
+    let args = ["-n1", "-P2", "/bin/sh", "-c", "kill -TERM $$"];
+    let (rc, _, err) = run("x y\n", &args);
+    assert_eq!(rc, 125);
+    assert!(err.contains("terminated by signal 15"), "{err}");
+    let (rc, _, err) = run("x y\n", &["-n1", "-P2", "/bin/sh", "-c", "exit 143"]);
+    assert_eq!(rc, 123);
+    assert!(err.is_empty());
+}
+
 /// 128+N is a shell re-encoding, not an observation Windows can make: the
 /// child's exit value is identical whether it was killed by signal 9 or ran
 /// `exit 137`, and GNU returns a silent 123 for the latter (findutils 4.9.0
