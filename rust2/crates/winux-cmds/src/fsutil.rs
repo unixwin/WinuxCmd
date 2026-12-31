@@ -223,6 +223,12 @@ pub fn join_lex(base: &Path, comp: &str) -> PathBuf {
     base.join(comp)
 }
 
+/// A configured shell tree opts into the Windows operand dialect even
+/// when exercised on Linux. Standalone Linux callers use native paths.
+pub(crate) fn uses_native_linux_paths(ctx: &Ctx) -> bool {
+    cfg!(target_os = "linux") && winux_core::path::shell_root(ctx.env).is_none()
+}
+
 /// Absolute (ctx.cwd-anchored) path of a possibly relative operand.
 ///
 /// The shell-namespace boundary (#1488 wave3b, the winux-core port of 1.x
@@ -237,6 +243,10 @@ pub fn resolve(ctx: &Ctx, operand: impl AsRef<Path>) -> PathBuf {
     // open("") is ENOENT); the cwd join below used to resolve "" to ctx.cwd.
     if p.as_os_str().is_empty() {
         return PathBuf::new();
+    }
+    if uses_native_linux_paths(ctx) {
+        // join keeps absolute operands absolute and preserves non-UTF-8 bytes.
+        return ctx.cwd.join(p);
     }
     if let Some(s) = p.to_str() {
         let mapped = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, s);

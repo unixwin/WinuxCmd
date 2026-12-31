@@ -24,7 +24,7 @@ use std::io::{self};
 use std::path::{Path, PathBuf};
 
 use crate::argopt::{self, OptSpec};
-use crate::fsutil::{reason, resolve, split_slashes};
+use crate::fsutil::{reason, resolve, split_slashes, uses_native_linux_paths};
 use crate::modemap;
 use winux_core::{quoteaf, usage_error, CmdResult, Ctx, Io};
 
@@ -114,6 +114,10 @@ pub fn mkdir_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 /// (/tmp, /home, /mnt/X, the root tree). The displayed spelling stays the
 /// original operand text.
 fn mkdir_fold(ctx: &Ctx, effective: &str) -> Option<String> {
+    // Keep the same dialect as resolve(), including for the -p walk.
+    if uses_native_linux_paths(ctx) {
+        return None;
+    }
     let folded = crate::canon::prepare_operand(ctx, effective);
     if folded != effective {
         Some(folded)
@@ -206,10 +210,6 @@ fn is_drive_absolute(p: &str) -> bool {
 /// rewrite a backslash operand's separators in messages). A
 /// drive-absolute spelling splits on both separators; any other
 /// spelling keeps the historical '/'-only split.
-fn shown_prefixes(shown_name: &str) -> Vec<String> {
-    shown_prefixes_mode(shown_name, is_drive_absolute(shown_name))
-}
-
 fn shown_prefixes_mode(shown_name: &str, both: bool) -> Vec<String> {
     let mut prefixes = Vec::new();
     let mut comp_end = 0usize;
@@ -241,14 +241,15 @@ fn create_parents(
 ) -> Result<(), ()> {
     // Display prefixes come from the operand spelling; the walk runs on
     // the folded path when the #1231 drive dialect renamed the root.
-    let mut shown = shown_prefixes(shown_name);
+    let drive_absolute = is_drive_absolute(shown_name) && !uses_native_linux_paths(ctx);
+    let mut shown = shown_prefixes_mode(shown_name, drive_absolute);
     if shown.is_empty() {
         shown.push(shown_name.to_string());
     }
     // The host shell's umask shapes every created directory (#2143).
     let umask = modemap::host_umask(ctx.env);
     let folded = fs_name != shown_name;
-    if folded || is_drive_absolute(fs_name) {
+    if folded || drive_absolute {
         // The fold turns "/e/Data" into "E:\Data": anchor at the drive
         // root and split on both separators. The fold consumes the
         // drive-letter component, so the displayed prefixes drop it.
