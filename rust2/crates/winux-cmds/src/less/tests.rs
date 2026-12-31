@@ -2333,3 +2333,19 @@ fn jump_target_accounts_for_header_rows() {
     let page = search_run(&["-G", "--header=1"], "/row20\rq");
     assert_eq!(page[1], "row20 key20 key", "{page:?}");
 }
+
+/// A header clipped inside a highlighted match resets the rendition
+/// before the body rows.
+#[test]
+fn clipped_header_match_resets_rendition() {
+    let body: String = std::iter::once(format!("{}MATCH\n", "x".repeat(79)))
+        .chain((2..=31).map(|i| format!("line{i:02}\n")))
+        .collect();
+    let page = pager_run(&body, &["--header=1"], "/MATCH\rGq");
+    assert_eq!(
+        page[0],
+        format!("{}\x1b[7mM\x1b[0m", "x".repeat(79)),
+        "{page:?}"
+    );
+    assert_eq!(page[1], "line27", "{page:?}");
+}

@@ -2810,6 +2810,11 @@ fn run_pager(
             let header = hilite(i, render_shifted(cfg, i, line, width, horizontal));
             let (_, end) = wrap_rows(&header, width, 1);
             io.stdout.write_all(&header[..end]).ok();
+            // Headers are clipped to one row; a rendition opened before
+            // the clip must not leak into the body.
+            if end < header.len() && header[..end].contains(&0x1B) {
+                io.stdout.write_all(b"\x1b[0m").ok();
+            }
             io.stdout.write_all(b"\n").ok();
             used += 1;
         }
