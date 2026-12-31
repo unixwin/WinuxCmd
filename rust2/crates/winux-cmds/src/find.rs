@@ -48,8 +48,9 @@ pub mod rx;
 #[cfg(windows)]
 pub mod winfs;
 #[cfg(unix)]
-#[path = "find/unixfs.rs"]
-pub mod winfs;
+pub mod unixfs;
+#[cfg(unix)]
+pub use unixfs as winfs;
 
 #[cfg(test)]
 mod tests;
