@@ -589,6 +589,7 @@ mod tests {
         assert_eq!(evaluate_mode("u-rw"), Ok(0o066));
     }
 
+    #[cfg(windows)]
     #[test]
     fn create_and_marker_shape() {
         let (r, out, err, sc) = run(&["p"]);
@@ -603,6 +604,7 @@ mod tests {
         assert_ne!(meta.file_attributes() & FILE_ATTRIBUTE_SYSTEM, 0);
     }
 
+    #[cfg(windows)]
     #[test]
     fn readonly_mode_sets_readonly_attr() {
         let (r, _, _, sc) = run(&["-m", "000", "p"]);

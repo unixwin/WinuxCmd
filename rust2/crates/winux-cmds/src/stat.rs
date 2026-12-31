@@ -1639,9 +1639,14 @@ mod tests {
 
     #[test]
     fn symlink_lstat() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink as symlink_file;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file;
+
         let sc = setup("stat-sym");
         // create a symlink (may fail without privilege; skip when so)
-        let ok = std::os::windows::fs::symlink_file("reg", sc.path("sym")).is_ok();
+        let ok = symlink_file("reg", sc.path("sym")).is_ok();
         if !ok {
             return;
         }
@@ -1663,7 +1668,7 @@ mod tests {
         let (_, out, _) = run_sc(&sc, &["-L", "-c", "%N", "sym"]);
         assert_eq!(out, "'sym'\n");
         // dangling link still stats (lstat) and prints its target
-        std::os::windows::fs::symlink_file("nowhere", sc.path("dang")).ok();
+        symlink_file("nowhere", sc.path("dang")).ok();
         if sc.path("dang").symlink_metadata().is_ok() {
             let (r, out, _) = run_sc(&sc, &["-c", "%F|%s|%N", "dang"]);
             assert_eq!(r, 0);

@@ -247,6 +247,18 @@ impl Entry {
         if self.lbasic.kind != Kind::Lnk {
             return None;
         }
+        #[cfg(not(windows))]
+        return self
+            .link
+            .get_or_init(|| {
+                // The walk stores UTF-16 on both platforms. A backslash
+                // in a Unix link target is a literal filename character.
+                let path = String::from_utf16(&self.native).ok()?;
+                crate::fs_win::read_symlink_target(&path)
+            })
+            .as_deref();
+
+        #[cfg(windows)]
         self.link
             .get_or_init(|| {
                 let os: std::ffi::OsString =
@@ -350,5 +362,25 @@ impl Entry {
             Ok(mut it) => it.next().is_none(),
             Err(_) => false,
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_target_keeps_native_spelling() {
+        let sc = winux_core::test_support::ScratchCtx::new("find-readlink");
+        let path = sc.path("línk");
+        let target = r"é\missing";
+        std::os::unix::fs::symlink(target, &path).unwrap();
+        let native = path.to_str().unwrap().encode_utf16().collect();
+        let basic = Basic {
+            kind: Kind::Lnk,
+            ..Basic::device()
+        };
+        let entry = Entry::new("línk".into(), native, 0, "línk".len(), false, basic);
+        assert_eq!(entry.link_target(), Some(target));
     }
 }

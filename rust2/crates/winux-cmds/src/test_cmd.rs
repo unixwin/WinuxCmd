@@ -572,7 +572,7 @@ fn unary_operator(
         // [WinuxCmd] the kFifoMarker emulation is NOT a regular file to
         // the shell layer: -f is false for a marker FIFO (1.x parser).
         // Device operands left above; this arm only sees ordinary paths.
-        "-f" => Ok(!is_fifo_marker(ctx, arg)
+        "-f" => Ok((!cfg!(windows) || !is_fifo(ctx, arg))
             && metadata_of(ctx, arg, true)
                 .map(|m| m.is_file())
                 .unwrap_or(false)),
@@ -612,7 +612,7 @@ fn unary_operator(
         // the dos_device_file_test branch above — this arm only sees
         // ordinary paths, which are never character/block specials.
         "-b" | "-c" | "-S" => Ok(false),
-        "-p" => Ok(is_fifo_marker(ctx, arg)),
+        "-p" => Ok(is_fifo(ctx, arg)),
         // ownership checks approximate the WSL-root oracle (everything the
         // harness can see is owned by root/euid)
         "-O" | "-G" => Ok(metadata_of(ctx, arg, true).is_some()),
@@ -666,13 +666,24 @@ fn dos_device_file_test(op: &str, arg: &str) -> bool {
     }
 }
 
-/// DOS/Windows reserved character-device names, matched whole-token and
-/// case-insensitive (`test -c NUL` -> true), mirroring GNU's `-c` on
-/// character specials.
+// A Unix FIFO must never be opened to inspect its contents: that can
+// wait indefinitely for a writer. Like -f, -p follows the final symlink.
+#[cfg(unix)]
+fn is_fifo(ctx: &Ctx, name: &str) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    metadata_of(ctx, name, true).is_some_and(|m| m.file_type().is_fifo())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn is_fifo(_ctx: &Ctx, _name: &str) -> bool {
+    false
+}
+
 /// The WinuxCmd FIFO emulation: a regular file whose first bytes are
 /// kFifoMarker ("!<fifo>") carrying FILE_ATTRIBUTE_SYSTEM (see
 /// native_path.cppm is_winux_fifo_w; mkfifo/mknod create it).
-fn is_fifo_marker(ctx: &Ctx, name: &str) -> bool {
+#[cfg(windows)]
+fn is_fifo(ctx: &Ctx, name: &str) -> bool {
     use std::os::windows::fs::MetadataExt;
 
     let path = {
@@ -830,6 +841,26 @@ mod tests {
         assert_eq!(run(&["2", "-gt", "10"], &sc).0, 1);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn native_fifo_and_marker_lookalike() {
+        let sc = ScratchCtx::new("test-native-fifo");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(sc.path("pipe"))
+            .status()
+            .unwrap()
+            .success());
+        std::os::unix::fs::symlink("pipe", sc.path("alias")).unwrap();
+        for name in ["pipe", "alias"] {
+            assert_eq!(run(&["-p", name], &sc).0, 0);
+            assert_eq!(runb(&["-f", name], &sc).0, 1);
+        }
+        std::fs::write(sc.path("plain"), b"!<fifo>").unwrap();
+        assert_eq!(runb(&["-p", "plain"], &sc).0, 1);
+        assert_eq!(run(&["-f", "plain"], &sc).0, 0);
+        assert_eq!(run(&["-p", "absent"], &sc).0, 1);
+    }
+
     #[test]
     fn file_tests() {
         let sc = ScratchCtx::new("testfile");
@@ -886,7 +917,7 @@ mod two_arg_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod fifo_marker_tests {
     use winux_core::test_support::{MemIo, ScratchCtx};
 

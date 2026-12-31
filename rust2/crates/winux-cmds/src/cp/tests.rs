@@ -842,6 +842,19 @@ use super::winfs;
 // LX tag (0xA000001D) whose target Win32 cannot traverse.
 // ---------------------------------------------------------------------------
 
+// Exercise the same link-following assertions with native symlinks on Unix.
+#[cfg(unix)]
+fn create_lx_symlink(link: &std::path::Path, target: &str) -> bool {
+    std::os::unix::fs::symlink(target, link).unwrap();
+    true
+}
+
+#[cfg(unix)]
+fn create_junction(link: &std::path::Path, target: &std::path::Path) -> bool {
+    std::os::unix::fs::symlink(target, link).unwrap();
+    true
+}
+
 #[cfg(windows)]
 fn create_lx_symlink(link: &std::path::Path, target: &str) -> bool {
     use std::ffi::c_void;
