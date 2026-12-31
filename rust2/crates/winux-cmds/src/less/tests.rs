@@ -167,7 +167,12 @@ fn display_options_are_applied_only_to_the_pager() {
         ConsoleSize::new(80, 2),
     )
     .unwrap();
-    assert!(io.out().starts_with("last\nreading a"), "{}", io.out());
+    // `-p` is a search: its match is highlighted like one.
+    assert!(
+        io.out().starts_with("\x1b[7mlast\x1b[27m\nreading a"),
+        "{:?}",
+        io.out()
+    );
 }
 
 #[test]
@@ -559,8 +564,9 @@ fn pager_commands_goto_line_and_percent() {
 #[test]
 fn pager_commands_backward_search_and_reverse() {
     let sc = ScratchCtx::new("less_search");
-    fs::write(sc.path("m.txt"), b"aaa\nbbb\nccc\nbbb\nddd\n").unwrap();
-    // ?bbb from line 0 wraps to the LAST bbb (line index 3).
+    fs::write(sc.path("m.txt"), b"aaa\nccc\nbbb\nddd\nbbb\neee\n").unwrap();
+    // ?bbb searches up from the bottom line of the aaa/ccc screen, finds
+    // nothing above, and wraps to the LAST bbb (line index 4).
     let mut io = MemIo::new("?bbb\rq");
     less_with_console(
         &osv(&["m.txt"]),
@@ -571,9 +577,9 @@ fn pager_commands_backward_search_and_reverse() {
     )
     .unwrap();
     assert!(io.out().contains("bbb"), "{:?}", io.out());
-    // The first page shows aaa/bbb; ddd is only reachable once the
-    // wrap lands on the last match, so its presence proves the jump.
-    assert!(io.out().contains("ddd"), "{:?}", io.out());
+    // The match goes to the top row; eee below it proves the wrap landed
+    // on the last bbb, not the first.
+    assert!(io.out().contains("bbb\x1b[27m\neee"), "{:?}", io.out());
 }
 
 #[test]
@@ -600,10 +606,11 @@ fn empty_search_repeats_the_pattern_in_the_requested_direction() {
         ConsoleSize::new(80, 7),
     )
     .unwrap();
-    let out = io.out();
+    let out = io.out().replace("\x1b[7m", "").replace("\x1b[27m", "");
     let hits: Vec<_> = out
         .lines()
-        .filter_map(|line| line.strip_prefix("HIT "))
+        // A hit on the top row follows the erased prompt on its line.
+        .filter_map(|line| line.rsplit("\x1b[K").next()?.strip_prefix("HIT "))
         .collect();
     assert_eq!(
         hits,
@@ -1559,6 +1566,7 @@ fn oversized_numbers_are_rejected_gnu_style() {
 
     // render_line with numbering off must not reserve the width.
     let cfg = super::Config {
+        hilite: super::Hilite::All,
         quit_at_eof: false,
         quit_first_eof: false,
         quit_one_screen: false,
@@ -2117,16 +2125,20 @@ fn wrap_rows_skips_escapes_and_follows_cursor_controls() {
     assert_eq!(wrap_rows("abc\u{2705}".as_bytes(), 4, usize::MAX), (2, 6));
 }
 
-/// Search context never takes the rows the matching line needs.
+/// A match lands on the jump-target row (row 0 unless `-j`), and the
+/// rows above never take rows the matching line needs.
 #[test]
-fn search_context_leaves_room_for_a_tall_match() {
+fn search_target_row_leaves_room_for_a_tall_match() {
     // Lines: 3 rows, 8 rows (the match), then ten short lines.
     let mut rows = vec![3, 8];
     rows.extend([1; 10]);
     let max_top = max_top_for(&rows, 9);
-    assert_eq!(top_for_match(&rows, 1, max_top, 9), 1);
-    // A short match keeps its page/3 context.
-    assert_eq!(top_for_match(&rows, 5, max_top, 9), 2);
+    assert_eq!(top_for_match(&rows, 1, 0, max_top, 9), 1);
+    assert_eq!(top_for_match(&rows, 1, 3, max_top, 9), 1);
+    assert_eq!(top_for_match(&rows, 5, 0, max_top, 9), 3);
+    assert_eq!(top_for_match(&rows, 5, 2, max_top, 9), 3);
+    assert_eq!(top_for_match(&rows, 6, 2, max_top, 9), 3);
+    assert_eq!(top_for_match(&rows, 4, 0, max_top, 9), 3);
 }
 
 /// A single line taller than the page still reaches EOF, so `-E`
@@ -2167,4 +2179,93 @@ fn cut_colored_line_resets_rendition() {
     let out = io.out();
     assert!(out.contains("\x1b[0m\n"), "{out:?}");
     assert!(out.ends_with("c.txt"), "{out:?}");
+}
+
+/// The page drawn after the last key: everything past the final
+/// prompt erase, with the trailing prompt removed.
+fn last_page(out: &str) -> Vec<String> {
+    let page = out.rsplit("\r\x1b[K").next().unwrap_or(out);
+    let mut rows: Vec<String> = page.split('\n').map(str::to_string).collect();
+    rows.pop();
+    rows
+}
+
+fn search_run(args: &[&str], keys: &str) -> Vec<String> {
+    let sc = ScratchCtx::new("less_search_target");
+    let body: String = (1..=30)
+        .map(|i| format!("row{i:02} key{i:02} key\n"))
+        .collect();
+    fs::write(sc.path("s.txt"), body).unwrap();
+    let mut argv: Vec<&str> = args.to_vec();
+    argv.push("s.txt");
+    let mut io = MemIo::new(keys);
+    less_with_console(
+        &osv(&argv),
+        &mut io.split(),
+        &sc.ctx(),
+        &tty(),
+        ConsoleSize::new(80, 7),
+    )
+    .unwrap();
+    last_page(&io.out())
+}
+
+/// GNU's default jump target is the top row: a found line opens the page.
+#[test]
+fn search_puts_the_match_on_the_top_row() {
+    let page = search_run(&["-G"], "/row20\rq");
+    assert_eq!(page[0], "row20 key20 key", "{page:?}");
+    // `n` keeps the target on the top row.
+    let page = search_run(&["-G"], "/key1\rnq");
+    assert_eq!(page[0], "row11 key11 key", "{page:?}");
+    // `-j3` puts it on the third row.
+    let page = search_run(&["-G", "-j3"], "/row20\rq");
+    assert_eq!(page[2], "row20 key20 key", "{page:?}");
+}
+
+/// A new search starts at the top line of the screen, so a match there
+/// is found (and the page stays); `n` then moves past it.
+#[test]
+fn new_search_includes_the_top_line() {
+    let page = search_run(&["-G"], "/row01\rq");
+    assert_eq!(page[0], "row01 key01 key", "{page:?}");
+    let page = search_run(&["-G"], "/key\rq");
+    assert_eq!(page[0], "row01 key01 key", "{page:?}");
+    let page = search_run(&["-G"], "/key\rnq");
+    assert_eq!(page[0], "row02 key02 key", "{page:?}");
+}
+
+/// Default: every match on screen is in standout mode; `-g` only the
+/// string the search found; `-G` none. The later of `-g`/`-G` wins.
+#[test]
+fn search_highlighting_follows_g_options() {
+    let hi = |s: &str| format!("\x1b[7m{s}\x1b[27m");
+    let page = search_run(&[], "/key2\rq");
+    assert_eq!(page[0], format!("row20 {}0 key", hi("key2")), "{page:?}");
+    assert_eq!(page[1], format!("row21 {}1 key", hi("key2")), "{page:?}");
+
+    let page = search_run(&[], "/key\rq");
+    assert_eq!(page[0], format!("row01 {}01 {}", hi("key"), hi("key")));
+
+    let page = search_run(&["-g"], "/key\rq");
+    assert_eq!(page[0], format!("row01 {}01 key", hi("key")), "{page:?}");
+    assert_eq!(page[1], "row02 key02 key", "{page:?}");
+
+    let page = search_run(&["-G"], "/key\rq");
+    assert_eq!(page[0], "row01 key01 key", "{page:?}");
+
+    let page = search_run(&["-G", "-g"], "/key\rq");
+    assert_eq!(page[0], format!("row01 {}01 key", hi("key")), "{page:?}");
+    let page = search_run(&["-g", "-+g"], "/key\rq");
+    assert_eq!(page[1], format!("row02 {}02 {}", hi("key"), hi("key")));
+}
+
+/// Highlighting never touches the line-number gutter.
+#[test]
+fn search_highlighting_skips_line_numbers() {
+    let page = search_run(&["-N"], "/2\rq");
+    assert_eq!(
+        page[0], "      2 row0\x1b[7m2\x1b[27m key0\x1b[7m2\x1b[27m key",
+        "{page:?}"
+    );
 }
