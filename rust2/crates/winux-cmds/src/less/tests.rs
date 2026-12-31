@@ -2168,3 +2168,205 @@ fn cut_colored_line_resets_rendition() {
     assert!(out.contains("\x1b[0m\n"), "{out:?}");
     assert!(out.ends_with("c.txt"), "{out:?}");
 }
+
+/// Runs a session on a 30-line file (`rowNN keyNN`) in an 80x7
+/// terminal and returns the output after the last key's redraw.
+fn history_run(sc: &ScratchCtx, args: &[&str], keys: &str) -> String {
+    let body: String = (1..=30).map(|i| format!("row{i:02} key{i:02}\n")).collect();
+    fs::write(sc.path("s.txt"), body).unwrap();
+    let mut argv: Vec<&str> = args.to_vec();
+    argv.push("s.txt");
+    let mut io = MemIo::new(keys);
+    less_with_console(
+        &osv(&argv),
+        &mut io.split(),
+        &sc.ctx(),
+        &tty(),
+        ConsoleSize::new(80, 7),
+    )
+    .unwrap();
+    io.out()
+}
+
+/// The text of the screen the last key drew.
+fn last_screen(out: &str) -> &str {
+    out.rsplit("\r\x1b[K").next().unwrap_or("")
+}
+
+/// A search is saved on quit, and `n` in the next session repeats it.
+#[test]
+fn search_is_remembered_across_sessions() {
+    let mut sc = ScratchCtx::new("less_hist_roundtrip");
+    let file = sc.path("hist");
+    sc.env.set("LESSHISTFILE", file.to_str().unwrap());
+    history_run(&sc, &[], "/key20\rq");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        ".less-history-file:\n.search\n\"key20\n"
+    );
+    let out = history_run(&sc, &[], "nq");
+    assert!(last_screen(&out).contains("row20 key20\n"), "{out:?}");
+}
+
+/// Without a saved search `n` and an empty `/` say so, as GNU does.
+#[test]
+fn n_without_any_search_reports_it() {
+    let mut sc = ScratchCtx::new("less_hist_none");
+    sc.env.set("LESSHISTFILE", "-");
+    for keys in ["nq", "/\rq"] {
+        let out = history_run(&sc, &[], keys);
+        assert!(
+            out.contains("No previous regular expression"),
+            "{keys}: {out:?}"
+        );
+    }
+}
+
+/// LESSHISTFILE=- and /dev/null disable the file; otherwise it lives in
+/// `$HOME/.local/state/lesshst` when that directory exists, else in
+/// `$HOME/_lesshst`, and USERPROFILE stands in for a missing HOME.
+#[test]
+fn history_file_location_follows_gnu() {
+    for off in ["-", "/dev/null"] {
+        let mut sc = ScratchCtx::new("less_hist_off");
+        sc.env.set("HOME", sc.dir.to_str().unwrap());
+        sc.env.set("LESSHISTFILE", off);
+        history_run(&sc, &[], "/key20\rq");
+        assert!(!sc.path("_lesshst").exists(), "{off}");
+    }
+
+    let mut sc = ScratchCtx::new("less_hist_home");
+    sc.env.set("USERPROFILE", sc.dir.to_str().unwrap());
+    history_run(&sc, &[], "/key20\rq");
+    assert!(sc.path("_lesshst").is_file());
+
+    let mut sc = ScratchCtx::new("less_hist_state");
+    fs::create_dir_all(sc.path(".local/state")).unwrap();
+    sc.env.set("HOME", sc.dir.to_str().unwrap());
+    history_run(&sc, &[], "/key20\rq");
+    assert!(sc.path(".local/state/lesshst").is_file());
+    assert!(!sc.path("_lesshst").exists());
+
+    // An existing $HOME file wins over a state directory made later.
+    let mut sc = ScratchCtx::new("less_hist_existing");
+    fs::write(sc.path("_lesshst"), ".less-history-file:\n").unwrap();
+    fs::create_dir_all(sc.path(".local/state")).unwrap();
+    sc.env.set("HOME", sc.dir.to_str().unwrap());
+    history_run(&sc, &[], "/key20\rq");
+    assert!(fs::read_to_string(sc.path("_lesshst"))
+        .unwrap()
+        .contains("\"key20"));
+    assert!(!sc.path(".local/state/lesshst").exists());
+}
+
+/// Saving merges with the file as it is at quit: the oldest searches
+/// go so that LESSHISTSIZE remain, and other sections are kept.
+#[test]
+fn saving_merges_and_trims_the_file() {
+    let mut sc = ScratchCtx::new("less_hist_merge");
+    let file = sc.path("hist");
+    sc.env.set("LESSHISTFILE", file.to_str().unwrap());
+    sc.env.set("LESSHISTSIZE", "3");
+    fs::write(
+        &file,
+        ".less-history-file:\r\n.search\r\n\"one\r\n\"two\r\n\"three\r\n.shell\r\n\"ls\r\n.mark\r\nm a 1 5 /x/s.txt\r\n",
+    )
+    .unwrap();
+    history_run(&sc, &[], "/key20\r/key21\rq");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        ".less-history-file:\n.search\n\"three\n\"key20\n\"key21\n.shell\n\"ls\n.mark\nm a 1 5 /x/s.txt\n"
+    );
+}
+
+/// Repeating the newest entry changes nothing, so the file is left
+/// alone; --no-histdups moves an earlier copy to the end instead.
+#[test]
+fn duplicate_searches_follow_cmd_addhist() {
+    let mut sc = ScratchCtx::new("less_hist_dups");
+    let file = sc.path("hist");
+    sc.env.set("LESSHISTFILE", file.to_str().unwrap());
+    let original = ".less-history-file:\r\n.search\r\n\"key20\r\n\"key21\r\n";
+    fs::write(&file, original).unwrap();
+    history_run(&sc, &[], "/key21\rq");
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+
+    history_run(&sc, &["--no-histdups"], "/key20\rq");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        ".less-history-file:\n.search\n\"key21\n\"key20\n"
+    );
+}
+
+/// Two files: a.txt is plain, b.txt has `mark` on rows 10 and 20.
+fn two_file_run(args: &[&str], keys: &str) -> String {
+    let mut sc = ScratchCtx::new("less_hist_files");
+    sc.env.set("LESSHISTFILE", "-");
+    let plain: String = (1..=30).map(|i| format!("row{i:02}\n")).collect();
+    let marked: String = (1..=30)
+        .map(|i| match i {
+            10 | 20 => format!("row{i:02} mark\n"),
+            _ => format!("row{i:02}\n"),
+        })
+        .collect();
+    fs::write(sc.path("a.txt"), format!("{plain}mark\n")).unwrap();
+    fs::write(sc.path("b.txt"), marked).unwrap();
+    let mut argv: Vec<&str> = args.to_vec();
+    argv.extend(["a.txt", "b.txt"]);
+    let mut io = MemIo::new(keys);
+    less_with_console(
+        &osv(&argv),
+        &mut io.split(),
+        &sc.ctx(),
+        &tty(),
+        ConsoleSize::new(80, 7),
+    )
+    .unwrap();
+    io.out()
+}
+
+/// The session's search, with its direction, carries into the next
+/// file, and a typed search outranks -p there.
+#[test]
+fn the_session_search_carries_into_the_next_file() {
+    // ?mark, :n, n searches b.txt backward: from the top it wraps to row20.
+    let out = two_file_run(&[], "?mark\r:n\rnq");
+    let screen = last_screen(&out);
+    assert!(
+        screen.contains("row20 mark") && !screen.contains("row10 mark"),
+        "{out:?}"
+    );
+    // -p row05 positions b.txt, but n repeats the typed /mark.
+    let out = two_file_run(&["-p", "row05"], "/mark\r:n\rnq");
+    assert!(last_screen(&out).contains("row10 mark"), "{out:?}");
+}
+
+/// LESSHISTSIZE bounds the saved list even when this session alone
+/// searched more often.
+#[test]
+fn history_size_bounds_the_session_too() {
+    let mut sc = ScratchCtx::new("less_hist_size");
+    let file = sc.path("hist");
+    sc.env.set("LESSHISTFILE", file.to_str().unwrap());
+    sc.env.set("LESSHISTSIZE", "2");
+    fs::write(&file, ".less-history-file:\n.search\n\"old\n").unwrap();
+    history_run(&sc, &[], "/key01\r/key02\r/key03\rq");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        ".less-history-file:\n.search\n\"key02\n\"key03\n"
+    );
+}
+
+/// Secure mode keeps no history unless LESSSECURE_ALLOW lists it.
+#[test]
+fn secure_mode_keeps_no_history() {
+    let mut sc = ScratchCtx::new("less_hist_secure");
+    let file = sc.path("hist");
+    sc.env.set("LESSHISTFILE", file.to_str().unwrap());
+    sc.env.set("LESSSECURE", "1");
+    history_run(&sc, &[], "/key20\rq");
+    assert!(!file.exists());
+    sc.env.set("LESSSECURE_ALLOW", "shell, history");
+    history_run(&sc, &[], "/key20\rq");
+    assert!(file.is_file());
+}

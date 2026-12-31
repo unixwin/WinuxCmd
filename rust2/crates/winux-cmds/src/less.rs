@@ -47,6 +47,9 @@ use crate::argopt::OptSpec;
 use crate::pager_key::{read_event, Event};
 use crate::{fsutil, glob};
 
+mod history;
+use history::SearchHistory;
+
 const OPTS: &[OptSpec] = &[
     OptSpec {
         short: Some('e'),
@@ -663,6 +666,7 @@ struct DisplayOptions {
     squeeze: bool,
     status_column: bool,
     long_prompt: bool,
+    no_histdups: bool,
     log: Option<(String, bool)>,
     tag: Option<String>,
     tag_file: Option<String>,
@@ -2201,6 +2205,13 @@ enum PagerExit {
     PrevFile(usize),
 }
 
+/// Search state that outlives one file: GNU keeps the last pattern
+/// and its direction for the whole session.
+struct Searches {
+    last: Option<SearchState>,
+    history: SearchHistory,
+}
+
 struct SearchState {
     needle: Vec<u8>,
     icase: bool,
@@ -2535,6 +2546,7 @@ fn run_pager(
     next_name: Option<&str>,
     size: ConsoleSize,
     io: &mut Io,
+    searches: &mut Searches,
 ) -> PagerExit {
     let mut snapshot = std::borrow::Cow::Borrowed(content);
     let mut lines = split_lines(&snapshot, cfg.display.squeeze);
@@ -2604,7 +2616,6 @@ fn run_pager(
     let mut top_line = cfg.display.initial_line;
     let mut horizontal = 0usize;
     let mut eof_count = 0usize;
-    let mut last_search: Option<SearchState> = None;
     let mut last_match: Option<MatchLocation> = None;
     let mut marks: HashMap<u8, usize> = HashMap::new();
     let mut follow = false;
@@ -2627,7 +2638,11 @@ fn run_pager(
                 top_line = line.saturating_sub(cfg.display.jump.unwrap_or(0));
                 last_match = Some(MatchLocation { line });
             }
-            last_search = Some(search);
+            // -p positions every file, but a search typed earlier in
+            // the session stays the one n repeats.
+            if searches.last.is_none() {
+                searches.last = Some(search);
+            }
         }
     }
     let mut unread = None;
@@ -2989,15 +3004,23 @@ fn run_pager(
                 let Some(pat) = read_prompt_bytes(io, ch, &mut resize) else {
                     continue;
                 };
-                // An empty / or ? reuses the last pattern, but sets a new
-                // direction for n/N. Start after the hit, not its context.
+                // An empty / or ? reuses the last pattern (this file's,
+                // else the newest saved one), but sets a new direction
+                // for n/N. Start after the hit, not its context.
                 let anchor = if let Some(search) = compile_search(cfg, &pat, forward) {
-                    last_search = Some(search);
+                    searches.history.add(&pat);
+                    searches.last = Some(search);
                     top_line
                 } else {
+                    if searches.last.is_none() {
+                        searches.last = searches
+                            .history
+                            .last()
+                            .and_then(|p| compile_search(cfg, p, forward));
+                    }
                     last_match.map(|m| m.line).unwrap_or(top_line)
                 };
-                if let Some(search) = &mut last_search {
+                if let Some(search) = &mut searches.last {
                     search.forward = forward;
                     match find_match(&lines, &search.needle, search.icase, anchor, forward) {
                         Some(m) => {
@@ -3015,11 +3038,21 @@ fn run_pager(
                             ));
                         }
                     }
+                } else {
+                    status_msg = Some(no_previous_pattern(ctx));
                 }
                 eof_count = 0;
             }
             b'n' | b'N' => {
-                if let Some(search) = &last_search {
+                // Without a search of its own the session repeats the
+                // newest saved one (GNU hist_pattern), forward for n.
+                if searches.last.is_none() {
+                    searches.last = searches
+                        .history
+                        .last()
+                        .and_then(|p| compile_search(cfg, p, true));
+                }
+                if let Some(search) = &searches.last {
                     let forward = if ch == b'n' {
                         search.forward
                     } else {
@@ -3042,6 +3075,8 @@ fn run_pager(
                             ));
                         }
                     }
+                } else {
+                    status_msg = Some(no_previous_pattern(ctx));
                 }
                 eof_count = 0;
             }
@@ -3057,6 +3092,14 @@ fn run_pager(
             _ => {}
         }
     }
+}
+
+fn no_previous_pattern(ctx: &Ctx) -> String {
+    tr!(
+        ctx,
+        "command.less.pager.no_previous_pattern",
+        "No previous regular expression"
+    )
 }
 
 fn compile_search(cfg: &Config, pat: &[u8], forward: bool) -> Option<SearchState> {
@@ -3209,6 +3252,7 @@ fn less_with_console(
             status_line: scan.flags.contains(&"status-line"),
             use_color: scan.flags.contains(&"use-color"),
             long_prompt: scan.flags.contains(&"long-prompt"),
+            no_histdups: scan.flags.contains(&"no-histdups"),
             ..display
         },
         quit_at_eof: scan.quit_at_eof,
@@ -3326,6 +3370,10 @@ fn less_with_console(
         }
     }
 
+    let mut searches = Searches {
+        last: None,
+        history: SearchHistory::load(ctx, cfg.display.no_histdups),
+    };
     let mut current: Option<usize> = None;
     let mut index = 0usize;
     let mut backwards = false;
@@ -3360,8 +3408,22 @@ fn less_with_console(
         };
 
         current = Some(index);
-        match run_pager(ctx, &cfg, name, bytes, index, total, next_name, size, io) {
-            PagerExit::Quit => return Ok(0),
+        match run_pager(
+            ctx,
+            &cfg,
+            name,
+            bytes,
+            index,
+            total,
+            next_name,
+            size,
+            io,
+            &mut searches,
+        ) {
+            PagerExit::Quit => {
+                searches.history.save(ctx);
+                return Ok(0);
+            }
             PagerExit::NextFile(count) => {
                 backwards = false;
                 if count < total - index {

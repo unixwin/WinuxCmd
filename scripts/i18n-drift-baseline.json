@@ -101,6 +101,7 @@
         "command.less.error.tag_missing",
         "command.less.error.value_required",
         "command.less.pager.next",
+        "command.less.pager.no_previous_pattern",
         "command.less.pager.pattern_not_found",
         "command.ln.option.junction",
         "command.logger.error.connect_failed",
