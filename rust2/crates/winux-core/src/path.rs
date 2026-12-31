@@ -572,6 +572,9 @@ pub fn join_tail(tail: &str, base: String) -> String {
 
 /// native_path.cppm:227 has_prefix_ci.
 fn has_prefix_ci(value: &str, prefix: &str) -> bool {
+    // Compare through str::get, never value[..prefix.len()]: a byte length
+    // that lands inside a multi-byte character is not a prefix match, and
+    // slicing there panics (#2381, ps -W on CJK process names).
     value.len() >= prefix.len()
         && value
             .get(..prefix.len())
