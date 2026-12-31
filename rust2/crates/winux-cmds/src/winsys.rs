@@ -530,13 +530,13 @@ pub mod imp {
     }
 
     pub fn num_processors() -> u32 {
-        std::thread::available_parallelism()
-            .map(|n| n.get() as u32)
-            .unwrap_or(1)
+        available_processors().unwrap_or(1)
     }
 
     pub fn available_processors() -> Option<u32> {
-        std::thread::available_parallelism().map(|n| n.get() as u32)
+        std::thread::available_parallelism()
+            .ok()
+            .map(|n| n.get() as u32)
     }
 
     pub fn page_size() -> u32 {

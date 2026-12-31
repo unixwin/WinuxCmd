@@ -660,26 +660,21 @@ pub fn who_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
-    let mut entries = if no_records {
+    let entries = if no_records {
         Vec::new()
     } else {
-        #[cfg(windows)]
-        {
-            enumerate_entries(include_idle)
-        }
-        #[cfg(not(windows))]
-        {
-            Vec::new()
-        }
+        enumerate_entries(include_idle)
     };
 
-    if my_line_only && !short_list {
-        #[cfg(windows)]
-        {
+    #[cfg(windows)]
+    let entries = {
+        let mut entries = entries;
+        if my_line_only && !short_list {
             let mine = current_session_id();
             entries.retain(|e| e.session_id == mine);
         }
-    }
+        entries
+    };
 
     let out = &mut *io.stdout;
     if short_list {
