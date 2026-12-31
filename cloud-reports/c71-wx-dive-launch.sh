@@ -9,7 +9,7 @@ target=${2:-$(rustc -vV | sed -n 's/^host: //p')}
 cargo build --manifest-path rust2/Cargo.toml --offline --locked -p winux-core -p winux-regex \
     --target "$target" --target-dir "$out/deps"
 lib=$out/deps/$target/debug
-flags=(--edition=2021 --target "$target" --error-format=short -L "dependency=$lib/deps"
+flags=(--edition=2021 --target "$target" --error-format=short -L "dependency=$lib"
        --extern "winux_core=$lib/libwinux_core.rlib" --extern "winux_regex=$lib/libwinux_regex.rlib")
 mkdir "$out/src"
 ln -s "$src"/* "$out/src/"
@@ -45,6 +45,20 @@ for name in diff3 env install nice nohup patch sdiff sed split stdbuf time timeo
     fi
     if rustc "${flags[@]}" --crate-type=rlib "$root" -o "$d/libprobe.rlib" >"$d/build.log" 2>&1; then
         echo "$name rlib OK"
+        # A direct host for manual checks of paths not exercised by libtest.
+        cat >"$d/applet.rs" <<RS
+use winux_core::{run_contained, Ctx, Io, ProcessEnv};
+fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let ctx = Ctx::new(std::env::current_dir().unwrap(), &ProcessEnv);
+    let (mut i, mut o, mut e) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
+    let mut io = Io::new(&mut i, &mut o, &mut e);
+    let outcome = run_contained(probe::${name}::${name}_cmd, &args, &mut io, &ctx);
+    std::process::exit(outcome.status() as i32);
+}
+RS
+        rustc "${flags[@]}" --extern "probe=$d/libprobe.rlib" "$d/applet.rs" \
+            -o "$d/applet" >"$d/host.log" 2>&1 && echo "$name host OK" || cat "$d/host.log"
     else
         echo "$name rlib $(grep -m1 error "$d/build.log")"
     fi

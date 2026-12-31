@@ -4,6 +4,9 @@
 //! shares one resolver. See the per-item doc comments for the GNU execvp
 //! semantics each branch preserves.
 //!
+//! Unix searches the supplied PATH and lets the kernel load the executable
+//! (including scripts). The following resolution chain is Windows-specific.
+//!
 //! #1587 extends the chain past the image formats CreateProcess can load,
 //! to the execvp forms a POSIX spawner must honor when the operand names
 //! an existing non-PE file (a shebang script, an npm/pnpm-style shim —
@@ -39,19 +42,24 @@
 //! libc extension of execvp, not kernel semantics; per the issue contract
 //! WinuxCmd reports "Exec format error" for such files instead.
 
+#[cfg(not(unix))]
 use std::io::Read as _;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 
+#[cfg(not(unix))]
 use winux_core::path::{is_drive_form, shell_tree_to_native};
-use winux_core::{win32_env_get, Ctx};
+#[cfg(not(unix))]
+use winux_core::win32_env_get;
+use winux_core::Ctx;
 
 /// What a spawner must hand the OS to launch the resolved child — the
 /// executable formats the chain recognizes, in resolution order (batch
 /// extension, image magic, shebang line).
 #[derive(Debug, PartialEq)]
 pub enum ChildLaunch {
-    /// A native image (MZ magic, which covers .exe/.com and extensionless
-    /// PE binaries): CreateProcess launches it directly.
+    /// A path to launch directly (a PE image on Windows, any executable
+    /// including a shebang script on Unix).
     Image(String),
     /// A .cmd/.bat batch file: CreateProcess cannot launch one directly,
     /// so it routes through COMSPEC as `cmd /d /s /c "<script> <args...>"`.
@@ -101,15 +109,19 @@ pub enum ChildResolve {
 /// image loaders use: exec.c zero-fills a `BINPRM_BUF_SIZE` (256) buffer and
 /// reads only `BINPRM_BUF_SIZE - 1` bytes into it, so the parsed line is at
 /// most 255 bytes. An overlong line is truncated there and still launches.
+#[cfg(any(test, not(unix)))]
 const HEAD_BYTES: usize = 256;
 /// The kernel's effective shebang window: the last byte of the
 /// `BINPRM_BUF_SIZE` buffer stays NUL.
+#[cfg(any(test, not(unix)))]
 const SHEBANG_LINE_BYTES: usize = HEAD_BYTES - 1;
 /// Guard against interpreter cycles (`#!/x` where x is itself `#!...`).
 /// The kernel bounds binfmt recursion the same way in spirit; three
 /// levels already exceeds every real-world chain.
+#[cfg(not(unix))]
 const SHEBANG_RECURSION_LIMIT: u32 = 3;
 
+#[cfg(not(unix))]
 fn is_drive_letter(ch: char) -> bool {
     ch.is_ascii_alphabetic()
 }
@@ -119,6 +131,7 @@ fn is_drive_letter(ch: char) -> bool {
 /// drive-spelling shape requires the slash after the single drive letter
 /// (native_path.cppm is_drive_form), so "/bin/sh" is NOT a drive spelling
 /// and stays in the shell namespace for the mapper pass.
+#[cfg(not(unix))]
 fn normalize_entry(entry: &str) -> String {
     let entry = entry.trim_matches(|c| c == '"' || c == ' ' || c == '\t');
     let bytes: Vec<char> = entry.chars().collect();
@@ -163,6 +176,7 @@ fn normalize_entry(entry: &str) -> String {
 /// Splits a PATH value that may mix ';' and ':' separators (a ':' is only a
 /// drive separator right after a single drive letter) into normalized
 /// Windows directory entries; empty entries are dropped.
+#[cfg(not(unix))]
 fn normalize_path_entries(raw: &str) -> Vec<String> {
     let chars: Vec<char> = raw.chars().collect();
     let mut entries = Vec::new();
@@ -192,6 +206,7 @@ fn normalize_path_entries(raw: &str) -> Vec<String> {
 
 /// PATHEXT candidates for extensionless operands (lowercased, dot-prefixed),
 /// falling back to .com/.exe/.bat/.cmd when unset or empty.
+#[cfg(not(unix))]
 fn pathext_candidates(ctx: &Ctx) -> Vec<String> {
     let mut exts: Vec<String> = win32_env_get(ctx.env, "PATHEXT")
         .map(|v| v.to_string_lossy().into_owned())
@@ -227,6 +242,7 @@ fn is_batch_extension(ext: &str) -> bool {
     ext == ".cmd" || ext == ".bat"
 }
 
+#[cfg(not(unix))]
 fn is_regular_file(path: &str) -> bool {
     std::fs::metadata(path)
         .map(|m| m.is_file())
@@ -236,6 +252,7 @@ fn is_regular_file(path: &str) -> bool {
 /// The first HEAD_BYTES of a file, short-read tolerant. 256 matches the
 /// kernel's BINPRM_BUF_SIZE: the shebang line is parsed within it
 /// (truncated, not rejected, when it overflows).
+#[cfg(not(unix))]
 fn read_head(path: &str) -> Vec<u8> {
     let Ok(mut file) = std::fs::File::open(path) else {
         return Vec::new();
@@ -264,6 +281,7 @@ fn read_head(path: &str) -> Vec<u8> {
 /// kernel gives ENOEXEC: `#!` with no interpreter token. A bare `#!` is a
 /// product boundary: GNU `env` reaches 0 through the libc execvp /bin/sh
 /// fallback, which is out of contract here.
+#[cfg(any(test, not(unix)))]
 fn parse_shebang_line(head: &[u8]) -> Option<(String, Option<String>)> {
     // skip the "#!" magic: the kernel splits the line that FOLLOWS it
     let body = &head[2..head.len().min(SHEBANG_LINE_BYTES)];
@@ -307,6 +325,7 @@ fn parse_shebang_line(head: &[u8]) -> Option<(String, Option<String>)> {
 /// interpreter before any magic read; MZ magic is a native image; `#!`
 /// resolves the interpreter line recursively; anything else is the
 /// ENOEXEC analog.
+#[cfg(not(unix))]
 fn classify_file(path: &str, ctx: &Ctx, depth: u32) -> ChildResolve {
     let ext = lowercase_extension(path);
     if is_batch_extension(&ext) {
@@ -328,6 +347,7 @@ fn classify_file(path: &str, ctx: &Ctx, depth: u32) -> ChildResolve {
 /// ENOENT (callers report 127 "No such file or directory" against the
 /// script operand), an unrunnable interpreter ENOEXEC, a directory
 /// EACCES.
+#[cfg(not(unix))]
 fn resolve_shebang_script(script: &str, head: &[u8], ctx: &Ctx, depth: u32) -> ChildResolve {
     let Some((interpreter, arg)) = parse_shebang_line(head) else {
         return ChildResolve::BadFormat;
@@ -375,6 +395,7 @@ fn resolve_shebang_script(script: &str, head: &[u8], ctx: &Ctx, depth: u32) -> C
 /// True when the spelling lives in the POSIX shell namespace (a single
 /// leading slash, not a "//x" UNC form and not a "/c/..." drive spelling
 /// the native chain already resolves).
+#[cfg(not(unix))]
 fn is_posix_rooted(name: &str) -> bool {
     name.starts_with('/') && !name.starts_with("//") && !is_drive_form(name)
 }
@@ -383,6 +404,7 @@ fn is_posix_rooted(name: &str) -> bool {
 /// has no analog: it predates the mapper). shell_tree_to_native folds the
 /// `.exe` leaf the way `/usr/bin/seq` resolves; PATHEXT completes the
 /// rest. Reports directory hits through `fallback` like scan_candidates.
+#[cfg(not(unix))]
 fn scan_namespace(name: &str, ctx: &Ctx, fallback: &mut ChildResolve) -> Option<String> {
     if !is_posix_rooted(name) {
         return None;
@@ -414,6 +436,7 @@ fn scan_namespace(name: &str, ctx: &Ctx, fallback: &mut ChildResolve) -> Option<
 /// regular-file candidate; `explicit_extension` suppresses PATHEXT
 /// completion. Reports NotExecutable on a directory hit as the fallback.
 /// Returns the candidate's native path, or None when nothing matched.
+#[cfg(not(unix))]
 fn scan_candidates(
     base: &str,
     explicit_extension: bool,
@@ -443,6 +466,7 @@ fn scan_candidates(
 
 /// Full resolution chain. `depth` counts shebang levels only; the
 /// namespace passes are namespace translations, not new script levels.
+#[cfg(not(unix))]
 fn resolve_chain(name: &str, ctx: &Ctx, depth: u32) -> ChildResolve {
     if name.is_empty() {
         return ChildResolve::NotFound;
@@ -502,6 +526,7 @@ fn resolve_chain(name: &str, ctx: &Ctx, depth: u32) -> ChildResolve {
 /// with a shadowing text file named `cmd` still resolves cmd.exe (gate
 /// case tm02: GNU rc 3, probed). Every found candidate is classified
 /// (#1587), so an extensionless `#!` shim now launches.
+#[cfg(not(unix))]
 fn resolve_bare(name: &str, ctx: &Ctx, depth: u32) -> ChildResolve {
     let mut entries = match win32_env_get(ctx.env, "PATH") {
         Some(v) => normalize_path_entries(&v.to_string_lossy()),
@@ -581,8 +606,51 @@ fn resolve_bare(name: &str, ctx: &Ctx, depth: u32) -> ChildResolve {
 
 /// execvp-shaped entry point: resolve a spawner's command operand into a
 /// [`ChildLaunch`] (or the GNU execvp error analogs).
+#[cfg(not(unix))]
 pub fn resolve_child(name: &str, ctx: &Ctx) -> ChildResolve {
     resolve_chain(name, ctx, 0)
+}
+
+/// Resolve relative PATH entries (including empty entries) in the child's
+/// cwd. Leave interpreter handling and final permission checks to exec.
+#[cfg(unix)]
+pub fn resolve_child(name: &str, ctx: &Ctx) -> ChildResolve {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    if name.is_empty() {
+        return ChildResolve::NotFound;
+    }
+    // Command::current_dir must not apply a relative cwd a second time.
+    let Ok(cwd) = std::path::absolute(&ctx.cwd) else {
+        return ChildResolve::NotFound;
+    };
+    let check = |path: std::path::PathBuf| match path.metadata() {
+        Ok(m) if m.is_file() && m.permissions().mode() & 0o111 != 0 => match path.to_str() {
+            Some(s) => ChildResolve::Found(ChildLaunch::Image(s.to_owned())),
+            None => ChildResolve::NotExecutable,
+        },
+        Ok(_) => ChildResolve::NotExecutable,
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => ChildResolve::NotExecutable,
+        Err(e) if e.kind() == ErrorKind::NotADirectory => ChildResolve::NotADirectory,
+        Err(_) => ChildResolve::NotFound,
+    };
+    if name.contains('/') {
+        return check(cwd.join(name));
+    }
+    let path = ctx
+        .env
+        .get("PATH")
+        .unwrap_or_else(|| "/bin:/usr/bin".into());
+    let mut fallback = ChildResolve::NotFound;
+    for dir in std::env::split_paths(&path) {
+        match check(cwd.join(dir).join(name)) {
+            found @ ChildResolve::Found(_) => return found,
+            ChildResolve::NotExecutable => fallback = ChildResolve::NotExecutable,
+            _ => {}
+        }
+    }
+    fallback
 }
 
 /// glibc execvp's ENOEXEC retry (#1848): the operand is an existing regular
@@ -606,7 +674,7 @@ pub fn resolve_child(name: &str, ctx: &Ctx) -> ChildResolve {
 /// accepted as the shell: a .cmd shadowing "sh" is not a shell this contract
 /// can run a POSIX script with.
 pub fn resolve_execvp_sh_fallback(script: &str, ctx: &Ctx) -> ChildResolve {
-    match resolve_chain("/bin/sh", ctx, 0) {
+    match resolve_child("/bin/sh", ctx) {
         ChildResolve::Found(ChildLaunch::Image(sh)) => ChildResolve::Found(ChildLaunch::Script {
             argv: vec![sh, script.to_string()],
         }),
@@ -618,6 +686,7 @@ pub fn resolve_execvp_sh_fallback(script: &str, ctx: &Ctx) -> ChildResolve {
 /// shell-command callers use (childproc.cppm resolve_child_command_in_path):
 /// PATH-only for a bare name, explicit-path spelling as given, PATHEXT
 /// completion, no image-format classification and no same-package fallback.
+#[cfg(not(unix))]
 pub(crate) fn resolve_child_path(name: &str, ctx: &Ctx) -> Option<String> {
     if name.is_empty() {
         return None;
@@ -652,10 +721,17 @@ pub(crate) fn resolve_child_path(name: &str, ctx: &Ctx) -> Option<String> {
     None
 }
 
+/// Unix sh handles PATH and shell syntax itself, including builtins.
+#[cfg(unix)]
+pub(crate) fn resolve_shell_command_first_word(shell_command: &str, _ctx: &Ctx) -> String {
+    shell_command.to_owned()
+}
+
 /// Rewrites the first shell word of a shell-command string ("split --filter
 /// 'cat > $FILE'") to its PATH-resolved absolute form. Quote grouping ('"'
 /// and '\'') is honored when isolating the first word; words that do not
 /// resolve are left untouched so the shell reports the error verbatim.
+#[cfg(not(unix))]
 pub(crate) fn resolve_shell_command_first_word(shell_command: &str, ctx: &Ctx) -> String {
     let bytes = shell_command.as_bytes();
     let mut begin = 0usize;
@@ -731,6 +807,7 @@ pub(crate) fn quote_windows_arg(arg: &str) -> String {
 /// The COMSPEC route (childproc.cppm plan_child_launch's batch shape):
 /// CreateProcess cannot launch a batch file directly, so it becomes
 /// `cmd /d /s /c "<script> <args...>"`.
+#[cfg(windows)]
 fn batch_command(script: &str, args: &[String], ctx: &Ctx) -> std::process::Command {
     let comspec = win32_env_get(ctx.env, "COMSPEC")
         .map(|v| v.to_string_lossy().into_owned())
@@ -744,6 +821,14 @@ fn batch_command(script: &str, args: &[String], ctx: &Ctx) -> std::process::Comm
     let mut c = std::process::Command::new(&comspec);
     c.raw_arg("/d").raw_arg("/s").raw_arg("/c");
     c.raw_arg(format!("\"{inner}\""));
+    c
+}
+
+#[cfg(not(windows))]
+fn batch_command(script: &str, args: &[String], _ctx: &Ctx) -> std::process::Command {
+    // Explicitly supplied Batch launches have no special interpreter here.
+    let mut c = std::process::Command::new(script);
+    c.args(args);
     c
 }
 
@@ -784,6 +869,8 @@ pub fn build_child_command(
             }
         }
     };
+    #[cfg(unix)]
+    cmd.env_clear();
     // GetEnvironmentStringsW carries "=C:" style pseudo-vars that
     // Command::envs rejects; skip them (the winuxcmd ABI does the same).
     cmd.envs(
@@ -1188,5 +1275,53 @@ mod tests {
         .unwrap();
         let status = child.wait().unwrap();
         assert_eq!(status.code(), Some(0));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use winux_core::test_support::ScratchCtx;
+
+    #[test]
+    fn path_search_and_explicit_operands_use_child_cwd() {
+        let mut sc = ScratchCtx::new("childproc-unix-path");
+        fs::write(sc.path("sample"), b"data").unwrap();
+        fs::create_dir(sc.path("bin")).unwrap();
+        std::os::unix::fs::symlink("/bin/true", sc.path("bin/sample")).unwrap();
+        sc.env.set("PATH", ":bin");
+        let ctx = sc.ctx();
+        assert_eq!(resolve_child("./sample", &ctx), ChildResolve::NotExecutable);
+        assert_eq!(resolve_child("bin", &ctx), ChildResolve::NotExecutable);
+        let ChildResolve::Found(launch) = resolve_child("sample", &ctx) else {
+            panic!("PATH search stopped at a non-executable");
+        };
+        assert!(spawn_child(&launch, &[], &ctx)
+            .unwrap()
+            .wait()
+            .unwrap()
+            .success());
+    }
+
+    #[test]
+    fn kernel_handles_shebang_and_arguments_stay_literal() {
+        let mut sc = ScratchCtx::new("childproc-unix-argv");
+        let script = sc.path("test script.cmd");
+        fs::write(&script, b"#!/bin/sh\nprintf '%s/%s' \"$MARKER\" \"$1\"\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        sc.env.set("PATH", "");
+        sc.env.set("MARKER", "ok");
+        let ctx = sc.ctx();
+        assert_eq!(resolve_child("sh", &ctx), ChildResolve::NotFound);
+        let ChildResolve::Found(launch) = resolve_child("test script.cmd", &ctx) else {
+            panic!("empty PATH entry did not select cwd");
+        };
+        let output = build_child_command(&launch, &["a $b".into()], &ctx)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"ok/a $b");
     }
 }
