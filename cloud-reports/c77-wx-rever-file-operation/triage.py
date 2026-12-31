@@ -2,9 +2,10 @@
 
 import collections
 import json
+import os
 import sys
 
-from cases import APPLETS, corpus
+from cases import APPLETS, HIGH, corpus
 from run import diff
 
 
@@ -135,15 +136,55 @@ if __name__ == "__main__":
     with open(sys.argv[1]) as f:
         rows = list(map(json.loads, f))
     results = classify(rows)
-    counts = collections.Counter()
+    if len(sys.argv) > 2:
+        # The primary two observations must be identical on the 9.4 check.
+        baseline = {r["id"]: r for r in rows}
+        with open(sys.argv[2]) as f:
+            controls = list(map(json.loads, f))
+        assert {r["id"] for r in controls} == {r["id"] for r in rows if r["legacy_diff"]}
+        for r in controls:
+            base = baseline[r["id"]]
+            assert (r["gnu"], r["wx"]) == (base["gnu"], base["wx"])
+            if results[r["id"]][0] == "VERSION-SUSPECT":
+                assert r["legacy"] == r["wx"]
+            else:
+                assert r["legacy"] == "gnu"
+
+    counts = collections.defaultdict(collections.Counter)
     print("id", "verdict", "scope", "finding", "witness", "differences", "9.7_vs_9.1", sep="\t")
     for r in rows:
         v, s, finding, witness = results[r["id"]]
         app = r["id"].split(".")[0]
-        counts[app, v, s] += 1
+        for label in (app, "Total"):
+            n = counts[label]
+            n["runs"] += 1
+            n[v] += 1
+            n[s] += 1
+            if r["diff"]:
+                process = set(r["diff"]).intersection(("exit", "stdout", "stderr"))
+                n["process" if process else "tree only"] += 1
+                if all(r[k]["exit"] == 0 and not r[k]["stderr"] for k in ("gnu", "wx")):
+                    n["quiet"] += 1
+                n.update(r["diff"])
         print(r["id"], v, s, finding, witness, ",".join(r["diff"]) or "-",
               ",".join(r["legacy_diff"]) or "-", sep="\t")
-    for app in APPLETS:
-        print(app, *(counts[app, v, s] for v, s in [
-            ("MATCH", "-"), ("PRODUCT", "applet"), ("PRODUCT", "host"), ("VERSION-SUSPECT", "version")
-        ]), file=sys.stderr)
+    metrics = ["runs", "MATCH", "PRODUCT", "host", "VERSION-SUSPECT", "process", "tree only", "quiet"]
+    for app in APPLETS + ["Total"]:
+        print("| " + app + " | " + " | ".join(str(counts[app][k]) for k in metrics) + " |",
+              file=sys.stderr)
+    print(counts["Total"], file=sys.stderr)
+    coverage = collections.Counter()
+    for c, r in zip(corpus(), rows, strict=True):
+        operands = [os.fsencode(x) for x in c.args]
+        names = [os.fsencode(n) for n, *_ in c.nodes]
+        targets = [data for _, kind, _, data in c.nodes if kind == "l"]
+        paths = operands + names + targets
+        if c.id != "stat.escape" and any(b"\\" in p for p in paths):
+            coverage["backslash in paths or suffixes"] += 1
+            coverage["backslash differences"] += bool(r["diff"])
+        inputs = paths + [c.stdin] + [n[3] for n in c.nodes]
+        coverage["complete high range"] += any(HIGH in x for x in inputs)
+        coverage["complete high range on stdin"] += HIGH in c.stdin
+        coverage["mode only"] += r["diff"] == ["mode"]
+        coverage["GNU agree"] += not r["legacy_diff"]
+    print(coverage, file=sys.stderr)
