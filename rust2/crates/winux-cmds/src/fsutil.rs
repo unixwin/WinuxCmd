@@ -225,18 +225,23 @@ pub fn join_lex(base: &Path, comp: &str) -> PathBuf {
 
 /// Absolute (ctx.cwd-anchored) path of a possibly relative operand.
 ///
-/// The shell-namespace boundary (#1488 wave3b, the winux-core port of 1.x
-/// native_path.cppm normalize_api_operand_w): POSIX spellings the shell
-/// hands its own applets verbatim (/dev/*, /tmp, /var/tmp, /home, /mnt/X,
-/// the MSYS /X drive form, and everything under the configured root) map
-/// to their native paths here; relative and already-native operands keep
-/// the ctx.cwd join exactly as before.
+/// On Linux, use the kernel's native namespace. On Windows, the
+/// shell-namespace boundary (#1488 wave3b, the winux-core port of 1.x
+/// native_path.cppm normalize_api_operand_w) maps POSIX spellings
+/// (/dev/*, /tmp, /var/tmp, /home, /mnt/X, the MSYS /X drive form and
+/// paths under the configured root) to their native paths. Relative
+/// and already-native operands keep the ctx.cwd join.
 pub fn resolve(ctx: &Ctx, operand: impl AsRef<Path>) -> PathBuf {
     let p = operand.as_ref();
     // #1726: an explicit empty operand is a path, never the cwd (GNU:
     // open("") is ENOENT); the cwd join below used to resolve "" to ctx.cwd.
     if p.as_os_str().is_empty() {
         return PathBuf::new();
+    }
+    if cfg!(target_os = "linux") {
+        // A Linux filename can contain ':' or have a DOS device stem.
+        // Path::join keeps absolute paths such as /dev/null intact.
+        return ctx.cwd.join(p);
     }
     if let Some(s) = p.to_str() {
         let mapped = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, s);
@@ -751,6 +756,17 @@ mod tests {
         let ctx = sc.ctx();
         assert!(super::resolve(&ctx, "").as_os_str().is_empty());
         assert!(!super::resolve(&ctx, "").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_resolve_keeps_native_names_and_devices() {
+        let sc = ScratchCtx::new("fsutil-linux");
+        let ctx = sc.ctx();
+        assert_eq!(super::resolve(&ctx, "/dev/null"), Path::new("/dev/null"));
+        for name in ["in:put", "NUL.txt", "nul", "sub/file"] {
+            assert_eq!(super::resolve(&ctx, name), sc.dir.join(name));
+        }
     }
 
     /// The shared preserve-root guard, fed synthetic ctx/env and an
