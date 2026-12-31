@@ -609,7 +609,8 @@ pub mod test_support {
             self.dir.join(rel)
         }
 
-        /// The MSYS/Git-Bash drive spelling of this scratch directory
+        /// The POSIX spelling is already native on Unix. On Windows use
+        /// the MSYS/Git-Bash drive spelling of this scratch directory
         /// (`C:\Users\...` -> `/c/Users/...`). That is the dialect rubash
         /// hands its applets, and the one the operand boundary folds
         /// (`winux_core::path::normalize_operand`); tests that pin a
@@ -618,6 +619,9 @@ pub mod test_support {
         /// namespace maps through TMPDIR and would exercise that mapper
         /// instead of the drive dialect.
         pub fn posix(&self) -> String {
+            if cfg!(unix) {
+                return self.dir.to_string_lossy().into_owned();
+            }
             let native = self.dir.to_string_lossy().replace('\\', "/");
             let b = native.as_bytes();
             assert!(
