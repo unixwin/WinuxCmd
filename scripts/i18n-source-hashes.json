@@ -3941,6 +3941,7 @@
     "utils.file.error.read_stdin_bad_fd": "bfa09d5c02eeede1",
     "utils.pager.controls": "e5669059051a6bb4",
     "utils.pager.end": "0448cdd2469e2d82",
-    "utils.pager.lines": "d9cbd98c088e6666"
+    "utils.pager.lines": "d9cbd98c088e6666",
+    "command.less.pager.no_previous_pattern": "788dc10c8f5aca5a"
   }
 }

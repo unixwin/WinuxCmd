@@ -2297,3 +2297,62 @@ fn duplicate_searches_follow_cmd_addhist() {
         ".less-history-file:\n.search\n\"key21\n\"key20\n"
     );
 }
+
+/// Two files: a.txt is plain, b.txt has `mark` on rows 10 and 20.
+fn two_file_run(args: &[&str], keys: &str) -> String {
+    let mut sc = ScratchCtx::new("less_hist_files");
+    sc.env.set("LESSHISTFILE", "-");
+    let plain: String = (1..=30).map(|i| format!("row{i:02}\n")).collect();
+    let marked: String = (1..=30)
+        .map(|i| match i {
+            10 | 20 => format!("row{i:02} mark\n"),
+            _ => format!("row{i:02}\n"),
+        })
+        .collect();
+    fs::write(sc.path("a.txt"), format!("{plain}mark\n")).unwrap();
+    fs::write(sc.path("b.txt"), marked).unwrap();
+    let mut argv: Vec<&str> = args.to_vec();
+    argv.extend(["a.txt", "b.txt"]);
+    let mut io = MemIo::new(keys);
+    less_with_console(
+        &osv(&argv),
+        &mut io.split(),
+        &sc.ctx(),
+        &tty(),
+        ConsoleSize::new(80, 7),
+    )
+    .unwrap();
+    io.out()
+}
+
+/// The session's search, with its direction, carries into the next
+/// file, and a typed search outranks -p there.
+#[test]
+fn the_session_search_carries_into_the_next_file() {
+    // ?mark, :n, n searches b.txt backward: from the top it wraps to row20.
+    let out = two_file_run(&[], "?mark\r:n\rnq");
+    let screen = last_screen(&out);
+    assert!(
+        screen.contains("row20 mark") && !screen.contains("row10 mark"),
+        "{out:?}"
+    );
+    // -p row05 positions b.txt, but n repeats the typed /mark.
+    let out = two_file_run(&["-p", "row05"], "/mark\r:n\rnq");
+    assert!(last_screen(&out).contains("row10 mark"), "{out:?}");
+}
+
+/// LESSHISTSIZE bounds the saved list even when this session alone
+/// searched more often.
+#[test]
+fn history_size_bounds_the_session_too() {
+    let mut sc = ScratchCtx::new("less_hist_size");
+    let file = sc.path("hist");
+    sc.env.set("LESSHISTFILE", file.to_str().unwrap());
+    sc.env.set("LESSHISTSIZE", "2");
+    fs::write(&file, ".less-history-file:\n.search\n\"old\n").unwrap();
+    history_run(&sc, &[], "/key01\r/key02\r/key03\rq");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        ".less-history-file:\n.search\n\"key02\n\"key03\n"
+    );
+}

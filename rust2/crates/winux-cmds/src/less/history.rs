@@ -87,16 +87,14 @@ fn history_path(ctx: &Ctx, must_exist: bool) -> Option<PathBuf> {
     }
 }
 
-fn read_sections(path: &Path) -> FileSections {
+fn read_sections(path: &Path) -> std::io::Result<FileSections> {
     let mut out = FileSections::default();
-    let Ok(data) = std::fs::read(path) else {
-        return out;
-    };
+    let data = std::fs::read(path)?;
     let mut lines = data
         .split(|&b| b == b'\n')
         .map(|l| l.strip_suffix(b"\r").unwrap_or(l));
     if !lines.next().is_some_and(|l| l.starts_with(FIRST_LINE)) {
-        return out;
+        return Ok(out);
     }
     #[derive(PartialEq)]
     enum Section {
@@ -122,7 +120,7 @@ fn read_sections(path: &Path) -> FileSections {
             out.marks.push(line.to_vec());
         }
     }
-    out
+    Ok(out)
 }
 
 impl SearchHistory {
@@ -134,7 +132,7 @@ impl SearchHistory {
             no_dups,
         };
         if let Some(path) = &history.read_path {
-            for entry in read_sections(path).search {
+            for entry in read_sections(path).unwrap_or_default().search {
                 history.push(&entry, false);
             }
         }
@@ -168,10 +166,11 @@ impl SearchHistory {
     }
 
     /// GNU `save_cmdhist`: the file as it is now (another session may
-    /// have written it since startup), with its oldest searches dropped
-    /// so that at most `LESSHISTSIZE` (default 100) remain once this
-    /// session's searches are appended. Written to a sibling file and
-    /// renamed over the original, so a failed write keeps the old file.
+    /// have written it since startup) with this session's searches
+    /// appended, keeping the newest `LESSHISTSIZE` (default 100). A file
+    /// that exists but cannot be read is left alone rather than replaced
+    /// by this session's searches. Written to a sibling file and renamed
+    /// over the original, so a failed write keeps the old file.
     pub(super) fn save(&mut self, ctx: &Ctx) {
         let added: Vec<&[u8]> = self
             .entries
@@ -189,7 +188,11 @@ impl SearchHistory {
             .and_then(|s| s.trim().parse::<i64>().ok())
             .filter(|&n| n > 0)
             .unwrap_or(100) as usize;
-        let mut old = read_sections(path);
+        let mut old = match read_sections(path) {
+            Ok(sections) => sections,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => FileSections::default(),
+            Err(_) => return,
+        };
         if self.no_dups {
             old.search.retain(|e| !added.contains(&e.as_slice()));
         }
@@ -203,7 +206,7 @@ impl SearchHistory {
         };
         line(FIRST_LINE, b"");
         line(SEARCH_SECTION, b"");
-        for entry in old.search.iter().skip(skip).map(Vec::as_slice).chain(added) {
+        for entry in old.search.iter().map(Vec::as_slice).chain(added).skip(skip) {
             line(b"\"", entry);
         }
         if !old.shell.is_empty() {
@@ -219,11 +222,20 @@ impl SearchHistory {
             }
         }
 
-        // A sibling, so the rename never crosses a volume.
+        // A sibling, so the rename never crosses a volume; named per
+        // process, so two sessions quitting together never publish each
+        // other's half-written file. Without a lock around the whole
+        // read-merge-rename, one of those sessions' searches can still
+        // be lost.
         let mut temp = path.clone().into_os_string();
-        temp.push(".tmp");
+        temp.push(format!(".{}.tmp", std::process::id()));
         let temp = PathBuf::from(temp);
-        if std::fs::write(&temp, &out).is_ok() && std::fs::rename(&temp, path).is_ok() {
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, &out));
+        if written.is_ok() && std::fs::rename(&temp, path).is_ok() {
             for entry in &mut self.entries {
                 entry.modified = false;
             }
