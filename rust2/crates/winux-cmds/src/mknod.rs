@@ -3,8 +3,8 @@
 //! wave-W4 wire re-probed TYPE/order/context shapes in
 //! rust2/target/probe/w4-*.sh).
 //!
-//! Type `p` creates the #1038 fifo marker (same contract as mkfifo;
-//! mkfifo.c/mknod.c share the mode gate at mknod.c:154-162). TYPE is
+//! Type `p` creates a native FIFO on Linux or a #1038 marker on Windows.
+//! mkfifo.c/mknod.c share the mode gate at mknod.c:154-162. TYPE is
 //! classified by its FIRST character (probed: `pz`/`pp` are fifos,
 //! `bz`/`cx`/`uz` special files, `xp` invalid), and the operand-count
 //! checks precede TYPE validation (`mknod x1 x` is "missing operand after
@@ -332,8 +332,7 @@ pub fn mknod_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     if is_fifo {
-        let readonly = has_mode && (mode_value & 0o222) == 0;
-        let created = imp::create_fifo(&native, readonly);
+        let created = imp::create_fifo(&native, mode_value);
         if created != 0 {
             // The create-failure wording follows quotef too (probed:
             // `mknod: nodir/x: No such file or directory` unquoted).

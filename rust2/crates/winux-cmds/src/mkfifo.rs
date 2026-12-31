@@ -12,7 +12,7 @@
 //! WinuxCmd processes get blocking POSIX open() semantics between
 //! themselves; the marker is byte/attr-compatible with that bridge.
 //!
-//! Honest boundary (documented, not hidden): this module only CREATES
+//! Linux creates a native FIFO. On Windows this module only creates
 //! markers. Reading/writing them is the separate bridge in
 //! `fs_win::open_fifo_read`/`open_fifo_write` (#1038 port), which the
 //! wired commands that touch operand files route markers through
@@ -295,7 +295,7 @@ pub(crate) mod imp {
     /// native_path.cppm:1141 create_winux_fifo_w: CREATE_NEW + write the
     /// marker, then SYSTEM|ARCHIVE (|READONLY when the mode leaves no
     /// write bit). Returns ERROR_SUCCESS (0) or the Win32 error code.
-    pub fn create_fifo(native: &str, readonly: bool) -> u32 {
+    pub fn create_fifo(native: &str, mode: u32) -> u32 {
         let extended = to_extended(native);
         let w = wide(&extended);
         let handle = unsafe {
@@ -337,7 +337,7 @@ pub(crate) mod imp {
             return err;
         }
         let mut attrs = FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE;
-        if readonly {
+        if mode & 0o222 == 0 {
             attrs |= FILE_ATTRIBUTE_READONLY;
         }
         unsafe { SetFileAttributesW(w.as_ptr(), attrs) };
@@ -345,12 +345,38 @@ pub(crate) mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub(crate) mod imp {
+    use std::ffi::{c_char, CString};
+    use std::os::unix::fs::MetadataExt;
+
+    pub fn attributes(path: &str) -> Option<u32> {
+        std::fs::symlink_metadata(path).ok().map(|m| m.mode())
+    }
+
+    pub fn create_fifo(native: &str, mode: u32) -> u32 {
+        extern "C" {
+            fn mkfifo(path: *const c_char, mode: u32) -> i32;
+        }
+        let Ok(path) = CString::new(native) else {
+            return 87; // ERROR_INVALID_PARAMETER
+        };
+        // SAFETY: path is NUL-terminated and live for the call. Linux
+        // mode_t is unsigned int. Let the kernel apply the process umask.
+        if unsafe { mkfifo(path.as_ptr(), mode) } == 0 {
+            0
+        } else {
+            crate::fs_win::linux_error(std::io::Error::last_os_error())
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) mod imp {
     pub fn attributes(_path: &str) -> Option<u32> {
         None
     }
-    pub fn create_fifo(_native: &str, _readonly: bool) -> u32 {
+    pub fn create_fifo(_native: &str, _mode: u32) -> u32 {
         1 // generic failure; non-Windows builds have no fifo markers
     }
 }
@@ -503,7 +529,6 @@ pub fn mkfifo_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         );
     }
 
-    let readonly = has_mode && (mode_value & 0o222) == 0;
     let mut failed = false;
     for arg in &p.positionals {
         let fifo = arg.to_string_lossy().into_owned();
@@ -532,7 +557,7 @@ pub fn mkfifo_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             failed = true;
             continue;
         }
-        let created = imp::create_fifo(&native, readonly);
+        let created = imp::create_fifo(&native, mode_value);
         if created != 0 {
             let _ = writeln!(
                 io.stderr,
