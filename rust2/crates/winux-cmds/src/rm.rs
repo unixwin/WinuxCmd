@@ -1397,7 +1397,7 @@ fn remove_leaf_common(
     io: &mut Io,
     ctx: &Ctx,
 ) -> Outcome {
-    let is_fifo = fs_win::is_winux_fifo_path(&api_p.to_string_lossy());
+    let is_fifo = meta.is_fifo || fs_win::is_winux_fifo_path(&api_p.to_string_lossy());
     let noun = noun_for(meta, is_link, is_fifo, ctx);
     // remove.c:211-217: write_protected only when not -f, only under
     // Always or a tty stdin, and never for a link.
@@ -1685,6 +1685,8 @@ fn meta_from_std(m: &std::fs::Metadata) -> fs_win::FileMeta {
 fn meta_from_std(m: &std::fs::Metadata) -> fs_win::FileMeta {
     fs_win::FileMeta {
         is_symlink: m.file_type().is_symlink(),
+        #[cfg(target_os = "linux")]
+        is_fifo: std::os::unix::fs::FileTypeExt::is_fifo(&m.file_type()),
         is_dir: m.is_dir(),
         read_only: m.permissions().readonly(),
         size: m.len(),

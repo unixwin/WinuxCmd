@@ -1169,6 +1169,7 @@ pub fn stat_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             // the API-path spelling; `resolved` is the typed operand.
             let mut meta = meta;
             let fifo = stdin_fifo
+                || meta.is_fifo
                 || (!meta.character_device
                     && !meta.is_dir
                     && !meta.is_symlink

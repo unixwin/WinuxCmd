@@ -1935,7 +1935,9 @@ fn fstat_input(ctx: &Ctx, input: &Input) -> FStatus {
                 return FStatus::NonRegular;
             }
             match crate::fs_win::file_meta(ctx, name, false) {
-                Ok(meta) if !meta.is_dir && !meta.character_device => FStatus::Regular(meta.size),
+                Ok(meta) if !meta.is_dir && !meta.character_device && !meta.is_fifo => {
+                    FStatus::Regular(meta.size)
+                }
                 Ok(_) => FStatus::NonRegular,
                 Err(_) => FStatus::Failed,
             }
@@ -2227,7 +2229,12 @@ pub fn wc_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             }
         } else {
             match crate::fs_win::file_meta(ctx, &list, false) {
-                Ok(meta) => !meta.is_dir && !meta.character_device && meta.size <= FILES0_RAM_LIMIT,
+                Ok(meta) => {
+                    !meta.is_dir
+                        && !meta.character_device
+                        && !meta.is_fifo
+                        && meta.size <= FILES0_RAM_LIMIT
+                }
                 Err(_) => false,
             }
         };
@@ -2415,7 +2422,7 @@ pub fn wc_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 } else {
                     crate::fs_win::file_meta(ctx, name, false)
                         .ok()
-                        .filter(|m| !m.is_dir && !m.character_device)
+                        .filter(|m| !m.is_dir && !m.character_device && !m.is_fifo)
                         .map(|m| m.size)
                 };
                 match sized {

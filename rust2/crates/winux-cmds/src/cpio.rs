@@ -2453,6 +2453,8 @@ impl Cpio {
                 CP_IFLNK
             } else if meta.is_dir {
                 CP_IFDIR
+            } else if meta.is_fifo {
+                CP_IFIFO
             } else if meta.character_device {
                 CP_IFCHR
             } else {
@@ -3559,7 +3561,7 @@ impl Cpio {
                     ..Hdr::default()
                 };
                 self.create_dir(io.stderr, ctx, &h, &out_name, existing_dir)?;
-            } else if meta.character_device {
+            } else if meta.character_device || meta.is_fifo {
                 let msg = tr!(
                     ctx,
                     "command.cpio.error.cannot_mknod",

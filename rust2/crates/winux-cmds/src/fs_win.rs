@@ -150,6 +150,8 @@ pub struct FileMeta {
     pub btime: FileTime,
     pub read_only: bool,
     pub character_device: bool,
+    /// Native pipe node. Windows marker files still need the bridge probe.
+    pub is_fifo: bool,
 }
 
 /// `fstat(0)` shape for `stat -` (#1653): GNU's FIFO / character-special /
@@ -1975,6 +1977,7 @@ pub mod imp {
                 .unwrap_or_else(|| FileTime::from_epoch(0, 0)),
             read_only: m.permissions().readonly(),
             character_device: m.file_type().is_char_device(),
+            is_fifo: m.file_type().is_fifo(),
         })
     }
 
