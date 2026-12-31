@@ -330,7 +330,7 @@ pub fn ln_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 ctx,
                 &opts,
                 &operands[0],
-                &format!(".\\{name}"),
+                &join_lex(".", &name),
                 true,
                 &mut ok,
             ) {
@@ -437,7 +437,7 @@ fn join_lex(dir: &str, name: &str) -> String {
         // native separator shape: the verbose line and diagnostics spell
         // derived destinations like the 1.x build ("dest\\a.txt", the
         // byte-parity shape the corpus pins)
-        format!("{d}\\{name}")
+        format!("{d}{}{name}", std::path::MAIN_SEPARATOR)
     }
 }
 
@@ -574,18 +574,11 @@ fn remove_existing(io: &mut Io, ctx: &Ctx, opts: &LnOpts, dst: &str) -> RemoveOu
     {
         return RemoveOutcome::Gone;
     }
-    if fs_win::delete_file(ctx, dst).is_ok() {
-        RemoveOutcome::Gone
-    } else {
-        // a remove that was ATTEMPTED and failed (readonly destination ->
-        // ERROR_ACCESS_DENIED) reports the removal failure, not File
-        // exists (GNU ln -f on an unremovable dest: "failed to remove
-        // 'X': <reason>"; probed coreutils 9.4 + the 1.x corpus test)
-        let reason = fs_win::delete_file(ctx, dst)
-            .err()
-            .map(fs_win::win32_reason)
-            .unwrap_or("Permission denied");
-        RemoveOutcome::RemoveFailed(reason.to_string())
+    // Use the actual failure. Retrying to recover the code could unlink
+    // a new file that appeared after the first attempt.
+    match fs_win::delete_file(ctx, dst) {
+        Ok(()) => RemoveOutcome::Gone,
+        Err(code) => RemoveOutcome::RemoveFailed(fs_win::win32_reason(code).to_string()),
     }
 }
 
@@ -852,7 +845,7 @@ fn relative_target(ctx: &Ctx, src: &str, dst: &str) -> String {
     if out.is_empty() {
         ".".to_string()
     } else {
-        out.join("\\")
+        out.join(std::path::MAIN_SEPARATOR_STR)
     }
 }
 

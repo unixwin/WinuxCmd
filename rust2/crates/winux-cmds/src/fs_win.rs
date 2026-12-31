@@ -18,8 +18,8 @@
 //!   ERROR_PRIVILEGE_NOT_HELD -> "Operation not permitted" outside
 //!   Developer Mode, the documented 1.x behavior).
 //!
-//! Linux implements path metadata and link creation. Other non-Windows operations below
-//! still include stubs.
+//! Linux implements path metadata, link creation and unlink. Other
+//! non-Windows operations below still include stubs.
 
 use std::ffi::c_void;
 use std::path::Path;
@@ -2014,6 +2014,11 @@ pub mod imp {
     ) -> Result<(), u32> {
         Err(1)
     }
+    #[cfg(target_os = "linux")]
+    pub fn delete_file(ctx: &Ctx, operand: &str) -> Result<(), u32> {
+        std::fs::remove_file(api_path(ctx, operand)).map_err(linux_error)
+    }
+    #[cfg(not(target_os = "linux"))]
     pub fn delete_file(_ctx: &Ctx, _operand: &str) -> Result<(), u32> {
         Err(1)
     }
