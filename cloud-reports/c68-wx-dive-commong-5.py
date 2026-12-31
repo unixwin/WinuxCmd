@@ -1,9 +1,12 @@
-"""Run from the WinuxCmd root with a fresh output directory as the sole argument.
+"""Run from the WinuxCmd root with a fresh output directory.
+Use --replay BEFORE AFTER on two such directories to compare TSV cases.
 Collect diagnostics, including expected failures. No product or workspace build.
 """
 
 import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -80,12 +83,12 @@ def build(out):
             (folder / module).symlink_to(src / module)  # mod tables
         root = "".join(f"pub mod {name};\n" for name in modules)
         for app in names.split():
-            record(folder / f"{app}.cpp.log", cpp + [f"src/commands/{app}.cpp",
-                                                     "-o", folder / f"{app}.o"])
+            cmd = cpp + [f"src/commands/{app}.cpp", "-o", folder / f"{app}.o"]
+            record(folder / f"{app}.cpp.log", cmd)
             unit = Path(f"tests/unit/{app}/{app}_unit_test.cpp")
             if unit.exists():
-                record(folder / f"{app}.unit.cpp.log", cpp + ["-Itests", unit,
-                                                              "-o", folder / "unit.o"])
+                cmd = cpp + ["-Itests", unit, "-o", folder / "unit.o"]
+                record(folder / f"{app}.unit.cpp.log", cmd)
             main = folder / "main.rs"
             main.write_text(root + MAIN.replace("ENTRY", f"{module}::{app}_cmd"))
             record(folder / f"{app}.rs.log", rust + [main, "-o", out / f"run-{app}"])
@@ -155,8 +158,99 @@ def observe(out):
     finally:
         os.close(writer)
 
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        wd = Path(tmp)
+        for app in ("u2d", "unix2dos"):
+            script = wd / "script"
+            script.write_bytes(b"a\n")
+            script.chmod(0o700)
+            p = subprocess.run([out / f"run-{app}", "script"], cwd=wd,
+                               capture_output=True, umask=0o022, timeout=5)
+            print(app, "0700 ->", oct(script.stat().st_mode & 0o777), p.returncode)
+        (wd / "dir").mkdir()
+        (wd / "Dir").mkdir()
+        (wd / "dir/tool").write_bytes(b"x")
+        with (wd / "dir/tool").open("rb") as disk:
+            for command in ("whereis -b -B Dir dir -f tool", "xxd -p -s -1"):
+                app, *args = command.split()
+                p = subprocess.run([out / f"run-{app}", *args], cwd=wd, stdin=disk,
+                                   capture_output=True, timeout=5)
+                print(command, p.returncode, p.stdout, p.stderr)
+
+
+def fixture(wd, setup, before):
+    # Only the setup forms used by this group. The two runs copy the same fixture.
+    for part in setup.split(";"):
+        words = shlex.split(part)
+        if not words:
+            continue
+        if words[0] == "mkdir":
+            for name in words[1:]:
+                if name != "-p":
+                    (wd / name).mkdir(parents=True, exist_ok=True)
+        elif words[0] == "touch":
+            (wd / words[1]).touch()
+        elif words == ["rm", "-f", "f"]:
+            (wd / "f").unlink()
+        elif words == ["chmod", "444", "ro1"]:
+            (wd / "ro1").chmod(0o444)
+        elif words[0] in ("printf", "xxd") and words[2] == ">":
+            cmd = "/usr/bin/printf" if words[0] == "printf" else before / "run-xxd"
+            (wd / words[3]).write_bytes(subprocess.check_output([cmd, words[1]], cwd=wd))
+        else:
+            raise ValueError(part)
+
+
+def replay(before, after):
+    count = changes = 0
+    for name in sorted(app for names, _ in MODULES.values() for app in names.split()):
+        cases = Path("rust2/gate/cases") / f"{name}.tsv"
+        if not cases.exists():
+            continue
+        total = 0
+        for row in cases.read_text().splitlines():
+            if not row or row.startswith("#"):
+                continue
+            key, _, setup, extra, stdin, *args = row.split("\t")
+            args = ["" if arg == "@EMPTY@" else arg for arg in args]
+            env = {"LC_ALL": "C.UTF-8", "PATH": "/usr/bin:/bin"}
+            env.update(item.split("=", 1) for item in extra.split(",") if item)
+            data = stdin.encode()
+            if stdin.startswith("@ESC@"):
+                data = subprocess.check_output(["/usr/bin/printf", "%b", stdin[5:]])
+            with tempfile.TemporaryDirectory() as td:
+                source = Path(td) / "fixture"
+                source.mkdir()
+                fixture(source, setup, before)
+                results = []
+                for side, root in enumerate((before, after)):
+                    wd = shutil.copytree(source, Path(td) / str(side))
+                    p = subprocess.run([root / f"run-{name}", *args], cwd=wd, env=env,
+                                       input=data, capture_output=True, timeout=5)
+
+                    def norm(buf):
+                        return buf.replace(os.fsencode(wd), b"$cwd")
+
+                    files = {f.relative_to(wd): norm(f.read_bytes())
+                             for f in wd.rglob("*") if f.is_file()}
+                    results.append((p.returncode, norm(p.stdout), norm(p.stderr), files))
+                if results[0] != results[1]:
+                    print("changed", name, key)
+                    changes += 1
+                if any(r[0] < 0 or r[0] == 125 for r in results):
+                    print("check status", name, key)
+                total += 1
+        print(name, total)
+        count += total
+    print("total", count, "changed", changes)
+
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--replay":
+        replay(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve())
+        sys.exit()
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
     output = Path(sys.argv[1]).resolve()
     output.mkdir()
     build(output)
