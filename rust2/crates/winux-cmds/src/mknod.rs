@@ -388,10 +388,7 @@ mod tests {
         assert_eq!(r, 0);
         assert!(out.is_empty());
         assert!(err.is_empty());
-        assert_eq!(
-            std::fs::read(sc.path("mp")).unwrap(),
-            crate::mkfifo::FIFO_MARKER
-        );
+        crate::mkfifo::assert_fifo(&sc.path("mp"));
     }
 
     #[test]
@@ -456,10 +453,7 @@ mod tests {
         // the operand-count checks precede the TYPE validation.
         let (r, _, err, sc) = run(&["q1", "pz"]);
         assert_eq!(r, 0, "{err}");
-        assert_eq!(
-            std::fs::read(sc.path("q1")).unwrap(),
-            crate::mkfifo::FIFO_MARKER
-        );
+        crate::mkfifo::assert_fifo(&sc.path("q1"));
         let (r, _, err, sc) = run(&["q2", "pp"]);
         assert_eq!(r, 0, "{err}");
         assert!(sc.path("q2").exists());

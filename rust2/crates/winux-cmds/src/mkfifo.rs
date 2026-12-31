@@ -551,6 +551,18 @@ pub fn mkfifo_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     Ok(if failed { 1 } else { 0 })
 }
 
+// Reading marker bytes would block on a native FIFO without a writer.
+#[cfg(test)]
+pub(crate) fn assert_fifo(path: &std::path::Path) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        assert!(path.symlink_metadata().unwrap().file_type().is_fifo());
+    }
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(std::fs::read(path).unwrap(), FIFO_MARKER);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,24 +607,34 @@ mod tests {
         assert_eq!(r, 0);
         assert!(out.is_empty());
         assert!(err.is_empty());
-        let bytes = std::fs::read(sc.path("p")).unwrap();
-        assert_eq!(&bytes, FIFO_MARKER);
-        // SYSTEM attribute set (the 1.x bridge's identifying bit)
-        let meta = std::fs::metadata(sc.path("p")).unwrap();
-        use std::os::windows::fs::MetadataExt;
-        assert_ne!(meta.file_attributes() & FILE_ATTRIBUTE_SYSTEM, 0);
+        assert_fifo(&sc.path("p"));
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            let meta = std::fs::metadata(sc.path("p")).unwrap();
+            assert_ne!(meta.file_attributes() & FILE_ATTRIBUTE_SYSTEM, 0);
+        }
     }
 
     #[test]
     fn readonly_mode_sets_readonly_attr() {
+        fn readonly(path: &std::path::Path) -> bool {
+            let meta = std::fs::metadata(path).unwrap();
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                meta.file_attributes() & FILE_ATTRIBUTE_READONLY != 0
+            }
+            #[cfg(not(windows))]
+            meta.permissions().readonly()
+        }
+
         let (r, _, _, sc) = run(&["-m", "000", "p"]);
         assert_eq!(r, 0);
-        use std::os::windows::fs::MetadataExt;
-        let meta = std::fs::metadata(sc.path("p")).unwrap();
-        assert_ne!(meta.file_attributes() & FILE_ATTRIBUTE_READONLY, 0);
-        let (_, _, _, sc) = run(&["-m", "600", "p6"]);
-        let meta = std::fs::metadata(sc.path("p6")).unwrap();
-        assert_eq!(meta.file_attributes() & FILE_ATTRIBUTE_READONLY, 0);
+        assert!(readonly(&sc.path("p")));
+        let (r, _, _, sc) = run(&["-m", "600", "p6"]);
+        assert_eq!(r, 0);
+        assert!(!readonly(&sc.path("p6")));
     }
 
     #[test]
