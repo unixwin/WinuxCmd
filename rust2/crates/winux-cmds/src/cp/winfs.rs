@@ -961,7 +961,11 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+#[path = "unix.rs"]
+mod imp;
+
+#[cfg(not(any(unix, windows)))]
 mod imp {
     use super::*;
     use std::fs::File;
@@ -1050,6 +1054,15 @@ pub fn extended_path(path: &str) -> String {
     {
         return path.to_string();
     }
+    // Only Windows absolute spellings take the verbatim escape. On Unix,
+    // Path::is_absolute accepts native /... and rejects drive and UNC paths.
+    #[cfg(unix)]
+    if !path.starts_with(r"\\")
+        && !matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+    {
+        return path.to_owned();
+    }
+    #[cfg(not(unix))]
     if !std::path::Path::new(path).is_absolute() {
         return path.to_string();
     }
@@ -1087,6 +1100,7 @@ pub fn extended_path(path: &str) -> String {
 /// stat/open walk resolves the whole chain; Win32 leaves the LX tag
 /// unresolved, so `cp -r -H link/f` (and every child of a followed LX
 /// directory link) has to be expanded here before the handle open (#1732).
+#[cfg(not(unix))]
 pub fn expand_lx(ctx: &winux_core::Ctx, path: &str) -> String {
     use std::path::{Component, Path, PathBuf};
     // A trailing separator is semantically load-bearing (stat("a/") is
@@ -1131,6 +1145,7 @@ pub fn expand_lx(ctx: &winux_core::Ctx, path: &str) -> String {
 /// decodes the LX tag; native symlinks and junctions resolve here in user
 /// space, bounded like MAXSYMLINKS — the retired C++
 /// `dereferenced_source_path` rule.
+#[cfg(not(unix))]
 fn resolve_deref_chain(ctx: &winux_core::Ctx, path: &str) -> String {
     let mut cur = path.to_string();
     for _ in 0..crate::fs_win::MAX_SYMLINK_FOLLOW {
@@ -1155,6 +1170,7 @@ fn resolve_deref_chain(ctx: &winux_core::Ctx, path: &str) -> String {
 /// junctions resolve in user space so `-H`/`-L` see the real target type
 /// (#1693, #1761).  `lstat` callers keep `expand_lx_parent` and see the
 /// link itself.
+#[cfg(not(unix))]
 pub fn expand_for_follow(ctx: &winux_core::Ctx, path: &str) -> String {
     let expanded = expand_lx(ctx, path);
     resolve_deref_chain(ctx, &expanded)
@@ -1170,6 +1186,7 @@ pub fn meta_follow(ctx: &winux_core::Ctx, path: &str) -> Result<Meta, DWORD> {
 /// Expand LX links in the parent chain only, keeping the final component
 /// as spelled: the lstat view of `linkdir/child` still has to traverse
 /// `linkdir` (#1732).
+#[cfg(not(unix))]
 pub fn expand_lx_parent(ctx: &winux_core::Ctx, path: &str) -> String {
     let p = std::path::Path::new(path);
     match (p.parent(), p.file_name()) {

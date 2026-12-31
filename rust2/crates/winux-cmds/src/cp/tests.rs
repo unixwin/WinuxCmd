@@ -1274,3 +1274,23 @@ fn extended_path_preserves_unc_prefix() {
         "unexpected extended UNC path with ..: {got_dots}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn native_attribute_probes_keep_dangling_links_and_error_classes() {
+    let sc = ScratchCtx::new("cp-unix-probe");
+    std::os::unix::fs::symlink("absent", sc.path("link")).unwrap();
+    let path = api(&sc, "link");
+    let attrs = winfs::attributes(&path).unwrap();
+    assert_ne!(attrs & winfs::FILE_ATTRIBUTE_REPARSE_POINT, 0);
+    let (_, tag, size) = winfs::find_record(&path).unwrap();
+    assert!(winfs::is_link_tag(tag));
+    assert_eq!(size, 6);
+    assert!(winfs::meta(&path, false).unwrap().is_link());
+    assert_eq!(winfs::meta(&path, true).unwrap_err(), 2);
+
+    fs::write(sc.path("file"), "x").unwrap();
+    assert_eq!(winfs::meta(&api(&sc, "file/x"), true).unwrap_err(), 267);
+    let long = format!("/dir/{}/../other/", "a".repeat(240));
+    assert_eq!(winfs::extended_path(&long), long);
+}
