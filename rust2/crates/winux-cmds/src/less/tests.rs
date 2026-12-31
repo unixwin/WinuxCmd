@@ -2188,6 +2188,7 @@ fn facts(new_file: bool, at_eof: bool) -> PromptFacts<'static> {
         byte_bottom: 144,
         size: 480,
         column: 0,
+        file_word: "file",
     }
 }
 

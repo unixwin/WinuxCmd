@@ -2513,6 +2513,8 @@ struct PromptFacts<'a> {
     byte_bottom: usize,
     size: usize,
     column: usize,
+    /// What `%T` prints: GNU's "file" (or "tag" while tags are in use).
+    file_word: &'a str,
 }
 
 /// Expand a GNU prompt template (prompt.c `pr_expand`): `%x` inserts a
@@ -2614,7 +2616,7 @@ fn expand_prompt(proto: &str, f: &PromptFacts) -> String {
                         let trimmed = out.trim_end_matches(' ').len();
                         out.truncate(trimmed);
                     }
-                    'T' => out.push_str("file"),
+                    'T' => out.push_str(f.file_word),
                     'x' => out.push_str(f.next.unwrap_or("")),
                     _ => out.push('?'),
                 }
@@ -2941,6 +2943,7 @@ fn run_pager(
                 )
             }),
         };
+        let file_word = tr!(ctx, "command.less.prompt.file", "file");
         let facts = PromptFacts {
             new_file,
             name: disp,
@@ -2954,6 +2957,7 @@ fn run_pager(
             byte_bottom: byte_offset_after_line(&snapshot, bottom),
             size: snapshot.len(),
             column: horizontal,
+            file_word: &file_word,
         };
         new_file = false;
         let mut prompt = expand_prompt(&proto, &facts).into_bytes();
