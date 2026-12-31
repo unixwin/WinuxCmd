@@ -262,6 +262,70 @@ def corpus():
     dd("count-bytes", ["bs=3", "count=7", "iflag=count_bytes"])
     add("dd", "records", ["status=noxfer", "bs=3"], stdin=HIGH)
 
+    # Short witnesses and controls. Competing names all stay in the fixture.
+    for app in ("cp", "mv"):
+        add(app, "parser-none", ["--update=none"])
+        add(app, "parser-fail", ["--update=none-fail"])
+    for tag, v in [("space", b"@"), ("ff", b"\xff"), ("letter", b"\xc1"), ("nul", b"\0")]:
+        dd("record-" + tag, ["conv=ascii", "cbs=1"], stdin=v)
+        dd("stream-" + tag, ["conv=ascii"], stdin=v)
+    dd("record-out", ["conv=ascii", "cbs=1", "of=b"], stdin=b"\xff")
+    dd("record-tail", ["conv=ascii", "cbs=2"], stdin=b"\xc1@")
+    dd("record-many", ["conv=ascii", "cbs=1"], stdin=HIGH)
+    dd("record-empty", ["conv=ascii", "cbs=1"], stdin=b"")
+    dd("record-ascii-only", ["cbs=1"], stdin=b"\xff")
+    add("rmdir", "sibling-bs", ["-p", SLASH], directory("a"), directory(SLASH))
+    add("install", "target-bs-parent", ["-D", "x", SLASH], file("x"))
+    add("install", "bs-parent", ["-D", "x", SLASH + "/y"], file("x"))
+    add("mkdir", "literal", [SLASH])
+    add("mkdir", "ff-only", [b"\xff"])
+    add("rmdir", "ff-only", [b"\xff"], directory(b"\xff"))
+    # Check a single malformed byte with and without a U+FFFD collision.
+    ff = b"\xff"
+    replacement = "\ufffd"
+    for tag, peer in [("raw", []), ("pair", [file(replacement, b"y")])]:
+        add("install", "from-" + tag, [ff, "b"], file(ff, b"x"), *peer)
+        add("install", "into-" + tag, ["a", ff], file("a", b"x"), *peer)
+        add("truncate", "raw-" + tag, ["-s", "0", ff], file(ff, b"x"), *peer)
+        add("shred", "raw-" + tag, ["-n0", "-zx", ff], file(ff, b"x"), *peer)
+        dd("from-" + tag, [b"if=\xff"], file(ff, b"x"), *peer, stdin=b"")
+        dd("into-" + tag, [b"of=\xff"], *peer, stdin=b"x")
+    add("rmdir", "pair", [ff], directory(ff), directory(replacement))
+    add("readlink", "pair", [ff], link("a", ff), link("b", replacement))
+    add("mkdir", "pair", [ff], directory(replacement))
+    add("realpath", "pair", ["-e", ff], file(ff), file(replacement))
+    for app, flags in (("readlink", ["-f"]), ("realpath", [])):
+        add(app, "short-ff", flags + [ff])
+        add(app, "short-slash", flags + [SLASH])
+        add(app, "short-link", flags + ["l"], link(ff), file(ff))
+    add("install", "short-preserve", ["-p", "a", "b"], a, times=True)
+    add("install", "short-parent", ["-D", "a", "d/b"], a, mask=0)
+    add("install", "short-base", [SLASH, "d"], file(SLASH), d)
+    add("touch", "short-utc", ["-t", "01010000", "a"])
+    add("touch", "short-fixed", ["-c", "-d", "@0", "a"], a, times=True)
+    add("touch", "short-ref", ["-r", "a", "b"], a, times=True)
+    add("rm", "short-force", ["-f", "a"], a)
+    add("stat", "short", ["-c", "%n", "a"], a)
+    add("cp", "short-target", ["-t", "d", "a"], d, a)
+    add("mv", "short-target", ["-t", "d", "a"], d, a)
+    add("cp", "short-parents", ["--parents", "a", "d"], a, d)
+    add("mkdir", "short-mode", ["-m0", "a"])
+    add("mkdir", "short-owner", ["-m700", "a"])
+
+    for n in (85, 86):
+        name = b"\xff" * n
+        add("mkdir", f"length-{n}", [name])
+        add("rmdir", f"length-{n}", [name], directory(name))
+    add("install", "name-conflict", ["-D", "a", SLASH + "/b"], a)
+    add("touch", "short-existing", ["a"], a)
+    add("touch", "short-epoch", ["-d", "@0", "a"], a, times=True)
+    add("rm", "short-ask", ["-i", "a"], a)
+    add("ln", "short-force", ["-f", "a", "b"], a, file("b"))
+    add("ln", "short-dir", ["-s", "a", "d"], d)
+    add("readlink", "short-drive", ["l"], link("C:\\"))
+    add("realpath", "one-end", ["a\\"])
+    add("readlink", "one-end", ["-f", "a\\"])
+    add("dd", "record-80", ["conv=ascii", "cbs=1", "status=none"], stdin=b"\x80")
     assert len(set(c.id for c in cases)) == len(cases)
     assert len(set((c.app, c.args, c.nodes, c.stdin, c.mask, c.times) for c in cases)) == len(cases)
     return cases
