@@ -225,7 +225,8 @@ pub fn join_lex(base: &Path, comp: &str) -> PathBuf {
 
 /// Absolute (ctx.cwd-anchored) path of a possibly relative operand.
 ///
-/// The shell-namespace boundary (#1488 wave3b, the winux-core port of 1.x
+/// On Linux, absolute operands already name native paths. On Windows,
+/// the shell-namespace boundary (#1488 wave3b, the winux-core port of 1.x
 /// native_path.cppm normalize_api_operand_w): POSIX spellings the shell
 /// hands its own applets verbatim (/dev/*, /tmp, /var/tmp, /home, /mnt/X,
 /// the MSYS /X drive form, and everything under the configured root) map
@@ -237,6 +238,11 @@ pub fn resolve(ctx: &Ctx, operand: impl AsRef<Path>) -> PathBuf {
     // open("") is ENOENT); the cwd join below used to resolve "" to ctx.cwd.
     if p.as_os_str().is_empty() {
         return PathBuf::new();
+    }
+    if cfg!(target_os = "linux") {
+        // Path::join preserves absolute operands. Keep /dev/null and names
+        // like NUL.txt out of the Win32 device and extended path rewrites.
+        return ctx.cwd.join(p);
     }
     if let Some(s) = p.to_str() {
         let mapped = winux_core::path::normalize_operand(ctx.env, &ctx.cwd, s);
@@ -751,6 +757,24 @@ mod tests {
         let ctx = sc.ctx();
         assert!(super::resolve(&ctx, "").as_os_str().is_empty());
         assert!(!super::resolve(&ctx, "").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn resolve_keeps_linux_device_paths_absolute() {
+        let sc = ScratchCtx::new("fsutil-linux-dev");
+        for path in ["/dev/null", "/dev/tty", "/dev/stdout", "/mnt/c/data"] {
+            assert_eq!(super::resolve(&sc.ctx(), path), Path::new(path));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn resolve_keeps_linux_filenames_literal() {
+        let sc = ScratchCtx::new("fsutil-linux-files");
+        for name in ["NUL.txt", "con", "a:b"] {
+            assert_eq!(super::resolve(&sc.ctx(), name), sc.path(name));
+        }
     }
 
     /// The shared preserve-root guard, fed synthetic ctx/env and an
