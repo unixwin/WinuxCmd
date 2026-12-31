@@ -3,12 +3,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path.cwd()
 SRC = ROOT / "rust2/crates/winux-cmds/src"
-OUT = Path(sys.argv[1]).resolve()
-OUT.mkdir(parents=True)
-ENV = dict(os.environ, LC_ALL="C", TMPDIR=str(OUT))
 APPS = """pwd readlink reset rev seq sha224sum sha256sum sha384sum sha512sum
           shred shuf sleep strings sum sync tac tee""".split()
 EXTRA = dict(
@@ -29,6 +27,60 @@ fn main() {
     std::process::exit(result.status() as i32);
 }
 """
+
+
+def replay(outs):
+    # Only for the reviewed tables at the dossier revision. Like run-gate.sh,
+    # this opt-in step executes the checkout's shell setup snippets.
+    for app in APPS:
+        scores = [0] * len(outs)
+        errors = [0] * len(outs)
+        rows = 0
+        table = Path("rust2/gate/cases", app + ".tsv")
+        for raw in table.read_bytes().split(b"\n"):
+            if not raw or raw.startswith(b"#"):
+                continue
+            case, mode, setup, overrides, stdin, *args = raw.split(b"\t")
+            if mode not in (b"strict", b"exit"):
+                continue
+            assert not stdin.startswith(b"@"), "unhandled stdin token"
+            rows += 1
+            args = [b"" if a == b"@EMPTY@" else a for a in args]
+            results = []
+            for binary in [Path("/usr/bin") / app] + [p / app / "cmd" for p in outs]:
+                with tempfile.TemporaryDirectory(dir=outs[0]) as d:
+                    env = dict(PATH="/usr/bin:/bin", LANG="C.UTF-8", LC_ALL="C.UTF-8", PWD=d, HOME=d)
+                    if setup:
+                        subprocess.run(["/bin/bash", "--noprofile", "--norc", "-c", setup],
+                                       cwd=d, env=env, check=True, timeout=10)
+                    if overrides:
+                        env.update(s.split("=", 1) for s in overrides.decode().split(","))
+                    result = subprocess.run([app, *args], executable=binary, cwd=d, env=env,
+                                            input=stdin, capture_output=True, timeout=10,
+                                            start_new_session=True)
+                    results.append((result.returncode, result.stdout, result.stderr))
+            ref = results[0]
+            for i, r in enumerate(results[1:]):
+                match = r[0] == ref[0] and (mode == b"exit" or r[1] == ref[1])
+                scores[i] += match
+                errors[i] += r[2] != ref[2]
+                if not match:
+                    print("DIFF", case.decode(), outs[i].name, r[0], ref[0],
+                          r[1][:65], ref[1][:65], ref[2][:90])
+            if results[1][2] != results[2][2]:
+                print("STDERR-CHANGE", case.decode(), results[1][2][:105],
+                      results[2][2][:105], ref[2][:105])
+        print("RESULT", app, rows, *scores, "stderr-mismatches", *errors, flush=True)
+
+
+if len(sys.argv) == 4 and sys.argv[1] == "--replay":
+    replay([Path(p).resolve() for p in sys.argv[2:]])
+    sys.exit(0)
+if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
+    sys.exit("Supply a fresh directory or --replay BEFORE AFTER")
+OUT = Path(sys.argv[1]).resolve()
+OUT.mkdir(parents=True)
+ENV = dict(os.environ, LC_ALL="C", TMPDIR=str(OUT))
 
 
 def run(log, *cmd, cwd=ROOT):
@@ -73,14 +125,19 @@ def exercise(app, d):
     elif app == "shred":
         call("-n", "0", "-z", "-x", "NUL.txt")
         print(app, "NUL.txt after wipe", (work / "NUL.txt").read_bytes())
-        call("-n", "0", "-z", "-x", "-")
+        target = work / "redirect"
+        target.write_bytes(b"abc")
+        with target.open("r+b") as fd:
+            p = subprocess.run([d / "cmd", "-n", "0", "-z", "-x", "-"],
+                               stdout=fd, cwd=work, env=ENV, timeout=5)
+        print(app, "redirected stdout", p.returncode, target.read_bytes())
     elif app == "sync":
         call("NUL.txt")
         call("indir")
     elif app == "tee":
+        call("/dev/zero", data=b"hi\n")
         call("/dev/null", data=b"hi\n")
         print(app, "NUL exists", (work / "NUL").exists())
-        call("/dev/zero", data=b"hi\n")
         call("NUL.txt", data=b"hi\n")
         print(app, "NUL.txt after tee", (work / "NUL.txt").read_bytes())
     else:
