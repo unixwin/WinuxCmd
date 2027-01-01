@@ -1,4 +1,4 @@
-//! `users` — GNU coreutils users semantics on the Windows value model.
+//! `users` — Linux utmp login names or the Windows session model.
 //!
 //! GNU users.c prints one login name per USER_PROCESS utmp entry, sorted,
 //! space-separated on a single line; duplicate names are kept (one per
@@ -6,8 +6,8 @@
 //! table and falls back to the current interactive user when no session is
 //! enumerable. This library form follows that model with the environment
 //! face (USERNAME) as the session source: one name, sorted trivially.
-//! When the environment carries no user name, GNU's no-entries output (a
-//! bare newline) is printed.
+//! When no user name is available Windows prints a bare newline. Linux
+//! reads utmp and prints zero bytes when there are no logins.
 //!
 //! Operand behavior follows GNU users.c: at most one operand (the utmp
 //! FILE). GNU 9.4 opens the file for reading and, when it cannot, simply
@@ -16,7 +16,6 @@
 //! A second operand is `users: extra operand 'b'` plus try-help, rc 1.
 
 use std::ffi::OsString;
-use std::io::Write;
 
 use crate::argopt;
 use winux_core::{usage_error, CmdResult, Ctx, Io};
@@ -54,6 +53,27 @@ pub fn users_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         );
         return Ok(1);
     }
+    #[cfg(target_os = "linux")]
+    {
+        let mut names: Vec<_> = crate::utmp::records(ctx, args.first())
+            .filter(crate::utmp::Record::is_user)
+            .map(|r| r.login().to_vec())
+            .collect();
+        names.sort_unstable();
+        if !names.is_empty() {
+            io.stdout.write_all(&names.join(&b' '))?;
+            writeln!(io.stdout)?;
+        }
+        Ok(0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        session_names(&args, io, ctx)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn session_names(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // The FILE operand replaces utmp on this platform: its records are not
     // parsed, and an unreadable file yields zero entries (GNU 9.4 probed).
 
@@ -101,6 +121,7 @@ mod tests {
         (r, io.out(), io.err())
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn prints_the_current_user() {
         let mut env = MapEnv::new();
@@ -109,11 +130,31 @@ mod tests {
         assert_eq!((r, out.as_str()), (0, "alice\n"));
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn no_entries_prints_bare_newline() {
         let env = MapEnv::new();
         let (r, out, _) = run_with(&env, &[]);
         assert_eq!((r, out.as_str()), (0, "\n"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn utmp_sorts_logins_and_keeps_duplicate_sessions() {
+        let mut sc = ScratchCtx::new("users-utmp");
+        sc.env.set("USERNAME", "unrelated");
+        let mixed = include_bytes!("../tests/data/ut-mixed");
+        let mut data = mixed[6 * 384..].to_vec();
+        data.extend(mixed);
+        for (bytes, expected) in [(data.as_slice(), "alice bob bob\n"), (&mixed[..383], "")] {
+            std::fs::write(sc.path("logins"), bytes).unwrap();
+            let mut io = MemIo::new("");
+            let status = super::users_cmd(&["logins".into()], &mut io.split(), &sc.ctx()).unwrap();
+            assert_eq!(
+                (status, io.out().as_str(), io.err().as_str()),
+                (0, expected, "")
+            );
+        }
     }
 
     #[test]

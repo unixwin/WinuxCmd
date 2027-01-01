@@ -47,6 +47,15 @@ impl HostServices for ProcessHost {
         stdio_meta()
     }
 
+    #[cfg(target_os = "linux")]
+    fn stdin_terminal(&self) -> Option<std::path::PathBuf> {
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal() {
+            return None;
+        }
+        std::fs::read_link("/proc/self/fd/0").ok()
+    }
+
     fn stdin_meta(&self) -> StdinMeta {
         process_stdin_meta()
     }

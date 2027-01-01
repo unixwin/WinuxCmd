@@ -1,7 +1,7 @@
-//! `who` — GNU coreutils who semantics on the Windows WTS value model
-//! (C++ value model: `src/commands/who.cpp` on main; probe base:
-//! target/probe/g1.sh).
+//! `who` — Linux utmp records or Windows WTS sessions.
 //!
+//! Linux decodes explicit files and the system database in `crate::utmp`.
+//! The following compatibility notes describe the Windows path only.
 //! GNU contract implemented here:
 //! * `who [OPTION]... [ FILE | ARG1 ARG2 ]`; zero or one (utmp FILE) or
 //!   two ("am i" — implies -m) operands; a third operand is "who: extra
@@ -11,7 +11,7 @@
 //!   missing FILE operand that way, exactly like the C++ applet).
 //! * Default output rows: `%-8s user [ x] %-12s line %-12s time [ %-6s
 //!   idle %10s pid] %-8s comment`, trailing blanks stripped (who.c
-//!   print_line); -u/-w select the long form, -s forces short.
+//!   print_line); -u selects the long form, -s forces short.
 //! * -q: space-joined names plus "# users=N".
 //! * -H prints the heading line through the same field renderer.
 //! * --bogus → usage rc 1; GNU has no -h ("invalid option -- 'h'").
@@ -21,8 +21,8 @@
 //!   utmp substitute this platform has; with no enumerable session the
 //!   current interactive user is reported (the C++ simulation face).
 //! * The mesg state is always '+' (no tty-writability bit on Windows).
-//! * The TIME column width is 12 in this model; GNU uses 16 in the C
-//!   locale (who.c TIME_FORMAT_WIDTH) — even the -H heading therefore
+//! * The TIME column width is 12 in this model; GNU uses 16 in C.UTF-8
+//!   (who.c TIME_FORMAT_WIDTH) — even the -H heading therefore
 //!   differs from GNU bytes and gates win. The idle/pid columns come from
 //!   WTSIdleTime and the oldest process in the session (toolhelp32 walk).
 //! * The record-selecting options GNU reads from utmp (-a -b -d -l -p -r
@@ -30,8 +30,12 @@
 //!   with the C++ "option is not supported on Windows: X" diagnostic rc 1
 //!   (GNU accepts them; win/note rows).
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests;
+
 use std::ffi::OsString;
-use std::io::Write as _;
 
 use crate::argopt::{self, OptSpec};
 use crate::gnuhelp;
@@ -247,6 +251,7 @@ fn wide_to_string(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
+#[cfg(not(target_os = "linux"))]
 struct WhoEntry {
     user: String,
     line: String,
@@ -457,7 +462,7 @@ fn enumerate_entries(want_idle_pid: bool) -> Vec<WhoEntry> {
     entries
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn enumerate_entries(_want_idle_pid: bool) -> Vec<WhoEntry> {
     Vec::new()
 }
@@ -482,6 +487,7 @@ fn idle_string(idle_seconds: i64) -> String {
 }
 
 /// [GNU] the C/POSIX time face is "%b %e %H:%M" (who.c:803-811).
+#[cfg(not(target_os = "linux"))]
 fn format_logon(logon_time: i64) -> String {
     if logon_time < 0 {
         return String::new();
@@ -530,7 +536,7 @@ fn rtrim(value: String) -> String {
 /// [GNU] who.c print_line(): "%-8s" user, optional " x" mesg, " %-12s"
 /// line, " %-*s" time, optional " %-6s" idle + " %10s" pid (long form),
 /// " %-8s" comment; trailing blanks stripped. TIME width 12 per the C++
-/// model (GNU's C locale uses 16 — documented deviation).
+/// model (GNU's C.UTF-8 locale uses 16 — documented deviation).
 #[allow(clippy::too_many_arguments)]
 fn print_line(
     include_mesg: bool,
@@ -564,6 +570,7 @@ fn print_line(
     rtrim(out)
 }
 
+#[cfg(not(target_os = "linux"))]
 const UNSUPPORTED: [(&str, &str); 9] = [
     ("all", "--all"),
     ("boot", "--boot"),
@@ -609,6 +616,7 @@ pub fn who_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         });
     }
 
+    #[cfg(not(target_os = "linux"))]
     // [GNU] who.c: the record-selecting utmp views have no Windows
     // representation; the C++ applet rejects them (first one wins).
     for (key, spelling) in UNSUPPORTED {
@@ -621,6 +629,29 @@ pub fn who_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
+    // Operands: zero, one (utmp FILE), or two ("am i").
+    if p.positionals.len() > 2 {
+        let _ = writeln!(
+            io.stderr,
+            "who: {}",
+            crate::messages::extra_operand(ctx, &p.positionals[2].to_string_lossy())
+        );
+        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "who"));
+        return Ok(1);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        linux::run(&p, io, ctx)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        session_view(&p, io, ctx)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn session_view(p: &argopt::Parsed, io: &mut Io, ctx: &Ctx) -> CmdResult {
     let heading = p.has("heading");
     let short_list = p.has("count");
     let include_mesg = p.has("mesg") || p.has("mesg-T") || p.has("message");
@@ -633,16 +664,6 @@ pub fn who_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         short_output = true;
     }
 
-    // Operands: zero, one (utmp FILE), or two ("am i").
-    if p.positionals.len() > 2 {
-        let _ = writeln!(
-            io.stderr,
-            "who: {}",
-            crate::messages::extra_operand(ctx, &p.positionals[2].to_string_lossy())
-        );
-        let _ = writeln!(io.stderr, "{}", winux_core::try_help(ctx, "who"));
-        return Ok(1);
-    }
     if p.positionals.len() == 2 {
         my_line_only = true;
     }
@@ -663,14 +684,7 @@ pub fn who_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut entries = if no_records {
         Vec::new()
     } else {
-        #[cfg(windows)]
-        {
-            enumerate_entries(include_idle)
-        }
-        #[cfg(not(windows))]
-        {
-            Vec::new()
-        }
+        enumerate_entries(include_idle)
     };
 
     if my_line_only && !short_list {
@@ -772,6 +786,7 @@ mod tests {
         assert_eq!(lines[0].split(' ').filter(|s| !s.is_empty()).count(), n);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn heading_shape() {
         // C++ model widths: NAME 8, LINE 12, TIME 12, COMMENT 8 (GNU uses
@@ -793,6 +808,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn long_form_columns() {
         let (r, out, _) = run(&["-u", "-H"]);
@@ -803,6 +819,7 @@ mod tests {
         assert!(lines[0].contains("PID"), "{out}");
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn unsupported_views_are_rejected() {
         for opt in [

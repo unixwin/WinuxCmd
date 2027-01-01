@@ -50,6 +50,13 @@ pub trait HostServices {
         StdioMeta::pipe()
     }
 
+    /// Linux `who -m` needs the device name, not just the terminal class.
+    /// Injected streams have no associated terminal by default.
+    #[cfg(target_os = "linux")]
+    fn stdin_terminal(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// Measured terminal geometry for the injected stdout (the pager).
     /// Unknown dimensions defer to the invocation's environment.
     fn console_size(&self) -> ConsoleSize {

@@ -112,6 +112,8 @@ pub mod unexpand;
 pub mod uniq;
 pub mod unlink;
 pub mod users;
+#[cfg(target_os = "linux")]
+mod utmp;
 pub mod who;
 pub mod whoami;
 pub mod winproc;

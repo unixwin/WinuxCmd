@@ -12,6 +12,8 @@
 //! last-wins applies where GNU's switch simply assigns (-l/-s: `pinky
 //! -l -s root` is short format, `pinky -s -l root` long, probed).
 //!
+//! Linux short format reads USER_PROCESS rows from the shared utmp reader.
+//!
 //! Windows value model (the 1.x C++ applet's, src/commands/pinky.cpp —
 //! the differential anchor for platform-inherent output):
 //! * login entries come from WTSEnumerateSessionsW (Active/Disconnected),
@@ -177,6 +179,10 @@ fn idle_string(idle_seconds: i64) -> String {
 /// the C++ 1.x model's 12 (C-locale "%b %e %H:%M"); the WSL oracle host
 /// runs a hard LC_TIME locale and prints 16 — recorded divergence.
 pub(crate) fn short_heading(fullname: bool, idle: bool, where_col: bool) -> String {
+    heading(fullname, idle, where_col, 12)
+}
+
+fn heading(fullname: bool, idle: bool, where_col: bool, time_width: usize) -> String {
     let mut out = pad_right("Login", 8);
     if fullname {
         out += " ";
@@ -190,7 +196,7 @@ pub(crate) fn short_heading(fullname: bool, idle: bool, where_col: bool) -> Stri
     }
     out += " ";
     out += "When";
-    out += &" ".repeat(8);
+    out += &" ".repeat(time_width - 4);
     if where_col {
         out += " Where";
     }
@@ -453,6 +459,68 @@ fn current_user_and_domain() -> (String, String) {
     (user, domain)
 }
 
+#[cfg(target_os = "linux")]
+fn linux_short(
+    flags: &Flags,
+    users: &[String],
+    entries: impl Iterator<Item = crate::utmp::Record>,
+    io: &mut Io,
+    ctx: &Ctx,
+) -> CmdResult {
+    use crate::utmp;
+    if flags.heading {
+        write!(
+            io.stdout,
+            "{}",
+            heading(
+                flags.fullname,
+                flags.idle,
+                flags.where_col,
+                utmp::time_width(ctx)
+            )
+        )?;
+    }
+    let mut passwd = None;
+    for entry in entries.filter(utmp::Record::is_user) {
+        if !users.is_empty() && !users.iter().any(|u| u.as_bytes() == entry.login()) {
+            continue;
+        }
+        let (state, idle) = entry.terminal();
+        let mut line = Vec::new();
+        utmp::field(&mut line, &entry.user, 8);
+        if flags.fullname {
+            let accounts = passwd
+                .get_or_insert_with(|| std::fs::read_to_string("/etc/passwd").unwrap_or_default());
+            let name = accounts.lines().find_map(|row| {
+                let mut fields = row.split(':');
+                if fields.next()?.as_bytes() != entry.login() {
+                    return None;
+                }
+                fields.nth(3)?.split(',').next()
+            });
+            line.push(b' ');
+            if let Some(name) = name {
+                utmp::field(&mut line, name.as_bytes(), 19);
+            } else {
+                line.extend(b"                ???");
+            }
+        }
+        line.extend([b' ', state]);
+        utmp::field(&mut line, &entry.line, 8);
+        io.stdout.write_all(&line)?;
+        if flags.idle {
+            write!(io.stdout, " {:<6}", idle_string(idle))?;
+        }
+        write!(io.stdout, " {}", utmp::time(ctx, entry.seconds))?;
+        if flags.where_col && !entry.host.is_empty() {
+            io.stdout.write_all(b" ")?;
+            io.stdout.write_all(&utmp::hostname(&entry.host, true))?;
+        }
+        writeln!(io.stdout)?;
+    }
+    Ok(0)
+}
+
 pub fn pinky_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let p = match argopt::parse("pinky", args, OPTS, io, ctx, 1) {
         Ok(p) => p,
@@ -531,32 +599,38 @@ pub fn pinky_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     if flags.short_format {
-        if flags.heading {
-            write!(
-                io.stdout,
-                "{}",
-                short_heading(flags.fullname, flags.idle, flags.where_col)
-            )?;
-        }
-        // [GNU] scan_entries: one row per USER_PROCESS entry; with USER
-        // arguments only matching entries print (an unknown name matches
-        // nothing).
-        let entries = wts::session_entries();
-        for entry in &entries {
-            if !users.is_empty() && !users.iter().any(|u| *u == entry.user) {
-                continue;
+        #[cfg(target_os = "linux")]
+        return linux_short(&flags, &users, crate::utmp::pinky_records(), io, ctx);
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            if flags.heading {
+                write!(
+                    io.stdout,
+                    "{}",
+                    short_heading(flags.fullname, flags.idle, flags.where_col)
+                )?;
             }
-            write!(
-                io.stdout,
-                "{}",
-                short_row(
-                    &entry.user,
-                    entry.logon_time,
-                    entry.idle_seconds,
-                    flags.fullname,
-                    flags.idle
-                )
-            )?;
+            // [GNU] scan_entries: one row per USER_PROCESS entry; with USER
+            // arguments only matching entries print (an unknown name matches
+            // nothing).
+            let entries = wts::session_entries();
+            for entry in &entries {
+                if !users.is_empty() && !users.iter().any(|u| *u == entry.user) {
+                    continue;
+                }
+                write!(
+                    io.stdout,
+                    "{}",
+                    short_row(
+                        &entry.user,
+                        entry.logon_time,
+                        entry.idle_seconds,
+                        flags.fullname,
+                        flags.idle
+                    )
+                )?;
+            }
         }
     } else {
         let (current_user, domain) = current_user_and_domain();
@@ -586,6 +660,23 @@ mod tests {
     }
 
     // ===== pure format faces (GNU pinky.c byte models) =====
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn short_format_filters_utmp_logins() {
+        let mut sc = ScratchCtx::new("pinky-utmp");
+        sc.env.set("TZ", "UTC");
+        std::fs::write(sc.path("utmp"), include_bytes!("../tests/data/ut-mixed")).unwrap();
+        let mut flags = super::Flags::new();
+        flags.fullname = false;
+        flags.heading = false;
+        let mut io = MemIo::new("");
+        let ctx = sc.ctx();
+        let records = crate::utmp::records(&ctx, Some(&"utmp".into()));
+        super::linux_short(&flags, &["bob".to_string()], records, &mut io.split(), &ctx).unwrap();
+        assert_eq!(io.out(), "bob      ?ttyX5    ?????  Jan  1 00:06\n");
+        assert_eq!(io.err(), "");
+    }
 
     #[test]
     fn heading_full_matches_gnu_column_offsets() {
