@@ -1,8 +1,8 @@
 # P03 · C117 FIFO replay on Linux
 
-**The original permission symptom is blocked on [main at 5a7517d4](https://github.com/unixwin/WinuxCmd/commit/5a7517d465a38e69ffebc8f767a9e2c5c2b32f2f).** Both commands fail before a FIFO exists. This explains the original non-reproduction. No evidence supports closing any original case as fixed on main.
+**All 12 mode checks were blocked and all 14 named failures reproduced on [main at 5a7517d4](https://github.com/unixwin/WinuxCmd/commit/5a7517d465a38e69ffebc8f767a9e2c5c2b32f2f).** The original run could not reproduce the permission symptoms because the Linux helper is a stub. Neither command created a FIFO whose permissions could be measured. No item in either set was already resolved on main.
 
-**Case identification remains open.** I found no C117 manifest with the 14 original IDs, inputs and expected symptoms in the checkout, fetched branch history or associated reports. The [C117 test file](https://github.com/unixwin/WinuxCmd/blob/0dbf54eb16cbb94232f3421682eae2d55ae5d03d/rust2/crates/winuxcmd-driver/tests/fifo_modes.rs#L25-L47) has three named tests covering 12 invocations with no original IDs. The [C61 baseline](https://github.com/unixwin/WinuxCmd/blob/55170b6fad389430d19a4655172b2b6b5d789645/cloud-reports/c61-wx-barrier-filesystem.md#L95-L110) has seven failing tests per command. The matching count alone cannot establish that these are the 14 C117 IDs. The following results retain their actual source names. Exact C117 attribution requires the original ID-to-input list.
+**The original 14-ID mapping could not be verified because the repository contains no C117 ID list.** The [C117 test file](https://github.com/unixwin/WinuxCmd/blob/0dbf54eb16cbb94232f3421682eae2d55ae5d03d/rust2/crates/winuxcmd-driver/tests/fifo_modes.rs#L25-L47) has three named tests covering 12 unnumbered invocations. The [C61 baseline](https://github.com/unixwin/WinuxCmd/blob/55170b6fad389430d19a4655172b2b6b5d789645/cloud-reports/c61-wx-barrier-filesystem.md#L95-L110) has seven failing Rust tests per command. The report treats these as separate sets and uses only source locations and existing test names. All line references in the results tables point to [observations.jsonl](observations.jsonl).
 
 ## Why main fails
 
@@ -63,13 +63,13 @@ The full `cargo build --locked --offline -p winuxcmd-driver` from `rust2` on mai
 
 The final 59 rows use all `strict` inputs from [mkfifo.tsv](../../rust2/gate/cases/mkfifo.tsv) and [mknod.tsv](../../rust2/gate/cases/mknod.tsv) with mask 022. This Linux comparison also checks stderr and filesystem state. The two prototype differences were `mf04-mode-777` (0755 vs 0777) and `mf05-mode-symbolic` (0444 vs 0446). The 24 matches on main are validation paths. Neither table identifies a C117 subset.
 
-Each input ran twice in reverse side order in fresh directories with `LC_ALL=C`, `TZ=UTC0`, empty stdin and a five-second timeout per invocation. All results repeated. Each recorded step contains `[exit status, stdout, stderr, directory entries]`. Entry values contain the file type (`p` FIFO, `-` regular, `d` directory), octal mode and, for regular files, hex contents. A result equal to `"gnu"` reuses the exact GNU observation for that row.
+Each input ran twice in fresh directories, reversing the implementation order for the second pass. Each command had `LC_ALL=C`, `TZ=UTC0`, empty stdin and a five-second timeout. All results repeated. Each recorded step contains `[exit status, stdout, stderr, directory entries]`. Entry values contain the file type (`p` FIFO, `-` regular, `d` directory), octal mode and, for regular files, hex contents. A result equal to `"gnu"` reuses the exact GNU observation for that row.
 
 As an independent check, the full driver from `port/linux-rust2-driver` at `4c8d8346` matched the main probe in all 100 rows. Its two FIFO modules are byte-identical to main. In a separate scratch build, overlaying the three C117 files onto that port passed all three `fifo_modes` integration tests and matched the C117 probe on all 100 rows. The driver port and overlay are comparison builds only.
 
 ## Repeat the comparisons
 
-Run from the report branch in the repository root with Rust, Python 3.10+ and the extracted GNU 9.4 programs available. The script reads the revisions pinned in [replay.py](replay.py). Fetch the side branches if the objects are missing.
+Run from the report branch in the repository root with Rust and Python 3.10+. Set `GNU94_BIN` to the directory containing the extracted GNU 9.4 programs. The script reads the revisions pinned in [replay.py](replay.py). Fetch the side branches if the objects are missing.
 
 ```sh
 git fetch --no-tags origin codex/c61-wx-barrier-filesystem codex/c70-wx-dive-files codex/c117-wx-fifo-modes
