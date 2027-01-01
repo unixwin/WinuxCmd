@@ -1,0 +1,136 @@
+[main]
+running 23 tests
+test mkfifo::tests::attached_short_value ... FAILED
+test mkfifo::tests::bundled_z_rejects_next_char ... ok
+test mkfifo::tests::context_after_dashdash_is_a_name ... FAILED
+test mkfifo::tests::context_warns_but_creates ... FAILED
+test mkfifo::tests::empty_operand_is_enoent_not_cwd ... FAILED
+test mkfifo::tests::existing_names_fail_with_rc1 ... FAILED
+test mkfifo::tests::help_version_surface ... ok
+test mkfifo::tests::missing_parent_is_enoent ... FAILED
+test mkfifo::tests::mode_symbolic_on_0666_base ... ok
+test mkfifo::tests::multiple_names_and_mixed_failure ... FAILED
+test mkfifo::tests::no_operand_is_usage_rc1 ... ok
+test mknod::tests::context_warn_on_fifo ... FAILED
+test mknod::tests::create_failure_follows_quotef ... FAILED
+test mknod::tests::device_types_report_eperm ... ok
+test mknod::tests::empty_device_number_reads_invalid ... ok
+test mknod::tests::exists_wording_follows_quotef ... FAILED
+test mknod::tests::fifo_via_marker ... FAILED
+test mknod::tests::help_version_surface ... ok
+test mknod::tests::major_minor_base0_parse ... ok
+test mknod::tests::missing_parent_enoent ... FAILED
+test mknod::tests::mode_applies_to_fifo ... FAILED
+test mknod::tests::operand_shape_errors ... ok
+test mknod::tests::type_first_char_and_check_order ... FAILED
+
+failures:
+
+---- mkfifo::tests::attached_short_value stdout ----
+
+thread 'mkfifo::tests::attached_short_value' (7195) panicked at mkfifo.rs:759:9:
+assertion `left == right` failed
+  left: 1
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- mkfifo::tests::context_after_dashdash_is_a_name stdout ----
+
+thread 'mkfifo::tests::context_after_dashdash_is_a_name' (7197) panicked at mkfifo.rs:729:9:
+assertion `left == right` failed
+  left: 1
+ right: 0
+
+---- mkfifo::tests::context_warns_but_creates stdout ----
+
+thread 'mkfifo::tests::context_warns_but_creates' (7198) panicked at mkfifo.rs:672:9:
+assertion `left == right` failed
+  left: 1
+ right: 0
+
+---- mkfifo::tests::empty_operand_is_enoent_not_cwd stdout ----
+
+thread 'mkfifo::tests::empty_operand_is_enoent_not_cwd' (7199) panicked at mkfifo.rs:651:9:
+mkfifo: cannot create fifo '': Invalid argument
+
+
+---- mkfifo::tests::existing_names_fail_with_rc1 stdout ----
+
+thread 'mkfifo::tests::existing_names_fail_with_rc1' (7200) panicked at mkfifo.rs:625:9:
+assertion failed: err.contains("cannot create fifo 'p': File exists")
+
+---- mkfifo::tests::missing_parent_is_enoent stdout ----
+
+thread 'mkfifo::tests::missing_parent_is_enoent' (7202) panicked at mkfifo.rs:641:9:
+assertion failed: err.contains("cannot create fifo 'nodir/x': No such file or directory")
+
+---- mkfifo::tests::multiple_names_and_mixed_failure stdout ----
+
+thread 'mkfifo::tests::multiple_names_and_mixed_failure' (7204) panicked at mkfifo.rs:750:9:
+assertion failed: sc.path("ok1").exists()
+
+---- mknod::tests::context_warn_on_fifo stdout ----
+
+thread 'mknod::tests::context_warn_on_fifo' (7206) panicked at mknod.rs:537:9:
+assertion `left == right` failed
+  left: 1
+ right: 0
+
+---- mknod::tests::create_failure_follows_quotef stdout ----
+
+thread 'mknod::tests::create_failure_follows_quotef' (7207) panicked at mknod.rs:558:9:
+mknod: nodir/x: Invalid argument
+
+
+---- mknod::tests::exists_wording_follows_quotef stdout ----
+
+thread 'mknod::tests::exists_wording_follows_quotef' (7210) panicked at mknod.rs:527:9:
+assertion `left == right` failed
+  left: 1
+ right: 0
+
+---- mknod::tests::fifo_via_marker stdout ----
+
+thread 'mknod::tests::fifo_via_marker' (7211) panicked at mknod.rs:388:9:
+assertion `left == right` failed
+  left: 1
+ right: 0
+
+---- mknod::tests::missing_parent_enoent stdout ----
+
+thread 'mknod::tests::missing_parent_enoent' (7214) panicked at mknod.rs:588:9:
+assertion failed: err.contains("No such file or directory")
+
+---- mknod::tests::mode_applies_to_fifo stdout ----
+
+thread 'mknod::tests::mode_applies_to_fifo' (7215) panicked at mknod.rs:401:9:
+assertion `left == right` failed
+  left: 1
+ right: 0
+
+---- mknod::tests::type_first_char_and_check_order stdout ----
+
+thread 'mknod::tests::type_first_char_and_check_order' (7217) panicked at mknod.rs:458:9:
+assertion `left == right` failed: mknod: q1: Invalid argument
+
+  left: 1
+ right: 0
+
+
+failures:
+    mkfifo::tests::attached_short_value
+    mkfifo::tests::context_after_dashdash_is_a_name
+    mkfifo::tests::context_warns_but_creates
+    mkfifo::tests::empty_operand_is_enoent_not_cwd
+    mkfifo::tests::existing_names_fail_with_rc1
+    mkfifo::tests::missing_parent_is_enoent
+    mkfifo::tests::multiple_names_and_mixed_failure
+    mknod::tests::context_warn_on_fifo
+    mknod::tests::create_failure_follows_quotef
+    mknod::tests::exists_wording_follows_quotef
+    mknod::tests::fifo_via_marker
+    mknod::tests::missing_parent_enoent
+    mknod::tests::mode_applies_to_fifo
+    mknod::tests::type_first_char_and_check_order
+
+test result: FAILED. 9 passed; 14 failed; 0 ignored; 0 measured; 38 filtered out; finished in 0.01s
