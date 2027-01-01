@@ -199,6 +199,11 @@ const OPTS: &[OptSpec] = &[
         takes_value: false,
     },
     OptSpec {
+        short: Some('M'),
+        long: "LONG-PROMPT",
+        takes_value: false,
+    },
+    OptSpec {
         short: Some('d'),
         long: "dumb",
         takes_value: false,
@@ -659,10 +664,12 @@ struct DisplayOptions {
     tabs: Vec<usize>,
     pattern: Option<String>,
     prompt: Option<String>,
+    prompt_medium: Option<String>,
+    prompt_long: Option<String>,
     jump: Option<usize>,
     squeeze: bool,
     status_column: bool,
-    long_prompt: bool,
+    prompt_style: PromptStyle,
     log: Option<(String, bool)>,
     tag: Option<String>,
     tag_file: Option<String>,
@@ -1062,6 +1069,10 @@ impl<'a, 'e> Scanner<'a, 'e> {
                     self.ignore_case = false;
                     self.ignore_case_all = false;
                 }
+                "long-prompt" | "LONG-PROMPT" => {
+                    self.flags
+                        .retain(|f| *f != "long-prompt" && *f != "LONG-PROMPT");
+                }
                 long => {
                     self.flags.retain(|f| *f != long);
                 }
@@ -1110,6 +1121,20 @@ impl<'a, 'e> Scanner<'a, 'e> {
             "IGNORE-CASE" => {
                 self.ignore_case_all = true;
                 self.ignore_case = false;
+                false
+            }
+            // TRIPLE pair (opttbl.c &pr_type): -m medium, -M long; the
+            // later spelling replaces the earlier one.
+            "long-prompt" | "LONG-PROMPT" => {
+                let other = if def.long == "long-prompt" {
+                    "LONG-PROMPT"
+                } else {
+                    "long-prompt"
+                };
+                self.flags.retain(|f| *f != other);
+                if !self.flags.contains(&def.long) {
+                    self.flags.push(def.long);
+                }
                 false
             }
             long => {
@@ -1165,7 +1190,17 @@ impl<'a, 'e> Scanner<'a, 'e> {
                     .unwrap_or_default()
             }
             "rscroll" => self.rscroll = Some(value.to_owned()),
-            "prompt" => self.display.prompt = Some(value.to_owned()),
+            // GNU's -P: a leading s, m or M names the style the rest
+            // replaces; = (equals message), h (help) and w (waiting)
+            // are prompts this pager does not draw. Anything else
+            // replaces the short prompt.
+            "prompt" => match value.chars().next() {
+                Some('s') => self.display.prompt = Some(value[1..].to_owned()),
+                Some('m') => self.display.prompt_medium = Some(value[1..].to_owned()),
+                Some('M') => self.display.prompt_long = Some(value[1..].to_owned()),
+                Some('=' | 'h' | 'w') => {}
+                _ => self.display.prompt = Some(value.to_owned()),
+            },
             "pattern" => self.display.pattern = Some(value.to_owned()),
             "jump-target" => {
                 self.display.jump = value.parse::<usize>().ok().map(|n| n.saturating_sub(1))
@@ -1811,33 +1846,31 @@ fn is_bare_device_path(resolved: &std::path::Path) -> bool {
 /// not open an empty last line, and an empty document has no lines. A CR
 /// before the LF is dropped for display (the predecessor's
 /// `split_text_lines`), while the non-tty face still passes raw bytes.
-fn split_lines(content: &[u8], squeeze: bool) -> Vec<Vec<u8>> {
-    let mut lines = Vec::new();
+/// The lines, and for each the source offset just past it (past its
+/// newline). A run of blank lines squeezed into one (`-s`) ends where
+/// the run ends, so the offsets stay those of the source.
+fn split_lines_with_ends(content: &[u8], squeeze: bool) -> (Vec<Vec<u8>>, Vec<usize>) {
+    let mut lines: Vec<Vec<u8>> = Vec::new();
+    let mut ends = Vec::new();
     let mut start = 0usize;
     while start < content.len() {
-        match content[start..].iter().position(|&b| b == b'\n') {
-            Some(off) => {
-                let mut end = start + off;
-                if end > start && content[end - 1] == b'\r' {
-                    end -= 1;
-                }
-                lines.push(content[start..end].to_vec());
-                start += off + 1;
-            }
-            None => {
-                let mut end = content.len();
-                if end > start && content[end - 1] == b'\r' {
-                    end -= 1;
-                }
-                lines.push(content[start..end].to_vec());
-                break;
-            }
+        let (mut end, next) = match content[start..].iter().position(|&b| b == b'\n') {
+            Some(off) => (start + off, start + off + 1),
+            None => (content.len(), content.len()),
+        };
+        if end > start && content[end - 1] == b'\r' {
+            end -= 1;
         }
+        let line = &content[start..end];
+        if squeeze && line.is_empty() && lines.last().is_some_and(|l| l.is_empty()) {
+            *ends.last_mut().unwrap() = next;
+        } else {
+            lines.push(line.to_vec());
+            ends.push(next);
+        }
+        start = next;
     }
-    if squeeze {
-        lines.dedup_by(|a, b| a.is_empty() && b.is_empty());
-    }
-    lines
+    (lines, ends)
 }
 
 /// Render one pager line to bytes. `-S` chops at `width` bytes and marks the
@@ -2427,27 +2460,194 @@ fn read_colon_command(
     }
 }
 
-/// The interactive pager for one document.
-#[allow(clippy::too_many_arguments)]
-/// Byte offset in `content` just past the end of display line `idx`
-/// (0-based), counting that line's terminating newline; a final
-/// unterminated line ends at the content length. GNU's `%bB` in the
-/// equals message is this through-the-bottom-line offset.
-fn byte_offset_after_line(content: &[u8], idx: usize) -> usize {
-    let mut line = 0usize;
-    let mut i = 0usize;
-    while i < content.len() {
-        if content[i] == b'\n' {
-            i += 1;
-            if line == idx {
-                return i;
-            }
-            line += 1;
-        } else {
-            i += 1;
+/// GNU's three prompt styles (opttbl.c `pr_type`): short by default,
+/// `-m` medium, `-M` long.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum PromptStyle {
+    #[default]
+    Short,
+    Medium,
+    Long,
+}
+
+/// What a prompt template can show: prompt.c's `cond()` and
+/// `protochar()` inputs, as far as this pager knows them.
+struct PromptFacts<'a> {
+    /// First prompt for this file (`?n`).
+    new_file: bool,
+    /// The file name, empty for standard input (`?f`, `%f`).
+    name: &'a str,
+    index: usize,
+    count: usize,
+    next: Option<&'a str>,
+    at_eof: bool,
+    /// Line numbers are on (no `-n`): GNU's `linenums`.
+    linenums: bool,
+    /// 0-based line indexes of the top and bottom lines on screen and
+    /// of the `-j` target line.
+    top: usize,
+    bottom: usize,
+    jump: usize,
+    /// Source offset just past each line (`split_lines_with_ends`).
+    ends: &'a [usize],
+    size: usize,
+    column: usize,
+    /// What `%T` prints: GNU's "file", or "tag" while a tag is shown.
+    file_word: &'a str,
+}
+
+impl PromptFacts<'_> {
+    /// The line at a screen position (prompt.c `wherechar`): `t` top,
+    /// `m` middle, `b` bottom, `B` the line after the bottom, `j` the
+    /// jump target. May be one past the last line.
+    fn line_at(&self, w: char) -> usize {
+        match w {
+            'm' => self.top + (self.bottom - self.top) / 2,
+            'b' => self.bottom,
+            'B' => self.bottom + 1,
+            'j' => self.jump,
+            _ => self.top,
         }
     }
-    content.len()
+
+    /// Source offset where that line starts (prompt.c `curr_byte`): the
+    /// file length past the last line.
+    fn byte_at(&self, w: char) -> usize {
+        match self.line_at(w) {
+            0 => 0,
+            n => self.ends.get(n - 1).copied().unwrap_or(self.size),
+        }
+    }
+}
+
+/// GNU `shell_quote` for the Windows build, which has no escape
+/// character: a name with a shell metacharacter is wrapped in double
+/// quotes, and one that holds a quote cannot be quoted (`None`).
+fn shell_quote(name: &str) -> Option<String> {
+    const METACHARS: &str = "; *?\t\n'\"()<>[]|&^`#\\$%=~{},";
+    if !name.chars().any(|c| METACHARS.contains(c)) {
+        return Some(name.to_owned());
+    }
+    (!name.contains('"')).then(|| format!("\"{name}\""))
+}
+
+/// Expand a GNU prompt template (prompt.c `pr_expand`): `%x` inserts a
+/// value, `?x` starts a conditional whose text runs to `:` (else) or `.`
+/// (end), `\` quotes the next character, and `%t` trims trailing blanks.
+/// `b`, `d`, `l`, `p` and `P` take an optional position letter (`t`,
+/// `m`, `b`, `B`, `j`, default top); any other letter after them is
+/// ordinary text. Page numbers (`%d`, `%D`) are unknown here: `?`.
+fn expand_prompt(proto: &str, f: &PromptFacts) -> String {
+    let chars: Vec<char> = proto.chars().collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+    // Index of the `:` or `.` that ends the conditional starting at `i`.
+    let skip_cond = |mut i: usize| -> usize {
+        let mut level = 1usize;
+        while i + 1 < chars.len() {
+            i += 1;
+            match chars[i] {
+                '?' => level += 1,
+                ':' if level == 1 => return i,
+                '.' => {
+                    level -= 1;
+                    if level == 0 {
+                        return i;
+                    }
+                }
+                '\\' if i + 1 < chars.len() => i += 1,
+                _ => {}
+            }
+        }
+        chars.len()
+    };
+    // The position letter after `chars[at]`, and the index it ends at.
+    let position = |at: usize| -> (char, usize) {
+        match chars.get(at + 1) {
+            Some(&w @ ('t' | 'm' | 'b' | 'B' | 'j'))
+                if matches!(chars[at], 'b' | 'd' | 'l' | 'p' | 'P') =>
+            {
+                (w, at + 1)
+            }
+            _ => ('t', at),
+        }
+    };
+    let has_lines = f.linenums && !f.ends.is_empty();
+    let last_component = f.name.rsplit(['/', '\\']).next().unwrap_or(f.name);
+    let quoted = |name: &str, out: &mut String| match shell_quote(name) {
+        Some(q) => out.push_str(&q),
+        None => out.push('?'),
+    };
+    while i < chars.len() {
+        match chars[i] {
+            '?' if i + 1 < chars.len() => {
+                let c = chars[i + 1];
+                let (_, end) = position(i + 1);
+                let truth = match c {
+                    'a' => !out.is_empty(),
+                    'b' | 's' | 'B' => true,
+                    'c' => f.column > 0,
+                    'e' => f.at_eof,
+                    'f' | 'g' => !f.name.is_empty(),
+                    'l' | 'd' | 'P' => has_lines,
+                    'L' | 'D' => f.linenums,
+                    'm' => f.count > 1,
+                    'n' => f.new_file,
+                    'p' => f.size > 0,
+                    'x' => f.next.is_some(),
+                    _ => false,
+                };
+                i = if truth { end } else { skip_cond(end) };
+            }
+            ':' => i = skip_cond(i),
+            '.' => {}
+            '\\' if i + 1 < chars.len() => {
+                i += 1;
+                out.push(chars[i]);
+            }
+            '%' if i + 1 < chars.len() => {
+                let c = chars[i + 1];
+                let (w, end) = position(i + 1);
+                i = end;
+                match c {
+                    'b' => out.push_str(&f.byte_at(w).to_string()),
+                    'B' | 's' => out.push_str(&f.size.to_string()),
+                    'c' => out.push_str(&(f.column + 1).to_string()),
+                    'f' if !f.name.is_empty() => out.push_str(f.name),
+                    'F' if !f.name.is_empty() => out.push_str(last_component),
+                    'g' if !f.name.is_empty() => {
+                        // A name that looks like an option gets `.\`.
+                        if f.name.starts_with(['-', '+']) {
+                            out.push_str(".\\");
+                        }
+                        quoted(f.name, &mut out);
+                    }
+                    'G' if !f.name.is_empty() => quoted(last_component, &mut out),
+                    'i' => out.push_str(&f.index.to_string()),
+                    'l' if has_lines => out.push_str(&(f.line_at(w) + 1).to_string()),
+                    'L' if has_lines => out.push_str(&f.ends.len().to_string()),
+                    'm' => out.push_str(&f.count.to_string()),
+                    'p' if f.size > 0 => {
+                        out.push_str(&(f.byte_at(w).saturating_mul(100) / f.size).to_string())
+                    }
+                    'P' if has_lines => out.push_str(
+                        &((f.line_at(w) + 1).saturating_mul(100) / f.ends.len()).to_string(),
+                    ),
+                    't' => {
+                        let trimmed = out.trim_end_matches(' ').len();
+                        out.truncate(trimmed);
+                    }
+                    'T' => out.push_str(f.file_word),
+                    'x' if f.next.is_some() => out.push_str(f.next.unwrap_or("")),
+                    '%' => out.push('%'),
+                    _ => out.push('?'),
+                }
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    out
 }
 
 /// GNU 710's equals message — what `=` and Ctrl-G print (prompt.c's
@@ -2525,6 +2725,8 @@ fn show_help(io: &mut Io, mut page: usize, resize: &mut Option<ConsoleSize>) {
     }
 }
 
+/// The interactive pager for one document.
+#[allow(clippy::too_many_arguments)]
 fn run_pager(
     ctx: &Ctx,
     cfg: &Config,
@@ -2537,7 +2739,7 @@ fn run_pager(
     io: &mut Io,
 ) -> PagerExit {
     let mut snapshot = std::borrow::Cow::Borrowed(content);
-    let mut lines = split_lines(&snapshot, cfg.display.squeeze);
+    let (mut lines, mut line_ends) = split_lines_with_ends(&snapshot, cfg.display.squeeze);
     // Only recognize the tabstop setting. Modelines cannot run commands.
     if cfg.display.modelines > 0 && cfg.display.tabs.is_empty() {
         let mut tab = None;
@@ -2632,6 +2834,7 @@ fn run_pager(
     }
     let mut unread = None;
     let mut first_draw = true;
+    let mut new_file = true;
 
     loop {
         if let Some(size) = resize.take() {
@@ -2647,7 +2850,7 @@ fn run_pager(
                 let mut fresh = Vec::new();
                 if f.read_to_end(&mut fresh).is_ok() && fresh.as_slice() != snapshot.as_ref() {
                     snapshot = std::borrow::Cow::Owned(fresh);
-                    lines = split_lines(&snapshot, cfg.display.squeeze);
+                    (lines, line_ends) = split_lines_with_ends(&snapshot, cfg.display.squeeze);
                     rows = layout_rows(cfg, &lines, width, horizontal);
                 }
             }
@@ -2735,58 +2938,67 @@ fn run_pager(
         // and without this the pager could never reach EOF on it.
         let at_eof = idx >= lines.len() && (!partial || top_line == bottom);
 
-        // Prompt (#1999 item 14, GNU 710 shape): the bare filename,
-        // then only the suffixes GNU shows — the position in the file
-        // list, the end-of-file marker, and at EOF the next file's
-        // name. The predecessor's `:name lines a-b/c <key hints>`
-        // prompt has no GNU counterpart; GNU's default prompt carries
-        // no line counter and no hints.
+        // Prompt: GNU's prompt templates (prompt.c s_proto, m_proto,
+        // M_proto), or a `-P` replacement for the active style. Each
+        // template is one I18N string, so its words stay translatable
+        // together with the ?/% syntax around them. An empty expansion
+        // (piped input after the first screen) shows GNU's bare ":".
         let disp = if name == "-" { "" } else { name };
-        let mut prompt = Vec::new();
-        prompt.extend_from_slice(disp.as_bytes());
-        if file_count > 1 {
-            prompt.extend_from_slice(
-                format!(" (file {} of {})", file_index + 1, file_count).as_bytes(),
-            );
-        }
-        if at_eof {
-            prompt.extend_from_slice(tr!(ctx, "command.less.pager.eof", " (END)").as_bytes());
-            if let Some(next) = next_name {
-                prompt.extend_from_slice(
-                    tr!(
-                        ctx,
-                        "command.less.pager.next",
-                        " - Next: {file}",
-                        file = next
-                    )
-                    .as_bytes(),
-                );
-            }
-        }
+        let proto = match cfg.display.prompt_style {
+            PromptStyle::Short => cfg.display.prompt.clone().unwrap_or_else(|| {
+                tr!(
+                    ctx,
+                    "command.less.prompt.short",
+                    "?n?f%f .?m(%T %i of %m) ..?e(END) ?x- Next\\: %x..%t"
+                )
+            }),
+            PromptStyle::Medium => cfg.display.prompt_medium.clone().unwrap_or_else(|| {
+                tr!(
+                    ctx,
+                    "command.less.prompt.medium",
+                    "?n?f%f .?m(%T %i of %m) ..?e(END) ?x- Next\\: %x.:?pB%pB\\%:byte %bB?s/%s...%t"
+                )
+            }),
+            PromptStyle::Long => cfg.display.prompt_long.clone().unwrap_or_else(|| {
+                tr!(
+                    ctx,
+                    "command.less.prompt.long",
+                    "?f%f .?n?m(%T %i of %m) ..?ltlines %lt-%lb?L/%L. :byte %bB?s/%s. .?e(END) ?x- Next\\: %x.:?pB%pB\\%..?c (column %c).%t"
+                )
+            }),
+        };
+        // A tag session shows the tag's one file (GNU ntags() == 1):
+        // `%T` says "tag" and `?n` holds on every prompt.
+        let tagged = cfg.display.tag.is_some();
+        let file_word = if tagged {
+            tr!(ctx, "command.less.prompt.tag", "tag")
+        } else {
+            tr!(ctx, "command.less.prompt.file", "file")
+        };
+        let facts = PromptFacts {
+            new_file: new_file || tagged,
+            name: disp,
+            index: file_index + 1,
+            count: file_count,
+            next: next_name,
+            at_eof,
+            linenums: !cfg.suppress_line_numbers,
+            top: top_line,
+            bottom,
+            jump: (top_line + cfg.display.jump.unwrap_or(0)).min(bottom),
+            ends: &line_ends,
+            size: snapshot.len(),
+            column: horizontal,
+            file_word: &file_word,
+        };
+        new_file = false;
+        let mut prompt = expand_prompt(&proto, &facts).into_bytes();
         if cfg.file_size {
             prompt.extend_from_slice(tr!(ctx, "command.less.pager.bytes", "  bytes ").as_bytes());
             prompt.extend_from_slice(format!("{}/{}", snapshot.len(), snapshot.len()).as_bytes());
         }
-        // Without a name (piped input) GNU's short prompt has no
-        // leading filename to separate from, and falls back to a bare
-        // ":" — never a blank last row.
-        if disp.is_empty() {
-            let trimmed = prompt
-                .iter()
-                .position(|&b| b != b' ')
-                .unwrap_or(prompt.len());
-            prompt.drain(..trimmed);
-            if prompt.is_empty() {
-                prompt.push(b':');
-            }
-        }
-        if cfg.display.long_prompt && !snapshot.is_empty() && !at_eof {
-            let percent =
-                byte_offset_after_line(&snapshot, bottom).saturating_mul(100) / snapshot.len();
-            prompt.extend_from_slice(format!(" {percent}%").as_bytes());
-        }
-        if let Some(custom) = &cfg.display.prompt {
-            prompt = custom.replace("%f", disp).into_bytes();
+        if prompt.is_empty() {
+            prompt.push(b':');
         }
         if let Some(msg) = status_msg.take() {
             prompt.extend_from_slice(b"  ");
@@ -2801,7 +3013,7 @@ fn run_pager(
                 top_line,
                 bottom,
                 lines.len(),
-                byte_offset_after_line(&snapshot, bottom),
+                line_ends.get(bottom).copied().unwrap_or(snapshot.len()),
                 snapshot.len(),
                 at_eof,
                 !cfg.suppress_line_numbers,
@@ -3208,7 +3420,13 @@ fn less_with_console(
             hilite_unread: scan.flags.contains(&"hilite-unread"),
             status_line: scan.flags.contains(&"status-line"),
             use_color: scan.flags.contains(&"use-color"),
-            long_prompt: scan.flags.contains(&"long-prompt"),
+            prompt_style: if scan.flags.contains(&"LONG-PROMPT") {
+                PromptStyle::Long
+            } else if scan.flags.contains(&"long-prompt") {
+                PromptStyle::Medium
+            } else {
+                PromptStyle::Short
+            },
             ..display
         },
         quit_at_eof: scan.quit_at_eof,

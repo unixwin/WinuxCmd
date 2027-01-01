@@ -1669,8 +1669,6 @@
     "command.less.option.version": "c46763abfc577481",
     "command.less.option.window": "5eaca1eeaae83448",
     "command.less.pager.bytes": "ac50dae5d2e8fd2b",
-    "command.less.pager.eof": "3bdf87032d11f07f",
-    "command.less.pager.next": "a85e153385f07beb",
     "command.less.pager.pattern_not_found": "8124c4963d318212",
     "command.less.synopsis": "36a1943ec5dc07c4",
     "command.ln.description": "003db9ee57ce3954",
@@ -3941,6 +3939,11 @@
     "utils.file.error.read_stdin_bad_fd": "bfa09d5c02eeede1",
     "utils.pager.controls": "e5669059051a6bb4",
     "utils.pager.end": "0448cdd2469e2d82",
-    "utils.pager.lines": "d9cbd98c088e6666"
+    "utils.pager.lines": "d9cbd98c088e6666",
+    "command.less.prompt.file": "3b9c358f36f0a31b",
+    "command.less.prompt.long": "1174c6b811d761fc",
+    "command.less.prompt.medium": "8904c49b82fdff64",
+    "command.less.prompt.short": "64f2e8dc94b1fe0d",
+    "command.less.prompt.tag": "2a1073a6e67f0e5f"
   }
 }
