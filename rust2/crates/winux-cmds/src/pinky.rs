@@ -12,6 +12,9 @@
 //! last-wins applies where GNU's switch simply assigns (-l/-s: `pinky
 //! -l -s root` is short format, `pinky -s -l root` long, probed).
 //!
+//! On Linux, long entries come from the system passwd database and the
+//! optional .project and .plan files in each account's home directory.
+//!
 //! Windows value model (the 1.x C++ applet's, src/commands/pinky.cpp —
 //! the differential anchor for platform-inherent output):
 //! * login entries come from WTSEnumerateSessionsW (Active/Disconnected),
@@ -46,6 +49,9 @@ use std::ffi::OsString;
 use crate::argopt::{self, OptSpec};
 use crate::gnuhelp;
 use winux_core::{usage_error, CmdResult, Ctx, Io};
+
+#[cfg(target_os = "linux")]
+mod linux;
 
 /// Short-only specs (empty long name): pinky.c:532 `"sfwiqbhlp"` has no
 /// longopts besides the built-in help/version.
@@ -127,6 +133,8 @@ struct Flags {
     where_col: bool,
     idle: bool,
     home_shell: bool,
+    project: bool,
+    plan: bool,
 }
 
 impl Flags {
@@ -138,6 +146,8 @@ impl Flags {
             where_col: true,
             idle: true,
             home_shell: true,
+            project: true,
+            plan: true,
         }
     }
 }
@@ -257,6 +267,7 @@ pub(crate) fn time_string(logon_time: i64) -> String {
 /// optionally adds "Directory: " + "%-29s" + "Shell:  %s" and the final
 /// blank line (putchar('\n') at function end). Windows resolves only the
 /// current user (C++ model: "DOMAIN\\user" or the bare name).
+#[cfg(any(test, not(target_os = "linux")))]
 pub(crate) fn long_entry(
     name: &str,
     include_home_shell: bool,
@@ -447,6 +458,7 @@ mod wts {
 /// The current account name (C++ current_user_name: GetUserNameW) and
 /// domain (current_domain_name: USERDOMAIN), the long-format real-name
 /// model.
+#[cfg(not(target_os = "linux"))]
 fn current_user_and_domain() -> (String, String) {
     let user = crate::winsys::imp::user_name().unwrap_or_default();
     let domain = std::env::var("USERDOMAIN").unwrap_or_default();
@@ -506,19 +518,13 @@ pub fn pinky_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 flags.idle = false;
             }
             "b" => flags.home_shell = false,
-            // -h/-p (project/plan files): accepted no-ops on this platform,
-            // as the 1.x C++ applet documents.
+            "h" => flags.project = false,
+            "p" => flags.plan = false,
             _ => {}
         }
     }
 
-    let users: Vec<String> = p
-        .positionals
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-
-    if !flags.short_format && users.is_empty() {
+    if !flags.short_format && p.positionals.is_empty() {
         // pinky.c main(): error(0, 0, ...) + usage(EXIT_FAILURE) — the
         // try-help tail goes to stderr and the status is 1 (probed).
         let _ = usage_error(
@@ -531,6 +537,11 @@ pub fn pinky_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     if flags.short_format {
+        let users: Vec<String> = p
+            .positionals
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         if flags.heading {
             write!(
                 io.stdout,
@@ -559,12 +570,21 @@ pub fn pinky_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             )?;
         }
     } else {
+        #[cfg(not(target_os = "linux"))]
         let (current_user, domain) = current_user_and_domain();
-        for user in &users {
+        for user in &p.positionals {
+            #[cfg(target_os = "linux")]
+            linux::long_entry(user, &flags, io.stdout, ctx)?;
+            #[cfg(not(target_os = "linux"))]
             write!(
                 io.stdout,
                 "{}",
-                long_entry(user, flags.home_shell, &current_user, &domain)
+                long_entry(
+                    &user.to_string_lossy(),
+                    flags.home_shell,
+                    &current_user,
+                    &domain
+                )
             )?;
         }
     }
@@ -679,6 +699,33 @@ mod tests {
     }
 
     // ===== surface behaviors (argv order, usage, help/version) =====
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn long_format_resolves_root_from_passwd() {
+        // Suppress personal files and leave the host's actual name, home
+        // and shell unconstrained (e.g. /bin/sh vs /bin/bash).
+        let (status, out, err) = run(&["-lhp", "root"], "");
+        assert_eq!((status, err.as_str()), (0, ""));
+        assert!(out.starts_with("Login name: root                        In real life:  "));
+        let (_, details) = out.split_once("\nDirectory: ").unwrap();
+        let (home, shell) = details.split_once("Shell:  ").unwrap();
+        assert!(home.len() >= 29);
+        assert!(shell.ends_with("\n\n"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn long_brief_preserves_unknown_then_resolved_blocks() {
+        let (status, out, err) = run(&["-lbhp", "nosuchuser99", "root"], "");
+        assert_eq!((status, err.as_str()), (0, ""));
+        assert!(out.starts_with(concat!(
+            "Login name: nosuchuser99                In real life:  ???\n",
+            "Login name: root                        In real life:  "
+        )));
+        assert!(!out.contains("Directory:"));
+        assert!(out.ends_with("\n\n"));
+    }
 
     #[test]
     fn long_format_requires_a_user() {

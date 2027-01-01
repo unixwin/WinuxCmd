@@ -18,7 +18,7 @@ true false test [ basename dirname printenv pwd
 mkdir rmdir readlink realpath chmod chown df
 ```
 
-Workspace layout (zero external dependencies, std only; MSVC target):
+Workspace layout (std-only on Windows; the Linux host uses target-specific libc bindings):
 
 | path | role |
 |---|---|
