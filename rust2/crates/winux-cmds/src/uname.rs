@@ -1,28 +1,10 @@
-//! `uname` — GNU option grammar with the Windows value model of the 1.x
-//! C++ applet (`src/commands/uname.cpp` on main; the gate's equivalence
-//! side for platform-inherent output is the C++ Debug exe):
-//!
-//! * -s/--kernel-name/--sysname: "Windows_NT"
-//! * -n/--nodename: GetComputerNameW (fallback "unknown")
-//! * -r/--kernel-release/--release: "<major>.<minor>" via RtlGetVersion
-//! * -v/--kernel-version: build number
-//! * -m/--machine: x86_64 / aarch64 / i386 / unknown
-//!   (GetNativeSystemInfo)
-//! * -p/--processor: "unknown"; -i/--hardware-platform: "PC";
-//!   -o/--operating-system: "Windows_NT"
-//!
-//! With no option, -s is printed. With -a everything prints in GNU's
-//! fixed order (sysname nodename release version machine processor
-//! hardware os). uname takes no operands: an operand is
-//! `uname: extra operand 'X'` + usage, rc 1 (#1215 parity, GNU probed);
-//! unknown options are rc 1. Values differ under WSL, so output cases
-//! gate `win` (Rust rc vs C++ rc) while operand/option errors gate on rc.
+//! `uname` — GNU option grammar and field order. Linux reads uname(2);
+//! Windows follows the 1.x C++ applet (src/commands/uname.cpp).
 
 use std::ffi::OsString;
 
 use crate::argopt::{self, OptSpec};
 use crate::gnuhelp;
-use crate::winsys;
 use winux_core::{tr, usage_error, CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
@@ -104,6 +86,65 @@ Print certain system information.  With no OPTION, same as -s.
 
 "#;
 
+struct Identity {
+    kernel_name: Vec<u8>,
+    nodename: Vec<u8>,
+    release: Vec<u8>,
+    version: Vec<u8>,
+    machine: Vec<u8>,
+    // Missing fields print "unknown" when selected, but are omitted by -a.
+    processor: Option<&'static [u8]>,
+    hardware: Option<&'static [u8]>,
+    operating_system: &'static [u8],
+}
+
+#[cfg(target_os = "linux")]
+fn host_identity() -> std::io::Result<Identity> {
+    // Linux UAPI <linux/utsname.h>: new_utsname has six 64-byte fields
+    // plus a NUL per field. Keep the raw bytes, even for a non-UTF-8 hostname.
+    type UtsName = [[u8; 65]; 6];
+    extern "C" {
+        fn uname(name: *mut UtsName) -> std::ffi::c_int;
+    }
+
+    let mut name = [[0; 65]; 6];
+    // SAFETY: name is a writable buffer with the complete Linux utsname
+    // layout, including the trailing domainname that we don't display.
+    if unsafe { uname(&mut name) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let [sysname, nodename, release, version, machine, _domainname] = name;
+    let field = |bytes: &[u8]| bytes.split(|&b| b == 0).next().unwrap().to_vec();
+    Ok(Identity {
+        kernel_name: field(&sysname),
+        nodename: field(&nodename),
+        release: field(&release),
+        version: field(&version),
+        machine: field(&machine),
+        processor: None,
+        hardware: None,
+        operating_system: b"GNU/Linux",
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn host_identity() -> std::io::Result<Identity> {
+    use crate::winsys::imp;
+
+    let (major, minor, build) = imp::os_version();
+    Ok(Identity {
+        kernel_name: b"Windows_NT".to_vec(),
+        nodename: imp::computer_name().into_bytes(),
+        release: format!("{major}.{minor}").into_bytes(),
+        version: build.to_string().into_bytes(),
+        machine: imp::machine_arch().as_bytes().to_vec(),
+        // Windows includes the literal processor value even under -a.
+        processor: Some(b"unknown"),
+        hardware: Some(b"PC"),
+        operating_system: b"Windows_NT",
+    })
+}
+
 pub fn uname_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let p = match argopt::parse("uname", args, OPTS, io, ctx, 1) {
         Ok(p) => p,
@@ -153,54 +194,31 @@ pub fn uname_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(1);
     }
 
-    let kernel_name = p.has("kernel-name") || p.has("sysname");
-    let nodename = p.has("nodename");
-    let release = p.has("kernel-release") || p.has("release");
-    let version = p.has("kernel-version");
-    let machine = p.has("machine");
-    let processor = p.has("processor");
-    let hardware = p.has("hardware-platform");
-    let operating = p.has("operating-system");
+    let id = host_identity()?;
     let all = p.has("all");
-    // No field option at all behaves like -s (GNU uname default).
-    let none_wanted = !all
-        && !kernel_name
-        && !nodename
-        && !release
-        && !version
-        && !machine
-        && !processor
-        && !hardware
-        && !operating;
+    let kernel_name = p.flags.is_empty() || p.has("kernel-name") || p.has("sysname");
+    let release = p.has("kernel-release") || p.has("release");
+    let fields: [(bool, Option<&[u8]>); 8] = [
+        (kernel_name, Some(&id.kernel_name)),
+        (p.has("nodename"), Some(&id.nodename)),
+        (release, Some(&id.release)),
+        (p.has("kernel-version"), Some(&id.version)),
+        (p.has("machine"), Some(&id.machine)),
+        (p.has("processor"), id.processor),
+        (p.has("hardware-platform"), id.hardware),
+        (p.has("operating-system"), Some(id.operating_system)),
+    ];
 
-    let mut pieces: Vec<String> = Vec::new();
-    if all || kernel_name || none_wanted {
-        pieces.push("Windows_NT".to_string());
+    let mut pieces = Vec::new();
+    for (selected, value) in fields {
+        if all {
+            pieces.extend(value);
+        } else if selected {
+            pieces.push(value.unwrap_or(b"unknown"));
+        }
     }
-    if all || nodename {
-        pieces.push(winsys::imp::computer_name());
-    }
-    if all || release {
-        let (major, minor, _) = winsys::imp::os_version();
-        pieces.push(format!("{major}.{minor}"));
-    }
-    if all || version {
-        let (_, _, build) = winsys::imp::os_version();
-        pieces.push(format!("{build}"));
-    }
-    if all || machine {
-        pieces.push(winsys::imp::machine_arch().to_string());
-    }
-    if all || processor {
-        pieces.push("unknown".to_string());
-    }
-    if all || hardware {
-        pieces.push("PC".to_string());
-    }
-    if all || operating {
-        pieces.push("Windows_NT".to_string());
-    }
-    writeln!(io.stdout, "{}", pieces.join(" "))?;
+    io.stdout.write_all(&pieces.join(&b' '))?;
+    io.stdout.write_all(b"\n")?;
     Ok(0)
 }
 
@@ -225,27 +243,81 @@ mod tests {
     use std::ffi::OsString;
     use winux_core::test_support::{MemIo, ScratchCtx};
 
-    fn run(args: &[&str]) -> (u32, String, String) {
+    fn run_raw(args: &[&str]) -> (u32, MemIo) {
         let mut io = MemIo::new("");
         let sc = ScratchCtx::new("uname");
         let ctx = sc.ctx();
         let owned: Vec<OsString> = args.iter().map(Into::into).collect();
         let r = super::uname_cmd(&owned, &mut io.split(), &ctx).unwrap();
+        (r, io)
+    }
+
+    fn run(args: &[&str]) -> (u32, String, String) {
+        let (r, io) = run_raw(args);
         (r, io.out(), io.err())
     }
 
     #[test]
     fn default_is_kernel_name() {
-        let (r, out, _) = run(&[]);
-        assert_eq!(r, 0);
-        assert_eq!(out, "Windows_NT\n");
-        let (r, out, _) = run(&["-s"]);
-        assert_eq!(r, 0);
-        assert_eq!(out, "Windows_NT\n");
-        let (_, out, _) = run(&["--kernel-name"]);
-        assert_eq!(out, "Windows_NT\n");
+        let default = run(&[]);
+        assert_eq!(default.0, 0);
+        assert_eq!(default, run(&["-s"]));
+        assert_eq!(default, run(&["--kernel-name"]));
+        assert_eq!(default, run(&["--sysname"]));
+        assert_eq!(run(&["-r"]), run(&["--release"]));
     }
 
+    #[cfg(target_os = "linux")]
+    fn assert_linux_uname(args: &[&str]) {
+        let expected = std::process::Command::new("/usr/bin/uname")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(expected.status.success(), "{args:?}");
+        let (status, io) = run_raw(args);
+        assert_eq!(status, 0, "{args:?}");
+        assert_eq!(io.output, expected.stdout, "{args:?}");
+        assert_eq!(io.errout, expected.stderr, "{args:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_identity_matches_host() {
+        assert_linux_uname(&[]);
+        for flag in [
+            "-s",
+            "--kernel-name",
+            "--sysname",
+            "-n",
+            "--nodename",
+            "-r",
+            "--kernel-release",
+            "--release",
+            "-v",
+            "--kernel-version",
+            "-m",
+            "--machine",
+            "-p",
+            "--processor",
+            "-i",
+            "--hardware-platform",
+            "-o",
+            "--operating-system",
+        ] {
+            assert_linux_uname(&[flag]);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_all_omits_unknown_fields_only_in_all_mode() {
+        for flags in ["-a", "--all", "-api", "-pi", "-snrvmpio", "-oimprvns"] {
+            assert_linux_uname(&[flags]);
+        }
+        assert_linux_uname(&["--processor", "--all", "--hardware-platform"]);
+    }
+
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn all_prints_every_field_in_gnu_order() {
         let (r, out, _) = run(&["-a"]);
@@ -253,13 +325,14 @@ mod tests {
         let parts: Vec<&str> = out.trim_end().split(' ').collect();
         assert_eq!(parts[0], "Windows_NT");
         assert_eq!(parts[2], "10.0"); // release = major.minor
-        assert_eq!(parts[4], "x86_64"); // machine on this host
+        assert_eq!(parts[4], crate::winsys::imp::machine_arch());
         assert_eq!(parts[5], "unknown"); // processor
         assert_eq!(parts[6], "PC"); // hardware platform
         assert_eq!(parts[7], "Windows_NT"); // OS
         assert_eq!(parts.len(), 8);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn single_flags_hold_positions() {
         let (_, out, _) = run(&["-r"]);
@@ -267,7 +340,7 @@ mod tests {
         let (_, out, _) = run(&["-v"]);
         assert!(out.trim_end().parse::<u32>().is_ok()); // build number
         let (_, out, _) = run(&["-m"]);
-        assert_eq!(out.trim_end(), "x86_64");
+        assert_eq!(out.trim_end(), crate::winsys::imp::machine_arch());
         let (_, out, _) = run(&["-p"]);
         assert_eq!(out.trim_end(), "unknown");
         let (_, out, _) = run(&["-i"]);
@@ -289,10 +362,5 @@ mod tests {
         assert_eq!(r, 1);
         let (r, _, _) = run(&["--help"]);
         assert_eq!(r, 0);
-        // obsolescent aliases
-        let (_, out, _) = run(&["--sysname"]);
-        assert_eq!(out, "Windows_NT\n");
-        let (_, out, _) = run(&["--release"]);
-        assert_eq!(out, "10.0\n");
     }
 }
