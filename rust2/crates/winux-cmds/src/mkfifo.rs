@@ -3,6 +3,7 @@
 //! wave-W4 wire re-probed the context/mode/empty-name shapes in
 //! rust2/target/probe/w4-*.sh).
 //!
+//! Unix creates native FIFOs.
 //! Windows has no filesystem FIFO node type, so the fifo is the 1.x C++
 //! on-disk marker (#1038, `src/utils/native_path.cppm:1084`): a regular
 //! file whose first bytes are `!<fifo>` (kFifoMarker) carrying
@@ -12,8 +13,8 @@
 //! WinuxCmd processes get blocking POSIX open() semantics between
 //! themselves; the marker is byte/attr-compatible with that bridge.
 //!
-//! Honest boundary (documented, not hidden): this module only CREATES
-//! markers. Reading/writing them is the separate bridge in
+//! On Windows this module only creates markers. Reading and writing them
+//! is handled by the separate bridge in
 //! `fs_win::open_fifo_read`/`open_fifo_write` (#1038 port), which the
 //! wired commands that touch operand files route markers through
 //! (digestsum, paste, tee, stat, find). A Rust command that opens an
@@ -350,16 +351,75 @@ pub(crate) mod imp {
     pub fn attributes(_path: &str) -> Option<u32> {
         None
     }
+    #[cfg(not(unix))]
     pub fn create_fifo(_native: &str, _readonly: bool) -> u32 {
         1 // generic failure; non-Windows builds have no fifo markers
     }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn create_fifo(native: &str, mode: Option<u32>) -> Result<(), &'static str> {
+    let readonly = mode.is_some_and(|bits| bits & 0o222 == 0);
+    match imp::create_fifo(native, readonly) {
+        0 => Ok(()),
+        err => Err(create_error_text(err)),
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn create_fifo(native: &str, mode: Option<u32>) -> Result<(), &'static str> {
+    use crate::fsutil::reason;
+    use std::ffi::{c_char, c_int, CString};
+    use std::io;
+
+    // Use the platform's mode_t width without adding a libc dependency.
+    #[allow(deprecated)]
+    extern "C" {
+        fn mkfifo(path: *const c_char, mode: std::os::unix::raw::mode_t) -> c_int;
+        #[cfg(target_os = "linux")]
+        fn fchmodat(
+            dirfd: c_int,
+            path: *const c_char,
+            mode: std::os::unix::raw::mode_t,
+            flags: c_int,
+        ) -> c_int;
+    }
+
+    let path = CString::new(native).map_err(|_| "Invalid argument")?;
+    // SAFETY: path is NUL-terminated and lives through the call.
+    if unsafe { mkfifo(path.as_ptr(), mode.unwrap_or(0o666) as _) } != 0 {
+        return Err(reason(&io::Error::last_os_error()));
+    }
+
+    // Only an explicit mode overrides the kernel's umask. Never change the
+    // process-wide mask or open the FIFO (which could block for a peer).
+    if let Some(bits) = mode {
+        #[cfg(target_os = "linux")]
+        {
+            // Don't follow a symlink substituted between creation and chmod.
+            const AT_FDCWD: c_int = -100;
+            const AT_SYMLINK_NOFOLLOW: c_int = 0x100;
+            // SAFETY: path is the same live CString used for mkfifo.
+            if unsafe { fchmodat(AT_FDCWD, path.as_ptr(), bits as _, AT_SYMLINK_NOFOLLOW) } != 0 {
+                return Err(reason(&io::Error::last_os_error()));
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(native, std::fs::Permissions::from_mode(bits))
+                .map_err(|err| reason(&err))?;
+        }
+    }
+    Ok(())
 }
 
 /// The win32_posix_error_text mapping the 1.x applet applies to a failed
 /// marker create (mkfifo.cpp run): ERROR_FILE_EXISTS reads "File exists",
 /// invalid names read as missing (win32_posix_error_text's
 /// invalid_name_as_missing), everything else its generic text.
-pub(crate) fn create_error_text(err: u32) -> &'static str {
+#[cfg(not(unix))]
+fn create_error_text(err: u32) -> &'static str {
     match err {
         80 => "File exists",                // ERROR_FILE_EXISTS
         183 => "File exists",               // ERROR_ALREADY_EXISTS
@@ -475,17 +535,13 @@ pub fn mkfifo_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(1);
     }
 
-    let mut mode_value = 0o666u32;
-    let has_mode = p.has("mode");
-    if has_mode {
-        match evaluate_mode(p.value_of("mode").unwrap_or("")) {
-            Ok(v) => mode_value = v,
-            Err(err) => {
-                let _ = writeln!(io.stderr, "mkfifo: {}", mode_error_text(ctx, err));
-                return Ok(1);
-            }
+    let mode = match p.value_of("mode").map(evaluate_mode).transpose() {
+        Ok(mode) => mode,
+        Err(err) => {
+            let _ = writeln!(io.stderr, "mkfifo: {}", mode_error_text(ctx, err));
+            return Ok(1);
         }
-    }
+    };
 
     // mkfifo.c:118-122: --context=CTX warns on a non-SELinux kernel and
     // the fifo is still created (probed rc 0). getopt optional_argument:
@@ -503,7 +559,6 @@ pub fn mkfifo_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         );
     }
 
-    let readonly = has_mode && (mode_value & 0o222) == 0;
     let mut failed = false;
     for arg in &p.positionals {
         let fifo = arg.to_string_lossy().into_owned();
@@ -532,8 +587,7 @@ pub fn mkfifo_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             failed = true;
             continue;
         }
-        let created = imp::create_fifo(&native, readonly);
-        if created != 0 {
+        if let Err(reason) = create_fifo(&native, mode) {
             let _ = writeln!(
                 io.stderr,
                 "mkfifo: {}",
@@ -542,7 +596,7 @@ pub fn mkfifo_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     "command.mkfifo.error.cannot_create_fifo",
                     "cannot create fifo '{name}': {reason}",
                     name = fifo,
-                    reason = create_error_text(created)
+                    reason = reason
                 )
             );
             failed = true;
@@ -589,6 +643,7 @@ mod tests {
         assert_eq!(evaluate_mode("u-rw"), Ok(0o066));
     }
 
+    #[cfg(windows)]
     #[test]
     fn create_and_marker_shape() {
         let (r, out, err, sc) = run(&["p"]);
@@ -603,6 +658,7 @@ mod tests {
         assert_ne!(meta.file_attributes() & FILE_ATTRIBUTE_SYSTEM, 0);
     }
 
+    #[cfg(windows)]
     #[test]
     fn readonly_mode_sets_readonly_attr() {
         let (r, _, _, sc) = run(&["-m", "000", "p"]);

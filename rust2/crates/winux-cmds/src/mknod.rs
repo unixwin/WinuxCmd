@@ -3,7 +3,7 @@
 //! wave-W4 wire re-probed TYPE/order/context shapes in
 //! rust2/target/probe/w4-*.sh).
 //!
-//! Type `p` creates the #1038 fifo marker (same contract as mkfifo;
+//! Type `p` creates a Unix FIFO or the #1038 marker on Windows (as in mkfifo;
 //! mkfifo.c/mknod.c share the mode gate at mknod.c:154-162). TYPE is
 //! classified by its FIRST character (probed: `pz`/`pp` are fifos,
 //! `bz`/`cx`/`uz` special files, `xp` invalid), and the operand-count
@@ -34,7 +34,7 @@ use std::ffi::OsString;
 use crate::argopt::{self, OptSpec};
 use crate::fsutil::resolve;
 use crate::gnuhelp;
-use crate::mkfifo::{evaluate_mode, imp, ContextOpt, ModeError};
+use crate::mkfifo::{create_fifo, evaluate_mode, imp, ContextOpt, ModeError};
 use winux_core::{tr, CmdResult, Ctx, Io};
 
 const OPTS: &[OptSpec] = &[
@@ -163,17 +163,13 @@ pub fn mknod_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     // mknod.c:154-162 mode gate runs before the operand-shape errors
     // (probed order in the C++ build_config; GNU compiles the mode at
     // case 'm' time, i.e. BEFORE the positional walk).
-    let mut mode_value = 0o666u32;
-    let has_mode = p.has("mode");
-    if has_mode {
-        match evaluate_mode(p.value_of("mode").unwrap_or("")) {
-            Ok(v) => mode_value = v,
-            Err(err) => {
-                let _ = writeln!(io.stderr, "mknod: {}", mode_error_text(ctx, err));
-                return Ok(1);
-            }
+    let mode = match p.value_of("mode").map(evaluate_mode).transpose() {
+        Ok(mode) => mode,
+        Err(err) => {
+            let _ = writeln!(io.stderr, "mknod: {}", mode_error_text(ctx, err));
+            return Ok(1);
         }
-    }
+    };
 
     let pos: Vec<String> = p
         .positionals
@@ -332,9 +328,7 @@ pub fn mknod_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     if is_fifo {
-        let readonly = has_mode && (mode_value & 0o222) == 0;
-        let created = imp::create_fifo(&native, readonly);
-        if created != 0 {
+        if let Err(reason) = create_fifo(&native, mode) {
             // The create-failure wording follows quotef too (probed:
             // `mknod: nodir/x: No such file or directory` unquoted).
             let _ = writeln!(
@@ -345,7 +339,7 @@ pub fn mknod_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     "command.mknod.error.cannot_create",
                     "{name}: {reason}",
                     name = quotef_mknod(&name),
-                    reason = crate::mkfifo::create_error_text(created)
+                    reason = reason
                 )
             );
             return Ok(1);
@@ -382,6 +376,7 @@ mod tests {
         (r, io.out(), io.err(), sc)
     }
 
+    #[cfg(windows)]
     #[test]
     fn fifo_via_marker() {
         let (r, out, err, sc) = run(&["mp", "p"]);
@@ -456,6 +451,8 @@ mod tests {
         // the operand-count checks precede the TYPE validation.
         let (r, _, err, sc) = run(&["q1", "pz"]);
         assert_eq!(r, 0, "{err}");
+        assert!(sc.path("q1").exists());
+        #[cfg(windows)]
         assert_eq!(
             std::fs::read(sc.path("q1")).unwrap(),
             crate::mkfifo::FIFO_MARKER
