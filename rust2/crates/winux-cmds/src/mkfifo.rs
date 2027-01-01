@@ -12,8 +12,8 @@
 //! WinuxCmd processes get blocking POSIX open() semantics between
 //! themselves; the marker is byte/attr-compatible with that bridge.
 //!
-//! Honest boundary (documented, not hidden): this module only CREATES
-//! markers. Reading/writing them is the separate bridge in
+//! On Unix, both mkfifo and mknod p create native FIFOs via mkfifo(3).
+//! On Windows, the marker read/write bridge lives in
 //! `fs_win::open_fifo_read`/`open_fifo_write` (#1038 port), which the
 //! wired commands that touch operand files route markers through
 //! (digestsum, paste, tee, stat, find). A Rust command that opens an
@@ -43,6 +43,7 @@
 use std::ffi::OsString;
 
 use crate::argopt::{self, OptSpec};
+#[cfg(not(unix))]
 use crate::fsutil::resolve;
 use crate::gnuhelp;
 use winux_core::{tr, CmdResult, Ctx, Io};
@@ -125,6 +126,7 @@ pub fn mode_error_text(ctx: &Ctx, err: ModeError) -> String {
     }
 }
 
+#[cfg(not(unix))]
 pub fn evaluate_mode(mode: &str) -> Result<u32, ModeError> {
     if mode.is_empty() {
         return Err(ModeError::Invalid);
@@ -345,16 +347,35 @@ pub(crate) mod imp {
     }
 }
 
-#[cfg(not(windows))]
-pub(crate) mod imp {
-    pub fn attributes(_path: &str) -> Option<u32> {
-        None
-    }
-    pub fn create_fifo(_native: &str, _readonly: bool) -> u32 {
-        1 // generic failure; non-Windows builds have no fifo markers
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+pub use unix::evaluate_mode;
+#[cfg(unix)]
+pub(crate) use unix::{create_fifo, native_path};
+
+#[cfg(not(unix))]
+pub(crate) fn native_path(ctx: &Ctx, name: &std::ffi::OsStr) -> String {
+    resolve(ctx, name.to_string_lossy().as_ref())
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[cfg(windows)]
+pub(crate) fn create_fifo(native: &str, mode: Option<u32>) -> Result<(), String> {
+    let readonly = mode.is_some_and(|bits| bits & 0o222 == 0);
+    match imp::create_fifo(native, readonly) {
+        0 => Ok(()),
+        err => Err(create_error_text(err).into()),
     }
 }
 
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn create_fifo(_native: &str, _mode: Option<u32>) -> Result<(), String> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported).to_string())
+}
+
+#[cfg(windows)]
 /// The win32_posix_error_text mapping the 1.x applet applies to a failed
 /// marker create (mkfifo.cpp run): ERROR_FILE_EXISTS reads "File exists",
 /// invalid names read as missing (win32_posix_error_text's
@@ -475,17 +496,13 @@ pub fn mkfifo_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         return Ok(1);
     }
 
-    let mut mode_value = 0o666u32;
-    let has_mode = p.has("mode");
-    if has_mode {
-        match evaluate_mode(p.value_of("mode").unwrap_or("")) {
-            Ok(v) => mode_value = v,
-            Err(err) => {
-                let _ = writeln!(io.stderr, "mkfifo: {}", mode_error_text(ctx, err));
-                return Ok(1);
-            }
+    let mode_value = match p.value_of("mode").map(evaluate_mode).transpose() {
+        Ok(mode) => mode,
+        Err(err) => {
+            let _ = writeln!(io.stderr, "mkfifo: {}", mode_error_text(ctx, err));
+            return Ok(1);
         }
-    }
+    };
 
     // mkfifo.c:118-122: --context=CTX warns on a non-SELinux kernel and
     // the fifo is still created (probed rc 0). getopt optional_argument:
@@ -503,18 +520,11 @@ pub fn mkfifo_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         );
     }
 
-    let readonly = has_mode && (mode_value & 0o222) == 0;
     let mut failed = false;
     for arg in &p.positionals {
-        let fifo = arg.to_string_lossy().into_owned();
-        // An EMPTY operand is not "the cwd": GNU mkfifo("") fails ENOENT
-        // (probed). resolve() would join "" onto ctx.cwd and make the
-        // existence probe answer for the directory.
-        let native = if fifo.is_empty() {
-            String::new()
-        } else {
-            resolve(ctx, &fifo).to_string_lossy().into_owned()
-        };
+        let fifo = arg.to_string_lossy();
+        let native = native_path(ctx, arg);
+        #[cfg(windows)]
         if imp::attributes(&native).is_some() {
             // probed GNU wording: the name is ALWAYS quoted here, even a
             // plain "p" ("mkfifo: cannot create fifo 'p': File exists")
@@ -532,8 +542,7 @@ pub fn mkfifo_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             failed = true;
             continue;
         }
-        let created = imp::create_fifo(&native, readonly);
-        if created != 0 {
+        if let Err(reason) = create_fifo(&native, mode_value) {
             let _ = writeln!(
                 io.stderr,
                 "mkfifo: {}",
@@ -542,7 +551,7 @@ pub fn mkfifo_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     "command.mkfifo.error.cannot_create_fifo",
                     "cannot create fifo '{name}': {reason}",
                     name = fifo,
-                    reason = create_error_text(created)
+                    reason = reason
                 )
             );
             failed = true;
@@ -576,7 +585,9 @@ mod tests {
         assert_eq!(evaluate_mode("1777"), Err(ModeError::NotPermissionBits));
         assert_eq!(evaluate_mode("4755"), Err(ModeError::NotPermissionBits));
         assert_eq!(evaluate_mode("a=rwx"), Ok(0o777));
+        #[cfg(not(unix))]
         assert_eq!(evaluate_mode("+x"), Ok(0o777)); // 0666 | x on all classes
+        assert_eq!(evaluate_mode("a+x"), Ok(0o777));
         assert_eq!(evaluate_mode("u+x"), Ok(0o766));
         assert_eq!(evaluate_mode("bogus"), Err(ModeError::Invalid));
         assert_eq!(evaluate_mode(""), Err(ModeError::Invalid));
@@ -589,6 +600,72 @@ mod tests {
         assert_eq!(evaluate_mode("u-rw"), Ok(0o066));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn unix_fifo_modes_and_silence() {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+        // With who omitted, GNU applies the umask during evaluation.
+        let (rc, out, err, sc) = run(&["-m", "=rw", "masked"]);
+        assert_eq!((rc, out.as_str(), err.as_str()), (0, "", ""));
+        std::fs::write(sc.path("reference"), b"").unwrap();
+        assert_eq!(
+            sc.path("masked").metadata().unwrap().mode() & 0o7777,
+            sc.path("reference").metadata().unwrap().mode() & 0o7777
+        );
+
+        for (mode, expected) in [
+            ("000", 0),
+            ("777", 0o777),
+            ("ug=r", 0o446),
+            ("u=rw,g=u,o=", 0o660),
+            ("u+x,g+X", 0o776),
+            ("u+s,u=rw", 0o666),
+            ("u+t", 0o666),
+            ("-022", 0o644),
+        ] {
+            let (rc, out, err, sc) = run(&["-m", mode, "pipe"]);
+            assert_eq!((rc, out.as_str(), err.as_str()), (0, "", ""), "{mode}");
+            let meta = std::fs::symlink_metadata(sc.path("pipe")).unwrap();
+            assert!(meta.file_type().is_fifo());
+            assert_eq!((meta.mode() & 0o7777, meta.len()), (expected, 0), "{mode}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_rejected_modes_leave_no_fifo() {
+        for (mode, reason) in [
+            ("10000", "invalid mode"),
+            ("g+ur", "invalid mode"),
+            ("4755", "mode must specify only file permission bits"),
+            ("2755", "mode must specify only file permission bits"),
+            ("1777", "mode must specify only file permission bits"),
+        ] {
+            let (rc, out, err, sc) = run(&["-m", mode, "pipe"]);
+            assert_eq!(rc, 1);
+            assert!(out.is_empty());
+            assert_eq!(err, format!("mkfifo: {reason}\n"));
+            assert!(!sc.path("pipe").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_mixed_operands_keep_errno_and_continue() {
+        let (rc, out, err, sc) = run(&["pipe", "pipe", "", "missing/pipe", "last"]);
+        assert_eq!(rc, 1);
+        assert!(out.is_empty());
+        assert_eq!(
+            err,
+            "mkfifo: cannot create fifo 'pipe': File exists\n\
+                        mkfifo: cannot create fifo '': No such file or directory\n\
+                        mkfifo: cannot create fifo 'missing/pipe': No such file or directory\n"
+        );
+        assert!(sc.path("last").exists());
+    }
+
+    #[cfg(windows)]
     #[test]
     fn create_and_marker_shape() {
         let (r, out, err, sc) = run(&["p"]);
@@ -603,6 +680,7 @@ mod tests {
         assert_ne!(meta.file_attributes() & FILE_ATTRIBUTE_SYSTEM, 0);
     }
 
+    #[cfg(windows)]
     #[test]
     fn readonly_mode_sets_readonly_attr() {
         let (r, _, _, sc) = run(&["-m", "000", "p"]);
