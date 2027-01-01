@@ -325,6 +325,10 @@ pub fn mknod_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         if let Err(reason) = create_fifo(&native, mode_value) {
             // The create-failure wording follows quotef too (probed:
             // `mknod: nodir/x: No such file or directory` unquoted).
+            #[cfg(unix)]
+            let shown = crate::ls::shell_escape_quote_display_name(&name, name.contains(':'));
+            #[cfg(not(unix))]
+            let shown = quotef_mknod(&name);
             let _ = writeln!(
                 io.stderr,
                 "mknod: {}",
@@ -332,7 +336,7 @@ pub fn mknod_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     ctx,
                     "command.mknod.error.cannot_create",
                     "{name}: {reason}",
-                    name = quotef_mknod(&name),
+                    name = shown,
                     reason = reason
                 )
             );
@@ -381,6 +385,20 @@ mod tests {
             std::fs::read(sc.path("mp")).unwrap(),
             crate::mkfifo::FIFO_MARKER
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_quotes_failed_name() {
+        for (name, quoted) in [
+            ("a'b/c", "\"a'b/c\""),
+            ("*.txt/c", "'*.txt/c'"),
+            ("a:b/c", "'a:b/c'"),
+        ] {
+            let (rc, out, err, _) = run(&[name, "p"]);
+            assert_eq!((rc, out.as_str()), (1, ""));
+            assert_eq!(err, format!("mknod: {quoted}: No such file or directory\n"));
+        }
     }
 
     #[cfg(unix)]

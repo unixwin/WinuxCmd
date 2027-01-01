@@ -543,17 +543,27 @@ pub fn mkfifo_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             continue;
         }
         if let Err(reason) = create_fifo(&native, mode_value) {
-            let _ = writeln!(
-                io.stderr,
-                "mkfifo: {}",
-                tr!(
-                    ctx,
-                    "command.mkfifo.error.cannot_create_fifo",
-                    "cannot create fifo '{name}': {reason}",
-                    name = fifo,
-                    reason = reason
-                )
+            // Catalog templates supply their own quotes around the raw
+            // name. GNU's English quoteaf may instead need double quotes
+            // or shell escapes, so render that fallback separately.
+            #[cfg(unix)]
+            let message = winux_core::i18n::format_with_fallback(
+                ctx.host.message("command.mkfifo.error.cannot_create_fifo"),
+                format!(
+                    "cannot create fifo {}: {reason}",
+                    crate::ls::shell_escape_quote_display_name(&fifo, true)
+                ),
+                &[("name", &fifo), ("reason", &reason)],
             );
+            #[cfg(not(unix))]
+            let message = tr!(
+                ctx,
+                "command.mkfifo.error.cannot_create_fifo",
+                "cannot create fifo '{name}': {reason}",
+                name = fifo,
+                reason = reason
+            );
+            let _ = writeln!(io.stderr, "mkfifo: {message}");
             failed = true;
         }
     }
@@ -598,6 +608,18 @@ mod tests {
         assert_eq!(evaluate_mode("g=u"), Ok(0o666));
         // u-rw strips user bits
         assert_eq!(evaluate_mode("u-rw"), Ok(0o066));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_quotes_failed_name() {
+        let (rc, out, err, _) = run(&["a'b/c", "n\n/b"]);
+        assert_eq!((rc, out.as_str()), (1, ""));
+        assert_eq!(
+            err,
+            "mkfifo: cannot create fifo \"a'b/c\": No such file or directory\n\
+                         mkfifo: cannot create fifo 'n'$'\\n''/b': No such file or directory\n"
+        );
     }
 
     #[cfg(unix)]
