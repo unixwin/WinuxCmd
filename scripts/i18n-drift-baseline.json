@@ -105,6 +105,7 @@
         "command.less.prompt.long",
         "command.less.prompt.medium",
         "command.less.prompt.short",
+        "command.less.prompt.tag",
         "command.ln.option.junction",
         "command.logger.error.connect_failed",
         "command.logger.error.hostname_too_long",

@@ -1502,13 +1502,21 @@ fn eq_status_text_shapes() {
         super::eq_status_text("-", 0, 1, 0, 2, 3, 17, 17, true, false),
         "byte 17/17 (END)"
     );
-    // Byte offsets run through each line's newline; a final
-    // unterminated line ends at the content length.
-    let content = b"a\nbb\nccc";
-    assert_eq!(super::byte_offset_after_line(content, 0), 2);
-    assert_eq!(super::byte_offset_after_line(content, 1), 5);
-    assert_eq!(super::byte_offset_after_line(content, 2), 8);
-    assert_eq!(super::byte_offset_after_line(b"", 0), 0);
+    // Line ends run through each newline; a final unterminated line
+    // ends at the content length, and a squeezed blank run ends where
+    // the run does.
+    assert_eq!(
+        super::split_lines_with_ends(b"a\nbb\nccc", false).1,
+        [2, 5, 8]
+    );
+    assert!(super::split_lines_with_ends(b"", false).1.is_empty());
+    assert_eq!(
+        super::split_lines_with_ends(b"a\n\n\nb\r\nc", true),
+        (
+            vec![b"a".to_vec(), vec![], b"b".to_vec(), b"c".to_vec()],
+            vec![2, 4, 7, 8]
+        )
+    );
 }
 
 /// REWORK (Minor 8): GNU's getnumc rejects a number past INT_MAX
@@ -2183,9 +2191,17 @@ fn facts(new_file: bool, at_eof: bool) -> PromptFacts<'static> {
         count: 1,
         next: None,
         at_eof,
-        lines: Some((1, 9)),
-        total_lines: 30,
-        byte_bottom: 144,
+        linenums: true,
+        top: 0,
+        bottom: 8,
+        jump: 0,
+        // 30 lines of 16 bytes each.
+        ends: Box::leak(
+            (1..=30)
+                .map(|i| i * 16)
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        ),
         size: 480,
         column: 0,
         file_word: "file",
@@ -2211,7 +2227,7 @@ fn prompt_templates_expand_like_gnu() {
     );
     // -n drops the line range; the long prompt falls back to bytes.
     let no_lines = PromptFacts {
-        lines: None,
+        linenums: false,
         ..facts(false, false)
     };
     assert_eq!(expand_prompt(LONG, &no_lines), "s.txt byte 144/480 30%");
@@ -2228,7 +2244,7 @@ fn prompt_templates_expand_like_gnu() {
     );
     assert_eq!(
         expand_prompt(LONG, &multi),
-        "s.txt (file 1 of 2) lines 1-9/30 (END) - Next: b.txt (column 8)"
+        "s.txt (file 1 of 2) lines 1-9/30 (END) - Next: b.txt (column 9)"
     );
     // Standard input has no name.
     let stdin = PromptFacts {
@@ -2295,4 +2311,76 @@ fn p_option_replaces_the_named_prompt() {
     );
     // A medium replacement leaves the short prompt alone.
     assert_eq!(prompt_run(&["-Pmmid"], "q"), ["s.txt"]);
+}
+
+/// prompt.c details: a position letter is taken only when it is one
+/// (t m b B j, default top), each position has its own line and byte,
+/// `%c` is 1-based, `%g`/`%G` shell-quote, and `%%` is a percent sign.
+#[test]
+fn prompt_specifiers_follow_gnu() {
+    let f = PromptFacts {
+        top: 10,
+        bottom: 18,
+        jump: 12,
+        ..facts(false, false)
+    };
+    let x = |proto: &str| expand_prompt(proto, &f);
+    assert_eq!(x("%l/%L"), "11/30");
+    assert_eq!(x("?lYES:NO."), "YES");
+    assert_eq!(x("%lt %lm %lb %lB %lj"), "11 15 19 20 13");
+    assert_eq!(x("%bt|%bm|%bb|%bB|%b"), "160|224|288|304|160");
+    assert_eq!(x("%pt %pB %Pb"), "33 63 63");
+    assert_eq!(x("100%% col %c"), "100% col 1");
+    let named = |name: &'static str| PromptFacts {
+        name,
+        ..facts(false, false)
+    };
+    let f = named("dir/a b.txt");
+    assert_eq!(
+        expand_prompt("%f|%F|%g|%G", &f),
+        "dir/a b.txt|a b.txt|\"dir/a b.txt\"|\"a b.txt\""
+    );
+    assert_eq!(expand_prompt("%g", &named("-x")), ".\\-x");
+    assert_eq!(expand_prompt("%g", &named("a\"b c")), "?");
+    assert_eq!(expand_prompt("%g %T", &named("plain")), "plain file");
+}
+
+/// Squeezed blank lines (-s) keep the source offsets: the byte
+/// percentage is that of the bottom line in the file, not of its index.
+#[test]
+fn squeezed_lines_keep_their_byte_offsets() {
+    let sc = ScratchCtx::new("less_prompt_squeeze");
+    fs::write(sc.path("f.txt"), b"a\n\n\nb\nc\nd\n").unwrap();
+    let mut io = MemIo::new("q");
+    less_with_console(
+        &osv(&["-M", "-s", "f.txt"]),
+        &mut io.split(),
+        &sc.ctx(),
+        &tty(),
+        ConsoleSize::new(80, 4),
+    )
+    .unwrap();
+    assert!(
+        io.out().ends_with("a\n\nb\nf.txt lines 1-3/5 60%"),
+        "{:?}",
+        io.out()
+    );
+}
+
+/// While a tag is shown, `%T` says "tag".
+#[test]
+fn tag_sessions_name_the_list_tag() {
+    let sc = ScratchCtx::new("less_prompt_tag");
+    fs::write(sc.path("f.txt"), b"one\ntwo\n").unwrap();
+    fs::write(sc.path("tags"), b"TAG\tf.txt\t2\n").unwrap();
+    let mut io = MemIo::new("q");
+    less_with_console(
+        &osv(&["-t", "TAG", "-P", "s%T %f"]),
+        &mut io.split(),
+        &sc.ctx(),
+        &tty(),
+        ConsoleSize::new(80, 4),
+    )
+    .unwrap();
+    assert!(io.out().ends_with("tag f.txt"), "{:?}", io.out());
 }
