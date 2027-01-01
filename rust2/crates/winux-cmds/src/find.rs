@@ -44,6 +44,10 @@ pub mod fnm;
 pub mod parse;
 pub mod printf;
 pub mod rx;
+#[cfg(windows)]
+pub mod winfs;
+#[cfg(unix)]
+#[path = "find/unixfs.rs"]
 pub mod winfs;
 
 #[cfg(test)]
@@ -610,8 +614,9 @@ fn walk_root(run: &mut Run, opts: &Options, expr: &mut Node, r: &str) {
                 path.push_str(&name);
                 let mut native = Vec::with_capacity(top.native.len() + fd.wname.len() + 1);
                 native.extend_from_slice(&top.native);
-                if native.last() != Some(&(b'\\' as u16)) {
-                    native.push(b'\\' as u16);
+                let sep = std::path::MAIN_SEPARATOR as u16;
+                if native.last() != Some(&sep) {
+                    native.push(sep);
                 }
                 native.extend_from_slice(&fd.wname);
                 let lbasic = Basic::from_find(&fd, &native);

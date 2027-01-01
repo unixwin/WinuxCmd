@@ -672,6 +672,7 @@ fn dos_device_file_test(op: &str, arg: &str) -> bool {
 /// The WinuxCmd FIFO emulation: a regular file whose first bytes are
 /// kFifoMarker ("!<fifo>") carrying FILE_ATTRIBUTE_SYSTEM (see
 /// native_path.cppm is_winux_fifo_w; mkfifo/mknod create it).
+#[cfg(windows)]
 fn is_fifo_marker(ctx: &Ctx, name: &str) -> bool {
     use std::os::windows::fs::MetadataExt;
 
@@ -697,6 +698,18 @@ fn is_fifo_marker(ctx: &Ctx, name: &str) -> bool {
         Ok(()) => head == *b"!<fifo>",
         Err(_) => false,
     }
+}
+
+#[cfg(unix)]
+fn is_fifo_marker(ctx: &Ctx, name: &str) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    // Never open a FIFO to probe it: that would wait for a writer.
+    !name.is_empty()
+        && ctx
+            .cwd
+            .join(name)
+            .metadata()
+            .is_ok_and(|m| m.file_type().is_fifo())
 }
 
 #[cfg(test)]
@@ -830,6 +843,22 @@ mod tests {
         assert_eq!(run(&["2", "-gt", "10"], &sc).0, 1);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn unix_fifo_is_not_a_regular_file() {
+        let sc = ScratchCtx::new("test-unix-fifo");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(sc.path("fifo"))
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(sc.path("plain"), "!<fifo>").unwrap();
+        for (name, p, f) in [("fifo", 0, 1), ("plain", 1, 0)] {
+            assert_eq!(run(&["-p", name], &sc).0, p);
+            assert_eq!(runb(&["-f", name], &sc).0, f);
+        }
+    }
+
     #[test]
     fn file_tests() {
         let sc = ScratchCtx::new("testfile");
@@ -886,7 +915,7 @@ mod two_arg_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod fifo_marker_tests {
     use winux_core::test_support::{MemIo, ScratchCtx};
 

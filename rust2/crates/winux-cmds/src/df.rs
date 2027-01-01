@@ -275,7 +275,14 @@ enum Mode {
 
 // ------------------------------------------------------------ volumes
 
+#[cfg(target_os = "linux")]
+pub(crate) mod linux;
+#[cfg(target_os = "linux")]
+use linux::{local_volumes, volume_stats};
+
 struct Volume {
+    #[cfg(target_os = "linux")]
+    source: String,
     /// mount root: `C:\` or `\\srv\share`
     root: String,
     fstype: String,
@@ -285,6 +292,7 @@ struct Volume {
     remote: bool,
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn GetLogicalDriveStringsW(n_buffer_length: u32, lp_buffer: *mut u16) -> u32;
@@ -312,18 +320,22 @@ extern "system" {
     ) -> i32;
 }
 
+#[cfg(windows)]
 const DRIVE_REMOTE: u32 = 4;
 
+#[cfg(windows)]
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(windows)]
 fn utf16_str(buf: &[u16]) -> String {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..end])
 }
 
 /// Raw volume query: free/total bytes plus the file-system label.
+#[cfg(windows)]
 fn query_volume(root: &str) -> Option<Volume> {
     let wide_name = wide(root);
     let mut avail: u64 = 0;
@@ -365,6 +377,7 @@ fn query_volume(root: &str) -> Option<Volume> {
 /// tens of seconds, so DRIVE_REMOTE queries run on a worker thread with a
 /// bounded wait; on timeout the volume is skipped (GNU df drops mounts it
 /// cannot stat).
+#[cfg(windows)]
 fn volume_stats(root: &str) -> Option<Volume> {
     let remote = unsafe { GetDriveTypeW(wide(root).as_ptr()) } == DRIVE_REMOTE;
     if !remote {
@@ -381,6 +394,7 @@ fn volume_stats(root: &str) -> Option<Volume> {
 }
 
 /// Enumerate drive roots via GetLogicalDriveStringsW ("C:\\\0D:\\\0\0").
+#[cfg(windows)]
 fn local_volumes() -> Vec<Volume> {
     let mut buf = [0u16; 1024];
     let n = unsafe { GetLogicalDriveStringsW(buf.len() as u32, buf.as_mut_ptr()) } as usize;
@@ -405,6 +419,7 @@ fn local_volumes() -> Vec<Volume> {
 
 /// Mount root for an absolute path: GetVolumePathNameW first (handles
 /// NTFS junction mounts), then the drive root / `\\server\share` prefix.
+#[cfg(windows)]
 fn mount_of(abs: &str) -> Option<String> {
     let mut buf = [0u16; 1024];
     let ok = unsafe { GetVolumePathNameW(wide(abs).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
@@ -1286,7 +1301,10 @@ pub fn df_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             return;
         }
         rows.push(Row {
+            #[cfg(windows)]
             source: v.root.clone(),
+            #[cfg(target_os = "linux")]
+            source: v.source.clone(),
             fstype: v.fstype.clone(),
             size: v.total,
             used: v.total.saturating_sub(v.free),
@@ -1302,6 +1320,7 @@ pub fn df_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             push_volume(&v, "-".to_string());
         }
     } else {
+        #[cfg(windows)]
         let canon_cwd = winux_core::strip_verbatim(
             std::fs::canonicalize(&ctx.cwd).unwrap_or_else(|_| ctx.cwd.clone()),
         )
@@ -1318,6 +1337,7 @@ pub fn df_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             // the shell-namespace boundary (#1488): a POSIX spelling
             // (/tmp/x, /mnt/d/x, ...) names its native path; the file
             // column keeps the operand text like GNU's get_point.
+            #[cfg(windows)]
             let name = match winux_core::path::normalize_operand(ctx.env, &ctx.cwd, &name) {
                 m if m != name
                     && (Path::new(&m).is_absolute()
@@ -1328,6 +1348,9 @@ pub fn df_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                 _ => name,
             };
             let path = Path::new(&name);
+            #[cfg(unix)]
+            let path_abs = ctx.cwd.join(path);
+            #[cfg(windows)]
             let path_abs = if path.is_absolute() {
                 path.to_string_lossy().into_owned()
             } else {
@@ -1384,7 +1407,11 @@ pub fn df_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     continue;
                 }
             };
-            match mount_of(&resolved).and_then(|m| volume_stats(&m)) {
+            #[cfg(windows)]
+            let volume = mount_of(&resolved).and_then(|m| volume_stats(&m));
+            #[cfg(target_os = "linux")]
+            let volume = volume_stats(&resolved);
+            match volume {
                 Some(v) => push_volume(&v, name.clone()),
                 None => {
                     let _ = writeln!(
@@ -1820,7 +1847,11 @@ mod tests {
         // -x excluding the real fstype of the first volume also empties
         let vols = local_volumes();
         if let Some(v) = vols.first() {
+            #[cfg(windows)]
             let (r, _, e) = run(&["-x", &v.fstype], &sc);
+            // A Linux mount namespace can contain many different types.
+            #[cfg(unix)]
+            let (r, _, e) = run(&["-x", &v.fstype, &v.root], &sc);
             assert_eq!(r, 1);
             assert!(e.contains("no file systems processed"));
         }
@@ -2079,11 +2110,18 @@ mod tests {
         let (_, out, _) = run(&["--output=file,target", "g"], &sc);
         let row = out.lines().nth(1).unwrap();
         assert!(row.starts_with("g"), "file cell is operand text: {row}");
+        #[cfg(unix)]
+        assert!(row
+            .split_whitespace()
+            .nth(1)
+            .is_some_and(|p| Path::new(p).is_absolute()));
+        #[cfg(windows)]
         assert!(
             row.contains(":\\") || row.contains(r"\\"),
             "target is mount root: {row}"
         );
         // mount_of unit checks
+        #[cfg(windows)]
         assert_eq!(mount_of(r"C:\x\y"), Some(r"C:\".to_string()));
     }
 

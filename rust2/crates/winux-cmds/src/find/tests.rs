@@ -64,6 +64,16 @@ fn preorder_and_depth_order() {
     assert_eq!(run(&sc, &["c", "-depth"], "").1, "c/d/e\nc/d\nc\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn unix_link_text_and_type() {
+    let sc = fixture("link");
+    std::os::unix::fs::symlink(r"missing\name", sc.path("t/d/link")).unwrap();
+    let (rc, out, _) = run(&sc, &["t", "-type", "l", "-printf", "%p -> %l"], "");
+    assert_eq!(rc, 0);
+    assert_eq!(out, r"t/d/link -> missing\name");
+}
+
 #[test]
 fn root_spellings() {
     let sc = fixture("roots");

@@ -51,6 +51,7 @@
 
 use std::ffi::OsString;
 use std::io::Read as _;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 use std::process::Stdio;
 
@@ -209,7 +210,11 @@ fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta)
     // null device still return EOF, which is the unreadable-file face).
     let mut nul_in: Option<std::fs::File> = None;
     if ignoring_input {
-        match std::fs::OpenOptions::new().write(true).open("NUL") {
+        #[cfg(windows)]
+        let null = "NUL";
+        #[cfg(unix)]
+        let null = "/dev/null";
+        match std::fs::OpenOptions::new().write(true).open(null) {
             Ok(f) => nul_in = Some(f),
             Err(e) => {
                 let _ = writeln!(
@@ -374,10 +379,38 @@ fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta)
             // SIGHUP immunity's Windows analog (the C++ applet's
             // STARTUPINFO contract): leave the parent's console-ctrl
             // group so Ctrl+C/Ctrl+Break no longer reach the child.
+            #[cfg(windows)]
             cmd.creation_flags(0x00000200 /* CREATE_NEW_PROCESS_GROUP */);
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                unsafe extern "C" {
+                    fn signal(sig: i32, handler: usize) -> usize;
+                }
+                // SAFETY: signal is async-signal-safe. Change only the child;
+                // ignored dispositions survive exec.
+                unsafe {
+                    cmd.pre_exec(|| {
+                        const SIGHUP: i32 = 1;
+                        const SIG_IGN: usize = 1;
+                        if signal(SIGHUP, SIG_IGN) == usize::MAX {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+            }
             match cmd.spawn() {
                 Ok(c) => c,
-                Err(_) => {
+                Err(_error) => {
+                    #[cfg(windows)]
+                    let (status, reason) = (126, "Permission denied");
+                    // Unix checks the shebang interpreter during exec.
+                    #[cfg(unix)]
+                    let (status, reason) = match _error.kind() {
+                        std::io::ErrorKind::NotFound => (127, "No such file or directory"),
+                        _ => (126, "Permission denied"),
+                    };
                     let _ = writeln!(
                         io.stderr,
                         "nohup: {}",
@@ -386,10 +419,10 @@ fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta)
                             "command.nohup.error.failed_to_run",
                             "failed to run command '{command}': {reason}",
                             command = command,
-                            reason = "Permission denied"
+                            reason = reason
                         )
                     );
-                    return Ok(126);
+                    return Ok(status);
                 }
             }
         }
@@ -466,6 +499,23 @@ mod tests {
     use winux_core::test_support::{MemIo, ScratchCtx};
     use winux_core::{Ctx, MapEnv};
 
+    #[cfg(windows)]
+    const SUCCESS: &[&str] = &["cmd", "/c", "exit", "0"];
+    #[cfg(unix)]
+    const SUCCESS: &[&str] = &["/bin/true"];
+    #[cfg(windows)]
+    const ECHO: &[&str] = &["cmd", "/d", "/s", "/c", "echo hi"];
+    #[cfg(unix)]
+    const ECHO: &[&str] = &["/bin/sh", "-c", "printf 'hi\\r\\n'"];
+    #[cfg(windows)]
+    const BOTH: &[&str] = &["cmd", "/d", "/s", "/c", "echo O&echo E>&2"];
+    #[cfg(unix)]
+    const BOTH: &[&str] = &["/bin/sh", "-c", "printf 'O\\r\\n'; printf 'E\\r\\n' >&2"];
+    #[cfg(windows)]
+    const STDERR: &[&str] = &["cmd", "/d", "/s", "/c", "echo E>&2"];
+    #[cfg(unix)]
+    const STDERR: &[&str] = &["/bin/sh", "-c", "printf 'E\\r\\n' >&2"];
+
     fn run_with(env: &MapEnv, args: &[&str]) -> (u32, String, String) {
         let mut io = MemIo::new("");
         let sc = ScratchCtx::new("nohup");
@@ -501,12 +551,22 @@ mod tests {
         assert_eq!(r, 127);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn unix_hangup_is_ignored_by_child() {
+        let (r, _, err) = run(&["/bin/sh", "-c", "kill -HUP $$; exit 7"]);
+        assert_eq!((r, err.as_str()), (7, ""));
+    }
+
     #[test]
     fn child_status_passthrough() {
         // cmd resolves from System32; /c exit N propagates N
+        #[cfg(windows)]
         let (r, _, _) = run(&["cmd", "/c", "exit", "7"]);
+        #[cfg(unix)]
+        let (r, _, _) = run(&["/bin/sh", "-c", "exit 7"]);
         assert_eq!(r, 7);
-        let (r, _, _) = run(&["cmd", "/c", "exit", "0"]);
+        let (r, _, _) = run(SUCCESS);
         assert_eq!(r, 0);
     }
 
@@ -517,7 +577,7 @@ mod tests {
         // In the gate the driver's process stdout IS the .out artifact, so
         // child output still lands in the compared bytes; here we can only
         // assert the child ran cleanly.
-        let (r, _, _) = run(&["cmd", "/d", "/s", "/c", "echo hi"]);
+        let (r, _, _) = run(ECHO);
         assert_eq!(r, 0);
     }
 
@@ -530,7 +590,10 @@ mod tests {
         ));
         // a directory operand: 126 NotADirectory -> Permission denied
         // (GNU probed: nohup ./somedir -> 126 "Permission denied")
+        #[cfg(windows)]
         let (r, _, err) = run(&["C:\\\\"]);
+        #[cfg(unix)]
+        let (r, _, err) = run(&["/"]);
         assert_eq!(r, 126);
         assert!(err.contains("failed to run command"));
     }
@@ -545,12 +608,22 @@ mod tests {
         let operand = txt.to_string_lossy().into_owned();
         let (r, _, err) = run(&[&operand]);
         assert_eq!(r, 126);
+        #[cfg(windows)]
         assert!(err.contains(&format!(
             "failed to run command '{operand}': Exec format error"
+        )));
+        #[cfg(unix)]
+        assert!(err.contains(&format!(
+            "failed to run command '{operand}': Permission denied"
         )));
         // a shebang script whose interpreter misses: the kernel's ENOENT
         let bad = sc.dir.join("bad.sh");
         std::fs::write(&bad, "#!/bin/no-such-interp-xyz\necho never\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let operand = bad.to_string_lossy().into_owned();
         let (r, _, err) = run(&[&operand]);
         assert_eq!(r, 127);
@@ -588,7 +661,10 @@ mod tests {
         let (r, _, err) = run(&["-5", "cmd", "/c", "exit", "0"]);
         assert_eq!(r, 125);
         assert!(err.contains("invalid option -- '5'"));
+        #[cfg(windows)]
         let (r, _, _) = run(&["--", "cmd", "/c", "exit", "3"]);
+        #[cfg(unix)]
+        let (r, _, _) = run(&["--", "/bin/sh", "-c", "exit 3"]);
         assert_eq!(r, 3);
         let (r, _, _) = run(&["--"]);
         assert_eq!(r, 125);
@@ -646,12 +722,7 @@ mod tests {
         // no notice, and no nohup.out in the cwd.
         let sc = ScratchCtx::new("nohup-pipemeta");
         let env = real_env();
-        let (r, out, err) = run_meta(
-            &sc,
-            &env,
-            &["cmd", "/c", "exit", "0"],
-            &winux_core::StdioMeta::pipe(),
-        );
+        let (r, out, err) = run_meta(&sc, &env, SUCCESS, &winux_core::StdioMeta::pipe());
         assert_eq!(r, 0);
         assert_eq!(out, "");
         assert_eq!(err, "");
@@ -665,7 +736,7 @@ mod tests {
         let (r, _out, err) = run_meta(
             &sc,
             &env,
-            &["cmd", "/c", "exit", "0"],
+            SUCCESS,
             &winux_core::StdioMeta::with_tty([true, false, false]),
         );
         assert_eq!(r, 0);
@@ -682,7 +753,7 @@ mod tests {
         let (r, _out, err) = run_meta(
             &sc,
             &env,
-            &["cmd", "/d", "/s", "/c", "echo hi"],
+            ECHO,
             &winux_core::StdioMeta::with_tty([false, true, false]),
         );
         assert_eq!(r, 0);
@@ -698,7 +769,7 @@ mod tests {
         let (r, _out, err) = run_meta(
             &sc,
             &env,
-            &["cmd", "/d", "/s", "/c", "echo hi"],
+            ECHO,
             &winux_core::StdioMeta::with_tty([true, true, false]),
         );
         assert_eq!(r, 0);
@@ -717,7 +788,7 @@ mod tests {
         let (r, _out, err) = run_meta(
             &sc,
             &env,
-            &["cmd", "/d", "/s", "/c", "echo O&echo E>&2"],
+            BOTH,
             &winux_core::StdioMeta::with_tty([true, true, true]),
         );
         assert_eq!(r, 0);
@@ -741,7 +812,7 @@ mod tests {
         let (r, out, err) = run_meta(
             &sc,
             &env,
-            &["cmd", "/d", "/s", "/c", "echo E>&2"],
+            STDERR,
             &winux_core::StdioMeta::with_tty([false, false, true]),
         );
         assert_eq!(r, 0);
@@ -757,7 +828,7 @@ mod tests {
         let (r, out, err) = run_meta(
             &sc,
             &env,
-            &["cmd", "/d", "/s", "/c", "echo E>&2"],
+            STDERR,
             &winux_core::StdioMeta::with_tty([true, false, true]),
         );
         assert_eq!(r, 0);
@@ -783,7 +854,7 @@ mod tests {
         let (r, _out, err) = run_meta(
             &sc,
             &env,
-            &["cmd", "/d", "/s", "/c", "echo hi"],
+            ECHO,
             &winux_core::StdioMeta::with_tty([false, true, false]),
         );
         assert_eq!(r, 0);
@@ -810,7 +881,7 @@ mod tests {
         let (r, _out, err) = run_meta(
             &sc,
             &env,
-            &["cmd", "/c", "exit", "0"],
+            SUCCESS,
             &winux_core::StdioMeta::with_tty([false, true, false]),
         );
         assert_eq!(r, 125);

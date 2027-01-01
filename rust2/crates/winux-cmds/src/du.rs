@@ -440,6 +440,8 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
+    use std::path::Path;
+
     pub struct FileData {
         pub attrs: u32,
         pub creation: u64,

@@ -43,6 +43,7 @@ const OPTS: &[OptSpec] = &[OptSpec {
 
 // kernel32 surface for the priority mapping (same family as fs_win.rs;
 // no CRT fds are touched)
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetCurrentProcess() -> *mut core::ffi::c_void;
@@ -91,8 +92,18 @@ fn priority_class_for_niceness(niceness: i32) -> u32 {
 
 /// current niceness of THIS process (the gate's dispatcher runs at
 /// NORMAL, so this prints 0 like GNU's getpriority(2) default)
+#[cfg(windows)]
 fn current_niceness() -> i32 {
     unsafe { niceness_from_priority_class(GetPriorityClass(GetCurrentProcess())) }
+}
+
+#[cfg(unix)]
+fn current_niceness() -> i32 {
+    unsafe extern "C" {
+        fn getpriority(which: i32, who: u32) -> i32;
+    }
+    // SAFETY: PRIO_PROCESS, id 0 selects the calling process.
+    unsafe { getpriority(0, 0) }
 }
 
 /// xstrtol-shaped adjustment parse (nice.c:164-174): leading whitespace
@@ -122,6 +133,7 @@ fn parse_adjustment(raw: &str) -> Option<i32> {
 
 /// Resume a suspended child's main thread via the toolhelp thread
 /// snapshot (std exposes no thread handle for the child).
+#[cfg(windows)]
 fn resume_child_main_thread(pid: u32) -> bool {
     #[repr(C)]
     struct THREADENTRY32 {
@@ -332,10 +344,35 @@ pub fn nice_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     };
     // CREATE_SUSPENDED so the priority class is observable before the
     // child runs any code (#1359)
-    const CREATE_SUSPENDED: u32 = 0x4;
-    use std::os::windows::io::AsRawHandle;
-    use std::os::windows::process::CommandExt;
-    cmd.creation_flags(CREATE_SUSPENDED);
+    #[cfg(windows)]
+    {
+        const CREATE_SUSPENDED: u32 = 0x4;
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_SUSPENDED);
+    }
+    #[cfg(unix)]
+    let mut warning = {
+        use std::io::Write;
+        use std::os::unix::process::CommandExt;
+        unsafe extern "C" {
+            fn setpriority(which: i32, who: u32, priority: i32) -> i32;
+        }
+        let target = (current_niceness() + adjustment).clamp(-20, 19);
+        // The close-on-exec pipe lets the parent report a denied adjustment
+        // through the injected stderr while the child still runs.
+        let (reader, mut writer) = std::io::pipe()?;
+        // SAFETY: no allocation or locks after fork, just setpriority and
+        // a single byte write to a fresh pipe.
+        unsafe {
+            cmd.pre_exec(move || {
+                if setpriority(0, 0, target) != 0 {
+                    writer.write_all(&[1])?;
+                }
+                Ok(())
+            });
+        }
+        reader
+    };
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(_) => {
@@ -355,9 +392,28 @@ pub fn nice_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
 
     // apply the priority class; failure or a silent clamp reports and
     // continues, exactly like GNU's setpriority fallback
-    let target = current_niceness() + adjustment;
-    let class = priority_class_for_niceness(target.clamp(-20, 19));
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        drop(cmd); // close the parent's copy of the writer
+        if warning.read(&mut [0])? != 0 {
+            let _ = writeln!(
+                io.stderr,
+                "nice: {}",
+                tr!(
+                    ctx,
+                    "command.nice.error.cannot_set_niceness",
+                    "cannot set niceness: Permission denied"
+                )
+            );
+        }
+        Ok(child.wait()?.code().map(|c| c as u32).unwrap_or(125))
+    }
+    #[cfg(windows)]
     unsafe {
+        use std::os::windows::io::AsRawHandle;
+        let target = current_niceness() + adjustment;
+        let class = priority_class_for_niceness(target.clamp(-20, 19));
         let handle = child.as_raw_handle() as *mut core::ffi::c_void;
         let mut applied = SetPriorityClass(handle, class) != 0;
         if applied && GetPriorityClass(handle) != class {
@@ -470,6 +526,7 @@ mod tests {
         assert_eq!(priority_class_for_niceness(-10), HIGH_PRIORITY_CLASS);
     }
 
+    #[cfg(windows)]
     #[test]
     fn no_command_prints_niceness() {
         // the test process runs at NORMAL: 0, same as GNU's getpriority.
@@ -514,6 +571,19 @@ mod tests {
         assert!(e.contains("nice: 'nosuchcmd123': No such file or directory"));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unix_niceness_is_child_only() {
+        let before = current_niceness();
+        assert_eq!(run(&[]).1, format!("{before}\n"));
+        let expected = (before + 5).min(19);
+        let script = format!("test \"$(/usr/bin/nice)\" = {expected} || exit 1; exit 3");
+        assert_eq!(run(&["-n", "5", "--", "/bin/sh", "-c", &script]).0, 3);
+        assert_eq!(current_niceness(), before);
+        assert_eq!(run(&["-n", "-3", "/bin/true"]).0, 0);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn runs_child() {
         // no `true` exists on Windows: run the system command interpreter

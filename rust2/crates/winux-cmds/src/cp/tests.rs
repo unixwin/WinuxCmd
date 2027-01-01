@@ -930,6 +930,7 @@ fn create_junction(link: &std::path::Path, target: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(windows)]
 #[test]
 fn lx_symlink_source_dereferences_and_relative_targets_resolve() {
     let sc = ScratchCtx::new("cp-lx-follow");
@@ -956,6 +957,7 @@ fn lx_symlink_source_dereferences_and_relative_targets_resolve() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn lx_dangling_source_is_cannot_stat() {
     let sc = ScratchCtx::new("cp-lx-dangling");
@@ -971,6 +973,7 @@ fn lx_dangling_source_is_cannot_stat() {
     assert!(!sc.path("out").exists());
 }
 
+#[cfg(windows)]
 #[test]
 fn lx_directory_link_follows_with_H() {
     let sc = ScratchCtx::new("cp-lx-H");
@@ -997,6 +1000,7 @@ fn lx_directory_link_follows_with_H() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn destination_link_into_source_is_refused() {
     let sc = ScratchCtx::new("cp-dirlink-self");
@@ -1011,6 +1015,7 @@ fn destination_link_into_source_is_refused() {
     assert!(!sc.path("dir/dir").exists(), "no nesting was created");
 }
 
+#[cfg(windows)]
 #[test]
 fn dangling_directory_link_source_is_cannot_stat() {
     let sc = ScratchCtx::new("cp-dirlink-dangling");
@@ -1025,6 +1030,7 @@ fn dangling_directory_link_source_is_cannot_stat() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn recursive_H_follows_a_command_line_junction_only() {
     let sc = ScratchCtx::new("cp-junction-H");

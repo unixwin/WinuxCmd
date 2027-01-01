@@ -1637,6 +1637,7 @@ mod tests {
         assert_eq!(err, b"stat: warning: unrecognized escape '\\z'\n");
     }
 
+    #[cfg(windows)]
     #[test]
     fn symlink_lstat() {
         let sc = setup("stat-sym");

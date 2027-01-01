@@ -288,16 +288,13 @@ pub fn unexpand_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
         // short cluster
         let chars: Vec<char> = body.chars().collect();
-        let mut ci = 0usize;
-        let mut consumed = false;
-        while ci < chars.len() {
-            let c = chars[ci];
+        if let Some(&c) = chars.first() {
             if c.is_ascii_digit() {
                 // obsolescent digit run: rest of this argv element.
                 // [GNU] the default case of unexpand.c only accumulates the
                 // stop value — it does not set convert_entire_line, so the
                 // digit form alone keeps leading-only conversion.
-                for ch in &chars[ci..] {
+                for ch in &chars {
                     if ch.is_ascii_digit() {
                         pending = pending
                             .saturating_mul(10)
@@ -319,11 +316,9 @@ pub fn unexpand_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                         return Ok(1);
                     }
                 }
-                consumed = true;
-                break;
             } else if c == 't' {
                 t_seen = true;
-                let val: String = chars[ci + 1..].iter().collect();
+                let val: String = chars[1..].iter().collect();
                 if val.is_empty() {
                     let spec = args.get(i + 1).map(|a| a.to_string_lossy().into_owned());
                     match spec {
@@ -355,16 +350,11 @@ pub fn unexpand_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
                     let _ = writeln!(io.stderr, "unexpand: {}", tabmsg::text(ctx, "unexpand", &e));
                     return Ok(1);
                 }
-                consumed = true;
-                break;
             } else {
                 // flags and unknown shorts: let argopt handle them
                 rest.push(args[i].clone());
-                consumed = true;
-                break;
             }
         }
-        let _ = consumed;
         i += 1;
     }
 

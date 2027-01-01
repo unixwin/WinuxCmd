@@ -734,6 +734,25 @@ fn process_slot_var_and_batch_children() {
     assert_eq!(r, 123, "slot 1 must reach some child");
 }
 
+#[cfg(unix)]
+#[test]
+fn unix_parallel_children_and_signals() {
+    let sc = ScratchCtx::new("xargs-native");
+    let (rc, _, err) = run_in(
+        &sc.dir,
+        b"a b c d",
+        &["-n1", "-P2", "sh", "-c", r#"printf '%s' "$1" > "$1""#, "sh"],
+    );
+    assert_eq!(rc, 0, "{err:?}");
+    for name in ["a", "b", "c", "d"] {
+        assert_eq!(std::fs::read_to_string(sc.path(name)).unwrap(), name);
+    }
+    assert_eq!(run("a", &["sh", "-c", "exit 137"]).0, 123);
+    let (rc, _, err) = run("a", &["sh", "-c", "kill -TERM $$"]);
+    assert_eq!(rc, 125);
+    assert!(err.contains("terminated by signal 15"), "{err}");
+}
+
 #[test]
 fn windows_command_line_budget_splits_batches() {
     assert_eq!(win_quoted_len("abc"), 3);

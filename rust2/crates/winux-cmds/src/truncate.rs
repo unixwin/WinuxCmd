@@ -454,8 +454,10 @@ fn size_file(
     true
 }
 
+#[cfg(windows)]
 const TRUNCATE_MAX_PATH: usize = 260;
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn GetVolumePathNameW(
@@ -472,6 +474,7 @@ extern "system" {
     ) -> i32;
 }
 
+#[cfg(windows)]
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -481,6 +484,7 @@ fn wide(s: &str) -> Vec<u16> {
 /// 512 when the volume cannot be queried. This is the Windows equivalent
 /// of GNU's ST_BLKSIZE(sb) of the opened file (truncate.c:116-125), the
 /// same query the 1.x body made.
+#[cfg(windows)]
 fn io_block_size_for(path: &std::path::Path) -> u64 {
     let dir = path
         .parent()
@@ -504,6 +508,15 @@ fn io_block_size_for(path: &std::path::Path) -> u64 {
     } else {
         block
     }
+}
+
+#[cfg(unix)]
+fn io_block_size_for(path: &std::path::Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    path.metadata()
+        .or_else(|e| path.parent().ok_or(e)?.metadata())
+        .map(|m| m.blksize())
+        .unwrap_or(512)
 }
 
 #[cfg(test)]

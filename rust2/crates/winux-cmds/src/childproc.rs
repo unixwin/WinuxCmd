@@ -40,6 +40,7 @@
 //! WinuxCmd reports "Exec format error" for such files instead.
 
 use std::io::Read as _;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 
 use winux_core::path::{is_drive_form, shell_tree_to_native};
@@ -581,8 +582,53 @@ fn resolve_bare(name: &str, ctx: &Ctx, depth: u32) -> ChildResolve {
 
 /// execvp-shaped entry point: resolve a spawner's command operand into a
 /// [`ChildLaunch`] (or the GNU execvp error analogs).
+#[cfg(windows)]
 pub fn resolve_child(name: &str, ctx: &Ctx) -> ChildResolve {
     resolve_chain(name, ctx, 0)
+}
+
+/// Search the caller's PATH relative to its cwd. Unix exec handles native
+/// images and shebangs itself, including executable scripts named *.cmd.
+#[cfg(unix)]
+pub fn resolve_child(name: &str, ctx: &Ctx) -> ChildResolve {
+    use std::os::unix::fs::PermissionsExt;
+    if name.is_empty() {
+        return ChildResolve::NotFound;
+    }
+    let path = ctx
+        .env
+        .get("PATH")
+        .unwrap_or_else(|| "/bin:/usr/bin".into());
+    let mut fallback = ChildResolve::NotFound;
+    let explicit = name.contains('/');
+    let dirs = std::env::split_paths(&path);
+    for dir in dirs {
+        let candidate = if explicit {
+            ctx.cwd.join(name)
+        } else {
+            ctx.cwd.join(dir).join(name)
+        };
+        match candidate.metadata() {
+            Ok(m) if m.is_file() && m.permissions().mode() & 0o111 != 0 => {
+                if let Some(path) = candidate.to_str() {
+                    return ChildResolve::Found(ChildLaunch::Image(path.to_owned()));
+                }
+                fallback = ChildResolve::NotExecutable;
+            }
+            Ok(_) => fallback = ChildResolve::NotExecutable,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                fallback = ChildResolve::NotExecutable
+            }
+            Err(e) if explicit && e.kind() == std::io::ErrorKind::NotADirectory => {
+                return ChildResolve::NotADirectory
+            }
+            Err(_) => {}
+        }
+        if explicit {
+            break;
+        }
+    }
+    fallback
 }
 
 /// glibc execvp's ENOEXEC retry (#1848): the operand is an existing regular
@@ -731,6 +777,7 @@ pub(crate) fn quote_windows_arg(arg: &str) -> String {
 /// The COMSPEC route (childproc.cppm plan_child_launch's batch shape):
 /// CreateProcess cannot launch a batch file directly, so it becomes
 /// `cmd /d /s /c "<script> <args...>"`.
+#[cfg(windows)]
 fn batch_command(script: &str, args: &[String], ctx: &Ctx) -> std::process::Command {
     let comspec = win32_env_get(ctx.env, "COMSPEC")
         .map(|v| v.to_string_lossy().into_owned())
@@ -745,6 +792,14 @@ fn batch_command(script: &str, args: &[String], ctx: &Ctx) -> std::process::Comm
     c.raw_arg("/d").raw_arg("/s").raw_arg("/c");
     c.raw_arg(format!("\"{inner}\""));
     c
+}
+
+#[cfg(not(windows))]
+fn batch_command(script: &str, args: &[String], _ctx: &Ctx) -> std::process::Command {
+    // On Unix the kernel decides whether the file has a runnable interpreter.
+    let mut cmd = std::process::Command::new(script);
+    cmd.args(args);
+    cmd
 }
 
 /// Builds the Command for a resolved launch — the shared tail of every
@@ -834,6 +889,30 @@ mod tests {
         write(&sh, mz());
         sc.env.set("NIU_ROOT", &sc.dir.to_string_lossy());
         sh.to_string_lossy().into_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_path_and_argv() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut sc = scratch("native");
+        sc.env.set("PATH", "missing:bin");
+        let script = sc.path("bin/foo.cmd");
+        write(&script, b"#!/bin/sh\nprintf '%s' \"$1\"\n");
+        assert_eq!(
+            super::resolve_child("foo.cmd", &sc.ctx()),
+            super::ChildResolve::NotExecutable
+        );
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let super::ChildResolve::Found(launch) = super::resolve_child("foo.cmd", &sc.ctx()) else {
+            panic!("executable missing")
+        };
+        let arg = "two words & $HOME";
+        let output = super::build_child_command(&launch, &[arg.into()], &sc.ctx())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, arg.as_bytes());
     }
 
     #[test]

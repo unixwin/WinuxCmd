@@ -75,6 +75,10 @@ pub fn exec_ext(name: &[u8]) -> bool {
 /// device attributes are character devices, a SYSTEM 7-byte file holding
 /// the WinuxCmd fifo marker is a fifo.
 pub fn classify(attrs: u32, tag: u32, size: u64, native: &[u16]) -> Kind {
+    #[cfg(unix)]
+    if attrs & winfs::FIFO != 0 {
+        return Kind::Fifo;
+    }
     if attrs & winfs::FILE_ATTRIBUTE_REPARSE_POINT != 0 && winfs::is_link_tag(tag) {
         Kind::Lnk
     } else if attrs & winfs::FILE_ATTRIBUTE_DIRECTORY != 0 {
@@ -249,23 +253,32 @@ impl Entry {
         }
         self.link
             .get_or_init(|| {
-                let os: std::ffi::OsString =
-                    std::os::windows::ffi::OsStringExt::from_wide(&self.native);
-                std::fs::read_link(std::path::PathBuf::from(os))
-                    .ok()
-                    .map(|t| {
-                        let s = t.to_string_lossy().into_owned();
-                        let s = if let Some(r) = s.strip_prefix(r"\\?\UNC\") {
-                            format!(r"\\{r}")
-                        } else if let Some(r) = s.strip_prefix(r"\\?\") {
-                            r.to_string()
-                        } else if let Some(r) = s.strip_prefix(r"\??\") {
-                            r.to_string()
-                        } else {
-                            s
-                        };
-                        s.replace('\\', "/")
-                    })
+                #[cfg(unix)]
+                {
+                    std::fs::read_link(String::from_utf16(&self.native).ok()?)
+                        .ok()
+                        .map(|p| p.to_string_lossy().into_owned())
+                }
+                #[cfg(windows)]
+                {
+                    let os: std::ffi::OsString =
+                        std::os::windows::ffi::OsStringExt::from_wide(&self.native);
+                    std::fs::read_link(std::path::PathBuf::from(os))
+                        .ok()
+                        .map(|t| {
+                            let s = t.to_string_lossy().into_owned();
+                            let s = if let Some(r) = s.strip_prefix(r"\\?\UNC\") {
+                                format!(r"\\{r}")
+                            } else if let Some(r) = s.strip_prefix(r"\\?\") {
+                                r.to_string()
+                            } else if let Some(r) = s.strip_prefix(r"\??\") {
+                                r.to_string()
+                            } else {
+                                s
+                            };
+                            s.replace('\\', "/")
+                        })
+                }
             })
             .as_deref()
     }
