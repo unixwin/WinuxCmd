@@ -1017,6 +1017,7 @@ fn shred_with_truncate(
                     handle: Option<isize>,
                     original: u64,
                     block: u64,
+                    target_exact: bool,
                     exp: &str,
                     io: &mut Io|
      -> std::io::Result<bool> {
@@ -1031,7 +1032,7 @@ fn shred_with_truncate(
         }
         let total = passes + u64::from(zero_fill);
         let mut buf = vec![0; 64 * 1024];
-        for (stage, size) in wipe_lengths(original, block, size_limit, exact)
+        for (stage, size) in wipe_lengths(original, block, size_limit, target_exact)
             .into_iter()
             .enumerate()
         {
@@ -1190,7 +1191,7 @@ fn shred_with_truncate(
                 if handle.is_some() {
                     io.stdout.flush()?;
                 }
-                let wipe_ok = wipe(None, handle, original, block, &exp, io)?;
+                let wipe_ok = wipe(None, handle, original, block, exact, &exp, io)?;
                 if !wipe_ok {
                     exit_code = 1;
                 }
@@ -1247,7 +1248,8 @@ fn shred_with_truncate(
                     continue;
                 }
             };
-            let mut wipe_ok = wipe(Some(&mut file), None, size, block, &exp, io)?;
+            let target_exact = exact || file.metadata().is_ok_and(|m| !m.is_file());
+            let mut wipe_ok = wipe(Some(&mut file), None, size, block, target_exact, &exp, io)?;
             if !wipe_ok {
                 exit_code = 1;
             }
