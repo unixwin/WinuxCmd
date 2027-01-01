@@ -16,7 +16,8 @@
 //!   scanned-so-far lines into the in-progress output file (its size is
 //!   printed) before the diagnostic, except a regex with a negative
 //!   offset, which buffers and leaves the file empty (size 0). Created
-//!   files are removed on failure unless -k/--keep-files.
+//!   files are removed on failure unless -k/--keep-files. GNU 9.4's
+//!   "input disappeared" leaves the unfinished file without a count.
 //! * --suppress-matched drops the line at the split boundary (which with
 //!   an offset is the boundary line, not necessarily the matched line).
 //! * -z/--elide-empty-files suppresses empty output files (their size
@@ -614,8 +615,9 @@ fn apply_pattern(
                 line_number - 1
             };
             // Without --suppress-matched the boundary line itself must
-            // exist; with it a boundary at EOF is allowed.
-            if boundary < current
+            // exist; with it a boundary at EOF is allowed on nonempty input.
+            if lines.is_empty()
+                || boundary < current
                 || boundary > lines.len()
                 || (!suppress_matched && boundary == lines.len())
             {
@@ -688,12 +690,6 @@ impl OutputWriter {
         if bytes == 0 && self.elide_empty {
             return Ok(true);
         }
-        let filename = make_filename(
-            &self.prefix,
-            self.suffix_format.as_deref(),
-            self.digits,
-            self.file_count,
-        )?;
         let mut content = Vec::with_capacity(bytes);
         for i in segment.begin..segment.end.min(suppress.len()) {
             if suppress[i] {
@@ -701,14 +697,25 @@ impl OutputWriter {
             }
             content.extend_from_slice(lines[i].as_bytes());
         }
-        let full = fsutil::join_lex(&self.cwd, &filename);
-        std::fs::write(&full, &content).map_err(|_| format!("cannot create '{filename}'"))?;
-        self.created.push(filename);
+        self.write_file(&content)?;
         if !self.quiet {
             let _ = writeln!(out, "{bytes}");
         }
-        self.file_count += 1;
         Ok(true)
+    }
+
+    fn write_file(&mut self, content: &[u8]) -> Result<(), String> {
+        let filename = make_filename(
+            &self.prefix,
+            self.suffix_format.as_deref(),
+            self.digits,
+            self.file_count,
+        )?;
+        let full = fsutil::join_lex(&self.cwd, &filename);
+        std::fs::write(&full, content).map_err(|_| format!("cannot create '{filename}'"))?;
+        self.created.push(filename);
+        self.file_count += 1;
+        Ok(())
     }
 
     fn cleanup(&self) {
@@ -955,6 +962,24 @@ pub fn csplit_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     }
 
     for bound in &plan {
+        // GNU 9.4 opens the file before looking up the first line. If
+        // there is none, it exits before counting, eliding or cleaning up.
+        // --suppress-matched skips that lookup and takes the range error.
+        if lines.is_empty()
+            && !suppress_matched
+            && matches!(bound.pattern.kind, PatternKind::LineNumber(_))
+        {
+            if writer.write_file(&[]).is_err() {
+                finish_error!("cannot create output file");
+            }
+            let message = winux_core::i18n::text(
+                ctx,
+                "command.csplit.error.input_disappeared",
+                "input disappeared",
+            );
+            let _ = writeln!(io.stderr, "csplit: {message}");
+            return Ok(1);
+        }
         let applications = if bound.repeat.has_repeat && !bound.repeat.until_exhausted {
             bound.repeat.count + 1
         } else {
@@ -1290,6 +1315,44 @@ mod tests {
         assert_eq!(r.out, "7\n13\n13\n");
         assert_eq!(file(&r.dir, "xx01"), "l1\nl2\nFooter\n");
         assert_eq!(file(&r.dir, "xx02"), "l3\nHeader\nl4\n");
+    }
+
+    #[test]
+    fn empty_numeric_input_keeps_unfinished_file() {
+        for input in ["-", "empty"] {
+            for args in [
+                &[input, "1"][..],
+                &["-k", input, "1"],
+                &["-s", input, "1"],
+                &["-z", input, "1"],
+            ] {
+                let r = run(&[("empty", "")], args);
+                assert_eq!(r.rc, 1, "{args:?}");
+                assert_eq!(r.err, "csplit: input disappeared\n", "{args:?}");
+                assert_eq!(r.out, "", "{args:?}");
+                assert_eq!(std::fs::read(r.dir.join("xx00")).unwrap(), b"");
+                assert!(!r.dir.join("xx01").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn empty_numeric_input_uses_output_format() {
+        let r = run(&[], &["-f", "part", "-n", "3", "-", "2"]);
+        assert_eq!(r.rc, 1);
+        assert_eq!(r.err, "csplit: input disappeared\n");
+        assert_eq!(r.out, "");
+        assert_eq!(std::fs::read(r.dir.join("part000")).unwrap(), b"");
+        assert!(!r.dir.join("xx00").exists());
+    }
+
+    #[test]
+    fn empty_numeric_input_with_suppress_matched_is_out_of_range() {
+        let r = run(&[], &["--suppress-matched", "-", "1"]);
+        assert_eq!(r.rc, 1);
+        assert_eq!(r.err, "csplit: '1': line number out of range\n");
+        assert_eq!(r.out, "0\n");
+        assert!(!r.dir.join("xx00").exists());
     }
 
     #[test]
