@@ -2,6 +2,8 @@
 
 **C120 fixes the resolved account in `pk34` on Linux.** On the unmodified host the account `cmx` was absent, so both revisions printed the same unresolved name. Providing that account in a separate fixture made the difference measurable. The other nine cases select short format. C120 changed none of their results.
 
+With sessions and the account present under the C locale, **two rows already match on main** (`pk31` and `pk32`), **one matches only with C120** (`pk34`) and **seven still omit login rows** (`pk25`–`pk30` and `pk33`). The independent C.UTF-8 comparison exposes a documented heading-width difference.
+
 ## Which IDs were replayed
 
 | Source | Evidence |
@@ -10,7 +12,7 @@
 | [Original C120, 0e200a88](https://github.com/unixwin/WinuxCmd/commit/0e200a882b1c90c79486362a3424c930654fba8c) | Direct child of this main. It adds a Linux passwd implementation for long output. Its TSV is identical to main, with Git blob `c5860eae174aef4d9717cc40a66f7035ff9bd249`. |
 | [First published table, 9c9859f1](https://github.com/unixwin/WinuxCmd/blob/9c9859f16119d596f2c16e2583e29be6c1524ed7/rust2/gate/cases/pinky.tsv#L27-L36) | The [wave 5 report](../../rust2/GATE-REPORT.md#L745-L763) counts ten `win` rows. Only `pk25`–`pk34` had that mode. All ten rows are byte-identical today. [6c36cc04](https://github.com/unixwin/WinuxCmd/commit/6c36cc04) later moved seven help/version cases into `win`. |
 
-C120 itself supplies no ten-ID manifest. I inferred the set from the original table and ran all 35 published rows to retain evidence for every repository ID. A separate external list would need its own mapping.
+The confirmed P02 scope is `pk25`–`pk34`, the ten non-help `win` cases in the current table. The evidence includes all 35 published rows. The other 25 cases matched GNU 9.4 on both Rust revisions under both locales, including all 17 strict rows, the exit-only row and the seven help/version rows at the Rust applet level.
 
 ## Results by ID
 
