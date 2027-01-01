@@ -71,6 +71,7 @@ const OPTS: &[OptSpec] = &[
         long: "operating-system",
         takes_value: false,
     },
+    argopt::H_REJECT_SPEC,
     // obsolescent aliases GNU keeps
     OptSpec {
         short: None,
@@ -109,6 +110,9 @@ pub fn uname_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Ok(p) => p,
         Err(s) => return Ok(s),
     };
+    if let Some(status) = argopt::rejected_short_h(ctx, io, "uname", &p, 1) {
+        return Ok(status);
+    }
     // GNU exits at the first --help/--version getopt_long encounters; the
     // ordered find reproduces that for `--version --help` (version wins).
     if let Some(which) = p
@@ -232,6 +236,17 @@ mod tests {
         let owned: Vec<OsString> = args.iter().map(Into::into).collect();
         let r = super::uname_cmd(&owned, &mut io.split(), &ctx).unwrap();
         (r, io.out(), io.err())
+    }
+
+    #[test]
+    fn short_h_is_rejected_like_gnu() {
+        let (rc, out, err) = run(&["-h"]);
+        assert_eq!(rc, 1);
+        assert!(out.is_empty());
+        assert_eq!(
+            err,
+            "uname: invalid option -- 'h'\nTry 'uname --help' for more information.\n"
+        );
     }
 
     #[test]

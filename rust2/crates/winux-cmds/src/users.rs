@@ -18,30 +18,44 @@
 use std::ffi::OsString;
 use std::io::Write;
 
-use crate::argopt;
+use crate::{argopt, gnuhelp};
 use winux_core::{usage_error, CmdResult, Ctx, Io};
 
+const HELP: &str = "Usage: users [OPTION]... [FILE]
+Output who is currently logged in according to FILE.
+If FILE is not specified, use /var/run/utmp.  /var/log/wtmp as FILE is common.
+
+      --help        display this help and exit
+      --version     output version information and exit
+
+";
+
 pub fn users_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
-    // getopt: unknown options are usage errors; --help/--version win.
-    // users registers NO option in its own longopts — coreutils users.c has an
-    // empty table and takes -v/--version and --help from the shared
-    // coreutils longopts. argopt synthesizes that virtual pair itself and
-    // appends it last, so the table here is deliberately empty.
-    //
-    // It used to register `short: Some('v'), long: "version"`. That was not
-    // inert: once the dispatcher stopped consuming argv ahead of this body
-    // (Item200, the product path), the first character of a *cluster* became
-    // a real short option, so `users -v` started exiting 0 while GNU rejects
-    // it ("users: invalid option -- 'v'", rc 1). Dropping the entry restores
-    // that rejection and leaves `--version`/`--vers` resolving through the
-    // virtual pair exactly as before (probed GNU 9.4: `users --v` and
-    // `users --vers` print the version, `users -v` is invalid).
-    let opts: [argopt::OptSpec; 0] = [];
+    // GNU users has no short options. argopt supplies --help and --version
+    // (including unique prefixes) without registering -h or -v as aliases.
+    let opts = [argopt::H_REJECT_SPEC];
     let p = match argopt::parse("users", args, &opts, io, ctx, 1) {
         Ok(p) => p,
         Err(s) => return Ok(s),
     };
-    if p.has("help") || p.has("version") {
+    if let Some(status) = argopt::rejected_short_h(ctx, io, "users", &p, 1) {
+        return Ok(status);
+    }
+    if p.has("help") {
+        write!(
+            io.stdout,
+            "{}{}",
+            winux_core::i18n::text(ctx, "command.users.help", HELP),
+            gnuhelp::footer("users", "users invocation")
+        )?;
+        return Ok(0);
+    }
+    if p.has("version") {
+        write!(
+            io.stdout,
+            "{}",
+            gnuhelp::coreutils_version("users", "Joseph Arceneaux and David MacKenzie")
+        )?;
         return Ok(0);
     }
     let args: Vec<OsString> = p.positionals.clone();
@@ -102,6 +116,42 @@ mod tests {
     }
 
     #[test]
+    fn short_h_is_rejected_like_gnu() {
+        let (rc, out, err) = run_with(&MapEnv::new(), &["-h"]);
+        assert_eq!(rc, 1);
+        assert!(out.is_empty());
+        assert_eq!(
+            err,
+            "users: invalid option -- 'h'\nTry 'users --help' for more information.\n"
+        );
+    }
+
+    #[test]
+    fn gnu_help_precedes_invalid_option() {
+        let env = MapEnv::new();
+        let (rc, out, err) = run_with(&env, &["--help"]);
+        assert_eq!(rc, 0);
+        assert!(err.is_empty());
+        assert!(out.starts_with("Usage: users [OPTION]... [FILE]\n"));
+        assert!(out.contains("use /var/run/utmp.  /var/log/wtmp as FILE is common.\n"));
+        assert!(out.ends_with("info '(coreutils) users invocation'\n"));
+        assert_eq!(run_with(&env, &["--help", "--invalid"]), (rc, out, err));
+    }
+
+    #[test]
+    fn gnu_version_precedes_invalid_option() {
+        let (rc, out, err) = run_with(&MapEnv::new(), &["--version"]);
+        assert_eq!(rc, 0);
+        assert!(err.is_empty());
+        assert!(out.starts_with("users (GNU coreutils) 9.4\n"));
+        assert!(out.ends_with("Written by Joseph Arceneaux and David MacKenzie.\n"));
+        assert_eq!(
+            run_with(&MapEnv::new(), &["--version", "--invalid"]),
+            (rc, out, err)
+        );
+    }
+
+    #[test]
     fn prints_the_current_user() {
         let mut env = MapEnv::new();
         env.set("USERNAME", "alice");
@@ -136,8 +186,7 @@ mod tests {
         assert!(err.contains("Try 'users --help' for more information."));
     }
 
-    // The UNDECLARED shape: users registers only `-v/--version` and takes its
-    // `--help` from the shared virtual candidates, so the empty long name
+    // Both long options are virtual candidates, so the empty long name
     // (`--=`) has to be judged against that synthesized pair too. GNU 9.4
     // prints both members once each and nothing else. If the virtual help
     // were dropped the list would lose '--help'; if it were synthesized

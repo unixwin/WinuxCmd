@@ -11,7 +11,7 @@ use winux_core::{CmdResult, Ctx, Io};
 use crate::argopt::{self, OptSpec};
 use crate::{fsutil, gnuhelp};
 
-const OPTS: &[OptSpec] = &[];
+const OPTS: &[OptSpec] = &[argopt::H_REJECT_SPEC];
 
 const HELP: &str = "\
 Usage: yes [STRING]...
@@ -62,6 +62,9 @@ pub fn yes_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         Err(rc) => return Ok(rc),
     };
 
+    if let Some(status) = argopt::rejected_short_h(ctx, io, "yes", &parsed, 1) {
+        return Ok(status);
+    }
     if parsed.has("help") {
         let _ = write!(
             io.stdout,
@@ -74,7 +77,7 @@ pub fn yes_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let _ = write!(
             io.stdout,
             "{}",
-            gnuhelp::coreutils_version("yes", "WinuxCmd")
+            gnuhelp::coreutils_version("yes", "David MacKenzie")
         );
         return Ok(0);
     }
@@ -137,15 +140,44 @@ mod tests {
         assert_eq!(io.out(), "hello world\nhello world\n");
     }
 
-    #[test]
-    fn help_and_version() {
-        let sc = ScratchCtx::new("yes_help");
+    fn run(args: &[&str]) -> (u32, String, String) {
+        let mut sc = ScratchCtx::new("yes_options");
+        sc.env.set("WINUXCMD_YES_REPEAT_LIMIT", "1");
         let mut io = MemIo::new("");
-        let rc = yes_cmd(&[OsString::from("--help")], &mut io.split(), &sc.ctx()).unwrap();
+        let owned: Vec<OsString> = args.iter().map(Into::into).collect();
+        let rc = yes_cmd(&owned, &mut io.split(), &sc.ctx()).unwrap();
+        (rc, io.out(), io.err())
+    }
+
+    #[test]
+    fn short_h_is_rejected_like_gnu() {
+        let (rc, out, err) = run(&["-h"]);
+        assert_eq!(rc, 1);
+        assert!(out.is_empty());
+        assert_eq!(
+            err,
+            "yes: invalid option -- 'h'\nTry 'yes --help' for more information.\n"
+        );
+    }
+
+    #[test]
+    fn gnu_version_precedes_invalid_option() {
+        let (rc, out, err) = run(&["--version"]);
         assert_eq!(rc, 0);
-        assert!(io.out().starts_with("Usage: yes"));
-        assert!(io.out().ends_with("info '(coreutils) yes invocation'\n"));
-        assert!(!io.out().contains("Examples:"));
-        assert!(io.err().is_empty());
+        assert!(err.is_empty());
+        assert!(out.starts_with("yes (GNU coreutils) 9.4\n"));
+        assert!(out.ends_with("Written by David MacKenzie.\n"));
+        assert_eq!(run(&["--version", "--invalid"]), (rc, out, err));
+    }
+
+    #[test]
+    fn gnu_help_precedes_invalid_option() {
+        let (rc, out, err) = run(&["--help"]);
+        assert_eq!(rc, 0);
+        assert!(out.starts_with("Usage: yes"));
+        assert!(out.ends_with("info '(coreutils) yes invocation'\n"));
+        assert!(!out.contains("Examples:"));
+        assert!(err.is_empty());
+        assert_eq!(run(&["--help", "--invalid"]), (rc, out, err));
     }
 }
