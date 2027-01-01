@@ -1,0 +1,126 @@
+{"id": "-a", "argv": ["-a", "complete.utmp"], "exit": 0, "stdout": "           system boot  Jan  1 00:00\n           run-level 5  Jan  1 00:01                   last=3\n           ttyX1        Jan  1 00:02               101 id=i1\nLOGIN      ttyX2        Jan  1 00:03               102 id=l2\nalice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n           ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\nbob      ? ttyX5        Jan  1 00:06   ?           105\n           clock change Jan  1 00:08\nalice    ? ttyX6        Jan  1 00:09   ?           106\n", "stderr": ""}
+{"id": "--all", "argv": ["--all", "complete.utmp"], "exit": 0, "stdout": "           system boot  Jan  1 00:00\n           run-level 5  Jan  1 00:01                   last=3\n           ttyX1        Jan  1 00:02               101 id=i1\nLOGIN      ttyX2        Jan  1 00:03               102 id=l2\nalice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n           ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\nbob      ? ttyX5        Jan  1 00:06   ?           105\n           clock change Jan  1 00:08\nalice    ? ttyX6        Jan  1 00:09   ?           106\n", "stderr": ""}
+{"id": "-b", "argv": ["-b", "complete.utmp"], "exit": 0, "stdout": "         system boot  Jan  1 00:00\n", "stderr": ""}
+{"id": "--boot", "argv": ["--boot", "complete.utmp"], "exit": 0, "stdout": "         system boot  Jan  1 00:00\n", "stderr": ""}
+{"id": "-d", "argv": ["-d", "complete.utmp"], "exit": 0, "stdout": "         ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "--dead", "argv": ["--dead", "complete.utmp"], "exit": 0, "stdout": "         ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "-p", "argv": ["-p", "complete.utmp"], "exit": 0, "stdout": "         ttyX1        Jan  1 00:02        101 id=i1\n", "stderr": ""}
+{"id": "--process", "argv": ["--process", "complete.utmp"], "exit": 0, "stdout": "         ttyX1        Jan  1 00:02        101 id=i1\n", "stderr": ""}
+{"id": "-l", "argv": ["-l", "complete.utmp"], "exit": 0, "stdout": "LOGIN    ttyX2        Jan  1 00:03               102 id=l2\n", "stderr": ""}
+{"id": "--login", "argv": ["--login", "complete.utmp"], "exit": 0, "stdout": "LOGIN    ttyX2        Jan  1 00:03               102 id=l2\n", "stderr": ""}
+{"id": "-r", "argv": ["-r", "complete.utmp"], "exit": 0, "stdout": "         run-level 5  Jan  1 00:01                   last=3\n", "stderr": ""}
+{"id": "--runlevel", "argv": ["--runlevel", "complete.utmp"], "exit": 0, "stdout": "         run-level 5  Jan  1 00:01                   last=3\n", "stderr": ""}
+{"id": "-t", "argv": ["-t", "complete.utmp"], "exit": 0, "stdout": "         clock change Jan  1 00:08\n", "stderr": ""}
+{"id": "--time", "argv": ["--time", "complete.utmp"], "exit": 0, "stdout": "         clock change Jan  1 00:08\n", "stderr": ""}
+{"id": "-a", "argv": ["-a", "events.utmp"], "exit": 0, "stdout": "           system boot  Jan  1 01:02\n           run-level 3  Jan  1 01:01                   last=S\n           clock change Jan  1 01:00\n           ttyGone      Jan  1 00:59             76543 id=FULL  term=15 exit=42\n           system boot  Jan  1 00:58\n           run-level 2  Jan  1 00:57\n           clock change Jan  1 00:56\n           ttyEnd       Jan  1 00:55               321 id=x     term=0 exit=0\n", "stderr": ""}
+{"id": "--all", "argv": ["--all", "events.utmp"], "exit": 0, "stdout": "           system boot  Jan  1 01:02\n           run-level 3  Jan  1 01:01                   last=S\n           clock change Jan  1 01:00\n           ttyGone      Jan  1 00:59             76543 id=FULL  term=15 exit=42\n           system boot  Jan  1 00:58\n           run-level 2  Jan  1 00:57\n           clock change Jan  1 00:56\n           ttyEnd       Jan  1 00:55               321 id=x     term=0 exit=0\n", "stderr": ""}
+{"id": "-b", "argv": ["-b", "events.utmp"], "exit": 0, "stdout": "         system boot  Jan  1 01:02\n         system boot  Jan  1 00:58\n", "stderr": ""}
+{"id": "--boot", "argv": ["--boot", "events.utmp"], "exit": 0, "stdout": "         system boot  Jan  1 01:02\n         system boot  Jan  1 00:58\n", "stderr": ""}
+{"id": "-d", "argv": ["-d", "events.utmp"], "exit": 0, "stdout": "         ttyGone      Jan  1 00:59             76543 id=FULL  term=15 exit=42\n         ttyEnd       Jan  1 00:55               321 id=x     term=0 exit=0\n", "stderr": ""}
+{"id": "--dead", "argv": ["--dead", "events.utmp"], "exit": 0, "stdout": "         ttyGone      Jan  1 00:59             76543 id=FULL  term=15 exit=42\n         ttyEnd       Jan  1 00:55               321 id=x     term=0 exit=0\n", "stderr": ""}
+{"id": "-p", "argv": ["-p", "events.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--process", "argv": ["--process", "events.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-l", "argv": ["-l", "events.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--login", "argv": ["--login", "events.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-r", "argv": ["-r", "events.utmp"], "exit": 0, "stdout": "         run-level 3  Jan  1 01:01                   last=S\n         run-level 2  Jan  1 00:57\n", "stderr": ""}
+{"id": "--runlevel", "argv": ["--runlevel", "events.utmp"], "exit": 0, "stdout": "         run-level 3  Jan  1 01:01                   last=S\n         run-level 2  Jan  1 00:57\n", "stderr": ""}
+{"id": "-t", "argv": ["-t", "events.utmp"], "exit": 0, "stdout": "         clock change Jan  1 01:00\n         clock change Jan  1 00:56\n", "stderr": ""}
+{"id": "--time", "argv": ["--time", "events.utmp"], "exit": 0, "stdout": "         clock change Jan  1 01:00\n         clock change Jan  1 00:56\n", "stderr": ""}
+{"id": "-a", "argv": ["-a", "mixed.utmp"], "exit": 0, "stdout": "           system boot  Jan  1 00:00\n           run-level 5  Jan  1 00:01                   last=3\n           ttyX1        Jan  1 00:02               101 id=i1\nLOGIN      ttyX2        Jan  1 00:03               102 id=l2\nalice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n           ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\nbob      ? ttyX5        Jan  1 00:06   ?           105\n", "stderr": ""}
+{"id": "--all", "argv": ["--all", "mixed.utmp"], "exit": 0, "stdout": "           system boot  Jan  1 00:00\n           run-level 5  Jan  1 00:01                   last=3\n           ttyX1        Jan  1 00:02               101 id=i1\nLOGIN      ttyX2        Jan  1 00:03               102 id=l2\nalice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n           ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\nbob      ? ttyX5        Jan  1 00:06   ?           105\n", "stderr": ""}
+{"id": "-b", "argv": ["-b", "mixed.utmp"], "exit": 0, "stdout": "         system boot  Jan  1 00:00\n", "stderr": ""}
+{"id": "--boot", "argv": ["--boot", "mixed.utmp"], "exit": 0, "stdout": "         system boot  Jan  1 00:00\n", "stderr": ""}
+{"id": "-d", "argv": ["-d", "mixed.utmp"], "exit": 0, "stdout": "         ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "--dead", "argv": ["--dead", "mixed.utmp"], "exit": 0, "stdout": "         ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "-p", "argv": ["-p", "mixed.utmp"], "exit": 0, "stdout": "         ttyX1        Jan  1 00:02        101 id=i1\n", "stderr": ""}
+{"id": "--process", "argv": ["--process", "mixed.utmp"], "exit": 0, "stdout": "         ttyX1        Jan  1 00:02        101 id=i1\n", "stderr": ""}
+{"id": "-l", "argv": ["-l", "mixed.utmp"], "exit": 0, "stdout": "LOGIN    ttyX2        Jan  1 00:03               102 id=l2\n", "stderr": ""}
+{"id": "--login", "argv": ["--login", "mixed.utmp"], "exit": 0, "stdout": "LOGIN    ttyX2        Jan  1 00:03               102 id=l2\n", "stderr": ""}
+{"id": "-r", "argv": ["-r", "mixed.utmp"], "exit": 0, "stdout": "         run-level 5  Jan  1 00:01                   last=3\n", "stderr": ""}
+{"id": "--runlevel", "argv": ["--runlevel", "mixed.utmp"], "exit": 0, "stdout": "         run-level 5  Jan  1 00:01                   last=3\n", "stderr": ""}
+{"id": "-t", "argv": ["-t", "mixed.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--time", "argv": ["--time", "mixed.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-a", "argv": ["-a", "user.utmp"], "exit": 0, "stdout": "alice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n", "stderr": ""}
+{"id": "--all", "argv": ["--all", "user.utmp"], "exit": 0, "stdout": "alice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n", "stderr": ""}
+{"id": "-b", "argv": ["-b", "user.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--boot", "argv": ["--boot", "user.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-d", "argv": ["-d", "user.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--dead", "argv": ["--dead", "user.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-p", "argv": ["-p", "user.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--process", "argv": ["--process", "user.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-l", "argv": ["-l", "user.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--login", "argv": ["--login", "user.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-r", "argv": ["-r", "user.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--runlevel", "argv": ["--runlevel", "user.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-t", "argv": ["-t", "user.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--time", "argv": ["--time", "user.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-a", "argv": ["-a", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--all", "argv": ["--all", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-b", "argv": ["-b", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--boot", "argv": ["--boot", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-d", "argv": ["-d", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--dead", "argv": ["--dead", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-p", "argv": ["-p", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--process", "argv": ["--process", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-l", "argv": ["-l", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--login", "argv": ["--login", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-r", "argv": ["-r", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--runlevel", "argv": ["--runlevel", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-t", "argv": ["-t", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--time", "argv": ["--time", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-a", "argv": ["-a", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--all", "argv": ["--all", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-b", "argv": ["-b", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--boot", "argv": ["--boot", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-d", "argv": ["-d", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--dead", "argv": ["--dead", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-p", "argv": ["-p", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--process", "argv": ["--process", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-l", "argv": ["-l", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--login", "argv": ["--login", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-r", "argv": ["-r", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--runlevel", "argv": ["--runlevel", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-t", "argv": ["-t", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--time", "argv": ["--time", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-a", "argv": ["-a", "tail.utmp"], "exit": 0, "stdout": "           system boot  Jan  1 00:00\n           run-level 5  Jan  1 00:01                   last=3\n           ttyX1        Jan  1 00:02               101 id=i1\nLOGIN      ttyX2        Jan  1 00:03               102 id=l2\nalice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n           ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "--all", "argv": ["--all", "tail.utmp"], "exit": 0, "stdout": "           system boot  Jan  1 00:00\n           run-level 5  Jan  1 00:01                   last=3\n           ttyX1        Jan  1 00:02               101 id=i1\nLOGIN      ttyX2        Jan  1 00:03               102 id=l2\nalice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n           ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "-b", "argv": ["-b", "tail.utmp"], "exit": 0, "stdout": "         system boot  Jan  1 00:00\n", "stderr": ""}
+{"id": "--boot", "argv": ["--boot", "tail.utmp"], "exit": 0, "stdout": "         system boot  Jan  1 00:00\n", "stderr": ""}
+{"id": "-d", "argv": ["-d", "tail.utmp"], "exit": 0, "stdout": "         ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "--dead", "argv": ["--dead", "tail.utmp"], "exit": 0, "stdout": "         ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "-p", "argv": ["-p", "tail.utmp"], "exit": 0, "stdout": "         ttyX1        Jan  1 00:02        101 id=i1\n", "stderr": ""}
+{"id": "--process", "argv": ["--process", "tail.utmp"], "exit": 0, "stdout": "         ttyX1        Jan  1 00:02        101 id=i1\n", "stderr": ""}
+{"id": "-l", "argv": ["-l", "tail.utmp"], "exit": 0, "stdout": "LOGIN    ttyX2        Jan  1 00:03               102 id=l2\n", "stderr": ""}
+{"id": "--login", "argv": ["--login", "tail.utmp"], "exit": 0, "stdout": "LOGIN    ttyX2        Jan  1 00:03               102 id=l2\n", "stderr": ""}
+{"id": "-r", "argv": ["-r", "tail.utmp"], "exit": 0, "stdout": "         run-level 5  Jan  1 00:01                   last=3\n", "stderr": ""}
+{"id": "--runlevel", "argv": ["--runlevel", "tail.utmp"], "exit": 0, "stdout": "         run-level 5  Jan  1 00:01                   last=3\n", "stderr": ""}
+{"id": "-t", "argv": ["-t", "tail.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--time", "argv": ["--time", "tail.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-a", "argv": ["-a", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--all", "argv": ["--all", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-b", "argv": ["-b", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--boot", "argv": ["--boot", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-d", "argv": ["-d", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--dead", "argv": ["--dead", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-p", "argv": ["-p", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--process", "argv": ["--process", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-l", "argv": ["-l", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--login", "argv": ["--login", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-r", "argv": ["-r", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--runlevel", "argv": ["--runlevel", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-t", "argv": ["-t", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--time", "argv": ["--time", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-a", "argv": ["-a", "local.utmp"], "exit": 0, "stdout": "abcdefghijklmnopqrstuvwxyz012345 ? ttyC119-local Jan  1 00:13   ?           110\n", "stderr": ""}
+{"id": "--all", "argv": ["--all", "local.utmp"], "exit": 0, "stdout": "abcdefghijklmnopqrstuvwxyz012345 ? ttyC119-local Jan  1 00:13   ?           110\n", "stderr": ""}
+{"id": "-b", "argv": ["-b", "local.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--boot", "argv": ["--boot", "local.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-d", "argv": ["-d", "local.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--dead", "argv": ["--dead", "local.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-p", "argv": ["-p", "local.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--process", "argv": ["--process", "local.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-l", "argv": ["-l", "local.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--login", "argv": ["--login", "local.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-r", "argv": ["-r", "local.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--runlevel", "argv": ["--runlevel", "local.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-t", "argv": ["-t", "local.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--time", "argv": ["--time", "local.utmp"], "exit": 0, "stdout": "", "stderr": ""}

@@ -1,0 +1,3 @@
+fixtures/*.utmp binary
+stdout/*.stdout -text
+*.jsonl text eol=lf

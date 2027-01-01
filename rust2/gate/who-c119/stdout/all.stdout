@@ -1,0 +1,9 @@
+           system boot  Jan  1 00:00
+           run-level 5  Jan  1 00:01                   last=3
+           ttyX1        Jan  1 00:02               101 id=i1
+LOGIN      ttyX2        Jan  1 00:03               102 id=l2
+alice    ? pts/995      Jan  1 00:04   ?           103 (one.test)
+           ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3
+bob      ? ttyX5        Jan  1 00:06   ?           105
+           clock change Jan  1 00:08
+alice    ? ttyX6        Jan  1 00:09   ?           106

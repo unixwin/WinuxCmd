@@ -1,0 +1,146 @@
+{"id": "plain", "argv": ["complete.utmp"], "exit": 0, "stdout": "alice    pts/995      Jan  1 00:04 (one.test)\nbob      ttyX5        Jan  1 00:06\nalice    ttyX6        Jan  1 00:09\n", "stderr": ""}
+{"id": "-u", "argv": ["-u", "complete.utmp"], "exit": 0, "stdout": "alice    pts/995      Jan  1 00:04   ?           103 (one.test)\nbob      ttyX5        Jan  1 00:06   ?           105\nalice    ttyX6        Jan  1 00:09   ?           106\n", "stderr": ""}
+{"id": "-q", "argv": ["-q", "complete.utmp"], "exit": 0, "stdout": "alice bob alice\n# users=3\n", "stderr": ""}
+{"id": "-bdpl", "argv": ["-bdpl", "complete.utmp"], "exit": 0, "stdout": "         system boot  Jan  1 00:00\n         ttyX1        Jan  1 00:02               101 id=i1\nLOGIN    ttyX2        Jan  1 00:03               102 id=l2\n         ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "-bdlprtTu", "argv": ["-bdlprtTu", "complete.utmp"], "exit": 0, "stdout": "           system boot  Jan  1 00:00\n           run-level 5  Jan  1 00:01                   last=3\n           ttyX1        Jan  1 00:02               101 id=i1\nLOGIN      ttyX2        Jan  1 00:03               102 id=l2\nalice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n           ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\nbob      ? ttyX5        Jan  1 00:06   ?           105\n           clock change Jan  1 00:08\nalice    ? ttyX6        Jan  1 00:09   ?           106\n", "stderr": ""}
+{"id": "-aH", "argv": ["-aH", "complete.utmp"], "exit": 0, "stdout": "NAME       LINE         TIME         IDLE          PID COMMENT  EXIT\n           system boot  Jan  1 00:00\n           run-level 5  Jan  1 00:01                   last=3\n           ttyX1        Jan  1 00:02               101 id=i1\nLOGIN      ttyX2        Jan  1 00:03               102 id=l2\nalice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n           ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\nbob      ? ttyX5        Jan  1 00:06   ?           105\n           clock change Jan  1 00:08\nalice    ? ttyX6        Jan  1 00:09   ?           106\n", "stderr": ""}
+{"id": "-bH", "argv": ["-bH", "complete.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n         system boot  Jan  1 00:00\n", "stderr": ""}
+{"id": "-dH", "argv": ["-dH", "complete.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT  EXIT\n         ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "-pH", "argv": ["-pH", "complete.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n         ttyX1        Jan  1 00:02        101 id=i1\n", "stderr": ""}
+{"id": "-lH", "argv": ["-lH", "complete.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\nLOGIN    ttyX2        Jan  1 00:03               102 id=l2\n", "stderr": ""}
+{"id": "-rH", "argv": ["-rH", "complete.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\n         run-level 5  Jan  1 00:01                   last=3\n", "stderr": ""}
+{"id": "-tH", "argv": ["-tH", "complete.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n         clock change Jan  1 00:08\n", "stderr": ""}
+{"id": "-ub", "argv": ["-ub", "complete.utmp"], "exit": 0, "stdout": "         system boot  Jan  1 00:00\nalice    pts/995      Jan  1 00:04   ?           103 (one.test)\nbob      ttyX5        Jan  1 00:06   ?           105\nalice    ttyX6        Jan  1 00:09   ?           106\n", "stderr": ""}
+{"id": "-as", "argv": ["-as", "complete.utmp"], "exit": 0, "stdout": "           system boot  Jan  1 00:00\n           run-level 5  Jan  1 00:01                   last=3\n           ttyX1        Jan  1 00:02               101 id=i1\nLOGIN      ttyX2        Jan  1 00:03               102 id=l2\nalice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n           ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\nbob      ? ttyX5        Jan  1 00:06   ?           105\n           clock change Jan  1 00:08\nalice    ? ttyX6        Jan  1 00:09   ?           106\n", "stderr": ""}
+{"id": "-qa", "argv": ["-qa", "complete.utmp"], "exit": 0, "stdout": "alice bob alice\n# users=3\n", "stderr": ""}
+{"id": "plain", "argv": ["events.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-u", "argv": ["-u", "events.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-q", "argv": ["-q", "events.utmp"], "exit": 0, "stdout": "\n# users=0\n", "stderr": ""}
+{"id": "-bdpl", "argv": ["-bdpl", "events.utmp"], "exit": 0, "stdout": "         system boot  Jan  1 01:02\n         ttyGone      Jan  1 00:59             76543 id=FULL  term=15 exit=42\n         system boot  Jan  1 00:58\n         ttyEnd       Jan  1 00:55               321 id=x     term=0 exit=0\n", "stderr": ""}
+{"id": "-bdlprtTu", "argv": ["-bdlprtTu", "events.utmp"], "exit": 0, "stdout": "           system boot  Jan  1 01:02\n           run-level 3  Jan  1 01:01                   last=S\n           clock change Jan  1 01:00\n           ttyGone      Jan  1 00:59             76543 id=FULL  term=15 exit=42\n           system boot  Jan  1 00:58\n           run-level 2  Jan  1 00:57\n           clock change Jan  1 00:56\n           ttyEnd       Jan  1 00:55               321 id=x     term=0 exit=0\n", "stderr": ""}
+{"id": "-aH", "argv": ["-aH", "events.utmp"], "exit": 0, "stdout": "NAME       LINE         TIME         IDLE          PID COMMENT  EXIT\n           system boot  Jan  1 01:02\n           run-level 3  Jan  1 01:01                   last=S\n           clock change Jan  1 01:00\n           ttyGone      Jan  1 00:59             76543 id=FULL  term=15 exit=42\n           system boot  Jan  1 00:58\n           run-level 2  Jan  1 00:57\n           clock change Jan  1 00:56\n           ttyEnd       Jan  1 00:55               321 id=x     term=0 exit=0\n", "stderr": ""}
+{"id": "-bH", "argv": ["-bH", "events.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n         system boot  Jan  1 01:02\n         system boot  Jan  1 00:58\n", "stderr": ""}
+{"id": "-dH", "argv": ["-dH", "events.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT  EXIT\n         ttyGone      Jan  1 00:59             76543 id=FULL  term=15 exit=42\n         ttyEnd       Jan  1 00:55               321 id=x     term=0 exit=0\n", "stderr": ""}
+{"id": "-pH", "argv": ["-pH", "events.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-lH", "argv": ["-lH", "events.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\n", "stderr": ""}
+{"id": "-rH", "argv": ["-rH", "events.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\n         run-level 3  Jan  1 01:01                   last=S\n         run-level 2  Jan  1 00:57\n", "stderr": ""}
+{"id": "-tH", "argv": ["-tH", "events.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n         clock change Jan  1 01:00\n         clock change Jan  1 00:56\n", "stderr": ""}
+{"id": "-ub", "argv": ["-ub", "events.utmp"], "exit": 0, "stdout": "         system boot  Jan  1 01:02\n         system boot  Jan  1 00:58\n", "stderr": ""}
+{"id": "-as", "argv": ["-as", "events.utmp"], "exit": 0, "stdout": "           system boot  Jan  1 01:02\n           run-level 3  Jan  1 01:01                   last=S\n           clock change Jan  1 01:00\n           ttyGone      Jan  1 00:59             76543 id=FULL  term=15 exit=42\n           system boot  Jan  1 00:58\n           run-level 2  Jan  1 00:57\n           clock change Jan  1 00:56\n           ttyEnd       Jan  1 00:55               321 id=x     term=0 exit=0\n", "stderr": ""}
+{"id": "-qa", "argv": ["-qa", "events.utmp"], "exit": 0, "stdout": "\n# users=0\n", "stderr": ""}
+{"id": "plain", "argv": ["mixed.utmp"], "exit": 0, "stdout": "alice    pts/995      Jan  1 00:04 (one.test)\nbob      ttyX5        Jan  1 00:06\n", "stderr": ""}
+{"id": "-u", "argv": ["-u", "mixed.utmp"], "exit": 0, "stdout": "alice    pts/995      Jan  1 00:04   ?           103 (one.test)\nbob      ttyX5        Jan  1 00:06   ?           105\n", "stderr": ""}
+{"id": "-q", "argv": ["-q", "mixed.utmp"], "exit": 0, "stdout": "alice bob\n# users=2\n", "stderr": ""}
+{"id": "-bdpl", "argv": ["-bdpl", "mixed.utmp"], "exit": 0, "stdout": "         system boot  Jan  1 00:00\n         ttyX1        Jan  1 00:02               101 id=i1\nLOGIN    ttyX2        Jan  1 00:03               102 id=l2\n         ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "-bdlprtTu", "argv": ["-bdlprtTu", "mixed.utmp"], "exit": 0, "stdout": "           system boot  Jan  1 00:00\n           run-level 5  Jan  1 00:01                   last=3\n           ttyX1        Jan  1 00:02               101 id=i1\nLOGIN      ttyX2        Jan  1 00:03               102 id=l2\nalice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n           ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\nbob      ? ttyX5        Jan  1 00:06   ?           105\n", "stderr": ""}
+{"id": "-aH", "argv": ["-aH", "mixed.utmp"], "exit": 0, "stdout": "NAME       LINE         TIME         IDLE          PID COMMENT  EXIT\n           system boot  Jan  1 00:00\n           run-level 5  Jan  1 00:01                   last=3\n           ttyX1        Jan  1 00:02               101 id=i1\nLOGIN      ttyX2        Jan  1 00:03               102 id=l2\nalice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n           ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\nbob      ? ttyX5        Jan  1 00:06   ?           105\n", "stderr": ""}
+{"id": "-bH", "argv": ["-bH", "mixed.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n         system boot  Jan  1 00:00\n", "stderr": ""}
+{"id": "-dH", "argv": ["-dH", "mixed.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT  EXIT\n         ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "-pH", "argv": ["-pH", "mixed.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n         ttyX1        Jan  1 00:02        101 id=i1\n", "stderr": ""}
+{"id": "-lH", "argv": ["-lH", "mixed.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\nLOGIN    ttyX2        Jan  1 00:03               102 id=l2\n", "stderr": ""}
+{"id": "-rH", "argv": ["-rH", "mixed.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\n         run-level 5  Jan  1 00:01                   last=3\n", "stderr": ""}
+{"id": "-tH", "argv": ["-tH", "mixed.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-ub", "argv": ["-ub", "mixed.utmp"], "exit": 0, "stdout": "         system boot  Jan  1 00:00\nalice    pts/995      Jan  1 00:04   ?           103 (one.test)\nbob      ttyX5        Jan  1 00:06   ?           105\n", "stderr": ""}
+{"id": "-as", "argv": ["-as", "mixed.utmp"], "exit": 0, "stdout": "           system boot  Jan  1 00:00\n           run-level 5  Jan  1 00:01                   last=3\n           ttyX1        Jan  1 00:02               101 id=i1\nLOGIN      ttyX2        Jan  1 00:03               102 id=l2\nalice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n           ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\nbob      ? ttyX5        Jan  1 00:06   ?           105\n", "stderr": ""}
+{"id": "-qa", "argv": ["-qa", "mixed.utmp"], "exit": 0, "stdout": "alice bob\n# users=2\n", "stderr": ""}
+{"id": "plain", "argv": ["user.utmp"], "exit": 0, "stdout": "alice    pts/995      Jan  1 00:04 (one.test)\n", "stderr": ""}
+{"id": "-u", "argv": ["-u", "user.utmp"], "exit": 0, "stdout": "alice    pts/995      Jan  1 00:04   ?           103 (one.test)\n", "stderr": ""}
+{"id": "-q", "argv": ["-q", "user.utmp"], "exit": 0, "stdout": "alice\n# users=1\n", "stderr": ""}
+{"id": "-bdpl", "argv": ["-bdpl", "user.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-bdlprtTu", "argv": ["-bdlprtTu", "user.utmp"], "exit": 0, "stdout": "alice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n", "stderr": ""}
+{"id": "-aH", "argv": ["-aH", "user.utmp"], "exit": 0, "stdout": "NAME       LINE         TIME         IDLE          PID COMMENT  EXIT\nalice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n", "stderr": ""}
+{"id": "-bH", "argv": ["-bH", "user.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-dH", "argv": ["-dH", "user.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT  EXIT\n", "stderr": ""}
+{"id": "-pH", "argv": ["-pH", "user.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-lH", "argv": ["-lH", "user.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\n", "stderr": ""}
+{"id": "-rH", "argv": ["-rH", "user.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\n", "stderr": ""}
+{"id": "-tH", "argv": ["-tH", "user.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-ub", "argv": ["-ub", "user.utmp"], "exit": 0, "stdout": "alice    pts/995      Jan  1 00:04   ?           103 (one.test)\n", "stderr": ""}
+{"id": "-as", "argv": ["-as", "user.utmp"], "exit": 0, "stdout": "alice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n", "stderr": ""}
+{"id": "-qa", "argv": ["-qa", "user.utmp"], "exit": 0, "stdout": "alice\n# users=1\n", "stderr": ""}
+{"id": "plain", "argv": ["empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-u", "argv": ["-u", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-q", "argv": ["-q", "empty.utmp"], "exit": 0, "stdout": "\n# users=0\n", "stderr": ""}
+{"id": "-bdpl", "argv": ["-bdpl", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-bdlprtTu", "argv": ["-bdlprtTu", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-aH", "argv": ["-aH", "empty.utmp"], "exit": 0, "stdout": "NAME       LINE         TIME         IDLE          PID COMMENT  EXIT\n", "stderr": ""}
+{"id": "-bH", "argv": ["-bH", "empty.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-dH", "argv": ["-dH", "empty.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT  EXIT\n", "stderr": ""}
+{"id": "-pH", "argv": ["-pH", "empty.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-lH", "argv": ["-lH", "empty.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\n", "stderr": ""}
+{"id": "-rH", "argv": ["-rH", "empty.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\n", "stderr": ""}
+{"id": "-tH", "argv": ["-tH", "empty.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-ub", "argv": ["-ub", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-as", "argv": ["-as", "empty.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-qa", "argv": ["-qa", "empty.utmp"], "exit": 0, "stdout": "\n# users=0\n", "stderr": ""}
+{"id": "plain", "argv": ["partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-u", "argv": ["-u", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-q", "argv": ["-q", "partial.utmp"], "exit": 0, "stdout": "\n# users=0\n", "stderr": ""}
+{"id": "-bdpl", "argv": ["-bdpl", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-bdlprtTu", "argv": ["-bdlprtTu", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-aH", "argv": ["-aH", "partial.utmp"], "exit": 0, "stdout": "NAME       LINE         TIME         IDLE          PID COMMENT  EXIT\n", "stderr": ""}
+{"id": "-bH", "argv": ["-bH", "partial.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-dH", "argv": ["-dH", "partial.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT  EXIT\n", "stderr": ""}
+{"id": "-pH", "argv": ["-pH", "partial.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-lH", "argv": ["-lH", "partial.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\n", "stderr": ""}
+{"id": "-rH", "argv": ["-rH", "partial.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\n", "stderr": ""}
+{"id": "-tH", "argv": ["-tH", "partial.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-ub", "argv": ["-ub", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-as", "argv": ["-as", "partial.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-qa", "argv": ["-qa", "partial.utmp"], "exit": 0, "stdout": "\n# users=0\n", "stderr": ""}
+{"id": "plain", "argv": ["tail.utmp"], "exit": 0, "stdout": "alice    pts/995      Jan  1 00:04 (one.test)\n", "stderr": ""}
+{"id": "-u", "argv": ["-u", "tail.utmp"], "exit": 0, "stdout": "alice    pts/995      Jan  1 00:04   ?           103 (one.test)\n", "stderr": ""}
+{"id": "-q", "argv": ["-q", "tail.utmp"], "exit": 0, "stdout": "alice\n# users=1\n", "stderr": ""}
+{"id": "-bdpl", "argv": ["-bdpl", "tail.utmp"], "exit": 0, "stdout": "         system boot  Jan  1 00:00\n         ttyX1        Jan  1 00:02               101 id=i1\nLOGIN    ttyX2        Jan  1 00:03               102 id=l2\n         ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "-bdlprtTu", "argv": ["-bdlprtTu", "tail.utmp"], "exit": 0, "stdout": "           system boot  Jan  1 00:00\n           run-level 5  Jan  1 00:01                   last=3\n           ttyX1        Jan  1 00:02               101 id=i1\nLOGIN      ttyX2        Jan  1 00:03               102 id=l2\nalice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n           ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "-aH", "argv": ["-aH", "tail.utmp"], "exit": 0, "stdout": "NAME       LINE         TIME         IDLE          PID COMMENT  EXIT\n           system boot  Jan  1 00:00\n           run-level 5  Jan  1 00:01                   last=3\n           ttyX1        Jan  1 00:02               101 id=i1\nLOGIN      ttyX2        Jan  1 00:03               102 id=l2\nalice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n           ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "-bH", "argv": ["-bH", "tail.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n         system boot  Jan  1 00:00\n", "stderr": ""}
+{"id": "-dH", "argv": ["-dH", "tail.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT  EXIT\n         ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "-pH", "argv": ["-pH", "tail.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n         ttyX1        Jan  1 00:02        101 id=i1\n", "stderr": ""}
+{"id": "-lH", "argv": ["-lH", "tail.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\nLOGIN    ttyX2        Jan  1 00:03               102 id=l2\n", "stderr": ""}
+{"id": "-rH", "argv": ["-rH", "tail.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\n         run-level 5  Jan  1 00:01                   last=3\n", "stderr": ""}
+{"id": "-tH", "argv": ["-tH", "tail.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-ub", "argv": ["-ub", "tail.utmp"], "exit": 0, "stdout": "         system boot  Jan  1 00:00\nalice    pts/995      Jan  1 00:04   ?           103 (one.test)\n", "stderr": ""}
+{"id": "-as", "argv": ["-as", "tail.utmp"], "exit": 0, "stdout": "           system boot  Jan  1 00:00\n           run-level 5  Jan  1 00:01                   last=3\n           ttyX1        Jan  1 00:02               101 id=i1\nLOGIN      ttyX2        Jan  1 00:03               102 id=l2\nalice    ? pts/995      Jan  1 00:04   ?           103 (one.test)\n           ttyX4        Jan  1 00:05               104 id=d4    term=9 exit=3\n", "stderr": ""}
+{"id": "-qa", "argv": ["-qa", "tail.utmp"], "exit": 0, "stdout": "alice\n# users=1\n", "stderr": ""}
+{"id": "plain", "argv": ["garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-u", "argv": ["-u", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-q", "argv": ["-q", "garbage.utmp"], "exit": 0, "stdout": "\n# users=0\n", "stderr": ""}
+{"id": "-bdpl", "argv": ["-bdpl", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-bdlprtTu", "argv": ["-bdlprtTu", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-aH", "argv": ["-aH", "garbage.utmp"], "exit": 0, "stdout": "NAME       LINE         TIME         IDLE          PID COMMENT  EXIT\n", "stderr": ""}
+{"id": "-bH", "argv": ["-bH", "garbage.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-dH", "argv": ["-dH", "garbage.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT  EXIT\n", "stderr": ""}
+{"id": "-pH", "argv": ["-pH", "garbage.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-lH", "argv": ["-lH", "garbage.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\n", "stderr": ""}
+{"id": "-rH", "argv": ["-rH", "garbage.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\n", "stderr": ""}
+{"id": "-tH", "argv": ["-tH", "garbage.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-ub", "argv": ["-ub", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-as", "argv": ["-as", "garbage.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-qa", "argv": ["-qa", "garbage.utmp"], "exit": 0, "stdout": "\n# users=0\n", "stderr": ""}
+{"id": "plain", "argv": ["local.utmp"], "exit": 0, "stdout": "abcdefghijklmnopqrstuvwxyz012345 ttyC119-local Jan  1 00:13\n", "stderr": ""}
+{"id": "-u", "argv": ["-u", "local.utmp"], "exit": 0, "stdout": "abcdefghijklmnopqrstuvwxyz012345 ttyC119-local Jan  1 00:13   ?           110\n", "stderr": ""}
+{"id": "-q", "argv": ["-q", "local.utmp"], "exit": 0, "stdout": "abcdefghijklmnopqrstuvwxyz012345\n# users=1\n", "stderr": ""}
+{"id": "-bdpl", "argv": ["-bdpl", "local.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "-bdlprtTu", "argv": ["-bdlprtTu", "local.utmp"], "exit": 0, "stdout": "abcdefghijklmnopqrstuvwxyz012345 ? ttyC119-local Jan  1 00:13   ?           110\n", "stderr": ""}
+{"id": "-aH", "argv": ["-aH", "local.utmp"], "exit": 0, "stdout": "NAME       LINE         TIME         IDLE          PID COMMENT  EXIT\nabcdefghijklmnopqrstuvwxyz012345 ? ttyC119-local Jan  1 00:13   ?           110\n", "stderr": ""}
+{"id": "-bH", "argv": ["-bH", "local.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-dH", "argv": ["-dH", "local.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT  EXIT\n", "stderr": ""}
+{"id": "-pH", "argv": ["-pH", "local.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-lH", "argv": ["-lH", "local.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\n", "stderr": ""}
+{"id": "-rH", "argv": ["-rH", "local.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\n", "stderr": ""}
+{"id": "-tH", "argv": ["-tH", "local.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME                PID COMMENT\n", "stderr": ""}
+{"id": "-ub", "argv": ["-ub", "local.utmp"], "exit": 0, "stdout": "abcdefghijklmnopqrstuvwxyz012345 ttyC119-local Jan  1 00:13   ?           110\n", "stderr": ""}
+{"id": "-as", "argv": ["-as", "local.utmp"], "exit": 0, "stdout": "abcdefghijklmnopqrstuvwxyz012345 ? ttyC119-local Jan  1 00:13   ?           110\n", "stderr": ""}
+{"id": "-qa", "argv": ["-qa", "local.utmp"], "exit": 0, "stdout": "abcdefghijklmnopqrstuvwxyz012345\n# users=1\n", "stderr": ""}
+{"id": "-H", "argv": ["-H", "complete.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         COMMENT\nalice    pts/995      Jan  1 00:04 (one.test)\nbob      ttyX5        Jan  1 00:06\nalice    ttyX6        Jan  1 00:09\n", "stderr": ""}
+{"id": "-H -u", "argv": ["-H", "-u", "complete.utmp"], "exit": 0, "stdout": "NAME     LINE         TIME         IDLE          PID COMMENT\nalice    pts/995      Jan  1 00:04   ?           103 (one.test)\nbob      ttyX5        Jan  1 00:06   ?           105\nalice    ttyX6        Jan  1 00:09   ?           106\n", "stderr": ""}
+{"id": "-w", "argv": ["-w", "complete.utmp"], "exit": 0, "stdout": "alice    ? pts/995      Jan  1 00:04 (one.test)\nbob      ? ttyX5        Jan  1 00:06\nalice    ? ttyX6        Jan  1 00:09\n", "stderr": ""}
+{"id": "-T", "argv": ["-T", "complete.utmp"], "exit": 0, "stdout": "alice    ? pts/995      Jan  1 00:04 (one.test)\nbob      ? ttyX5        Jan  1 00:06\nalice    ? ttyX6        Jan  1 00:09\n", "stderr": ""}
+{"id": "-m", "argv": ["-m", "complete.utmp"], "exit": 0, "stdout": "", "stderr": ""}
+{"id": "--writable", "argv": ["--writable", "complete.utmp"], "exit": 0, "stdout": "alice    ? pts/995      Jan  1 00:04 (one.test)\nbob      ? ttyX5        Jan  1 00:06\nalice    ? ttyX6        Jan  1 00:09\n", "stderr": ""}
+{"id": "-s", "argv": ["-s", "complete.utmp"], "exit": 0, "stdout": "alice    pts/995      Jan  1 00:04 (one.test)\nbob      ttyX5        Jan  1 00:06\nalice    ttyX6        Jan  1 00:09\n", "stderr": ""}
+{"id": "--message", "argv": ["--message", "complete.utmp"], "exit": 0, "stdout": "alice    ? pts/995      Jan  1 00:04 (one.test)\nbob      ? ttyX5        Jan  1 00:06\nalice    ? ttyX6        Jan  1 00:09\n", "stderr": ""}
+{"id": "-H -q", "argv": ["-H", "-q", "complete.utmp"], "exit": 0, "stdout": "alice bob alice\n# users=3\n", "stderr": ""}
+{"id": "-m -q", "argv": ["-m", "-q", "complete.utmp"], "exit": 0, "stdout": "alice bob alice\n# users=3\n", "stderr": ""}
+{"id": "--lookup", "argv": ["--lookup", "local.utmp"], "exit": 0, "stdout": "abcdefghijklmnopqrstuvwxyz012345 ttyC119-local Jan  1 00:13\n", "stderr": ""}
