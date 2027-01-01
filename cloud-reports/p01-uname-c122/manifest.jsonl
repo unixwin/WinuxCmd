@@ -1,0 +1,22 @@
+{"id": "un01-plain", "argv": ["uname"], "mode": "win", "tsv_line": 3}
+{"id": "un02-all", "argv": ["uname", "-a"], "mode": "win", "tsv_line": 4}
+{"id": "un03-s", "argv": ["uname", "-s"], "mode": "win", "tsv_line": 5}
+{"id": "un04-n", "argv": ["uname", "-n"], "mode": "win", "tsv_line": 6}
+{"id": "un05-r", "argv": ["uname", "-r"], "mode": "win", "tsv_line": 7}
+{"id": "un06-v", "argv": ["uname", "-v"], "mode": "win", "tsv_line": 8}
+{"id": "un07-m", "argv": ["uname", "-m"], "mode": "win", "tsv_line": 9}
+{"id": "un08-p", "argv": ["uname", "-p"], "mode": "win", "tsv_line": 10}
+{"id": "un09-i", "argv": ["uname", "-i"], "mode": "win", "tsv_line": 11}
+{"id": "un10-o", "argv": ["uname", "-o"], "mode": "win", "tsv_line": 12}
+{"id": "un11-extra", "argv": ["uname", "extra"], "mode": "exit", "tsv_line": 13}
+{"id": "un12-bogus", "argv": ["uname", "--bogus"], "mode": "exit", "tsv_line": 14}
+{"id": "un13-invalid-short", "argv": ["uname", "-Z"], "mode": "exit", "tsv_line": 15}
+{"id": "un14-sysname", "argv": ["uname", "--sysname"], "mode": "win", "tsv_line": 16}
+{"id": "un15-release", "argv": ["uname", "--release"], "mode": "win", "tsv_line": 17}
+{"id": "un16-sn", "argv": ["uname", "-s", "-n"], "mode": "win", "tsv_line": 18}
+{"id": "un17-help", "argv": ["uname", "--help"], "mode": "strict", "tsv_line": 19}
+{"id": "un18-version", "argv": ["uname", "--version"], "mode": "strict", "tsv_line": 20}
+{"id": "un19-cluster", "argv": ["uname", "-srvm"], "mode": "win", "tsv_line": 21}
+{"id": "un20-flag-operand", "argv": ["uname", "-s", "extra"], "mode": "exit", "tsv_line": 22}
+{"id": "un21-kernel-name-long", "argv": ["uname", "--kernel-name"], "mode": "win", "tsv_line": 23}
+{"id": "un22-all-short", "argv": ["uname", "-as"], "mode": "win", "tsv_line": 24}
