@@ -36,6 +36,13 @@ pub const ERROR_INVALID_PARAMETER: u32 = 87;
 
 /// What a host provides to the commands it runs.
 pub trait HostServices {
+    /// Request the default SIGPIPE action for a standalone Unix producer.
+    /// Embedded hosts keep their signal policy and report write errors as usual.
+    #[cfg(unix)]
+    fn use_default_sigpipe(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+
     /// Catalog text for `key`, or `None` when the host has no entry -
     /// callers then use their compiled-in English fallback.
     #[allow(unused_variables)]

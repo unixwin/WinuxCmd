@@ -23,8 +23,6 @@ Repeatedly output a line with all specified STRING(s), or 'y'.
 
 ";
 
-const SIGPIPE_DEATH_STATUS: u32 = 128 + 13;
-
 fn repeated_block(line: &str) -> String {
     let unit = format!("{line}\n");
     let mut block = unit.clone();
@@ -48,15 +46,23 @@ fn test_repeat_limit(ctx: &Ctx) -> Option<usize> {
     s.parse::<usize>().ok()
 }
 
-fn classify_write_error(err: &std::io::Error, io: &mut Io) -> u32 {
+fn classify_write_error(err: std::io::Error, io: &mut Io) -> CmdResult {
     if err.kind() == ErrorKind::BrokenPipe {
-        return SIGPIPE_DEATH_STATUS;
+        // Unix process pipes raise SIGPIPE. An injected writer can still
+        // report BrokenPipe without a signal, so propagate it to the host.
+        #[cfg(unix)]
+        return Err(err.into());
+        #[cfg(not(unix))]
+        return Ok(winux_core::SIGPIPE_STATUS);
     }
-    let _ = writeln!(io.stderr, "yes: standard output: {}", fsutil::reason(err));
-    1
+    let _ = writeln!(io.stderr, "yes: standard output: {}", fsutil::reason(&err));
+    Ok(1)
 }
 
 pub fn yes_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+    #[cfg(unix)]
+    ctx.host.use_default_sigpipe()?;
+
     let parsed = match argopt::parse("yes", args, OPTS, io, ctx, 1) {
         Ok(p) => p,
         Err(rc) => return Ok(rc),
@@ -95,7 +101,7 @@ pub fn yes_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         let bytes = line.as_bytes();
         for _ in 0..limit {
             if let Err(e) = io.stdout.write_all(bytes) {
-                return Ok(classify_write_error(&e, io));
+                return classify_write_error(e, io);
             }
         }
         return Ok(0);
@@ -105,7 +111,7 @@ pub fn yes_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let bytes = block.as_bytes();
     loop {
         if let Err(e) = io.stdout.write_all(bytes) {
-            return Ok(classify_write_error(&e, io));
+            return classify_write_error(e, io);
         }
     }
 }

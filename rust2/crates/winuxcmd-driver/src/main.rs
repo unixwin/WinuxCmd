@@ -43,6 +43,28 @@ use winuxcmd_ffi::{winuxcmd_free_buf, winuxcmd_run, winuxcmd_run_stream, CBuf};
 struct ProcessHost;
 
 impl HostServices for ProcessHost {
+    #[cfg(unix)]
+    fn use_default_sigpipe(&self) -> std::io::Result<()> {
+        // Rust ignores SIGPIPE at startup. This driver runs one command, so
+        // it can restore the default action without affecting an embedding host.
+        // SAFETY: sigemptyset initializes the set before use. Only SIGPIPE
+        // is unblocked on the writing thread, preserving the rest of its mask.
+        unsafe {
+            let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+            if libc::sigemptyset(set.as_mut_ptr()) != 0
+                || libc::sigaddset(set.as_mut_ptr(), libc::SIGPIPE) != 0
+                || libc::signal(libc::SIGPIPE, libc::SIG_DFL) == libc::SIG_ERR
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            let err = libc::pthread_sigmask(libc::SIG_UNBLOCK, set.as_ptr(), std::ptr::null_mut());
+            if err != 0 {
+                return Err(std::io::Error::from_raw_os_error(err));
+            }
+        }
+        Ok(())
+    }
+
     fn stdio(&self) -> StdioMeta {
         stdio_meta()
     }
