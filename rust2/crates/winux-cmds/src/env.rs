@@ -1193,6 +1193,16 @@ fn spawn_ordered_unix(
 
     if got == err_buf.len() {
         let err = libc::c_int::from_ne_bytes(err_buf);
+        if waited == pid && libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 125 {
+            return Err((
+                125,
+                if err == libc::ENOENT {
+                    "No such file or directory"
+                } else {
+                    "Permission denied"
+                },
+            ));
+        }
         return Err(if err == libc::ENOENT {
             (127, "No such file or directory")
         } else {
