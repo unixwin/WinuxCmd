@@ -1,0 +1,27 @@
+diff --git a/VERSION b/VERSION
+index fd4300d..60d3ab5 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-0.6.87
+\ No newline at end of file
++0.6.88
+\ No newline at end of file
+diff --git a/catalogs/zh-CN/catalog.json b/catalogs/zh-CN/catalog.json
+index ac8af37..9ca664d 100644
+--- a/catalogs/zh-CN/catalog.json
++++ b/catalogs/zh-CN/catalog.json
+@@ -2299,6 +2299,13 @@
+     "command.sha512sum.option.zero": "以 NUL 结束每个输出行，而不是换行符",
+     "command.sha512sum.synopsis": "sha512sum [OPTION]... [FILE]...",
+     "command.shred.description": "重复覆盖指定的 FILE，以帮助防止数据恢复。",
++    "command.shred.error.append": "无法粉碎仅允许追加的文件描述符",
++    "command.shred.error.close": "关闭失败",
++    "command.shred.error.negative_size": "文件大小为负数",
++    "command.shred.error.source_eof": "文件已结束",
++    "command.shred.error.sync": "同步出错",
++    "command.shred.error.truncate": "截断出错：{reason}",
++    "command.shred.help": "用法：shred [OPTION]... FILE...\n反复覆盖指定的文件，使数据即使在昂贵的硬件探测下也难以恢复。\n\n如果 FILE 为 -，则覆盖标准输出。\n\n长选项的必选参数对短选项也同样必选。\n  -f, --force    忽略写保护，必要时更改权限\n  -n, --iterations=N  覆盖 N 次（默认 3 次）\n      --random-source=FILE  从 FILE 读取随机字节\n  -s, --size=N   只覆盖 N 个字节（可使用 K、M、G 等后缀）\n  -u             覆盖后释放空间并删除文件\n      --remove[=HOW]  与 -u 类似，可指定删除方式 HOW，见下文\n  -v, --verbose  显示进度\n  -x, --exact    不将文件大小向上取整到下一个完整块\n                 非普通文件默认使用此行为\n  -z, --zero     最后用零再覆盖一次，隐藏粉碎痕迹\n      --help     显示此帮助并退出\n      --version  显示版本信息并退出\n\n指定 --remove（-u）时删除 FILE。默认保留文件，因为本命令也常用于\n/dev/hda 等通常不应删除的设备文件。\n可选参数 HOW 指定如何删除目录项：\n'unlink' 直接调用标准 unlink。\n'wipe' 先混淆文件名中的字节。\n'wipesync' 每混淆一个字节就同步到设备。\n默认使用 'wipesync'，此方式可能比较耗时。\n\n注意：shred 假定文件系统和硬件会原地覆盖数据。许多平台并非如此。\n备份和镜像中也可能保留无法移除的副本，仍可用于恢复文件。\n详见 GNU coreutils 手册。\n\nGNU coreutils 在线帮助：<https://www.gnu.org/software/coreutils/>\n翻译问题反馈：<https://translationproject.org/team/>\n完整文档：<https://www.gnu.org/software/coreutils/shred>\n也可在本地运行 info '(coreutils) shred invocation'\n",
+     "command.shred.option.exact": "不将文件大小向上取整到下一个完整块",
+     "command.shred.option.force": "忽略写保护；如有必要则更改权限以允许写入",
+     "command.shred.option.iterations": "覆盖 N 次（默认 3 次）",

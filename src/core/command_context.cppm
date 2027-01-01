@@ -97,6 +97,11 @@ export auto option_policy_for_command(std::string_view command)
     // reach the body; this subsumes the short-option allowance above.
     policy.all_args_are_positionals = true;
   }
+  if (command == "shred") {
+    // The Rust handler consumes raw_args. Its getopt loop owns --help and
+    // --version and stops at the first such option, even before bad flags.
+    policy.all_args_are_positionals = true;
+  }
   if (command == "patch" || command == "sort") {
     // [GNU] patch 2.7.6 and sort 9.4 own their whole argument languages:
     // the wired rust2 bodies (rust2/crates/winux-cmds/src/patch.rs and
