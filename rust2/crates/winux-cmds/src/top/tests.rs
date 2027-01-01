@@ -260,7 +260,7 @@ MiB Swap:   4096.0 total,   1024.0 free,   3072.0 used. 2048.0 avail Mem
   PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM   TIME+       COMMAND
    50 cmx       RT   0     2.0    1.0    0.0 S  90.0   0.0   0:20:50.00  a.exe
   100 cmx       NO   0     1.0    0.5    0.0 S   5.0   0.0   0:10:10.00  b.exe
-7 other     ID   0     0.0    0.0    0.0 S   0.1   0.0   0:00:00.00  c.exe
+    7 other     ID   0     0.0    0.0    0.0 S   0.1   0.0   0:00:00.00  c.exe
 ";
     assert_eq!(out, expected, "the batch frame must be byte-identical");
 }
