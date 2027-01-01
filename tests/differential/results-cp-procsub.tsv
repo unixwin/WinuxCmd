@@ -1,0 +1,61 @@
+case	engine	cp_execs	exit	stdout	stderr	out_file	result
+stream	GNU	1	0	b'x\n'	b''	None	reference
+stream	main	0	1	b''	b"cp: cannot create regular file '/dev/fd/62': No such file or directory\n"	None	diff
+stream	C113	0	0	b'x\n'	b''	None	match
+file	GNU	1	0	b'x\n'	b''	None	reference
+file	main	0	1	b''	b"cp: cannot create regular file '/dev/fd/63': No such file or directory\n"	None	diff
+file	C113	0	0	b'x\n'	b''	None	match
+bytes	GNU	1	0	b'a\x00\xffbeof\n'	b''	None	reference
+bytes	main	0	1	b'eof\n'	b"cp: cannot create regular file '/dev/fd/62': No such file or directory\n"	None	diff
+bytes	C113	0	0	b'a\x00\xffbeof\n'	b''	None	match
+writers	GNU	1	0	b'a\nx\ny\neof\n'	b''	None	reference
+writers	main	0	0	b'a\ny\neof\n'	b"cp: cannot create regular file '/dev/fd/8': No such file or directory\n"	None	diff
+writers	C113	0	0	b'a\nx\ny\neof\n'	b''	None	match
+closed	GNU	1	1	b'eof\n'	b"cp: cannot stat '/dev/fd/8': No such file or directory\n"	None	reference
+closed	main	0	1	b'eof\n'	b"cp: cannot stat '/dev/fd/8': No such file or directory\n"	None	match
+closed	C113	0	1	b'eof\n'	b"cp: cannot stat '/dev/fd/8': No such file or directory\n"	None	match
+saved-status	GNU	1	0	b'a\nx\ny\neof\n'	b''	None	reference
+saved-status	main	0	1	b'a\ny\neof\n'	b"cp: cannot create regular file '/dev/fd/8': No such file or directory\n"	None	diff
+saved-status	C113	0	0	b'a\nx\ny\neof\n'	b''	None	match
+file-writers	GNU	1	0	b'a\nx\ny\neof\n'	b''	None	reference
+file-writers	main	0	1	b'a\ny\neof\n'	b"cp: cannot create regular file '/dev/fd/8': No such file or directory\n"	None	diff
+file-writers	C113	0	0	b'a\nx\ny\neof\n'	b''	None	match
+proc-alias	GNU	1	0	b'a\nx\ny\neof\n'	b''	None	reference
+proc-alias	main	0	1	b'a\ny\neof\n'	b"cp: cannot create regular file '/proc/self/fd/8': No such file or directory\n"	None	diff
+proc-alias	C113	0	0	b'a\nx\ny\neof\n'	b''	None	match
+consumer	GNU	1	0	b'x\n7:0\n'	b''	None	reference
+consumer	main	0	0	b'7:1\n'	b"cp: cannot create regular file '/dev/fd/62': No such file or directory\n"	None	diff
+consumer	C113	0	0	b'x\n7:0\n'	b''	None	match
+large	GNU	1	0	262400 bytes, sha256=85e1298a87a2077b5de87c6ea60e77be9ceba06f955c51b73676ee5a71f1187f	b''	None	reference
+large	main	0	1	b''	b"cp: cannot create regular file '/dev/fd/63': No such file or directory\n"	None	diff
+large	C113	0	0	262400 bytes, sha256=85e1298a87a2077b5de87c6ea60e77be9ceba06f955c51b73676ee5a71f1187f	b''	None	match
+null	GNU	1	0	b'eof\n'	b''	None	reference
+null	main	0	1	b'eof\n'	b"cp: cannot create regular file '/dev/fd/63': No such file or directory\n"	None	diff
+null	C113	0	0	b'eof\n'	b''	None	match
+missing	GNU	1	1	b'eof\n'	b"cp: cannot stat 'absent': No such file or directory\n"	None	reference
+missing	main	0	1	b'eof\n'	b"cp: cannot stat 'absent': No such file or directory\n"	None	match
+missing	C113	0	1	b'eof\n'	b"cp: cannot stat 'absent': No such file or directory\n"	None	match
+directory	GNU	1	1	b'eof\n'	b"cp: -r not specified; omitting directory 'dir'\n"	None	reference
+directory	main	0	1	b'eof\n'	b"cp: -r not specified; omitting directory 'dir'\n"	None	match
+directory	C113	0	1	b'eof\n'	b"cp: -r not specified; omitting directory 'dir'\n"	None	match
+stream-to-file	GNU	1	0	b''	b''	b'x\n'	reference
+stream-to-file	main	0	0	b''	b''	b'x\n'	match
+stream-to-file	C113	0	0	b''	b''	b'x\n'	match
+file-to-file	GNU	1	0	b''	b''	b'x\n'	reference
+file-to-file	main	0	0	b''	b''	b'x\n'	match
+file-to-file	C113	0	0	b''	b''	b'x\n'	match
+multi	GNU	1	1	b'eof\n'	b"cp: target '/dev/fd/63': Not a directory\n"	None	reference
+multi	main	0	1	b'eof\n'	b"cp: target '/dev/fd/63': No such file or directory\n"	None	diff
+multi	C113	1	1	b'eof\n'	b"cp: target '/dev/fd/63': Not a directory\n"	None	match
+target	GNU	1	1	b'eof\n'	b"cp: target directory '/dev/fd/63': Not a directory\n"	None	reference
+target	main	0	1	b'eof\n'	b"cp: cannot create regular file '/dev/fd/63': No such file or directory\n"	None	diff
+target	C113	1	1	b'eof\n'	b"cp: target directory '/dev/fd/63': Not a directory\n"	None	match
+recursive	GNU	1	0	b'x\neof\n'	b''	None	reference
+recursive	main	0	1	b'eof\n'	b"cp: cannot create regular file '/dev/fd/63': No such file or directory\n"	None	diff
+recursive	C113	1	0	b'x\neof\n'	b''	None	match
+update	GNU	1	0	b'eof\n'	b''	None	reference
+update	main	0	1	b'eof\n'	b"cp: cannot create regular file '/dev/fd/63': No such file or directory\n"	None	diff
+update	C113	1	0	b'eof\n'	b''	None	match
+remove	GNU	1	1	b'eof\n'	b"cp: cannot remove '/dev/fd/63': Read-only file system\n"	None	reference
+remove	main	0	1	b'eof\n'	b"cp: cannot create regular file '/dev/fd/63': No such file or directory\n"	None	diff
+remove	C113	1	1	b'eof\n'	b"cp: cannot remove '/dev/fd/63': Read-only file system\n"	None	match
