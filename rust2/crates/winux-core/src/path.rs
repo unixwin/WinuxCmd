@@ -219,6 +219,7 @@ pub enum SynthesizedDevice {
     Full,
 }
 
+#[cfg(windows)]
 pub fn synthesized_device(path: &str) -> Option<SynthesizedDevice> {
     match path {
         "/dev/zero" => Some(SynthesizedDevice::Zero),
@@ -226,6 +227,11 @@ pub fn synthesized_device(path: &str) -> Option<SynthesizedDevice> {
         "/dev/full" => Some(SynthesizedDevice::Full),
         _ => None,
     }
+}
+
+#[cfg(unix)]
+pub fn synthesized_device(_path: &str) -> Option<SynthesizedDevice> {
+    None // The real device nodes supply the stream.
 }
 
 /// native_path.cppm:924 is_character_device_w: whether the operand denotes
@@ -756,6 +762,7 @@ pub fn shell_display_path(env: &dyn EnvSource, native: &str) -> String {
 ///
 /// Relative and already-native operands pass through unchanged (identity),
 /// so callers can detect a claimed spelling by comparing with the input.
+#[cfg(windows)]
 pub fn normalize_operand(env: &dyn EnvSource, cwd: &Path, path: &str) -> String {
     if let Some(dev) = resolve_pseudo_device(path) {
         return dev.to_string();
@@ -786,6 +793,13 @@ pub fn normalize_operand(env: &dyn EnvSource, cwd: &Path, path: &str) -> String 
         normalized.push('\\');
     }
     normalized
+}
+
+/// Unix paths already name their native objects; never apply the Windows
+/// drive-letter, DOS device or install-root mappings to them.
+#[cfg(unix)]
+pub fn normalize_operand(_env: &dyn EnvSource, _cwd: &Path, path: &str) -> String {
+    path.to_owned()
 }
 
 /// The canonicalize_path_w resolver fold chain (native_path.cppm:1371):

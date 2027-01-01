@@ -469,6 +469,10 @@ pub fn mode_string(e: &Entry) -> String {
         Kind::Lnk => 'l',
         Kind::Chr => 'c',
         Kind::Fifo => 'p',
+        #[cfg(unix)]
+        Kind::Block => 'b',
+        #[cfg(unix)]
+        Kind::Socket => 's',
     });
     s.push_str(&crate::modemap::rwx_string(e.mode()));
     s
@@ -479,7 +483,7 @@ pub fn mode_string(e: &Entry) -> String {
 /// clamped a non-empty file to the 1 KiB minimum allocation it models.
 pub fn blocks512(e: &Entry) -> u64 {
     let blocks = e.full().map(|h| h.alloc.div_ceil(512)).unwrap_or(0);
-    if e.size() > 0 {
+    if cfg!(windows) && e.size() > 0 {
         blocks.max(2)
     } else {
         blocks
@@ -493,6 +497,8 @@ fn target_letter(e: &Entry) -> String {
     }
     match e.followed() {
         Ok((b, _)) => (b.kind.letter() as char).to_string(),
+        #[cfg(unix)]
+        Err(n) if n == libc::ELOOP as u32 => "L".to_string(),
         Err(1921) => "L".to_string(),
         Err(2) | Err(3) => "N".to_string(),
         Err(_) => "N".to_string(),

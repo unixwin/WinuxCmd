@@ -51,6 +51,7 @@
 
 use std::ffi::OsString;
 use std::io::Read as _;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 use std::process::Stdio;
 
@@ -192,6 +193,7 @@ fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta)
     }
 
     let command = command_args[0].to_string_lossy().into_owned();
+    #[cfg(windows)]
     let cmd_args: Vec<String> = command_args[1..]
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
@@ -209,7 +211,7 @@ fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta)
     // null device still return EOF, which is the unreadable-file face).
     let mut nul_in: Option<std::fs::File> = None;
     if ignoring_input {
-        match std::fs::OpenOptions::new().write(true).open("NUL") {
+        match std::fs::OpenOptions::new().write(true).open(if cfg!(windows) { "NUL" } else { "/dev/null" }) {
             Ok(f) => nul_in = Some(f),
             Err(e) => {
                 let _ = writeln!(
@@ -355,7 +357,44 @@ fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta)
     // PATHEXT completion, COMSPEC batch routing, #1587 shebang launch).
     // Diagnostics follow GNU nohup.c's execvp failure path in the C
     // locale (probed WSL coreutils 9.4), the same shapes timeout reports.
-    let mut child = match resolve_child(&command, ctx) {
+    #[cfg(windows)]
+    let resolution = resolve_child(&command, ctx);
+    #[cfg(unix)]
+    let resolution = resolve_child(&command_args[0], ctx);
+    #[cfg(unix)]
+    let cmd_args = &command_args[1..];
+    // Protect the parent stderr relay from SIGHUP until the child exits and
+    // the pipe drains; restore the full previous sigaction (mask + flags).
+    #[cfg(unix)]
+    struct SighupGuard(Option<libc::sigaction>);
+    #[cfg(unix)]
+    impl Drop for SighupGuard {
+        fn drop(&mut self) {
+            if let Some(prev) = self.0.take() {
+                unsafe {
+                    libc::sigaction(libc::SIGHUP, &prev, std::ptr::null_mut());
+                }
+            }
+        }
+    }
+    #[cfg(unix)]
+    let _sighup_guard = if pump_stderr_to_stdout {
+        unsafe {
+            let mut ign: libc::sigaction = std::mem::zeroed();
+            ign.sa_sigaction = libc::SIG_IGN;
+            libc::sigemptyset(&mut ign.sa_mask);
+            let mut prev: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(libc::SIGHUP, &ign, &mut prev) == 0 {
+                SighupGuard(Some(prev))
+            } else {
+                SighupGuard(None)
+            }
+        }
+    } else {
+        SighupGuard(None)
+    };
+
+    let mut child = match resolution {
         ChildResolve::Found(launch) => {
             let mut cmd = build_child_command(&launch, &cmd_args, ctx);
             if let Some(f) = &nul_in {
@@ -374,6 +413,21 @@ fn nohup_with_meta(args: &[OsString], io: &mut Io, ctx: &Ctx, stdio: &StdioMeta)
             // SIGHUP immunity's Windows analog (the C++ applet's
             // STARTUPINFO contract): leave the parent's console-ctrl
             // group so Ctrl+C/Ctrl+Break no longer reach the child.
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                // Set the disposition only in the child, immediately before exec.
+                unsafe {
+                    cmd.pre_exec(|| {
+                        if libc::signal(libc::SIGHUP, libc::SIG_IGN) == libc::SIG_ERR {
+                            Err(std::io::Error::last_os_error())
+                        } else {
+                            Ok(())
+                        }
+                    });
+                }
+            }
+            #[cfg(windows)]
             cmd.creation_flags(0x00000200 /* CREATE_NEW_PROCESS_GROUP */);
             match cmd.spawn() {
                 Ok(c) => c,

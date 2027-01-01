@@ -231,6 +231,7 @@ pub fn join_lex(base: &Path, comp: &str) -> PathBuf {
 /// the MSYS /X drive form, and everything under the configured root) map
 /// to their native paths here; relative and already-native operands keep
 /// the ctx.cwd join exactly as before.
+#[cfg(windows)]
 pub fn resolve(ctx: &Ctx, operand: impl AsRef<Path>) -> PathBuf {
     let p = operand.as_ref();
     // #1726: an explicit empty operand is a path, never the cwd (GNU:
@@ -271,6 +272,17 @@ pub fn resolve(ctx: &Ctx, operand: impl AsRef<Path>) -> PathBuf {
     // (#1283/#1332) resolve through the \\?\ namespace; every other
     // operand keeps the plain cwd join.
     literal_operand_path(&joined.to_string_lossy())
+}
+
+/// Native paths already have their kernel spelling. Preserve arbitrary filename bytes.
+#[cfg(unix)]
+pub fn resolve(ctx: &Ctx, operand: impl AsRef<Path>) -> PathBuf {
+    let p = operand.as_ref();
+    if p.as_os_str().is_empty() {
+        PathBuf::new()
+    } else {
+        ctx.cwd.join(p)
+    }
 }
 
 /// The \\?\ literal spelling of a native absolute path (UNC through the

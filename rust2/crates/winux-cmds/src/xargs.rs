@@ -103,10 +103,11 @@
 //! console prints GNU's child diagnostic and counts as a failed child
 //! (GNU 4.9 additionally trips an assertion in the forked child and
 //! reports signal 6); input bytes that are not UTF-8 reach the child
-//! through lossy conversion (CreateProcessW takes UTF-16).
+//! through lossy conversion on Windows (CreateProcessW takes UTF-16).
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 use std::process::{Child, Stdio};
 
@@ -736,10 +737,21 @@ fn parse_args(ctx: &Ctx, args: &[OsString], out: &mut dyn Write, err: &mut dyn W
         }
         i += 1;
     }
-    o.command = argv[i.min(argv.len())..]
-        .iter()
-        .map(|s| s.as_bytes().to_vec())
-        .collect();
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        o.command = args[i.min(args.len())..]
+            .iter()
+            .map(|a| a.as_bytes().to_vec())
+            .collect();
+    }
+    #[cfg(windows)]
+    {
+        o.command = argv[i.min(argv.len())..]
+            .iter()
+            .map(|s| s.as_bytes().to_vec())
+            .collect();
+    }
     Parsed::Run(o)
 }
 
@@ -900,7 +912,7 @@ fn open_conin() -> Result<std::fs::File, &'static str> {
     std::fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open("CONIN$")
+        .open(if cfg!(windows) { "CONIN$" } else { "/dev/tty" })
         .map_err(|_| "No such device or address")
 }
 
@@ -1045,6 +1057,23 @@ fn lossy_arg(arg: &[u8]) -> String {
     String::from_utf8_lossy(&arg[..end]).into_owned()
 }
 
+#[cfg(unix)]
+fn native_arg(arg: &[u8]) -> &std::ffi::OsStr {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::OsStr::from_bytes(arg.split(|&b| b == 0).next().unwrap_or_default())
+}
+
+fn resolve_arg(arg: &[u8], ctx: &Ctx) -> ChildResolve {
+    #[cfg(unix)]
+    {
+        resolve_child(native_arg(arg), ctx)
+    }
+    #[cfg(windows)]
+    {
+        resolve_child(&lossy_arg(arg), ctx)
+    }
+}
+
 /// The resolved image is cmd.exe under any spelling (full paths
 /// included): its leaf is `cmd` or `cmd.exe`, case-insensitive. This is
 /// the 1.x body's `is_cmd_shell` check widened to the resolved path.
@@ -1090,7 +1119,7 @@ fn is_batch(path: &str) -> bool {
 }
 
 /// (base cost, limit) of the Windows command line for a resolved launch.
-fn launch_budget(launch: &ChildLaunch, ctx: &Ctx) -> (usize, usize) {
+fn launch_budget(launch: &ChildLaunch<String>, ctx: &Ctx) -> (usize, usize) {
     match launch {
         ChildLaunch::Image(p) => {
             // cmd.exe parses its own command string under the 8191 cap
@@ -1183,7 +1212,7 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
     }
 
     fn arg_win_cost(&self, arg: &[u8]) -> usize {
-        if self.in_process_echo || self.argv.is_empty() {
+        if !cfg!(windows) || self.in_process_echo || self.argv.is_empty() {
             return 0;
         }
         let s = lossy_arg(arg);
@@ -1206,7 +1235,8 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
         let len = arg.len() + 1;
         let wcost = self.arg_win_cost(arg);
         let gnu_over = self.argv_chars + len > self.o.arg_max;
-        let win_over = !self.in_process_echo
+        let win_over = cfg!(windows)
+            && !self.in_process_echo
             && !self.argv.is_empty()
             && self.win_base + self.win_chars + wcost > self.win_limit;
         if gnu_over || win_over {
@@ -1291,12 +1321,20 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
     }
 
     /// Records one reaped child (xargs.c wait_for_proc status handling).
-    fn child_done(&mut self, idx: usize, code: u32) -> Result<(), Stop> {
+    fn child_done(
+        &mut self,
+        idx: usize,
+        status: Option<std::process::ExitStatus>,
+    ) -> Result<(), Stop> {
         let r = self.running.remove(idx);
         if let Some(s) = r.slot {
             self.slots[s] = false;
         }
         let name = String::from_utf8_lossy(&r.name).into_owned();
+        let code = status
+            .and_then(|s| s.code())
+            .map(|c| c as u32)
+            .unwrap_or(0x8000_0000);
         if code == 0 {
             return Ok(());
         }
@@ -1304,7 +1342,11 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
             self.error(&format!("{name}: exited with status 255; aborting"));
             return Err(self.fatal(124));
         }
-        if let Some(sig) = child_death_signal(code) {
+        #[cfg(windows)]
+        let signal = child_death_signal(code);
+        #[cfg(unix)]
+        let signal = status.and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s));
+        if let Some(sig) = signal {
             self.error(&format!("{name}: terminated by signal {sig}"));
             return Err(self.fatal(125));
         }
@@ -1318,12 +1360,11 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
         while i < self.running.len() {
             match self.running[i].child.try_wait() {
                 Ok(Some(st)) => {
-                    let code = st.code().map(|c| c as u32).unwrap_or(0x8000_0000);
-                    self.child_done(i, code)?;
+                    self.child_done(i, Some(st))?;
                 }
                 Ok(None) => i += 1,
                 Err(_) => {
-                    self.child_done(i, 0x8000_0000)?;
+                    self.child_done(i, None)?;
                 }
             }
         }
@@ -1338,13 +1379,10 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
         let idx = if self.running.len() == 1 {
             0
         } else {
-            wait_any(&self.running)
+            wait_any(&mut self.running)
         };
-        let code = match self.running[idx].child.wait() {
-            Ok(st) => st.code().map(|c| c as u32).unwrap_or(0x8000_0000),
-            Err(_) => 0x8000_0000,
-        };
-        self.child_done(idx, code)
+        let status = self.running[idx].child.wait().ok();
+        self.child_done(idx, status)
     }
 
     fn wait_all(&mut self) -> Result<(), Stop> {
@@ -1404,7 +1442,7 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
         }
         let name = String::from_utf8_lossy(&self.argv[0]).into_owned();
         if self.resolved.is_none() {
-            self.resolved = Some(resolve_child(&lossy_arg(&self.argv[0]), self.ctx));
+            self.resolved = Some(resolve_arg(&self.argv[0], self.ctx));
         }
         let launch = match self.resolved.as_ref() {
             Some(ChildResolve::Found(l)) => l,
@@ -1425,7 +1463,13 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
                 return Err(self.fatal(126));
             }
         };
+        #[cfg(windows)]
         let args: Vec<String> = self.argv[1..].iter().map(|a| lossy_arg(a)).collect();
+        #[cfg(unix)]
+        let args: Vec<_> = self.argv[1..].iter().map(|a| native_arg(a)).collect();
+        #[cfg(unix)]
+        let mut cmd = build_child_command(launch, &args, self.ctx);
+        #[cfg(windows)]
         let mut cmd = if matches!(launch, ChildLaunch::Image(p) if is_cmd_image(p)) {
             // cmd /c: everything after the first /c or /C is cmd's own
             // command string, so each later argument is caret-escaped
@@ -1806,6 +1850,7 @@ impl<'a, 'c, 'e> Runner<'a, 'c, 'e> {
 
 /// WaitForMultipleObjects over the running children (<= 64 handles),
 /// polling beyond the API limit. Returns the index of an exited child.
+#[cfg(windows)]
 fn wait_any(running: &[Running]) -> usize {
     use std::os::windows::io::AsRawHandle;
     #[link(name = "kernel32")]
@@ -1842,6 +1887,18 @@ fn wait_any(running: &[Running]) -> usize {
             // SAFETY: live process handle; zero-timeout probe.
             let s = unsafe { WaitForSingleObject(r.child.as_raw_handle() as *mut _, 0) };
             if s == 0 {
+                return i;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[cfg(unix)]
+fn wait_any(running: &mut [Running]) -> usize {
+    loop {
+        for (i, item) in running.iter_mut().enumerate() {
+            if !matches!(item.child.try_wait(), Ok(None)) {
                 return i;
             }
         }
@@ -2054,7 +2111,8 @@ pub(crate) fn run_with_tty(
     if !runner.in_process_echo {
         // resolve once for the command-line budget; diagnostics wait for
         // the first exec, like execvp (-r with no input never reports).
-        let r = resolve_child(&lossy_arg(&runner.o.command[0]), ctx);
+        let r = resolve_arg(&runner.o.command[0], ctx);
+        #[cfg(windows)]
         if let ChildResolve::Found(l) = &r {
             let (base, limit) = launch_budget(l, ctx);
             runner.win_base = base;

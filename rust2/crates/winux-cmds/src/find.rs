@@ -41,10 +41,16 @@ pub mod entry;
 pub mod exec;
 pub mod expr;
 pub mod fnm;
+mod fsdata;
 pub mod parse;
 pub mod printf;
 pub mod rx;
+#[cfg(unix)]
+pub mod unixfs;
+#[cfg(windows)]
 pub mod winfs;
+#[cfg(unix)]
+pub use unixfs as winfs;
 
 #[cfg(test)]
 mod tests;
@@ -223,6 +229,23 @@ impl<'a> Run<'a> {
 
 /// Library entry point.
 pub fn find_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
+    // The shared expression/display model is Unicode. Never operate on a different,
+    // lossily reconstructed filename, particularly for -delete or -exec.
+    #[cfg(unix)]
+    if ctx.cwd.to_str().is_none() || args.iter().any(|a| a.to_str().is_none()) {
+        writeln!(
+            io.stderr,
+            "{}",
+            tr!(
+                ctx,
+                "command.find.error.start_point_stat",
+                "find: '{path}': {reason}",
+                path = "?",
+                reason = winfs::reason(libc::EILSEQ as u32)
+            )
+        )?;
+        return Ok(1);
+    }
     let args: Vec<String> = args
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
@@ -367,6 +390,20 @@ fn read_files0(run: &mut Run, src: &str) -> Option<Vec<String>> {
             ));
             continue;
         }
+        #[cfg(unix)]
+        if std::str::from_utf8(p).is_err() {
+            run.error(&format!(
+                "{}\n",
+                tr!(
+                    run.ctx,
+                    "command.find.error.start_point_stat",
+                    "find: '{path}': {reason}",
+                    path = "?",
+                    reason = winfs::reason(libc::EILSEQ as u32)
+                )
+            ));
+            return None;
+        }
         out.push(String::from_utf8_lossy(p).into_owned());
     }
     Some(out)
@@ -374,6 +411,9 @@ fn read_files0(run: &mut Run, src: &str) -> Option<Vec<String>> {
 
 /// Build the starting-point entry; `None` after reporting a failure.
 fn root_entry(run: &mut Run, opts: &Options, r: &str) -> Option<Entry> {
+    #[cfg(unix)]
+    let display = r.to_owned();
+    #[cfg(windows)]
     let display = r.replace('\\', "/");
     let root_len = display.len();
     if r.is_empty() {
@@ -387,6 +427,7 @@ fn root_entry(run: &mut Run, opts: &Options, r: &str) -> Option<Entry> {
         ));
         return None;
     }
+    #[cfg(windows)]
     if let Some(dev) = winux_core::path::resolve_pseudo_device(r) {
         return Some(Entry::device(
             display,
@@ -394,11 +435,19 @@ fn root_entry(run: &mut Run, opts: &Options, r: &str) -> Option<Entry> {
             root_len,
         ));
     }
+    #[cfg(windows)]
     let native: Vec<u16> = collapse_dots(&crate::fs_win::imp::api_path(run.ctx, r))
         .encode_utf16()
         .collect();
     let follow = opts.follow != Follow::Never;
     let wild = r.contains(['*', '?']);
+    #[cfg(unix)]
+    let trimmed: Vec<u16> = crate::fsutil::resolve(run.ctx, r)
+        .to_str()
+        .expect("validated cwd and operand")
+        .encode_utf16()
+        .collect();
+    #[cfg(windows)]
     let trimmed: Vec<u16> = {
         let mut n = native.clone();
         while n.len() > 7 && n.last() == Some(&(b'\\' as u16)) && n[n.len() - 2] != b':' as u16 {
@@ -443,7 +492,7 @@ fn root_entry(run: &mut Run, opts: &Options, r: &str) -> Option<Entry> {
         e.set_lfull(h);
     }
     // a trailing slash demands a directory (GNU: ENOTDIR)
-    if (r.ends_with('/') || r.ends_with('\\')) && e.kind() != Kind::Dir {
+    if (r.ends_with('/') || (cfg!(windows) && r.ends_with('\\'))) && e.kind() != Kind::Dir {
         let followed_dir =
             e.lbasic.kind == Kind::Lnk && e.followed().is_ok_and(|(b, _)| b.kind == Kind::Dir);
         if !followed_dir {
@@ -555,7 +604,11 @@ fn visit(
         }
     }
     if descend {
-        match winfs::DirIter::open(&e.native) {
+        #[cfg(windows)]
+        let opened = winfs::DirIter::open(&e.native);
+        #[cfg(unix)]
+        let opened = winfs::DirIter::open_follow(&e.native, e.follow);
+        match opened {
             Ok(iter) => return Some(Frame { iter, entry: e, id }),
             Err(code) => {
                 let msg = format!(
@@ -608,12 +661,18 @@ fn walk_root(run: &mut Run, opts: &Options, expr: &mut Node, r: &str) {
                     path.push('/');
                 }
                 path.push_str(&name);
-                let mut native = Vec::with_capacity(top.native.len() + fd.wname.len() + 1);
-                native.extend_from_slice(&top.native);
-                if native.last() != Some(&(b'\\' as u16)) {
-                    native.push(b'\\' as u16);
-                }
-                native.extend_from_slice(&fd.wname);
+                #[cfg(unix)]
+                let native = stack.last().unwrap().iter.child_path(&name);
+                #[cfg(windows)]
+                let native = {
+                    let mut native = Vec::with_capacity(top.native.len() + fd.wname.len() + 1);
+                    native.extend_from_slice(&top.native);
+                    if native.last() != Some(&(b'\\' as u16)) {
+                        native.push(b'\\' as u16);
+                    }
+                    native.extend_from_slice(&fd.wname);
+                    native
+                };
                 let lbasic = Basic::from_find(&fd, &native);
                 let child = Entry::new(
                     path,
@@ -627,19 +686,41 @@ fn walk_root(run: &mut Run, opts: &Options, expr: &mut Node, r: &str) {
                     stack.push(f);
                 }
             }
-            Some(Err(code)) => {
-                let f = stack.pop().unwrap();
+            Some(Err(error)) => {
+                let parent = &stack.last().unwrap().entry.path;
+                #[cfg(windows)]
+                let (code, path, terminal) = (error, parent.clone(), true);
+                #[cfg(unix)]
+                let (code, path, terminal) = match error {
+                    winfs::WalkError::Directory(code) => (code, parent.clone(), true),
+                    winfs::WalkError::Child(name, code) => {
+                        use std::os::unix::ffi::OsStrExt;
+                        let name = name
+                            .to_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| name.as_bytes().escape_ascii().to_string());
+                        (
+                            code,
+                            format!("{}/{name}", parent.trim_end_matches('/')),
+                            false,
+                        )
+                    }
+                };
                 let msg = format!(
                     "{}\n",
                     tr!(
                         run.ctx,
                         "command.find.error.walk",
                         "find: '{path}': {reason}",
-                        path = f.entry.path,
+                        path = path,
                         reason = winfs::reason(code)
                     )
                 );
                 run.error(&msg);
+                if !terminal {
+                    continue;
+                }
+                let f = stack.pop().unwrap();
                 if opts.post_order && f.entry.depth >= opts.mindepth {
                     expr.eval(run, &f.entry);
                 }

@@ -672,6 +672,7 @@ fn dos_device_file_test(op: &str, arg: &str) -> bool {
 /// The WinuxCmd FIFO emulation: a regular file whose first bytes are
 /// kFifoMarker ("!<fifo>") carrying FILE_ATTRIBUTE_SYSTEM (see
 /// native_path.cppm is_winux_fifo_w; mkfifo/mknod create it).
+#[cfg(windows)]
 fn is_fifo_marker(ctx: &Ctx, name: &str) -> bool {
     use std::os::windows::fs::MetadataExt;
 
@@ -697,6 +698,12 @@ fn is_fifo_marker(ctx: &Ctx, name: &str) -> bool {
         Ok(()) => head == *b"!<fifo>",
         Err(_) => false,
     }
+}
+
+#[cfg(unix)]
+fn is_fifo_marker(ctx: &Ctx, name: &str) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    metadata_of(ctx, name, true).is_some_and(|m| m.file_type().is_fifo())
 }
 
 #[cfg(test)]

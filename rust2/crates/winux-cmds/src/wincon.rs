@@ -57,6 +57,7 @@ pub struct ConsoleScreenBufferInfo {
     pub dw_maximum_window_size: Coord,
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     pub fn GetStdHandle(which: u32) -> Handle;

@@ -903,7 +903,13 @@ impl EnvSource for AssembledEnv {
     fn get(&self, key: &str) -> Option<OsString> {
         self.entries
             .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .find(|(k, _)| {
+                if cfg!(windows) {
+                    k.eq_ignore_ascii_case(key)
+                } else {
+                    k == key
+                }
+            })
             .map(|(_, v)| OsString::from(v))
     }
     fn entries(&self) -> Vec<(OsString, OsString)> {
@@ -1041,11 +1047,178 @@ fn run_child(
     };
     let args: Vec<String> = cfg.command[1..].to_vec();
     let exec_argv0 = cfg.argv0.clone().unwrap_or_else(|| command.clone());
+    #[cfg(windows)]
     let launch_shape = exec_argv(&launch, &exec_argv0, &args, &assembled);
-    spawn_ordered(&launch_shape, entries, workdir.as_deref()).map_err(|(status, reason)| {
+    #[cfg(windows)]
+    let result = spawn_ordered(&launch_shape, entries, workdir.as_deref());
+    #[cfg(unix)]
+    let result = spawn_ordered_unix(&launch, &exec_argv0, &args, entries, &resolve_ctx.cwd);
+    result.map_err(|(status, reason)| {
         report_exec_error(ctx, io, &command, status, reason);
         status
     })
+}
+
+#[cfg(unix)]
+fn spawn_ordered_unix(
+    launch: &ChildLaunch<std::path::PathBuf>,
+    argv0: &str,
+    args: &[String],
+    entries: &[(String, String)],
+    cwd: &std::path::Path,
+) -> Result<u32, (u32, &'static str)> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let (program, argv_bytes): (CString, Vec<CString>) = match launch {
+        ChildLaunch::Image(path) => {
+            let prog = CString::new(path.as_os_str().as_bytes())
+                .map_err(|_| (127, "No such file or directory"))?;
+            let mut av = Vec::with_capacity(1 + args.len());
+            av.push(CString::new(argv0.as_bytes()).map_err(|_| (126, "Permission denied"))?);
+            for a in args {
+                av.push(CString::new(a.as_bytes()).map_err(|_| (126, "Permission denied"))?);
+            }
+            (prog, av)
+        }
+        ChildLaunch::Batch(path) => {
+            let prog =
+                CString::new(path.as_bytes()).map_err(|_| (127, "No such file or directory"))?;
+            let mut av = Vec::with_capacity(1 + args.len());
+            av.push(CString::new(argv0.as_bytes()).map_err(|_| (126, "Permission denied"))?);
+            for a in args {
+                av.push(CString::new(a.as_bytes()).map_err(|_| (126, "Permission denied"))?);
+            }
+            (prog, av)
+        }
+        ChildLaunch::Script { argv } => {
+            let first = argv.first().map_or("", String::as_str);
+            let prog =
+                CString::new(first.as_bytes()).map_err(|_| (127, "No such file or directory"))?;
+            let mut av = Vec::with_capacity(argv.len() + args.len());
+            for a in argv {
+                av.push(CString::new(a.as_bytes()).map_err(|_| (126, "Permission denied"))?);
+            }
+            for a in args {
+                av.push(CString::new(a.as_bytes()).map_err(|_| (126, "Permission denied"))?);
+            }
+            (prog, av)
+        }
+    };
+    let cwd_c =
+        CString::new(cwd.as_os_str().as_bytes()).map_err(|_| (125, "No such file or directory"))?;
+    let env_c: Vec<CString> = entries
+        .iter()
+        .map(|(k, v)| CString::new(format!("{k}={v}")))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| (126, "Invalid argument"))?;
+
+    let mut argv_ptrs: Vec<*const libc::c_char> = argv_bytes.iter().map(|s| s.as_ptr()).collect();
+    argv_ptrs.push(std::ptr::null());
+    let mut env_ptrs: Vec<*const libc::c_char> = env_c.iter().map(|s| s.as_ptr()).collect();
+    env_ptrs.push(std::ptr::null());
+
+    // O_CLOEXEC pipe carries the raw errno back if chdir/execve fails in child.
+    let mut fds = [0 as libc::c_int; 2];
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Err((126, "Permission denied"));
+    }
+
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+        return Err((126, "Permission denied"));
+    }
+    if pid == 0 {
+        unsafe {
+            libc::close(fds[0]);
+            if libc::chdir(cwd_c.as_ptr()) != 0 {
+                let err = *libc::__errno_location();
+                libc::write(
+                    fds[1],
+                    &err as *const libc::c_int as *const libc::c_void,
+                    std::mem::size_of::<libc::c_int>(),
+                );
+                libc::_exit(125);
+            }
+            // Restore default SIGPIPE disposition for the child; parent keeps its own.
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            libc::execve(program.as_ptr(), argv_ptrs.as_ptr(), env_ptrs.as_ptr());
+            let err = *libc::__errno_location();
+            libc::write(
+                fds[1],
+                &err as *const libc::c_int as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>(),
+            );
+            libc::_exit(127);
+        }
+    }
+
+    unsafe { libc::close(fds[1]) };
+    let mut err_buf = [0u8; std::mem::size_of::<libc::c_int>()];
+    let mut got = 0usize;
+    let mut pipe_err = false;
+    while got < err_buf.len() {
+        let n = unsafe {
+            libc::read(
+                fds[0],
+                err_buf[got..].as_mut_ptr() as *mut libc::c_void,
+                err_buf.len() - got,
+            )
+        };
+        if n > 0 {
+            got += n as usize;
+        } else if n == 0 {
+            break;
+        } else if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            continue;
+        } else {
+            pipe_err = true;
+            break;
+        }
+    }
+    unsafe { libc::close(fds[0]) };
+
+    let mut status: libc::c_int = 0;
+    let waited = loop {
+        let w = unsafe { libc::waitpid(pid, &mut status, 0) };
+        if w < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        break w;
+    };
+
+    if got == err_buf.len() {
+        let err = libc::c_int::from_ne_bytes(err_buf);
+        if waited == pid && libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 125 {
+            return Err((
+                125,
+                if err == libc::ENOENT {
+                    "No such file or directory"
+                } else {
+                    "Permission denied"
+                },
+            ));
+        }
+        return Err(if err == libc::ENOENT {
+            (127, "No such file or directory")
+        } else {
+            (126, "Permission denied")
+        });
+    }
+    if pipe_err || waited != pid {
+        return Err((126, "Permission denied"));
+    }
+    if libc::WIFEXITED(status) {
+        Ok(libc::WEXITSTATUS(status) as u32)
+    } else if libc::WIFSIGNALED(status) {
+        Ok((128 + libc::WTERMSIG(status)) as u32)
+    } else {
+        Ok(126)
+    }
 }
 
 fn is_rooted(name: &str) -> bool {
@@ -1055,7 +1228,7 @@ fn is_rooted(name: &str) -> bool {
 
 /// `(image, argv)` for one resolved launch, keeping the caller's argv[0]
 /// spelling (or `-a`'s operand) exactly as GNU execvp passes argv.
-fn exec_argv(launch: &ChildLaunch, argv0: &str, args: &[String], env: &AssembledEnv) -> Launched {
+fn exec_argv(launch: &ChildLaunch<String>, argv0: &str, args: &[String], env: &AssembledEnv) -> Launched {
     match launch {
         ChildLaunch::Image(path) => {
             let mut argv = vec![argv0.to_string()];
@@ -1287,17 +1460,6 @@ fn spawn_ordered(
         CloseHandle(pi.h_thread);
     }
     Ok(code)
-}
-
-#[cfg(not(windows))]
-fn spawn_ordered(
-    _launch: &Launched,
-    _entries: &[(String, String)],
-    _dir: Option<&str>,
-) -> Result<u32, (u32, &'static str)> {
-    // The gate and the product are Windows-only; a non-Windows build keeps
-    // the crate compiling with GNU's not-found status.
-    Err((127, "No such file or directory"))
 }
 
 // ---------------------------------------------------------------------------

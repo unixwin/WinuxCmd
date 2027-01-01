@@ -663,14 +663,7 @@ pub fn who_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
     let mut entries = if no_records {
         Vec::new()
     } else {
-        #[cfg(windows)]
-        {
-            enumerate_entries(include_idle)
-        }
-        #[cfg(not(windows))]
-        {
-            Vec::new()
-        }
+        enumerate_entries(include_idle)
     };
 
     if my_line_only && !short_list {

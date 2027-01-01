@@ -438,29 +438,37 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 mod imp {
+    use super::Path;
+    use std::{fs, os::unix::fs::MetadataExt};
+
     pub struct FileData {
-        pub attrs: u32,
         pub creation: u64,
         pub access: u64,
         pub write: u64,
         pub size: u64,
     }
-    pub fn attributes_data(_path: &str) -> Option<FileData> {
-        None
+    pub fn attributes_data(path: &str) -> Option<FileData> {
+        let m = fs::metadata(path).ok()?;
+        let ticks = |s, n| crate::fs_win::FileTime::from_epoch(s, n as u32).as_u64();
+        Some(FileData {
+            creation: ticks(m.ctime(), m.ctime_nsec()),
+            access: ticks(m.atime(), m.atime_nsec()),
+            write: ticks(m.mtime(), m.mtime_nsec()),
+            size: m.len(),
+        })
     }
-    pub fn allocated(_path: &Path) -> u64 {
-        0
+    pub fn allocated(path: &Path) -> u64 {
+        fs::symlink_metadata(path)
+            .map(|m| m.blocks() * 512)
+            .unwrap_or(0)
     }
-    pub fn cluster_size(_path: &str) -> Option<u64> {
-        Some(4096)
+    pub fn file_handle(path: &Path) -> Option<(u64, u64)> {
+        fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
     }
-    pub fn file_handle(_path: &Path) -> Option<(u64, u64)> {
-        None
-    }
-    pub fn link_handle(_path: &Path) -> Option<(u64, u64)> {
-        None
+    pub fn link_handle(path: &Path) -> Option<(u64, u64)> {
+        fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
     }
 }
 

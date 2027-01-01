@@ -21,6 +21,7 @@
 
 use std::ffi::c_void;
 
+pub use super::fsdata::{FindData, HandleInfo};
 pub type DWORD = u32;
 type Handle = *mut c_void;
 
@@ -212,18 +213,6 @@ pub fn z(path: &[u16]) -> Vec<u16> {
     v
 }
 
-/// One directory record (or the record of a single path).
-#[derive(Clone, Debug, Default)]
-pub struct FindData {
-    pub attrs: DWORD,
-    pub btime: i64,
-    pub atime: i64,
-    pub mtime: i64,
-    pub size: u64,
-    pub tag: DWORD,
-    pub wname: Vec<u16>,
-}
-
 fn convert(d: &Win32FindDataW) -> FindData {
     let len = d.name.iter().position(|&c| c == 0).unwrap_or(d.name.len());
     FindData {
@@ -375,22 +364,6 @@ pub fn find_one(path: &[u16]) -> Result<FindData, DWORD> {
     }
     unsafe { FindClose(h) };
     Ok(convert(&data))
-}
-
-/// Everything one handle open reports.
-#[derive(Clone, Debug, Default)]
-pub struct HandleInfo {
-    pub attrs: DWORD,
-    pub tag: DWORD,
-    pub size: u64,
-    pub nlink: u64,
-    pub ino: u64,
-    pub dev: u32,
-    pub btime: i64,
-    pub atime: i64,
-    pub mtime: i64,
-    pub ctime: i64,
-    pub alloc: u64,
 }
 
 /// Open `path` and snapshot it; `follow` resolves links (stat), else the
