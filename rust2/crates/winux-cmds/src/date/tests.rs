@@ -552,10 +552,13 @@ fn corpus_regressions_fixed() {
     // military J/j (local zone)
     assert_eq!(tz("UTC", &["-u", "-d", "1024j", "+%H:%M"]).1, "10:24\n");
     assert_eq!(tz("UTC", &["-u", "-d", "1024J", "+%H:%M"]).1, "10:24\n");
-    assert_eq!(
-        tz("EST5EDT", &["-d", "1024j", "+%H:%M %Z"]).1,
-        "10:24 EST\n"
-    );
+    {
+        // Pin to January (standard time) so DST does not turn EST into EDT.
+        let est = TimeZone::parse("EST5EDT");
+        let parsed = parse_date_string("1024j").unwrap();
+        let dt = resolve_parsed(&parsed, &est, 1_577_934_245).unwrap();
+        assert_eq!(strftime(&dt, "%H:%M %Z"), "10:24 EST");
+    }
 
     // zone colons
     assert_eq!(
