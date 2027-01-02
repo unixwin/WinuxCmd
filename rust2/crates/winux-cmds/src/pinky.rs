@@ -45,6 +45,9 @@
 
 use std::ffi::OsString;
 
+#[cfg(target_os = "linux")]
+mod gecos;
+
 use crate::argopt::{self, OptSpec};
 use crate::gnuhelp;
 use winux_core::{usage_error, CmdResult, Ctx, Io};
@@ -462,12 +465,13 @@ fn current_user_and_domain() -> (String, String) {
 #[cfg(target_os = "linux")]
 fn linux_short(
     flags: &Flags,
-    users: &[String],
+    users: &[OsString],
     entries: impl Iterator<Item = crate::utmp::Record>,
     io: &mut Io,
     ctx: &Ctx,
 ) -> CmdResult {
     use crate::utmp;
+    use std::os::unix::ffi::OsStrExt;
     if flags.heading {
         write!(
             io.stdout,
@@ -480,32 +484,29 @@ fn linux_short(
             )
         )?;
     }
-    let mut passwd = None;
     for entry in entries.filter(utmp::Record::is_user) {
-        if !users.is_empty() && !users.iter().any(|u| u.as_bytes() == entry.login()) {
+        if !users.is_empty() && !users.iter().any(|u| u.as_bytes() == entry.user) {
             continue;
         }
         let (state, idle) = entry.terminal();
         let mut line = Vec::new();
         utmp::field(&mut line, &entry.user, 8);
         if flags.fullname {
-            let accounts = passwd
-                .get_or_insert_with(|| std::fs::read_to_string("/etc/passwd").unwrap_or_default());
-            let name = accounts.lines().find_map(|row| {
-                let mut fields = row.split(':');
-                if fields.next()?.as_bytes() != entry.login() {
-                    return None;
-                }
-                fields.nth(3)?.split(',').next()
-            });
             line.push(b' ');
-            if let Some(name) = name {
-                utmp::field(&mut line, name.as_bytes(), 19);
+            if let Some(name) = gecos::lookup(&entry.user) {
+                utmp::field(&mut line, &name, 19);
             } else {
                 line.extend(b"                ???");
             }
         }
-        line.extend([b' ', state]);
+        // GNU pinky marks writable terminals with a space and others with
+        // an asterisk. The shared reader returns the who command’s +/- indicators.
+        let mesg = match state {
+            b'+' => b' ',
+            b'-' => b'*',
+            _ => b'?',
+        };
+        line.extend([b' ', mesg]);
         utmp::field(&mut line, &entry.line, 8);
         io.stdout.write_all(&line)?;
         if flags.idle {
@@ -580,12 +581,8 @@ pub fn pinky_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
         }
     }
 
-    let users: Vec<String> = p
-        .positionals
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-
+    // GNU pinky compares the original ut_user bytes, including any spaces.
+    let users = p.positionals;
     if !flags.short_format && users.is_empty() {
         // pinky.c main(): error(0, 0, ...) + usage(EXIT_FAILURE) — the
         // try-help tail goes to stderr and the status is 1 (probed).
@@ -616,7 +613,7 @@ pub fn pinky_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             // nothing).
             let entries = wts::session_entries();
             for entry in &entries {
-                if !users.is_empty() && !users.iter().any(|u| *u == entry.user) {
+                if !users.is_empty() && !users.iter().any(|u| u.to_string_lossy() == entry.user) {
                     continue;
                 }
                 write!(
@@ -638,7 +635,12 @@ pub fn pinky_cmd(args: &[OsString], io: &mut Io, ctx: &Ctx) -> CmdResult {
             write!(
                 io.stdout,
                 "{}",
-                long_entry(user, flags.home_shell, &current_user, &domain)
+                long_entry(
+                    &user.to_string_lossy(),
+                    flags.home_shell,
+                    &current_user,
+                    &domain
+                )
             )?;
         }
     }
@@ -673,9 +675,54 @@ mod tests {
         let mut io = MemIo::new("");
         let ctx = sc.ctx();
         let records = crate::utmp::records(&ctx, Some(&"utmp".into()));
-        super::linux_short(&flags, &["bob".to_string()], records, &mut io.split(), &ctx).unwrap();
+        super::linux_short(&flags, &["bob".into()], records, &mut io.split(), &ctx).unwrap();
         assert_eq!(io.out(), "bob      ?ttyX5    ?????  Jan  1 00:06\n");
         assert_eq!(io.err(), "");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn short_format_matches_exact_logins_in_file_order() {
+        use crate::utmp::{Record, USER_PROCESS};
+        use std::os::unix::ffi::OsStringExt;
+
+        let mut sc = ScratchCtx::new("pinky-logins");
+        sc.env.set("TZ", "UTC");
+        sc.env.set("LC_ALL", "C.UTF-8");
+        let session = |user: &[u8], line: &[u8]| Record {
+            kind: USER_PROCESS,
+            user: user.to_vec(),
+            line: line.to_vec(),
+            seconds: 1704067200,
+            ..Record::default()
+        };
+        let records = [
+            session(b"cmx ", b"pts/98760"),
+            session(b"cmx", b"pts/98761"),
+            session(b"\xff", b"pts/98762"),
+            session(b"cmx", b"pts/98763"),
+        ];
+        let users = [OsString::from_vec(vec![0xff]), "cmx".into(), "cmx".into()];
+        let mut flags = Flags::new();
+        flags.fullname = false;
+        let mut io = MemIo::new("");
+        let status = linux_short(
+            &flags,
+            &users,
+            records.into_iter(),
+            &mut io.split(),
+            &sc.ctx(),
+        )
+        .unwrap();
+        assert_eq!(status, 0);
+        assert_eq!(io.err(), "");
+        assert_eq!(
+            io.output,
+            b"Login     TTY      Idle   When             Where\n\
+              cmx      ?pts/98761 ?????  2024-01-01 00:00\n\
+              \xff        ?pts/98762 ?????  2024-01-01 00:00\n\
+              cmx      ?pts/98763 ?????  2024-01-01 00:00\n"
+        );
     }
 
     #[test]
