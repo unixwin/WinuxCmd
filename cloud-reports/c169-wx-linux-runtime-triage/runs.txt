@@ -1,0 +1,60 @@
+R1 test result: FAILED. 1701 passed; 289 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.81s
+failure list sha256 82871594950108c8738101903309951c8f92b2aae4a1225f63f4dc359910cc58
+R2 test result: FAILED. 1701 passed; 289 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.96s
+failure list sha256 82871594950108c8738101903309951c8f92b2aae4a1225f63f4dc359910cc58
+R3 test result: FAILED. 1701 passed; 289 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.56s
+failure list sha256 82871594950108c8738101903309951c8f92b2aae4a1225f63f4dc359910cc58
+R4 test result: FAILED. 1702 passed; 288 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.01s
+failure list sha256 6d9bfc288fa6c2f88dbb6f800b343a3f4c94e29d4602231c2ad7732eb4441384
+R5 test result: FAILED. 1701 passed; 289 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.30s
+failure list sha256 82871594950108c8738101903309951c8f92b2aae4a1225f63f4dc359910cc58
+R6 test result: FAILED. 1702 passed; 288 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.10s
+failure list sha256 6d9bfc288fa6c2f88dbb6f800b343a3f4c94e29d4602231c2ad7732eb4441384
+R7 test result: FAILED. 1702 passed; 288 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.97s
+failure list sha256 6d9bfc288fa6c2f88dbb6f800b343a3f4c94e29d4602231c2ad7732eb4441384
+R8 test result: FAILED. 1705 passed; 285 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.79s
+failure list sha256 aa6ae93557fc2a2c7333cb328c074d8fd704b3f8e5cebc487a93b0c2eafedf9f
+R9 test result: FAILED. 1701 passed; 289 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.51s
+failure list sha256 82871594950108c8738101903309951c8f92b2aae4a1225f63f4dc359910cc58
+R10 test result: FAILED. 1701 passed; 289 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.60s
+failure list sha256 82871594950108c8738101903309951c8f92b2aae4a1225f63f4dc359910cc58
+
+Additional isolated cargo runs (two consecutive passes)
+test cp::tests::long_source_path_copies_through_the_verbatim_form ... FAILED
+test digestsum::tests::wave6_missing_and_directory ... FAILED
+test digestsum::tests::zero_terminator_and_errors ... FAILED
+test dir::tests::dir_and_vdir_default_to_escape_quoting ... FAILED
+test dir::tests::dir_and_vdir_explicit_quoting_beats_the_escape_default ... FAILED
+test dir::tests::dir_and_vdir_list_files_with_expected_defaults ... FAILED
+test dir::tests::issue1922_dir_default_format_is_unchanged ... FAILED
+test dir::tests::issue1922_vdir_long_format_is_a_default_not_an_override ... FAILED
+test dir::tests::issue1922_vdir_zero_falls_back_to_one_per_line ... FAILED
+test ls::tests::issue1922_listing_output_is_identical_across_names ... FAILED
+test run_tests::host_expand_wildcards_opt_out_stops_secondary_globbing ... FAILED
+test cksum::tests::bsd_sysv_forms ... FAILED
+test fold::tests::issue1872_dotdot_directory_operand ... FAILED
+test paste::tests::issue1872_dotdot_directory_operand ... FAILED
+test realpath::trailing_tests::trailing_separator_on_existing_file_is_not_a_directory ... FAILED
+/tmp
+test chmod::tests::recursive_preorder ... FAILED
+/dev/shm
+test chmod::tests::recursive_preorder ... ok
+test cp::tests::long_source_path_copies_through_the_verbatim_form ... FAILED
+test digestsum::tests::wave6_missing_and_directory ... FAILED
+test digestsum::tests::zero_terminator_and_errors ... FAILED
+test dir::tests::dir_and_vdir_default_to_escape_quoting ... FAILED
+test dir::tests::dir_and_vdir_explicit_quoting_beats_the_escape_default ... FAILED
+test dir::tests::dir_and_vdir_list_files_with_expected_defaults ... FAILED
+test dir::tests::issue1922_dir_default_format_is_unchanged ... FAILED
+test dir::tests::issue1922_vdir_long_format_is_a_default_not_an_override ... FAILED
+test dir::tests::issue1922_vdir_zero_falls_back_to_one_per_line ... FAILED
+test ls::tests::issue1922_listing_output_is_identical_across_names ... FAILED
+test run_tests::host_expand_wildcards_opt_out_stops_secondary_globbing ... FAILED
+test cksum::tests::bsd_sysv_forms ... FAILED
+test fold::tests::issue1872_dotdot_directory_operand ... FAILED
+test paste::tests::issue1872_dotdot_directory_operand ... FAILED
+test realpath::trailing_tests::trailing_separator_on_existing_file_is_not_a_directory ... FAILED
+/tmp
+test chmod::tests::recursive_preorder ... FAILED
+/dev/shm
+test chmod::tests::recursive_preorder ... ok

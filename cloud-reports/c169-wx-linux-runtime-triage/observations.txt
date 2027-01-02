@@ -1,0 +1,140 @@
+## cwd
+API probe ctx ls -1 => 0 b'a\nlogical\n' b''
+GNU ls -1 => 0 b'inside\n' b''
+API probe ctx dir -1 => 0 b'a\nlogical\n' b''
+GNU dir -1 => 0 b'inside\n' b''
+API probe ctx vdir -1 => 0 b'a\nlogical\n' b''
+GNU vdir -1 => 0 b'inside\n' b''
+API probe ctx ls 'in*' => 2 b'' b"ls: cannot access 'inside': No such file or directory\n"
+GNU ls inside => 0 b'inside\n' b''
+## read
+WX driver sha1sum d => 1 b'' b'sha1sum: d: read error\n'
+GNU sha1sum d => 1 b'' b'sha1sum: d: Is a directory\n'
+WX driver b2sum d => 1 b'' b'b2sum: d: read error\n'
+GNU b2sum d => 1 b'' b'b2sum: d: Is a directory\n'
+WX driver fold d/.. => 1 b'' b'fold: read error: d/..\n'
+GNU fold d/.. => 1 b'' b'fold: d/..: Is a directory\n'
+WX driver paste d/.. => 1 b'' b'paste: read error\n'
+GNU paste d/.. => 1 b'' b'paste: d/..: Is a directory\n'
+## nul
+WX driver cksum -a bsd /dev/null => 1 b'' b'cksum: /dev/null: No such file or directory\n'
+GNU cksum -a bsd /dev/null => 0 b'00000     0 /dev/null\n' b''
+WX driver cksum -a bsd /dev/null => 0 b'16500     1 /dev/null\n' b''
+GNU cksum -a bsd /dev/null => 0 b'00000     0 /dev/null\n' b''
+## slash
+WX driver realpath a/ => 0 b'/tmp/c169-fixture-2xjq7v8v/a\n' b''
+GNU realpath a/ => 1 b'' b'realpath: a/: Not a directory\n'
+## long
+API probe long nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.txt => 0 b'native=true api_absolute=false error=Some(36)\n' b''
+WX driver cp nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.txt out => 1 b'' b"cp: cannot stat 'nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.txt': No such file or directory\n"
+WX out exists False
+GNU cp nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.txt out => 0 b'' b''
+GNU out b'LONG'
+## copy
+WX driver cp a b => 1 b'' b"cp: cannot stat 'a': No such file or directory\n"
+WX driver mv a b => 1 b'' b"mv: cannot stat 'a': No such file or directory\n"
+GNU cp a b => 0 b'' b''
+GNU b b'hello'
+## meta
+WX driver stat -c %s a => 1 b'' b"stat: cannot statx 'a': No such file or directory\n"
+GNU stat -c %s a => 0 b'5\n' b''
+WX driver rm a => 1 b'' b"rm: cannot remove 'a': No such file or directory\n"
+WX driver fmt d/.. => 1 b'' b"fmt: cannot open 'd/..' for reading: Invalid argument\n"
+GNU fmt d/.. => 1 b'' b'fmt: read error\n'
+WX driver touch a/ => 1 b'' b"touch: setting times of 'a/': No such file or directory\n"
+## fifo
+WX driver mkfifo p => 1 b'' b"mkfifo: cannot create fifo 'p': Invalid argument\n"
+WX driver mknod q p => 1 b'' b'mknod: q: Invalid argument\n'
+GNU mkfifo p => 0 b'' b''
+GNU FIFO True
+## size
+WX driver du -B1 a => 0 b'0\ta\n' b''
+GNU du -B1 a => 0 b'4096\ta\n' b''
+WX driver du -b a => 0 b'0\ta\n' b''
+GNU du -b a => 0 b'5\ta\n' b''
+## hard
+WX driver ln a b => 1 b'' b"ln: failed to create hard link 'b': Operation not permitted\n"
+GNU ln a b => 0 b'' b''
+## unlink
+WX driver ln -f a b => 1 b'' b"ln: failed to remove 'b': Operation not permitted\n"
+GNU ln -f a b => 0 b'' b''
+## create
+WX driver touch new => 1 b'' b"touch: cannot touch 'new': Operation not permitted\n"
+WX driver touch -d fortnight f => 1 b'' b"touch: cannot touch 'f': Operation not permitted\n"
+WX driver touch -d '2020-01-02 03:04:05 EST' z => 1 b'' b"touch: cannot touch 'z': Operation not permitted\n"
+WX driver touch -d 'Thu Jan 2 03:04:05 UTC 2020' w => 1 b'' b"touch: cannot touch 'w': Operation not permitted\n"
+GNU touch new => 0 b'' b''
+## owner
+WX driver chgrp 0 a => 1 b'' b"chgrp: cannot access 'a': Invalid argument\n"
+WX driver chown --reference=a a => 1 b'' b"chown: failed to get attributes of 'a': No such file or directory\n"
+## local
+WX driver touch -d '2004-02-29 16:21:42' a => 1 b'' b"touch: invalid date format '2004-02-29 16:21:42'\n"
+GNU touch -d '2004-02-29 16:21:42' a => 0 b'' b''
+WX driver find a '!' -newermt 2021-01-01 => 1 b'' b"find: I cannot figure out how to interpret '2021-01-01' as a date or time\n"
+## stdin
+WX driver wc => 0 b'1 1 4\n' b''
+GNU wc => 0 b'      1       1       4\n' b''
+## times
+API probe times => 0 b'Err(1)\n' b''
+## reason
+WX driver cp -t absent a => 1 b'' b"cp: target directory 'absent': Invalid argument\n"
+GNU cp -t absent a => 1 b'' b"cp: target directory 'absent': No such file or directory\n"
+## arch
+WX driver uname -m => 0 b'unknown\n' b''
+GNU uname -m => 0 b'x86_64\n' b''
+## sessions
+WX driver who -H => 0 b'NAME     LINE         TIME         COMMENT\n' b''
+GNU who -H => 0 b'NAME     LINE         TIME         COMMENT\n' b''
+## pages
+WX driver getconf PHYS_PAGES => 0 b'0\n' b''
+sysconf 4610019
+## sed
+WX driver sed -i s/h/H/ a => 0 b'' b''
+mode after 0o644
+## namespace
+WX driver chmod -R --preserve-root 755 . => 0 b'' b''
+WX driver chown -R --preserve-root 1234 . => 0 b'' b''
+## identity
+USERNAME unset, then agent
+WX driver whoami => 1 b'' b'whoami: cannot find name of user ID\n'
+WX driver whoami => 0 b'agent\n' b''
+USERNAME unset, then agent
+WX driver logname => 1 b'' b'logname: no login name\n'
+WX driver logname => 0 b'agent\n' b''
+USERNAME unset, then agent
+WX driver id => 1 b'' b'id: cannot get process identity\n'
+WX driver id => 0 b'uid=0(agent) gid=0(agent) groups=0(agent)\n' b''
+## groups
+USERNAME unset, then agent
+WX driver groups => 1 b'' b''
+WX driver groups => 1 b'' b"groups: 'agent': no such user\n"
+USERNAME unset, then agent
+WX driver id -G => 1 b'' b'id: cannot get process identity\n'
+WX driver id -G => 0 b'0\n' b''
+## order
+/tmp ['deep', 'aa']
+WX driver chmod -vR 700 sub => 0 b"mode of 'sub' changed from 0755 (rwxr-xr-x) to 0700 (rwx------)\nmode of 'sub/deep' changed from 0755 (rwxr-xr-x) to 0700 (rwx------)\nmode of 'sub/deep/x' changed from 0644 (rw-r--r--) to 0700 (rwx------)\nmode of 'sub/aa' changed from 0644 (rw-r--r--) to 0700 (rwx------)\n" b''
+/dev/shm ['aa', 'deep']
+WX driver chmod -vR 700 sub => 0 b"mode of 'sub' changed from 0755 (rwxr-xr-x) to 0700 (rwx------)\nmode of 'sub/aa' changed from 0644 (rw-r--r--) to 0700 (rwx------)\nmode of 'sub/deep' changed from 0755 (rwxr-xr-x) to 0700 (rwx------)\nmode of 'sub/deep/x' changed from 0644 (rw-r--r--) to 0700 (rwx------)\n" b''
+## drive
+API probe drive => 0 b'"C:\\\\" absolute=false\n"Q:\\\\" absolute=false\n"T:\\\\sandbox\\\\root" absolute=false\nunchanged=true\nunchanged=true\n' b''
+WX driver chmod -R 755 'Q:\' => 1 b'' b"chmod: cannot access 'Q:\\': No such file or directory\n"
+## glob
+API probe posix => 101 b'' b"\nthread 'main' (41235) panicked at /workspace/WinuxCmd/rust2/crates/winux-core/src/lib.rs:623:13:\nscratch dir is not an absolute drive path: /tmp/winux-cmds-test-probe-41235-0\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
+## exec
+API probe exec => 0 b'NotExecutable\nBadFormat\n' b''
+WX driver timeout 1 ./a => 126 b'' b"timeout: failed to run command './a': Permission denied\n"
+GNU timeout 1 ./a => 126 b'' b"timeout: failed to run command './a': Permission denied\n"
+## tools
+WX driver timeout 1 cmd /c exit => 127 b'' b"timeout: failed to run command 'cmd': No such file or directory\n"
+WX driver xargs cmd /c echo => 127 b'' b'xargs: cmd: No such file or directory\n'
+WX driver timeout 1 /bin/true => 0 b'' b''
+## links
+WX driver du -Ls dirlink dir => 1 b'0\tdir\n' b"du: cannot access 'dirlink': No such file or directory\n"
+WX driver chmod -vR 700 dir => 0 b"mode of 'dir' changed from 0755 (rwxr-xr-x) to 0700 (rwx------)\n" b''
+## sep
+WX driver rmdir -p 'b1\b2' => 1 b'' b"rmdir: failed to remove 'b1\\b2': No such file or directory\n"
+GNU rmdir -p 'b1\b2' => 1 b'' b"rmdir: failed to remove 'b1\\b2': No such file or directory\n"
+WX driver updatedb -d b1 -o out.db -v => 0 b'Walking /tmp/c169-fixture-u2oj6e83/b1...\nFound 2 paths. Database written to out.db.\n' b''
+## tmp
+API probe tmp => 0 b'None\n' b''
